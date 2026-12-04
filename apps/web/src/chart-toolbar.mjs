@@ -46,8 +46,6 @@ export function mountChartToolbar({ document, state, update, select, availabilit
     star.setAttribute("aria-pressed", String(on));
     return star;
   };
-  const market = $("chart-market");
-  market.addEventListener("change", () => select({ instrumentId: market.value }));
   $("pro-signals").addEventListener("click", () => signals(!state().preferences.signals));
   const timeframe = menu("timeframe-menu", "Timeframe", $("timeframe-pills"));
   const timeframeShortcuts = node("span", undefined, "toolbar-shortcuts");
@@ -55,7 +53,6 @@ export function mountChartToolbar({ document, state, update, select, availabilit
   const styles = menu("chart-type-menu", "Candlesticks", $("chart-style-control"));
   const styleShortcuts = node("span", undefined, "toolbar-shortcuts");
   $("chart-style-control").append(styleShortcuts);
-  const tools = menu("order-flow-menu", "Order-flow Tools · 0", $("chart-menu-controls"));
   const indicators = menu("indicators-menu", "Indicators", $("chart-menu-controls"));
   indicators.panel.classList.add("study-picker");
   const search = node("input");
@@ -164,13 +161,6 @@ export function mountChartToolbar({ document, state, update, select, availabilit
     const { preferences, selected, symbols } = state();
     const focused = document.activeElement?.dataset.control;
     const expandedSettings = [...document.querySelectorAll(".study-settings[open]")].map((el) => el.closest("[data-study]").dataset.study);
-    market.replaceChildren(...symbols.map((symbol) => {
-      const option = node("option", `${symbol.symbol} · Spot`);
-      option.value = symbol.instrument_id;
-      return option;
-    }));
-    market.disabled = !symbols.length;
-    market.value = selected.instrumentId ?? "";
     timeframe.summary.textContent = `Timeframe · ${selected.timeframe === "1d" ? "1D" : selected.timeframe ?? "—"}`;
     timeframe.panel.replaceChildren(node("p", "Stored Spot candles", "menu-section"));
     timeframeShortcuts.replaceChildren();
@@ -202,13 +192,13 @@ export function mountChartToolbar({ document, state, update, select, availabilit
       styles.panel.append(line);
       if (preferences.favoriteStyles.includes(style.id)) styleShortcuts.append(choose(true));
     }
-    styles.panel.append(node("p", "Volume candles, Footprint, Heikin Ashi, Renko and Range are not implemented.", "card-note"));
-    tools.panel.replaceChildren();
-    const vwap = catalog.find((pill) => pill.id === "vwap");
-    if (preferences.favoriteTools.includes("vwap")) tools.panel.append(node("p", "Favorites", "menu-section"), row(vwap, true));
-    else tools.panel.append(node("p", "Supported tools", "menu-section"), row(vwap, true));
-    tools.panel.append(node("p", "CVD, tape, footprint, trade bubbles and imbalance are not implemented in this chart and require verified trade-side history. DOM and heatmap require recorded order-book updates; liquidation tools require liquidation data. Candle volume profile is available as a proxy in Details → Volume and candle structure.", "card-note"));
-    tools.summary.textContent = `Order-flow Tools · ${on("vwap", preferences) && availability("analysis", "vwap").available ? 1 : 0}`;
+    const footprint = node("div", undefined, "menu-choice");
+    const footprintButton = button("Footprint", "Footprint — preview, needs trades", () => {}, "style-menu-footprint");
+    footprintButton.disabled = true;
+    footprintButton.title = "Needs trades: public Binance aggTrades (OF3, data decision #355).";
+    footprint.append(footprintButton, node("span", "preview · needs trades", "readiness-badge"));
+    footprint.querySelector(".readiness-badge").dataset.tone = "blocked";
+    styles.panel.append(footprint, node("p", "Volume candles, Heikin Ashi, Renko and Range are not implemented.", "card-note"));
     refreshStudies();
     for (const el of document.querySelectorAll(".study-settings")) if (expandedSettings.includes(el.closest("[data-study]").dataset.study)) el.open = true;
     if (focused) [...document.querySelectorAll("[data-control]")].find((el) => el.dataset.control === focused)?.focus({ preventScroll: true });

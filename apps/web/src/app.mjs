@@ -8,6 +8,7 @@ import { markerAnchors, markerFieldDisplay, markersBindingError, MARKER_LABELS, 
 import { toolbarPills } from "./indicator-toolbar.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
+import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import {
   createDrawing,
   DRAWING_LABEL,
@@ -804,7 +805,7 @@ function makeLine(values, candleIndexes, yOf, left, width) {
 // Display-only chart view state (visible window, price scale, rendered
 // width). It never changes which values are returned; the window resets when
 // the snapshot changes.
-const chartView = { key: null, window: null, scale: "auto", width: 0 };
+const chartView = { key: null, window: null, scale: "auto", width: 0, replayEnd: null };
 const layoutState = { fullscreen: false };
 let refreshChartMenus = () => {};
 // Set by mountCharts: pane collapse/move actions.
@@ -1281,6 +1282,31 @@ function legendText(svg, x, y, parts, className) {
   return node;
 }
 
+const VOLUME_PROFILE_COLOR = "#f59e0b";
+const PROFILE_DECIMAL = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+// The backend's candle-proxy volume profile for this exact snapshot, or null
+// when it is missing, unbound, not READY or malformed (nothing is inferred).
+function volumeProfileOverlay(snapshot) {
+  const analysis = snapshot?.spot_analysis?.["volume-profile"];
+  if (!["AVAILABLE", "PARTIAL"].includes(analysis?.status) ||
+      spotAnalysisBindingError(snapshot, "volume-profile", analysis)) return null;
+  const result = analysis.result;
+  if (result?.status !== "READY" || !Array.isArray(result.bins) ||
+      ![result.value_area_low, result.value_area_high].every((value) => PROFILE_DECIMAL.test(String(value)))) return null;
+  const valueArea = new Set(Array.isArray(result.value_area_bin_indices) ? result.value_area_bin_indices : []);
+  const bins = result.bins.flatMap((bin) =>
+    [bin?.lower_bound, bin?.upper_bound, bin?.assigned_volume].every((value) => PROFILE_DECIMAL.test(String(value)))
+      ? [{ lower: Number(bin.lower_bound), upper: Number(bin.upper_bound), volume: Number(bin.assigned_volume),
+        inValueArea: valueArea.has(bin.index), poc: bin.index === result.poc_bin_index }]
+      : []);
+  const pocBin = result.bins.find((bin) => bin?.index === result.poc_bin_index);
+  if (!bins.length || !pocBin) return null;
+  // The POC is a returned bin; its line sits at the bin centre (geometry only).
+  return { bins, pocLow: String(pocBin.lower_bound), pocHigh: String(pocBin.upper_bound),
+    pocLine: (Number(pocBin.lower_bound) + Number(pocBin.upper_bound)) / 2, vah: String(result.value_area_high), val: String(result.value_area_low) };
+}
+
 function renderChart(snapshot, preferences) {
   const target = $("#chart-container");
   const response = snapshotCandles(snapshot);
@@ -1288,7 +1314,8 @@ function renderChart(snapshot, preferences) {
     target.replaceChildren(element("p", response.error, "empty-state"));
     return;
   }
-  const allCandles = response.candles;
+  // Replay shows the closed candles up to the replay point only.
+  const allCandles = chartView.replayEnd === null ? response.candles : response.candles.slice(0, chartView.replayEnd + 1);
   const view = syncChartView(snapshot, allCandles.length);
   const candles = allCandles.slice(view.start, view.start + view.count);
   const candleIndexes = new Map(candles.map(({ source }, index) => [Date.parse(source.close_time), index]));
@@ -1472,6 +1499,28 @@ function renderChart(snapshot, preferences) {
   }
   const vwapLine = makeLine(vwapPoints, candleIndexes, priceY, left, plotWidth);
   if (vwapLine) svg.append(svgNode("polyline", { points: vwapLine, class: "indicator-line spot-vwap-line", stroke: VWAP_COLOR, style: `stroke-width:${preferences.studyWidths?.vwap ?? 2}` }));
+  // Volume profile (candle proxy): the backend's bins, value area and POC,
+  // drawn from the right edge of the price pane. Nothing is recalculated.
+  const profile = enabled.includes("volume-profile") && qualityValid ? volumeProfileOverlay(snapshot) : null;
+  if (profile) {
+    const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": "url(#price-pane-clip)", "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
+    const widest = Math.max(...profile.bins.map((bin) => bin.volume), 0);
+    for (const bin of profile.bins) {
+      const top = priceY(bin.upper);
+      const bottom = priceY(bin.lower);
+      if (top === null || bottom === null || widest <= 0) continue;
+      const barWidth = (bin.volume / widest) * plotWidth * 0.2;
+      group.append(svgNode("rect", {
+        x: left + plotWidth - barWidth, y: Math.min(top, bottom), width: barWidth, height: Math.max(1, Math.abs(bottom - top) - 1),
+        class: `vp-bin${bin.inValueArea ? " vp-value-area" : ""}${bin.poc ? " vp-poc" : ""}`,
+      }));
+    }
+    for (const [key, value] of [["poc", profile.pocLine], ["vah", profile.vah], ["val", profile.val]]) {
+      const y = priceY(Number(value));
+      if (y !== null) group.append(svgNode("line", { x1: left, x2: left + plotWidth, y1: y, y2: y, class: `vp-line vp-line-${key}` }));
+    }
+    svg.append(group);
+  }
   const volumeY = (value) => volumeTop + volumeHeight - (value / volumeMax) * volumeInner;
   const volumeLine = volumeHeight && volumeReference && volumeMax > 0
     ? makeLine(volumeReference.points, candleIndexes, volumeY, left, plotWidth)
@@ -1488,6 +1537,10 @@ function renderChart(snapshot, preferences) {
     ...(vwapLine ? [
       { text: "VWAP ", color: VWAP_COLOR, className: "legend-label legend-spot-vwap-line" },
       { text: "—", color: VWAP_COLOR, series: "spot-vwap-line", className: "legend-value" },
+      { text: "   " },
+    ] : []),
+    ...(profile ? [
+      { text: `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy)`, color: VOLUME_PROFILE_COLOR, className: "legend-label legend-volume-profile" },
     ] : []),
   ];
   if (overlayLegend.length) legendText(svg, left + 6, priceTop + 15, overlayLegend, "overlay-legend");
@@ -1908,38 +1961,6 @@ function renderPlainReading(snapshot) {
   target.append(row, element("p", reading.note, "card-note"));
 }
 
-// Markets list: the five pairs with last price and 24h change from the shared
-// stored-snapshot read (UR1); a search box filters the rows.
-function renderMarketsList(symbols, selectedId, timeframe, watch, onChoose) {
-  const list = $("#markets-list-items");
-  if (!list) return;
-  const query = ($("#markets-search")?.value ?? "").trim().toUpperCase().replace("/", "");
-  list.replaceChildren();
-  for (const item of symbols) {
-    const entry = watch?.find((candidate) => candidate.symbol === item.symbol);
-    const button = element("button", undefined, "market-item");
-    button.type = "button";
-    button.dataset.instrumentId = item.instrument_id;
-    button.setAttribute("aria-pressed", String(item.instrument_id === selectedId));
-    const price = entry?.row ? formatDisplayNumber(entry.row.close, displayDecimals(entry.row.close)) : "—";
-    const change = entry?.snapshot ? change24h(entry.snapshot) : null;
-    button.append(
-      element("span", pairLabel(item.symbol), "market-pair"),
-      element("span", price, "market-last"),
-      element("span", change?.text ?? "—", `market-change${change ? ` change-${change.direction}` : ""}`),
-    );
-    button.title = entry?.row
-      ? `${item.symbol} · ${item.instrument_id} · exact close ${entry.row.close} ${entry.row.priceUnit} (${entry.row.quality})${change ? ` · 24h ${change.exact}` : ""}`
-      : `${item.symbol} · ${item.instrument_id}${entry?.error ? ` · ${entry.error}` : ""}`;
-    button.addEventListener("click", () => onChoose(item.instrument_id));
-    const row = element("li");
-    row.hidden = Boolean(query) && !item.symbol.includes(query);
-    row.append(button);
-    list.append(row);
-  }
-  $("#markets-list-count").textContent = `${symbols.length} approved Spot pair${symbols.length === 1 ? "" : "s"} · ${timeframeLabel(timeframe)} stored snapshots.`;
-}
-
 export async function mountCharts({ desk }) {
   const history = $("#history-select");
   const cutoff = $("#as-of-input");
@@ -1952,7 +1973,6 @@ export async function mountCharts({ desk }) {
   let markerRequestSequence = 0;
   let refreshInFlight = false;
   let preferences = loadPreferences(localStorage);
-  let watch = null;
   const selected = { instrumentId: null, timeframe: null };
 
   const selectedHistory = () => {
@@ -2139,6 +2159,7 @@ export async function mountCharts({ desk }) {
 
   const loadSnapshot = async () => {
     const sequence = ++requestSequence;
+    chartView.replayEnd = null;
     ++markerRequestSequence;
     controlError.hidden = true;
     snapshot = null;
@@ -2215,9 +2236,6 @@ export async function mountCharts({ desk }) {
   };
 
   const syncSelectionLists = () => {
-    for (const button of document.querySelectorAll("#markets-list-items [data-instrument-id]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.instrumentId === selected.instrumentId));
-    }
     for (const button of document.querySelectorAll("#timeframe-pills [data-timeframe]")) {
       button.setAttribute("aria-pressed", String(button.dataset.timeframe === selected.timeframe));
     }
@@ -2225,18 +2243,8 @@ export async function mountCharts({ desk }) {
     $("#chart-heading").textContent = symbol ? pairLabel(symbol) : "Chart";
     refreshChartMenus();
   };
-  const loadMarketPrices = async () => {
-    const timeframe = selected.timeframe;
-    renderMarketsList(symbols, selected.instrumentId, timeframe, watch, (value) => desk.select({ instrumentId: value }));
-    try {
-      const results = await desk.watchlist(timeframe);
-      if (timeframe !== selected.timeframe) return;
-      watch = results;
-    } catch {
-      watch = null;
-    }
-    renderMarketsList(symbols, selected.instrumentId, timeframe, watch, (value) => desk.select({ instrumentId: value }));
-  };
+  // The symbol picker reads prices from the shared stored-snapshot read.
+  const loadMarketPrices = () => { refreshChartMenus(); };
 
   const loadSymbols = async () => {
     document.querySelector(".retry-symbols")?.remove();
@@ -2287,7 +2295,6 @@ export async function mountCharts({ desk }) {
     snapshot = null;
     void loadSnapshot();
     if (timeframeChanged) {
-      watch = null;
       void loadMarketPrices();
     }
   });
@@ -2302,16 +2309,6 @@ export async function mountCharts({ desk }) {
   $("#drawer-toggle").addEventListener("click", () => {
     setDrawer(workspace.dataset.drawer !== "open");
     redrawChart();
-  });
-  $("#markets-toggle").addEventListener("click", () => {
-    const open = workspace.dataset.markets !== "open";
-    workspace.dataset.markets = open ? "open" : "closed";
-    $("#markets-toggle").setAttribute("aria-expanded", String(open));
-    $("#markets-toggle").textContent = open ? "◂ Markets" : "▸ Markets";
-    redrawChart();
-  });
-  $("#markets-search").addEventListener("input", () => {
-    renderMarketsList(symbols, selected.instrumentId, selected.timeframe, watch, (value) => desk.select({ instrumentId: value }));
   });
   let drawerBeforeFullscreen = "open";
   const applyFullscreen = (on) => {
@@ -2373,6 +2370,36 @@ export async function mountCharts({ desk }) {
     update: setPreferences, select: (choice) => desk.select(choice), signals: setSignals,
     availability: (kind, id) => kind === "analysis" ? analysisAvailability(snapshot, id) : indicatorAvailability(snapshot, id),
   });
+  const refreshToolbar = refreshChartMenus;
+  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk,
+    state: () => ({ snapshot, preferences, selected, symbols }),
+    update: setPreferences,
+    select: (choice) => desk.select(choice),
+    availability: (kind, id) => kind === "analysis" ? analysisAvailability(snapshot, id) : indicatorAvailability(snapshot, id),
+    redraw: redrawChart,
+    replay: {
+      state: () => ({ active: chartView.replayEnd !== null, index: chartView.replayEnd, count: snapshot?.candles?.length ?? 0 }),
+      start: () => {
+        const count = snapshot?.candles?.length ?? 0;
+        if (count < 3) return;
+        chartView.replayEnd = Math.max(1, Math.floor(count * 0.6));
+        redrawChart();
+        refreshChartMenus();
+      },
+      step: (delta) => {
+        if (chartView.replayEnd === null || !snapshot) return;
+        chartView.replayEnd = Math.max(1, Math.min(snapshot.candles.length - 1, chartView.replayEnd + delta));
+        redrawChart();
+        refreshChartMenus();
+      },
+      stop: () => {
+        chartView.replayEnd = null;
+        redrawChart();
+        refreshChartMenus();
+      },
+    },
+  });
+  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
   $("#beginner-button").addEventListener("click", () => setPreferences({ ...preferences, mode: "beginner" }));

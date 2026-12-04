@@ -1,13 +1,12 @@
 // Signal Center (U5c): one card per approved coin on the Today tab. State comes
 // only from the forward-stage API; there is never an order button. Failed
 // strategies appear only in Pro view, with their FAIL banner.
-import { readForwardStage } from "./forward-api.mjs";
 import { loadPreferences } from "./workspace-state.mjs";
 import { displayDecimals, formatDisplayNumber } from "./chart-interaction.mjs";
 import { reasonText } from "./strategy-studies.mjs";
 import { parseVerdictReason } from "./forward-verdicts.mjs";
 import {
-  coinSignal, FORWARD_CANDIDATES, forwardRecordError, GLOSSARY, percentText, positionSize,
+  coinSignal, GLOSSARY, percentText, positionSize,
   stageText, strategyName, WHAT_COULD_GO_WRONG,
 } from "./signal-center-state.mjs";
 
@@ -195,7 +194,7 @@ export async function mountSignalCenter({ document, desk, fetcher = globalThis.f
     status.dataset.state = stages.some((item) => item.error) ? "warning" : "valid";
   };
 
-  const load = async () => {
+  const load = async (reload = false) => {
     status.textContent = "Reading forward records (this can take about half a minute)…";
     status.dataset.state = "pending";
     try {
@@ -206,21 +205,13 @@ export async function mountSignalCenter({ document, desk, fetcher = globalThis.f
       status.dataset.state = "error";
       return;
     }
-    stages = await Promise.all(FORWARD_CANDIDATES.map(async (candidate) => {
-      try {
-        const record = await readForwardStage(fetcher, candidate.strategy, candidate.version);
-        const invalid = forwardRecordError(record, candidate);
-        return invalid ? { candidate, record: null, error: invalid } : { candidate, record, error: null };
-      } catch (error) {
-        return { candidate, record: null, error: error.message };
-      }
-    }));
+    stages = await (reload ? desk.reloadForwardStages() : desk.forwardStages());
     render();
   };
 
   document.querySelector("#signal-sizing")?.addEventListener("input", render);
   document.querySelector("#signal-sizing")?.addEventListener("submit", (event) => event.preventDefault());
-  document.querySelector("#signal-reload")?.addEventListener("click", () => { void load(); });
+  document.querySelector("#signal-reload")?.addEventListener("click", () => { void load(true); });
   document.addEventListener("desk:preferences", render);
   document.addEventListener("desk:tab", (event) => { if (event.detail?.id === "today") render(); });
   await load();

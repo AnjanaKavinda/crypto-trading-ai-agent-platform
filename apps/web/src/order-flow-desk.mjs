@@ -1,0 +1,410 @@
+// Order-flow desk shell for the Charts tab (UI Bundle 3: UF1 + UF2).
+// Toolbar: symbol picker, Spot | Futures, timeframes and chart type (#576),
+// Order-flow and Strategy menus, Replay, Single | 3 panels, status chips.
+// Below the chart: the research panel (evidence, data readiness, Record my
+// decision) and the status bar. Real API data only; no order path anywhere.
+import { badgeFor, READINESS, READINESS_STATUSES, readinessFor, toolsForMarket } from "./readiness.mjs";
+import { filterRows, GOLD_PENDING, PERP_PENDING, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
+import { loadLayout, PANELS, panelState, saveLayout } from "./desk-layout.mjs";
+import { statusItems } from "./status-bar.mjs";
+import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.mjs";
+import { shownIndicators } from "./workspace-state.mjs";
+import { timeframeLabel } from "./desk-state.mjs";
+
+const OVERLAYS = new Set(["vwap", "volume-profile"]);
+
+export function mountOrderFlowDesk({ document, desk, state, update, select, availability, redraw, replay, storage = globalThis.localStorage }) {
+  const $ = (selector) => document.querySelector(selector);
+  const node = (tag, text, className) => {
+    const el = document.createElement(tag);
+    if (text !== undefined) el.textContent = text;
+    if (className) el.className = className;
+    return el;
+  };
+  const badge = (status, text = badgeFor(status)) => {
+    const el = node("span", text, "readiness-badge");
+    el.dataset.tone = READINESS_STATUSES[status]?.tone ?? "blocked";
+    return el;
+  };
+  const workspace = $("#charts-workspace");
+  let gold = false;
+  let perpSymbol = null;
+  let venue = "spot";
+  let watch = null;
+  let stages = null;
+  let verdicts = null;
+  let verdictError = null;
+  let layout = loadLayout(storage);
+  const market = () => document.body.dataset.market === "futures" ? "futures" : "spot";
+  const view = () => gold ? "gold" : market();
+
+  // ---- Market switch (shared with the header switch via desk events) ----
+  for (const button of document.querySelectorAll("#of-market [data-market]")) {
+    button.addEventListener("click", () => {
+      gold = false;
+      document.dispatchEvent(new CustomEvent("desk:set-market", { detail: { market: button.dataset.market } }));
+      refresh();
+    });
+  }
+  document.addEventListener("desk:market", () => refresh());
+
+  // ---- Symbol picker dialog ----
+  const dialog = $("#symbol-dialog");
+  const search = $("#symbol-search");
+  const openPicker = async () => {
+    venue = venueForMarket(view());
+    search.value = "";
+    if (typeof dialog.showModal === "function") dialog.showModal(); else dialog.setAttribute("open", "");
+    renderPicker();
+    search.focus();
+    const timeframe = state().selected.timeframe;
+    try {
+      watch = await desk.watchlist(timeframe);
+    } catch {
+      watch = null;
+    }
+    renderPicker();
+  };
+  const closePicker = () => {
+    if (dialog.open) dialog.close?.();
+    dialog.removeAttribute("open");
+    $("#symbol-button").focus({ preventScroll: true });
+  };
+  $("#symbol-button").addEventListener("click", () => { void openPicker(); });
+  $("#symbol-close").addEventListener("click", closePicker);
+  dialog.addEventListener("cancel", (event) => { event.preventDefault(); closePicker(); });
+  dialog.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); closePicker(); } });
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) closePicker(); });
+  search.addEventListener("input", () => renderPicker());
+  const choose = (row) => {
+    if (row.market === "gold") {
+      gold = true;
+      document.dispatchEvent(new CustomEvent("desk:set-market", { detail: { market: "spot" } }));
+    } else {
+      gold = false;
+      perpSymbol = row.market === "futures" ? row.symbol : perpSymbol;
+      document.dispatchEvent(new CustomEvent("desk:set-market", { detail: { market: row.market } }));
+      if (row.market === "spot") select({ instrumentId: row.instrumentId });
+    }
+    closePicker();
+    refresh();
+  };
+  function renderPicker() {
+    const rows = symbolRows({ spotSymbols: state().symbols, watch });
+    const tabs = $("#symbol-venues");
+    tabs.replaceChildren(...SYMBOL_VENUES.map((item) => {
+      const tab = node("button", item.label);
+      tab.type = "button";
+      tab.setAttribute("role", "tab");
+      tab.id = `symbol-venue-${item.id}`;
+      tab.setAttribute("aria-selected", String(item.id === venue));
+      tab.tabIndex = item.id === venue ? 0 : -1;
+      tab.addEventListener("click", () => { venue = item.id; renderPicker(); $(`#symbol-venue-${venue}`).focus(); });
+      return tab;
+    }));
+    const shown = filterRows(rows, venue, search.value);
+    $("#symbol-count").textContent = `${shown.length} pair${shown.length === 1 ? "" : "s"}`;
+    const list = $("#symbol-rows");
+    list.setAttribute("aria-labelledby", `symbol-venue-${venue}`);
+    list.replaceChildren(...shown.map((row) => {
+      const item = node("li");
+      const button = node("button", undefined, "symbol-row");
+      button.type = "button";
+      button.dataset.symbolKey = row.key;
+      const current = row.market === view() && (row.market === "gold" || row.market === "futures"
+        ? row.market === "gold" || row.symbol === perpSymbol : row.instrumentId === state().selected.instrumentId);
+      button.setAttribute("aria-current", String(current));
+      const status = node("span", row.status, "symbol-status");
+      status.dataset.status = row.venue;
+      const price = node("span", row.price ?? "—", "symbol-price");
+      if (row.exactPrice) price.title = `Exact last close ${row.exactPrice}`;
+      const change = node("span", row.change ?? (row.price ? "—" : ""), `symbol-change${row.direction ? ` change-${row.direction}` : ""}`);
+      button.append(node("strong", row.pair, "symbol-pair"), node("span", row.venueLabel, "symbol-venue"), status, price, change);
+      if (row.note) button.append(node("span", row.note, "symbol-note"));
+      button.setAttribute("aria-label", `${row.pair}, ${row.venueLabel}, ${row.status}${row.price ? `, last ${row.exactPrice}` : ""}${row.change ? `, 24h ${row.change}` : ""}${row.note ? `. ${row.note}` : ""}`);
+      button.addEventListener("click", () => choose(row));
+      item.append(button);
+      return item;
+    }));
+    if (!shown.length) list.append(node("li", "No pair matches this search.", "card-note"));
+  }
+  $("#symbol-venues").addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const index = SYMBOL_VENUES.findIndex((item) => item.id === venue);
+    venue = SYMBOL_VENUES[(index + (event.key === "ArrowRight" ? 1 : -1) + SYMBOL_VENUES.length) % SYMBOL_VENUES.length].id;
+    renderPicker();
+    $(`#symbol-venue-${venue}`).focus();
+  });
+
+  // ---- Toolbar menus (details/summary: keyboard and screen-reader friendly) ----
+  const menus = [$("#order-flow-menu"), $("#strategy-menu")];
+  for (const menu of menus) {
+    menu.addEventListener("toggle", () => {
+      if (menu.open) for (const other of menus) if (other !== menu) other.open = false;
+      if (menu.id === "strategy-menu" && menu.open) void loadVerdicts();
+    });
+  }
+  document.addEventListener("pointerdown", (event) => {
+    for (const menu of menus) if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const open = menus.find((menu) => menu.open);
+    if (!open) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    open.open = false;
+    open.querySelector("summary").focus();
+  }, true);
+
+  const toolOn = (id, preferences) => id === "bar-stats" ? preferences.volume !== false
+    : OVERLAYS.has(id) && shownIndicators(preferences).includes(id);
+  const renderOrderFlowMenu = () => {
+    const { preferences, snapshot } = state();
+    const { favourites, all } = toolsForMarket(view() === "futures" ? "futures" : "spot");
+    const panel = $("#order-flow-panel");
+    panel.replaceChildren();
+    let onCount = 0;
+    const row = (tool) => {
+      const el = node("div", undefined, "flow-row");
+      el.dataset.tool = tool.id;
+      const text = node("div", undefined, "flow-text");
+      text.append(node("strong", tool.name), node("span", tool.description, "flow-description"));
+      const usable = READINESS_STATUSES[tool.status].usable && view() === "spot";
+      let reason = usable ? null : `Needs: ${tool.needs}`;
+      if (usable && !snapshot) reason = "Load a snapshot first.";
+      if (usable && snapshot && OVERLAYS.has(tool.id)) {
+        if (preferences.mode !== "pro") reason = "Switch to Pro to draw this candle-proxy overlay.";
+        else if (!availability("analysis", tool.id).available) reason = `Unavailable for this snapshot: ${availability("analysis", tool.id).reason ?? "not supplied"}.`;
+      }
+      const on = !reason && toolOn(tool.id, preferences);
+      if (on) onCount += 1;
+      const toggle = node("button", on ? "ON" : "OFF", "flow-toggle");
+      toggle.type = "button";
+      toggle.dataset.toggle = tool.id;
+      toggle.dataset.control = `toggle-flow-${tool.id}`;
+      toggle.setAttribute("aria-pressed", String(on));
+      toggle.setAttribute("aria-label", `${tool.name}: ${on ? "on — click to turn off" : reason ?? "off — click to turn on"}`);
+      toggle.disabled = Boolean(reason);
+      if (reason) toggle.title = reason;
+      toggle.addEventListener("click", () => {
+        const current = state().preferences;
+        if (tool.id === "bar-stats") { update({ ...current, volume: current.volume === false }); return; }
+        const visible = new Set(current.visible);
+        if (visible.has(tool.id)) visible.delete(tool.id); else visible.add(tool.id);
+        update({ ...current, visible: [...visible] });
+      });
+      el.append(text, badge(tool.status), toggle);
+      return el;
+    };
+    panel.append(node("p", "Favourites", "menu-section"), ...favourites.map(row), node("p", "All tools", "menu-section"), ...all.map(row));
+    if (view() !== "spot") panel.append(node("p", view() === "futures" ? `${PERP_PENDING}: nothing is drawn in Futures yet.` : GOLD_PENDING, "card-note"));
+    $("#order-flow-menu summary").textContent = `Order flow ${onCount}`;
+  };
+
+  const loadVerdicts = async () => {
+    if (verdicts || verdictError) return;
+    try {
+      verdicts = await desk.forwardVerdicts();
+    } catch (error) {
+      verdictError = error.message;
+    }
+    renderStrategyMenu();
+  };
+  const renderStrategyMenu = () => {
+    const menu = strategyMenuItems(verdicts, verdictError);
+    const panel = $("#strategy-panel");
+    panel.replaceChildren();
+    if (!verdicts && !verdictError) panel.append(node("p", "Reading verdicts…", "card-note"));
+    if (verdictError) panel.append(node("p", `Imported verdicts unavailable — ${verdictError}`, "card-note"));
+    for (const item of menu.items) {
+      const row = node("div", undefined, "strategy-row");
+      row.tabIndex = 0;
+      const text = node("div");
+      text.append(node("strong", item.name), node("span", item.source, "flow-description"));
+      const chip = node("span", item.status, "state-chip");
+      chip.dataset.tone = item.tone === "fail" ? "fail" : item.tone === "testing" ? "notrade" : "muted";
+      row.setAttribute("aria-label", `${item.name}: ${item.status}. ${item.source}`);
+      row.append(text, chip);
+      panel.append(row);
+    }
+    panel.append(node("p", `${menu.footer} Today: none, so the chart shows NO_TRADE.`, "card-note strategy-footer"));
+  };
+
+  // ---- Replay over closed candles ----
+  $("#replay-button").addEventListener("click", () => {
+    if (replay.state().active) replay.stop(); else replay.start();
+  });
+  $("#replay-back").addEventListener("click", () => replay.step(-1));
+  $("#replay-forward").addEventListener("click", () => replay.step(1));
+  $("#replay-exit").addEventListener("click", () => { replay.stop(); $("#replay-button").focus(); });
+
+  // ---- Layout ----
+  for (const button of document.querySelectorAll("#layout-switch [data-layout]")) {
+    button.addEventListener("click", () => {
+      layout = { layout: button.dataset.layout, maximised: null };
+      saveLayout(storage, layout);
+      refresh();
+      redraw();
+    });
+  }
+  const renderPanels = () => {
+    const container = $("#of-panels");
+    container.dataset.maximised = layout.maximised ?? "";
+    container.replaceChildren(...PANELS.map((panel) => {
+      const info = panelState(panel, view() === "futures" ? "futures" : "spot");
+      const card = node("section", undefined, "of-panel card");
+      card.dataset.panel = panel.id;
+      card.hidden = Boolean(layout.maximised) && layout.maximised !== panel.id;
+      card.setAttribute("aria-label", panel.title);
+      const head = node("div", undefined, "of-panel-head");
+      head.append(node("h3", panel.title));
+      if (info.status) head.append(badge(info.status, info.badge)); else head.append(node("span", info.badge, "readiness-badge"));
+      const max = node("button", layout.maximised === panel.id ? "Restore" : "Maximise", "ghost-button");
+      max.type = "button";
+      max.dataset.maximise = panel.id;
+      max.setAttribute("aria-pressed", String(layout.maximised === panel.id));
+      max.setAttribute("aria-label", `${layout.maximised === panel.id ? "Restore" : "Maximise"} ${panel.title}`);
+      max.addEventListener("click", () => {
+        layout = { ...layout, maximised: layout.maximised === panel.id ? null : panel.id };
+        saveLayout(storage, layout);
+        renderPanels();
+        $(`[data-maximise="${panel.id}"]`)?.focus();
+      });
+      head.append(max);
+      card.append(head, node("p", info.message ?? "", "empty-state"));
+      return card;
+    }));
+  };
+
+  // ---- Research panel tabs ----
+  const tabs = [...document.querySelectorAll("#of-research-tabs [role=tab]")];
+  const showTab = (id, focus = false) => {
+    for (const tab of tabs) {
+      const selected = tab.id === id;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      $(`#${tab.getAttribute("aria-controls")}`).hidden = !selected;
+      if (selected && focus) tab.focus();
+    }
+  };
+  for (const tab of tabs) tab.addEventListener("click", () => showTab(tab.id));
+  $("#of-research-tabs").addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const index = tabs.findIndex((tab) => tab.getAttribute("aria-selected") === "true");
+    showTab(tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length].id, true);
+  });
+
+  const field = (label, value, detail) => {
+    const box = node("div", undefined, "evidence-field");
+    box.append(node("span", label, "evidence-label"), node("strong", value, "evidence-value"));
+    if (detail) box.append(node("span", detail, "evidence-detail"));
+    return box;
+  };
+  const renderEvidence = () => {
+    const { snapshot, selected } = state();
+    const decision = decisionNow(stages);
+    const data = view() !== "spot"
+      ? field("Data", view() === "futures" ? PERP_PENDING : "Research only", view() === "futures" ? "Perpetual candles, funding and basis are not served yet." : GOLD_PENDING)
+      : snapshot
+        ? field("Data", `snapshot ${String(snapshot.snapshot_id).slice(0, 8)} · quality ${snapshot.data_quality?.status}`,
+          `quality policy sha256 ${String(snapshot.data_quality?.policy_sha256 ?? "").slice(0, 12)}… · ${snapshot.candles.length} closed ${timeframeLabel(selected.timeframe)} candles`)
+        : field("Data", "No snapshot loaded", "Waiting for a stored snapshot.");
+    const forward = node("div", undefined, "evidence-field");
+    forward.append(node("span", "Forward tracker", "evidence-label"));
+    for (const line of forwardSummary(stages)) {
+      const text = node("span", line.text, "evidence-detail");
+      text.dataset.tone = line.tone;
+      forward.append(text);
+    }
+    $("#of-evidence").replaceChildren(
+      field("Decision now", decision.decision, decision.reason),
+      data,
+      forward,
+      field("Futures study", "funding-carry-8h v1 · no result served", "Futures data API pending (OF2); margin tiers are an assumption until then."),
+    );
+    $("#of-evidence .evidence-value").dataset.decision = decision.decision;
+  };
+  const renderReadiness = () => {
+    const body = $("#of-readiness-rows");
+    const current = view() === "futures" ? "futures" : "spot";
+    body.replaceChildren(...READINESS.filter((tool) => tool.markets.includes(current)).map((tool) => {
+      const row = node("tr");
+      const status = node("td");
+      status.append(badge(tool.status));
+      row.append(node("td", tool.name), node("td", tool.needs), status);
+      return row;
+    }));
+  };
+  let stagesRequested = false;
+  const loadStages = async () => {
+    if (stagesRequested) return;
+    stagesRequested = true;
+    stages = await desk.forwardStages();
+    renderEvidence();
+  };
+
+  // ---- Status bar, chips, ladder, pending view ----
+  const renderStatus = () => {
+    const items = statusItems({ snapshot: state().snapshot, market: view() });
+    $("#of-status").replaceChildren(...items.map((item) => {
+      const el = node("span", undefined, "status-item");
+      el.dataset.key = item.key;
+      el.dataset.state = item.state;
+      el.title = item.title;
+      el.append(node("span", item.label, "status-label"), node("span", item.value, "status-value"));
+      return el;
+    }));
+    const data = items.find((item) => item.key === "data");
+    const chip = $("#of-data-chip");
+    chip.textContent = `Data: ${data.value}`;
+    chip.dataset.state = data.state;
+    chip.title = data.title;
+  };
+  const renderLadder = () => {
+    const tool = readinessFor("dom-ladder");
+    const slot = $("#ladder-slot");
+    const head = node("div", undefined, "of-panel-head");
+    head.append(node("h3", "DOM ladder"), badge(tool.status));
+    slot.replaceChildren(head, node("p", `Not available yet. Needs: ${tool.needs}. No bid/ask sizes are shown until that data exists.`, "card-note"));
+  };
+
+  function refresh() {
+    const { selected, symbols, snapshot } = state();
+    const current = view();
+    workspace.dataset.view = current;
+    workspace.dataset.layout = layout.layout;
+    for (const button of document.querySelectorAll("#of-market [data-market]")) {
+      button.setAttribute("aria-pressed", String(!gold && button.dataset.market === market()));
+    }
+    for (const button of document.querySelectorAll("#layout-switch [data-layout]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.layout === layout.layout));
+    }
+    const symbol = symbols.find((item) => item.instrument_id === selected.instrumentId)?.symbol;
+    $("#symbol-button").textContent = `${symbolButtonLabel(current, current === "futures" ? perpSymbol ?? symbol : symbol)} ▾`;
+    $("#of-pending").hidden = current === "spot";
+    $("#of-pending-text").textContent = current === "futures"
+      ? `${PERP_PENDING}. Perpetual candles, funding and basis will show here once the Futures data API merges; nothing is drawn until then.`
+      : `PAXG/USDT is research only. ${GOLD_PENDING}.`;
+    const replayState = replay.state();
+    $("#replay-button").setAttribute("aria-pressed", String(replayState.active));
+    $("#replay-button").disabled = current !== "spot" || !snapshot;
+    $("#replay-bar").hidden = !replayState.active;
+    if (replayState.active) {
+      $("#replay-label").textContent = `Replay · candle ${replayState.index + 1} of ${replayState.count} · closed candles only`;
+      $("#replay-back").disabled = replayState.index <= 1;
+      $("#replay-forward").disabled = replayState.index >= replayState.count - 1;
+    }
+    renderOrderFlowMenu();
+    renderStrategyMenu();
+    renderPanels();
+    renderLadder();
+    renderStatus();
+    renderEvidence();
+    renderReadiness();
+    if (dialog.open) renderPicker();
+    if (snapshot) void loadStages();
+  }
+  refresh();
+  return refresh;
+}

@@ -122,9 +122,11 @@ try {
     await page.keyboard.press("Escape");
     await page.setViewportSize(viewport);
     // Rapid selection uses only the stored read path; no refresh and no study.
-    await page.locator("#chart-market").selectOption("ETH-USDT-SPOT");
-    await page.locator("#chart-market").selectOption("BTC-USDT-SPOT");
-    await page.locator("#chart-market").selectOption("ETH-USDT-SPOT");
+    // The symbol picker (UI Bundle 3) replaced the market select.
+    for (const key of ["ETH-USDT-SPOT", "BTC-USDT-SPOT", "ETH-USDT-SPOT"]) {
+      await page.locator("#symbol-button").click();
+      await page.locator(`#symbol-rows [data-symbol-key="${key}"]`).click();
+    }
     await page.locator('[data-control="interval-shortcut-1d"]').click();
     await page.waitForFunction(() => !/Reading|Loading/.test(document.querySelector("#snapshot-status").textContent), null, { timeout: 60000 });
     assert.match(await page.locator("#chart-heading").innerText(), /ETH/);

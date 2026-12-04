@@ -1,7 +1,10 @@
 // One-page Trading desk (UR1): header status, tabs Today · Charts · Strategy
 // lab · My results. Each tab mounts the first time it is shown, so its
 // read-only API calls only run when needed. No refresh, polling or writes here.
-import { adjacentTab, DESK_TABS, summariseFreshness, tabFromHash, timeframeLabel } from "./desk-state.mjs";
+import {
+  adjacentTab, DESK_MARKETS, DESK_TABS, readMarket, saveMarket, summariseFreshness, tabFromHash, timeframeLabel,
+} from "./desk-state.mjs";
+import { mountFuturesSizing } from "./futures-view.mjs";
 import { createDesk } from "./desk-data.mjs";
 
 const $ = (selector) => document.querySelector(selector);
@@ -103,6 +106,32 @@ function init() {
     const id = location.hash.replace(/^#/, "");
     if (DESK_TABS.some((tab) => tab.id === id)) selectTab(id, { updateHash: false });
   });
+  // UF1: the market switch is shared by all tabs and remembered per browser.
+  let storage = null;
+  try { storage = globalThis.localStorage; } catch { storage = null; }
+  const showMarket = (market) => {
+    for (const item of DESK_MARKETS) {
+      $(`#market-${item.id}`).setAttribute("aria-pressed", String(item.id === market));
+    }
+    document.body.dataset.market = market;
+    $("#desk-futures-badge").hidden = market !== "futures";
+    document.dispatchEvent(new CustomEvent("desk:market", { detail: { market } }));
+  };
+  for (const item of DESK_MARKETS) {
+    $(`#market-${item.id}`).addEventListener("click", () => {
+      saveMarket(storage, item.id);
+      showMarket(item.id);
+    });
+  }
+  // The Charts toolbar and symbol picker switch the same market.
+  document.addEventListener("desk:set-market", (event) => {
+    const market = event.detail?.market;
+    if (!DESK_MARKETS.some((item) => item.id === market)) return;
+    saveMarket(storage, market);
+    showMarket(market);
+  });
+  showMarket(readMarket(storage));
+  mountFuturesSizing(document);
   desk.onChange(() => { void showFreshness(desk); });
   selectTab(initialTab, { updateHash: false });
   void showFreshness(desk);

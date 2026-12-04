@@ -117,3 +117,32 @@ export function summariseFreshness(results, timeframe) {
     title: `${total} pairs at ${label}: ${parts.join(" · ")} — ${candleText}${latestRefresh === null ? "" : `; last refresh ${new Date(latestRefresh).toISOString()}`}.`,
   };
 }
+
+// UF1: one Spot | Futures market switch shared by all four tabs, remembered
+// per browser; Spot is the default. Futures is research only.
+export const DESK_MARKETS = Object.freeze([
+  Object.freeze({ id: "spot", label: "Spot" }),
+  Object.freeze({ id: "futures", label: "Futures" }),
+]);
+export const DEFAULT_MARKET = "spot";
+export const MARKET_KEY = "spot-research.desk-market.v1";
+export const FUTURES_BADGE = "Research only — simulation, no account, live OFF";
+
+export function readMarket(storage) {
+  try {
+    const value = storage?.getItem(MARKET_KEY);
+    return DESK_MARKETS.some((market) => market.id === value) ? value : DEFAULT_MARKET;
+  } catch {
+    return DEFAULT_MARKET;
+  }
+}
+
+export function saveMarket(storage, market) {
+  if (!DESK_MARKETS.some((item) => item.id === market)) return false;
+  try {
+    storage.setItem(MARKET_KEY, market);
+    return true;
+  } catch {
+    return false;
+  }
+}
