@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
 import os
 import re
@@ -39,6 +41,7 @@ from trading_platform_api.problems import (
     request_validation_problem,
 )
 from trading_platform_api.signal_engine_api import create_signal_engine_router
+from trading_platform_api.signal_scheduler import ENABLE_ENV, CandleCloseScheduler
 from trading_platform_api.signal_store import SignalStore
 from trading_platform_api.signals_api import create_signals_router
 from trading_platform_api.spot_research import (
@@ -215,8 +218,16 @@ def create_app(
     }
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(started: FastAPI):
+        scheduler = getattr(started.state, "signal_scheduler", None)
+        task = (
+            None if scheduler is None else asyncio.create_task(scheduler.run_forever())
+        )
         yield
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         engine = engine_holder["engine"]
         if engine is not None:
             await engine.dispose()
@@ -264,6 +275,21 @@ def create_app(
     app.state.signal_store = (
         SignalStore(session_factory) if session_factory is not None else None
     )
+    app.state.signal_scheduler = None
+    if os.environ.get(ENABLE_ENV) != "enabled":
+        app.state.signal_scheduler_disabled_reason = "SCHEDULER_NOT_ENABLED"
+    elif (
+        app_settings.mode.value != "research" or app_settings.environment.value != "dev"
+    ):
+        app.state.signal_scheduler_disabled_reason = "LOCAL_RESEARCH_REQUIRED"
+    elif app.state.forward_service is None or app.state.signal_store is None:
+        app.state.signal_scheduler_disabled_reason = "STORAGE_UNAVAILABLE"
+    else:
+        app.state.signal_scheduler = CandleCloseScheduler(
+            app.state.spot_research_service,
+            app.state.forward_service,
+            app.state.signal_store,
+        )
     if docker_settings is not None:
         allowed_origin = docker_settings.origin
     elif allowed_origin is None:

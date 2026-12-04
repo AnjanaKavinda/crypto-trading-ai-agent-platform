@@ -36,6 +36,7 @@ def fetch_klines(
     now: datetime | None = None,
     pause_seconds: float = 0.2,
     research_only: bool = False,
+    allow_exchange_short: bool = False,
 ) -> str:
     """Return a validated candle CSV document for one symbol."""
     if symbol not in APPROVED_SPOT_SYMBOLS and not (
@@ -89,7 +90,9 @@ def fetch_klines(
         rows=rows,
     )
     parse_candle_csv(
-        document, research_only=research_only
+        document,
+        research_only=research_only,
+        allow_exchange_short=allow_exchange_short,
     )  # fail closed before anything is saved
     return document
 
