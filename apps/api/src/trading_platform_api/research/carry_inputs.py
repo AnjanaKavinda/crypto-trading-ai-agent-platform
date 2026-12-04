@@ -134,6 +134,8 @@ class CarryData:
     mark: tuple[Candle, ...]
     funding: tuple[tuple[datetime, Decimal], ...]
     digests: dict[str, str]
+    # E11b Amendment 2: accepted exchange events, for the report's Limitations.
+    events: tuple[str, ...] = ()
 
 
 def _futures_rows(path: Path, symbol: str, dataset: str) -> tuple[list[list[str]], str]:
@@ -203,11 +205,18 @@ def load_carry_data(
         raise StudyError("Unregistered carry symbol.")
     start_ms, end_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
     spot_bytes = (directory / "spot" / f"{symbol}_1h.csv").read_bytes()
-    spot_series = parse_candle_csv(spot_bytes.decode().replace("\r\n", "\n"))
+    spot_series = parse_candle_csv(
+        spot_bytes.decode().replace("\r\n", "\n"), allow_exchange_short=True
+    )
     if spot_series.symbol != symbol or spot_series.timeframe != "1h":
         raise StudyError("Spot symbol/timeframe mismatch.")
     spot = tuple(c for c in spot_series.candles if start <= c.open_time < end)
     digests = {"spot": sha256(spot_bytes).hexdigest()}
+    events = [
+        f"{symbol} spot candle {at.isoformat()} closed early"
+        for at in spot_series.short_candles
+        if start <= at < end
+    ]
     loaded: dict[str, list[list[str]]] = {}
     for kind in ("klines", "premium", "funding", "mark"):
         interval = "8h" if kind == "funding" else "1h"
@@ -215,7 +224,7 @@ def load_carry_data(
             directory / "um-futures" / f"{symbol}_{kind}_{interval}.csv", symbol, kind
         )
         selected = [r for r in rows if start_ms <= int(r[0]) < end_ms]
-        validate_rows(
+        events += validate_rows(
             selected, symbol=symbol, dataset=kind, start_ms=start_ms, end_ms=end_ms
         )
         digests[kind] = digest
@@ -237,4 +246,4 @@ def load_carry_data(
         (datetime.fromtimestamp(int(r[0]) / 1000, UTC), Decimal(r[1]))
         for r in loaded["funding"]
     )
-    return CarryData(symbol, spot, perp, mark, funding, digests)
+    return CarryData(symbol, spot, perp, mark, funding, digests, tuple(events))

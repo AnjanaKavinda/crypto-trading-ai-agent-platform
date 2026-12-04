@@ -466,3 +466,26 @@ def test_preflight_rejects_incomplete_margin_tiers_before_holdout_claim(
         report["holdout"]["reason"] == "Development unavailable; holdout not accessed"
     )
     assert not (directory / ".futures-carry-v1-holdout.claim.json").exists()
+
+
+def test_amendment2_extra_settlement_is_credited_but_decisions_stay_on_grid():
+    # SYNTHETIC: an off-schedule settlement at 20:00 (as SOL on 2022-11-09).
+    data = synthetic_data()
+    extra = (START + 20 * HOUR, D("-0.001"))
+    funding = tuple(sorted((*data.funding, extra)))
+    result = carry.simulate(
+        replace(data, funding=funding), synthetic_margins(), D(1000)
+    )
+    (episode,) = result.episodes
+    assert episode.entry_time == START + 17 * HOUR
+    # Credited at 20:00, but the exit decision waits for the 24:00 settlement.
+    assert episode.exit_reason == "FUNDING_EXIT"
+    assert episode.exit_time == START + 25 * HOUR
+    assert episode.funding < 0
+
+
+def test_amendment2_still_requires_every_regular_settlement():
+    data = synthetic_data()
+    missing = tuple(item for item in data.funding if item[0] != START + 8 * HOUR)
+    with pytest.raises(StudyError, match="exact 8h grid"):
+        carry.simulate(replace(data, funding=missing), synthetic_margins(), D(1000))
