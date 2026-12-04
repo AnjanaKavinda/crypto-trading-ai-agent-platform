@@ -494,3 +494,128 @@ th { position: sticky; top: 0; background: var(--surface-raised); color: #cfe3ff
 .imported-verdict h4 { margin: .6rem 0 .2rem; font-size: .82rem; color: #cfe3ff; }
 .fullscreen-only { display: none; }
 .charts-workspace.is-fullscreen .fullscreen-only, .charts-workspace:fullscreen .fullscreen-only { display: inline-block; }
+
+/* UF1: Spot | Futures market switch. Futures mode shows only the Futures views. */
+.desk-market { flex: none; }
+.chip-futures { background: #2a1830; color: #e0a3f0; }
+body[data-market="futures"] .desk-panel > :not(.futures-view):not(.charts-workspace):not(.symbol-dialog) { display: none !important; }
+body:not([data-market="futures"]) .futures-view { display: none; }
+.futures-sizing-result dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .8rem; margin: .4rem 0; }
+.futures-sizing-result dt { color: var(--muted, #9aa4b2); }
+.futures-sizing-result .skip-flag { color: #f0a35e; font-weight: 700; }
+
+/* ---------- Order-flow desk (UI Bundle 3: UF1, UF2) ---------- */
+.order-flow-desk { gap: .5rem; }
+.of-toolbar { gap: .35rem; }
+.symbol-button { font-weight: 800; font-size: .9rem !important; padding: .3rem .7rem; background: var(--inset); }
+.of-chips { display: flex; gap: .35rem; margin-left: auto; flex-wrap: wrap; }
+#of-data-chip[data-state="valid"] { background: #10241a; color: #7ee2a0; }
+#of-data-chip[data-state="warning"], #of-data-chip[data-state="pending"] { background: #2a2312; color: #e9c46a; }
+#of-data-chip[data-state="error"] { background: #2c1517; color: #ff9b9b; }
+.order-flow-desk .chart-overflow { margin-left: 0; }
+.charts-workspace.order-flow-desk .charts-grid { grid-template-columns: 44px minmax(0, 1fr) 190px 340px; }
+.charts-workspace.order-flow-desk[data-drawer="closed"] .charts-grid { grid-template-columns: 44px minmax(0, 1fr) 190px; }
+.of-main { min-width: 0; display: grid; gap: .6rem; align-content: start; }
+.order-flow-desk[data-layout="panels"] .chart-card,
+.order-flow-desk[data-view="futures"] .chart-card, .order-flow-desk[data-view="gold"] .chart-card,
+.order-flow-desk[data-view="futures"] .of-panels:empty { display: none; }
+.order-flow-desk[data-layout="single"] .of-panels { display: none; }
+.order-flow-desk[data-view="futures"][data-layout="single"] .of-panels, .order-flow-desk[data-view="gold"] .of-panels { display: none; }
+.of-panels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; min-height: 60vh; }
+.of-panels[data-maximised]:not([data-maximised=""]) { grid-template-columns: 1fr; }
+.of-panel { display: grid; align-content: start; gap: .4rem; min-height: 60vh; }
+.of-panel[hidden] { display: none; }
+.of-panel-head { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.of-panel-head h3 { margin: 0; font-size: .9rem; }
+.of-panel-head .ghost-button { margin-left: auto; min-height: 1.8rem; font-size: .75rem; }
+.of-pending { min-height: 30vh; }
+.ladder-slot { padding: .6rem; align-self: start; min-height: 40vh; }
+.ladder-slot .card-note { font-size: .75rem; }
+.readiness-badge { font-size: .66rem; font-weight: 700; padding: .12rem .45rem; border-radius: 999px; white-space: nowrap; background: #222a35; color: #c9d4df; }
+.readiness-badge[data-tone="live"] { background: #10241a; color: #7ee2a0; }
+.readiness-badge[data-tone="research"] { background: #13233b; color: #8cc4ff; }
+.readiness-badge[data-tone="blocked"] { background: #222a35; color: #c3ccd6; }
+.flow-panel { width: 420px !important; }
+.flow-row, .strategy-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .5rem; align-items: center; padding: .45rem .3rem; border-bottom: 1px solid var(--border); }
+.strategy-row { grid-template-columns: minmax(0, 1fr) auto; }
+.flow-text { display: grid; gap: .1rem; min-width: 0; }
+.flow-text strong, .strategy-row strong { font-size: .82rem; }
+.flow-description { font-size: .72rem; color: var(--muted); }
+.flow-toggle { min-height: 1.8rem !important; min-width: 3rem; font-size: .7rem !important; }
+.flow-toggle[aria-pressed="true"] { border-color: var(--positive) !important; color: #7ee2a0 !important; }
+.strategy-panel { width: 380px !important; }
+.strategy-footer { margin-top: .5rem; }
+.readiness-badge + .readiness-badge { margin-left: .3rem; }
+.replay-bar { display: flex; align-items: center; gap: .4rem; margin-left: auto; }
+.replay-bar[hidden] { display: none; }
+.replay-bar button { min-height: 1.8rem; font-size: .75rem; }
+.of-research { padding: .3rem .8rem .8rem; }
+.of-research-tabs { display: flex; gap: .2rem; border-bottom: 1px solid var(--border); margin-bottom: .6rem; flex-wrap: wrap; }
+.of-research-tabs [role="tab"] { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: .82rem; color: var(--muted); }
+.of-research-tabs [role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.of-evidence { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8rem 1.2rem; }
+.evidence-field { display: grid; gap: .15rem; align-content: start; min-width: 0; }
+.evidence-label { font-size: .72rem; color: var(--muted); }
+.evidence-value { font-family: var(--mono); font-size: .9rem; overflow-wrap: anywhere; }
+.evidence-value[data-decision="NO_TRADE"] { color: #f2b84b; font-size: 1.05rem; }
+.evidence-detail { font-size: .74rem; color: var(--muted); overflow-wrap: anywhere; }
+.evidence-detail[data-tone="fail"] { color: #ff9b9b; }
+.readiness-table td, .readiness-table th { white-space: normal; }
+.of-panel-decision-note { margin-top: 0; }
+#of-panel-decision #decision-panel { border: 0; padding: 0; background: transparent; }
+.of-status { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; padding: .35rem .7rem; border: 1px solid var(--border); border-radius: .4rem; background: var(--inset); font: 600 .72rem/1.4 var(--mono); }
+.status-item { display: inline-flex; gap: .4rem; }
+.status-label { color: var(--muted); }
+.status-item[data-state="pending"] .status-value { color: #c3ccd6; font-family: var(--sans, inherit); font-weight: 600; }
+.status-item[data-state="valid"] .status-value { color: #7ee2a0; }
+.status-item[data-state="warning"] .status-value, .status-item[data-state="error"] .status-value { color: #e9c46a; }
+.symbol-dialog { width: min(680px, calc(100vw - 32px)); max-height: min(80vh, 720px); padding: .9rem; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: .6rem; box-shadow: 0 20px 60px #000c; }
+.symbol-dialog::backdrop { background: #0009; }
+.symbol-dialog-head { display: flex; align-items: center; justify-content: space-between; }
+.symbol-dialog-head .card-title { margin: 0; }
+.symbol-dialog input[type="search"] { width: 100%; margin: .5rem 0; }
+.symbol-tabs-row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+.symbol-venues { display: flex; gap: .2rem; flex-wrap: wrap; }
+.symbol-venues [role="tab"] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; font-size: .78rem; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.symbol-venues [role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+#symbol-count { margin-left: auto; }
+.symbol-rows { list-style: none; margin: .4rem 0; padding: 0; max-height: 50vh; overflow: auto; }
+.symbol-row { width: 100%; display: grid; grid-template-columns: minmax(7rem, 1.2fr) minmax(6rem, 1fr) auto minmax(5rem, auto) 4.5rem; gap: .2rem .7rem; align-items: center; text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: .55rem .4rem; }
+.symbol-row:hover, .symbol-row:focus-visible, .symbol-row[aria-current="true"] { background: #142033; }
+.symbol-pair { font-family: var(--mono); font-size: .85rem; }
+.symbol-venue { font-size: .72rem; color: var(--muted); }
+.symbol-status { font-size: .68rem; font-weight: 700; padding: .12rem .45rem; border-radius: 999px; background: #10241a; color: #7ee2a0; }
+.symbol-status[data-status="perp"] { background: #13233b; color: #8cc4ff; }
+.symbol-status[data-status="gold"] { background: #2a2312; color: #e9c46a; }
+.symbol-price, .symbol-change { font-family: var(--mono); font-size: .8rem; text-align: right; }
+.symbol-note { grid-column: 1 / -1; font-size: .7rem; color: var(--muted); }
+@media (max-width: 1400px) {
+  .charts-workspace.order-flow-desk .charts-grid { grid-template-columns: 44px minmax(0, 1fr) 320px; }
+  .charts-workspace.order-flow-desk[data-drawer="closed"] .charts-grid { grid-template-columns: 44px minmax(0, 1fr); }
+  .order-flow-desk .ladder-slot { display: none; }
+}
+@media (max-width: 1180px) {
+  .charts-workspace.order-flow-desk .charts-grid, .charts-workspace.order-flow-desk[data-drawer="closed"] .charts-grid { grid-template-columns: 44px minmax(0, 1fr); }
+  .of-panels { grid-template-columns: 1fr; }
+}
+.charts-workspace.is-fullscreen.order-flow-desk .charts-grid { grid-template-columns: 44px minmax(0, 1fr) 190px; }
+/* Spot-only parts stay out of the Futures and Gold views. */
+.order-flow-desk:not([data-view="spot"]) .chart-context-strip,
+.order-flow-desk:not([data-view="spot"]) .beginner-study-strip,
+.order-flow-desk:not([data-view="spot"]) .chart-drawer { display: none; }
+.charts-workspace.order-flow-desk:not([data-view="spot"]) .charts-grid { grid-template-columns: 44px minmax(0, 1fr) 190px; }
+.order-flow-desk[data-view="futures"][data-layout="panels"] .of-pending { display: none; }
+.order-flow-desk #indicators-menu .chart-menu-panel { left: 0; right: auto; max-width: calc(100vw - 48px); }
+.order-flow-desk .flow-panel, .order-flow-desk .strategy-panel { max-width: calc(100vw - 32px); }
+@media (max-width: 900px) {
+  .order-flow-desk .flow-panel, .order-flow-desk .strategy-panel { position: fixed; left: 16px; right: 16px; top: auto; width: auto !important; }
+}
+@media (max-width: 900px) {
+  .order-flow-desk .flow-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .order-flow-desk .flow-row .readiness-badge { grid-row: 2; justify-self: start; }
+}
+/* Drawer sections never force the page wider than its column. */
+.chart-drawer > * { min-width: 0; }
+@media (max-width: 1180px) {
+  .order-flow-desk .chart-drawer { grid-template-columns: minmax(0, 1fr); }
+}

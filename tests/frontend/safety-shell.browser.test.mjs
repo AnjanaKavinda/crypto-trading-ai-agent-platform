@@ -109,15 +109,16 @@ test("U9: no order or execution control exists on any tab and Live trading OFF i
         // The exact Order flow catalog filter selects a study category only.
         nodes.filter((node) => node.dataset.pill !== "SIGNALS" && node.dataset.control !== "filter-Order flow")
           .map((node) => `${node.textContent} ${node.getAttribute("aria-label") ?? ""}`.trim()));
-      const trading = controls.filter((text) => TRADING_CONTROL.test(text)
+      // "Order-flow" and "Order-book" name data, not orders.
+      const trading = controls.map((text) => text.replace(/order[- ](flow|book)/gi, "")).filter((text) => TRADING_CONTROL.test(text)
         && !/no order|not an order|never an order|without an order|no .*execution/i.test(text));
       assert.deepEqual(trading, [], `${tab}: trading controls`);
     }
     // Full screen hides the header, so the workspace shows its own Live trading OFF chip.
     await page.getByRole("tab", { name: "Charts" }).click();
     await page.locator("#fullscreen-button").click();
-    assert.equal(await page.locator("#charts-workspace .fullscreen-only").isVisible(), true);
-    assert.match(await page.locator("#charts-workspace .fullscreen-only").innerText(), /Live trading: OFF/);
+    assert.equal(await page.locator("#charts-workspace .of-chips .chip-live").isVisible(), true);
+    assert.match(await page.locator("#charts-workspace .of-chips .chip-live").innerText(), /Live trading OFF/);
     await page.keyboard.press("Escape");
     assert.ok(requests.every((method) => method === "GET" || method === "OPTIONS"), "the desk only reads");
   } finally {
