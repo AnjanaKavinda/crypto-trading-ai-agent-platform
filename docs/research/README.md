@@ -460,6 +460,9 @@ Opt-in, local research mode only. Set this before starting the API:
 $env:TRADING_PLATFORM_SIGNAL_SCHEDULER = "enabled"
 ```
 
+(The Docker-local stack does not pass this variable to the API container yet;
+`compose.yaml` is outside this change, so use the local `.venv` API for now.)
+
 While the API runs, at each close of every timeframe the registered strategies
 use (today 4h and 1d) plus a 30-second delay for the exchange to publish the
 candle, the scheduler refreshes each approved Spot pair for that timeframe

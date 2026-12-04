@@ -30,6 +30,7 @@ ORIGINLESS_GET_PATHS = frozenset(
         "/api/research/owner-outcomes/score",
         "/api/research/forward/verdicts",
         "/api/signals",
+        "/api/research/signal-engine/schedule",
     }
 )
 _UUID = r"[0-9A-Fa-f-]{32,36}"
