@@ -452,6 +452,24 @@ It prints one READY/PROBLEM line per evaluation and exits `1` on any PROBLEM.
 - Only the latest closed candle is evaluated per run; candles missed between
   runs are not backfilled.
 
+### Signals API (SE3)
+
+Read-only, local research mode only (the desk reads it same-origin):
+
+- `GET /api/signals` — the latest stored signal per strategy version, market,
+  symbol and timeframe (by candle close), over the 5,000 most recently created
+  records (`scanned` / `scan_limit` in the response). Filters: `market`
+  (`spot` | `usdm`), `symbol` (e.g. `BTCUSDT`), `timeframe`, `stage`
+  (`NOT_VALIDATED`, `HISTORICAL_PASS`, `FORWARD_TESTING`, `FORWARD_PASS`,
+  `FAIL`) and `actionable` (`true` | `false`); an unknown value returns 422
+  `SIGNALS_FILTER_INVALID`. List items omit the indicator values.
+- `GET /api/signals/{signal_id}` — one record with its full evidence; 404
+  `SIGNAL_NOT_FOUND` when unknown.
+
+Every item has a `label`: `ACTIONABLE_SIMULATED` only when C-110 derives it as
+actionable (FORWARD_PASS, VALID and fresh data, not NO_TRADE), otherwise
+`RESEARCH_NOT_ACTIONABLE`. Levels are SIMULATED; nothing here is an order.
+
 **Windows Task Scheduler** (daily, after the 00:00 UTC daily close, e.g.
 06:00 Asia/Colombo):
 

@@ -44,6 +44,12 @@ def test_signal_append_is_idempotent_per_candle_and_fails_closed(database_url):
         )
         stored, created = await store.append(next_candle)
         assert created and stored.signal_id != record.signal_id
+        # SE3 reads: lookup by id and newest-first listing.
+        assert await store.find(str(record.signal_id)) == record
+        assert await store.find(str(uuid4())) is None
+        newest = await store.recent(5000)
+        assert newest.index(next_candle) < newest.index(record)
+        assert len(await store.recent(1)) == 1
 
     try:
         asyncio.run(check())

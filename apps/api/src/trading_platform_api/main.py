@@ -40,6 +40,7 @@ from trading_platform_api.problems import (
 )
 from trading_platform_api.signal_engine_api import create_signal_engine_router
 from trading_platform_api.signal_store import SignalStore
+from trading_platform_api.signals_api import create_signals_router
 from trading_platform_api.spot_research import (
     SpotResearchError,
     SpotResearchService,
@@ -291,6 +292,7 @@ def create_app(
     app.include_router(create_trade_outcome_router())
     app.include_router(create_forward_router())
     app.include_router(create_signal_engine_router())
+    app.include_router(create_signals_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
