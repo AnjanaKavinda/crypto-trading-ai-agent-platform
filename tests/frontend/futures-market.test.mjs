@@ -32,7 +32,9 @@ test("UF1: header has the market switch and the Futures research-only badge; no 
   assert.match(html, /id="market-spot"[^>]*aria-pressed="true"/);
   assert.match(html, /id="market-futures"[^>]*aria-pressed="false"/);
   assert.match(html, new RegExp(`id="desk-futures-badge"[^>]*hidden>${FUTURES_BADGE}<`));
-  assert.equal(html.match(/class="card futures-view"/g)?.length, 4, "one Futures view per tab");
+  // Today, Strategy lab and My results have a Futures card; Charts shows the Order-flow desk's pending view.
+  assert.equal(html.match(/class="card futures-view"/g)?.length, 3, "one Futures view per non-Charts tab");
+  assert.match(html, /id="of-pending"/);
   assert.doesNotMatch(html, /place order|buy now|sell now|submit order/i);
 });
 

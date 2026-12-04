@@ -123,6 +123,13 @@ function init() {
       showMarket(item.id);
     });
   }
+  // The Charts toolbar and symbol picker switch the same market.
+  document.addEventListener("desk:set-market", (event) => {
+    const market = event.detail?.market;
+    if (!DESK_MARKETS.some((item) => item.id === market)) return;
+    saveMarket(storage, market);
+    showMarket(market);
+  });
   showMarket(readMarket(storage));
   mountFuturesSizing(document);
   desk.onChange(() => { void showFreshness(desk); });

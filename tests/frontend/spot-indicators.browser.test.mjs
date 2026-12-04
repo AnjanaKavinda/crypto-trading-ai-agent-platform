@@ -252,7 +252,8 @@ test("toolbar refinement: styles and favorites preserve candles, picker/settings
     assert.equal(await page.locator('[data-control="toggle-flow-vwap"]').getAttribute("aria-pressed"), "true");
     await page.locator('[data-control="toggle-flow-vwap"]').click();
     assert.equal(await page.locator(".spot-vwap-line").count(), 0);
-    assert.match(await page.locator("#order-flow-menu > summary").innerText(), /0$/);
+    // VWAP off; Bar statistics (the volume strip) stays on.
+    assert.match(await page.locator("#order-flow-menu > summary").innerText(), /^Order flow 1$/);
     await page.locator("#indicators-menu > summary").click();
     await page.locator('[data-control="filter-All"]').click();
     assert.equal(await page.locator('[data-control="toggle-study-vwap"]').getAttribute("aria-pressed"), "false");
@@ -1069,7 +1070,8 @@ test("chart workspace zooms, pans, switches scale and shows the exact last close
     assert.match(await inspector.textContent(), /C\s*100\.73/);
     assert.match(await inspector.getAttribute("data-exact"), /Close: 100\.7300 USDT/);
     assert.match(await inspector.getAttribute("title"), /^Exact returned values: /);
-    assert.match(await page.locator("#market-trades").innerText(), /Market trades[\s\S]*Unavailable[\s\S]*#355/);
+    // Market trades (tape) are unavailable and never inferred: the desk's readiness table says why.
+    assert.match(await page.locator("#of-readiness-rows").textContent(), /Tape[\s\S]*#355[\s\S]*Needs trades/);
     const requestsBefore = apiRequests.length;
     await page.locator('[data-chart-action="zoom-in"]').click();
     assert.equal(await wicks(), 25);
@@ -1103,13 +1105,15 @@ test("chart workspace timeframe pills, markets list, volume average and market-t
     const points = (await line.getAttribute("points")).trim().split(/\s+/);
     assert.equal(points.length, 30);
     assert.match(await page.locator("#chart-container .legend-volume-average-line").textContent(), /Prior-20 average volume · backend/);
-    // Markets list comes from the API allowlist and marks the selection.
-    const market = page.locator(`#markets-list-items [data-instrument-id="${instrumentId}"]`);
+    // The symbol picker lists the API allowlist and marks the selection.
+    await page.locator("#symbol-button").click();
+    const market = page.locator(`#symbol-rows [data-symbol-key="${instrumentId}"]`);
     assert.match(await market.textContent(), /^BTC\/USDT/);
-    assert.equal(await market.getAttribute("aria-pressed"), "true");
-    assert.match(await page.locator("#markets-list-count").textContent(), /1 approved Spot pair/);
+    assert.equal(await market.getAttribute("aria-current"), "true");
+    assert.equal(await page.locator("#symbol-count").textContent(), "1 pair");
+    await page.keyboard.press("Escape");
     // Market trades are unavailable, never inferred.
-    assert.match(await page.locator("#market-trades").innerText(), /Unavailable[\s\S]*#355/);
+    assert.match(await page.locator("#of-readiness-rows").textContent(), /Tape[\s\S]*#355[\s\S]*Needs trades/);
     // One timeframe control: 1h / 4h / 1D only (1 minute and 1W/1M removed, UR1).
     assert.deepEqual(await page.locator("#timeframe-pills .toolbar-shortcuts button").allInnerTexts(), ["1h", "4h", "1D"]);
     assert.equal(await page.locator('#timeframe-pills [data-timeframe="4h"]').getAttribute("aria-pressed"), "false");
@@ -1143,7 +1147,7 @@ test("indicator picker toggles backend overlays and order-flow explains missing 
     assert.equal(await pill("EMA20").getAttribute("aria-pressed"), "false");
     assert.ok(!(await readSeries(page)).some((line) => line.series === "ema-20"));
     await page.locator("#order-flow-menu > summary").click();
-    assert.match(await page.locator("#order-flow-menu").innerText(), /require verified trade-side history[\s\S]*recorded order-book updates/);
+    assert.match(await page.locator("#order-flow-menu").innerText(), /Footprint[\s\S]*Needs trades[\s\S]*Book heatmap[\s\S]*Needs book/);
     assert.equal(apiRequests.length, before, "toolbar pills must not issue API requests");
   } finally {
     await page.close();
@@ -1317,7 +1321,8 @@ test("record my decision binds the journal to the exact current VALID snapshot o
   });
   try {
     await waitForLoadedSnapshot(page);
-    // The drawer's quick form (Abstain | Trade intent + note) is ready for the snapshot on screen.
+    // The journal now lives in the desk's "Record my decision" tab.
+    await page.locator("#of-tab-decision").click();
     await page.locator('#decision-body [data-action="ABSTAIN"]').waitFor();
     assert.match(await page.locator("#decision-note").innerText(), new RegExp(snapshotUuid));
     assert.equal(posts.length, 0);

@@ -65,7 +65,8 @@ test("UF1/UF3: Spot | Futures switch is shared by every tab, remembered, badged 
     assert.match(result, /Funding per 8h \(USDT\)\s+unavailable/);
 
     await page.getByRole("tab", { name: "Charts" }).click();
-    assert.match(await page.locator("#futures-chart-status").innerText(), /Futures chart unavailable/);
+    await page.locator("#of-pending-text", { hasText: "OF2" }).waitFor();
+    assert.match(await page.locator("#of-pending-text").innerText(), /Futures data API pending \(OF2\)/);
     assert.equal(await page.locator("#chart-container").isHidden(), true);
     await page.reload();
     assert.equal(await page.locator("#market-futures").getAttribute("aria-pressed"), "true", "remembered per browser");

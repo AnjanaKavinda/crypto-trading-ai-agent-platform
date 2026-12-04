@@ -149,62 +149,75 @@
 
       <!-- CHARTS -->
       <section id="panel-charts" class="desk-panel charts-panel" role="tabpanel" aria-labelledby="tab-charts" hidden>
-        <section class="card futures-view" aria-labelledby="futures-chart-heading">
-          <h2 id="futures-chart-heading" class="card-title">Futures chart</h2>
-          <p id="futures-chart-status" class="error-text" role="status" data-state="unavailable">Futures chart unavailable: the local research API does not serve perpetual candles, funding rates or basis yet, so nothing is drawn.</p>
-        </section>
-        <div id="charts-workspace" class="charts-workspace" data-drawer="open" data-markets="open">
-          <div class="charts-toolbar" role="group" aria-label="Charts toolbar">
-            <label class="market-selector">Market <select id="chart-market" aria-label="Chart market" disabled></select></label>
+        <div id="charts-workspace" class="charts-workspace order-flow-desk" data-drawer="open" data-view="spot" data-layout="single">
+          <div class="charts-toolbar of-toolbar" role="group" aria-label="Charts toolbar">
+            <button id="symbol-button" class="symbol-button" type="button" aria-haspopup="dialog" aria-controls="symbol-dialog">Symbol ▾</button>
+            <div id="of-market" class="segmented" role="group" aria-label="Market">
+              <button type="button" data-market="spot" aria-pressed="true">Spot</button>
+              <button type="button" data-market="futures" aria-pressed="false">Futures</button>
+            </div>
             <div id="timeframe-pills" class="timeframe-pills" role="group" aria-label="Chart timeframe"></div>
             <div id="chart-style-control" class="toolbar-control"></div>
+            <div id="order-flow-control" class="toolbar-control">
+              <details id="order-flow-menu" class="chart-menu">
+                <summary>Order flow 0</summary>
+                <div id="order-flow-panel" class="chart-menu-panel flow-panel" role="group" aria-label="Order-flow tools"></div>
+              </details>
+            </div>
+            <div id="strategy-control" class="toolbar-control">
+              <details id="strategy-menu" class="chart-menu">
+                <summary>Strategy</summary>
+                <div id="strategy-panel" class="chart-menu-panel strategy-panel" role="group" aria-label="Strategies and verdicts"></div>
+              </details>
+            </div>
+            <button id="replay-button" type="button" aria-pressed="false" title="Step through the closed candles of this snapshot">↺ Replay</button>
+            <div id="layout-switch" class="segmented" role="group" aria-label="Layout">
+              <button type="button" data-layout="single" aria-pressed="true">Single</button>
+              <button type="button" data-layout="panels" aria-pressed="false">3 panels</button>
+            </div>
             <details id="chart-overflow" class="chart-overflow" open>
               <summary>More chart controls</summary>
               <div class="chart-overflow-content">
                 <div id="chart-menu-controls" class="toolbar-control"></div>
                 <button id="pro-signals" type="button" aria-pressed="false" hidden>SIGNALS / evidence</button>
                 <div class="pillbar-side">
-              <span class="status-chip chip-live fullscreen-only" title="This interface has no order, approval or execution path.">Live trading: OFF</span>
-              <span id="pillbar-hint" class="card-note"></span>
-              <div class="segmented" role="group" aria-label="View mode">
-                <button id="beginner-button" type="button" aria-pressed="true">Beginner</button>
-                <button id="pro-button" type="button" aria-pressed="false">Pro</button>
-              </div>
-              <button id="drawer-toggle" class="ghost-button" type="button" aria-expanded="true" aria-controls="chart-drawer">Hide details ▸</button>
-              <button id="fullscreen-button" class="ghost-button" type="button" aria-pressed="false">⛶ Full screen</button>
+                  <span id="pillbar-hint" class="card-note"></span>
+                  <div class="segmented" role="group" aria-label="View mode">
+                    <button id="beginner-button" type="button" aria-pressed="true">Beginner</button>
+                    <button id="pro-button" type="button" aria-pressed="false">Pro</button>
+                  </div>
+                  <button id="drawer-toggle" class="ghost-button" type="button" aria-expanded="true" aria-controls="chart-drawer">Hide details ▸</button>
+                  <button id="fullscreen-button" class="ghost-button" type="button" aria-pressed="false">⛶ Full screen</button>
                 </div>
               </div>
             </details>
+            <div class="of-chips" role="group" aria-label="Desk status">
+              <span class="status-chip chip-mode">RESEARCH</span>
+              <span class="status-chip chip-live" title="This interface has no order, approval or execution path.">Live trading OFF</span>
+              <span id="of-data-chip" class="status-chip" role="status">Data: reading…</span>
+            </div>
           </div>
           <div class="beginner-study-strip">
             <div id="indicator-toolbar" class="indicator-toolbar" role="toolbar" aria-label="Indicators"></div>
           </div>
           <div class="chart-context-strip">
-            <span class="status-chip chip-mode">RESEARCH · Live trading OFF</span>
             <span id="active-study-summary" class="card-note pro-only"></span>
             <section id="snapshot-status" class="snapshot-status" aria-live="polite" aria-atomic="true"><strong>No snapshot loaded.</strong></section>
-            </div>
+          </div>
 
           <div class="charts-grid">
             <nav id="drawing-tools" class="drawing-tools card" aria-label="Drawing tools"></nav>
 
-            <aside id="markets-panel" class="markets-panel" aria-label="Markets">
-              <div class="card markets-card">
-                <input id="markets-search" type="search" placeholder="Search" aria-label="Search markets" autocomplete="off">
-                <div class="markets-head"><span>Pair</span><span>Last · 24h</span></div>
-                <ul id="markets-list-items" class="markets-list-items" aria-label="Supported markets"></ul>
-                <p id="markets-list-count" class="card-note">Markets</p>
-              </div>
-              <section id="market-trades" class="card unavailable-card" aria-labelledby="market-trades-heading">
-                <h3 id="market-trades-heading">Market trades</h3>
-                <p id="market-trades-reason">Unavailable — this API stores OHLCV candles only; no trade-by-trade feed is connected (data decision #355). Individual trades are never inferred from candles.</p>
-              </section>
-            </aside>
-
+            <div id="of-main" class="of-main">
             <section class="card chart-card" aria-labelledby="chart-heading">
               <div class="chart-head">
-                <button id="markets-toggle" class="ghost-button" type="button" aria-expanded="true" aria-controls="markets-panel">◂ Markets</button>
                 <h2 id="chart-heading" class="chart-symbol">Chart</h2>
+                <div id="replay-bar" class="replay-bar" role="group" aria-label="Replay controls" hidden>
+                  <span id="replay-label" class="card-note" role="status"></span>
+                  <button id="replay-back" type="button" aria-label="Replay: one candle back">◀</button>
+                  <button id="replay-forward" type="button" aria-label="Replay: one candle forward">▶</button>
+                  <button id="replay-exit" type="button">Exit replay</button>
+                </div>
               </div>
               <p id="control-error" class="error-text" role="alert" hidden></p>
               <p id="chart-signal-banner" class="chart-signal-banner" role="note" hidden></p>
@@ -217,6 +230,14 @@
               </div>
               <section id="plain-reading" class="plain-reading" aria-label="Plain reading"></section>
             </section>
+              <div id="of-panels" class="of-panels" aria-label="Order-flow panels"></div>
+              <section id="of-pending" class="card of-pending" aria-labelledby="of-pending-heading" hidden>
+                <h2 id="of-pending-heading" class="card-title">Market data pending</h2>
+                <p id="of-pending-text" class="empty-state" role="status"></p>
+              </section>
+            </div>
+
+            <aside id="ladder-slot" class="ladder-slot card" aria-label="DOM ladder"></aside>
 
             <aside id="chart-drawer" class="chart-drawer" aria-label="Chart details">
               <section id="strategy-markers-panel" class="card drawer-section" tabindex="-1" aria-labelledby="markers-heading">
@@ -243,11 +264,6 @@
                 <p class="card-note">Size = account × risk% ÷ (entry − stop), capped at what the account can buy (Spot, no leverage). Every marker updates.</p>
               </details>
 
-              <section id="decision-panel" class="card drawer-section" aria-labelledby="decision-heading">
-                <h2 id="decision-heading" class="card-title">Record my decision</h2>
-                <p id="decision-note" class="card-note" role="status">No snapshot is loaded. Load a chart first.</p>
-                <div id="decision-body"></div>
-              </section>
 
               <details id="snapshot-provenance" class="card drawer-section" open>
                 <summary>Snapshot and data</summary>
@@ -330,7 +346,49 @@
               </details>
             </aside>
           </div>
+
+          <section id="of-research" class="card of-research" aria-label="Research panel">
+            <div id="of-research-tabs" class="of-research-tabs" role="tablist" aria-label="Research panel">
+              <button type="button" role="tab" id="of-tab-evidence" aria-controls="of-panel-evidence" aria-selected="true">Evidence &amp; decision state</button>
+              <button type="button" role="tab" id="of-tab-readiness" aria-controls="of-panel-readiness" aria-selected="false" tabindex="-1">Data readiness</button>
+              <button type="button" role="tab" id="of-tab-decision" aria-controls="of-panel-decision" aria-selected="false" tabindex="-1">Record my decision</button>
+            </div>
+            <div id="of-panel-evidence" role="tabpanel" aria-labelledby="of-tab-evidence">
+              <div id="of-evidence" class="of-evidence"></div>
+            </div>
+            <div id="of-panel-readiness" role="tabpanel" aria-labelledby="of-tab-readiness" hidden>
+              <p class="card-note">One readiness table for every desk tool until the backend readiness API (OF1) merges.</p>
+              <div class="table-scroll">
+                <table class="readiness-table">
+                  <thead><tr><th scope="col">Tool</th><th scope="col">Needs</th><th scope="col">Status</th></tr></thead>
+                  <tbody id="of-readiness-rows"></tbody>
+                </table>
+              </div>
+            </div>
+            <div id="of-panel-decision" role="tabpanel" aria-labelledby="of-tab-decision" hidden>
+                <section id="decision-panel" class="card drawer-section" aria-labelledby="decision-heading">
+                  <h2 id="decision-heading" class="card-title">Record my decision</h2>
+                  <p id="decision-note" class="card-note" role="status">No snapshot is loaded. Load a chart first.</p>
+                  <div id="decision-body"></div>
+                </section>
+            </div>
+          </section>
+          <div id="of-status" class="of-status" role="status" aria-label="Status bar"></div>
         </div>
+
+        <dialog id="symbol-dialog" class="symbol-dialog" aria-labelledby="symbol-dialog-heading">
+          <div class="symbol-dialog-head">
+            <h2 id="symbol-dialog-heading" class="card-title">Choose a symbol</h2>
+            <button id="symbol-close" type="button" class="ghost-button" aria-label="Close symbol picker">✕</button>
+          </div>
+          <input id="symbol-search" type="search" placeholder="Search BTC, ETH, PAXG…" aria-label="Search symbols" autocomplete="off">
+          <div class="symbol-tabs-row">
+            <div id="symbol-venues" class="symbol-venues" role="tablist" aria-label="Venue"></div>
+            <span id="symbol-count" class="card-note" role="status"></span>
+          </div>
+          <ul id="symbol-rows" class="symbol-rows" role="tabpanel"></ul>
+          <p class="card-note">Only symbols with validated data are listed: the five approved Spot pairs, their USDⓈ-M perpetuals (research data) and PAXG gold (research only). Last price and 24h change come from the latest stored snapshot.</p>
+        </dialog>
       </section>
 
       <!-- STRATEGY LAB -->

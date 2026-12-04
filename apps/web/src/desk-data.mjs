@@ -7,12 +7,16 @@
 import { listSupportedSymbols } from "./research-api.mjs";
 import { deskSelection, DESK_TIMEFRAMES, saveSelection } from "./desk-state.mjs";
 import { readWatchlist, readWatchlistEntry, supportedWatchlistSymbols, watchlistRow } from "./watchlist-state.mjs";
+import { readForwardStage, readForwardVerdicts } from "./forward-api.mjs";
+import { FORWARD_CANDIDATES, forwardRecordError } from "./signal-center-state.mjs";
 
 export function createDesk({ fetcher = globalThis.fetch, storage = null, search = "" } = {}) {
   let symbolsResponse = null;
   const entries = new Map();
   const listeners = new Set();
   let selection = null;
+  let forwardStages = null;
+  let forwardVerdicts = null;
   const entryKey = (instrumentId, timeframe) => `${instrumentId}|${timeframe}`;
   const notify = (change) => {
     for (const listener of listeners) listener(selection, change);
@@ -80,6 +84,31 @@ export function createDesk({ fetcher = globalThis.fetch, storage = null, search 
       saveSelection(storage, selection);
       notify({});
       return selection;
+    },
+    // Forward-stage records and imported verdicts, read once per page and shared
+    // by the Signal Center, the desk's evidence tab and the Strategy menu.
+    forwardStages() {
+      forwardStages ??= Promise.all(FORWARD_CANDIDATES.map(async (candidate) => {
+        try {
+          const record = await readForwardStage(fetcher, candidate.strategy, candidate.version);
+          const invalid = forwardRecordError(record, candidate);
+          return invalid ? { candidate, record: null, error: invalid } : { candidate, record, error: null };
+        } catch (error) {
+          return { candidate, record: null, error: error.message };
+        }
+      }));
+      return forwardStages;
+    },
+    reloadForwardStages() {
+      forwardStages = null;
+      return desk.forwardStages();
+    },
+    forwardVerdicts() {
+      forwardVerdicts ??= readForwardVerdicts(fetcher).catch((error) => {
+        forwardVerdicts = null;
+        throw error;
+      });
+      return forwardVerdicts;
     },
     onChange(listener) {
       listeners.add(listener);
