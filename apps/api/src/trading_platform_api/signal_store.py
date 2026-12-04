@@ -89,3 +89,39 @@ class SignalStore:
     async def get(self, signal_id: str) -> SignalRecord:
         async with self.sessions() as session:
             return await self._read(SqlAlchemyLineageStore(session), signal_id)
+
+    async def find(self, signal_id: str) -> SignalRecord | None:
+        """The stored signal, or None when no C-110 record has this id."""
+        async with self.sessions() as session:
+            exists = (
+                await session.execute(
+                    select(records.c.record_id).where(
+                        records.c.contract_id == "C-110",
+                        records.c.record_id == signal_id,
+                        records.c.version == "1",
+                    )
+                )
+            ).scalar_one_or_none()
+            if exists is None:
+                return None
+            return await self._read(SqlAlchemyLineageStore(session), signal_id)
+
+    async def recent(self, limit: int) -> list[SignalRecord]:
+        """The ``limit`` most recently created signals, newest first."""
+        async with self.sessions() as session:
+            ids: list[str] = list(
+                (
+                    await session.execute(
+                        select(records.c.record_id)
+                        .where(
+                            records.c.contract_id == "C-110", records.c.version == "1"
+                        )
+                        .order_by(records.c.occurred_at.desc(), records.c.record_id)
+                        .limit(limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            store = SqlAlchemyLineageStore(session)
+            return [await self._read(store, str(value)) for value in ids]
