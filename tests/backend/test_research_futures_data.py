@@ -7,7 +7,12 @@ import httpx
 import pytest
 from trading_platform_api.research import carry_inputs
 from trading_platform_api.research.__main__ import main
-from trading_platform_api.research.candles import APPROVED_SPOT_SYMBOLS, CandleDataError
+from trading_platform_api.research.candles import (
+    APPROVED_SPOT_SYMBOLS,
+    CandleDataError,
+    format_candle_csv,
+    parse_candle_csv,
+)
 from trading_platform_api.research.futures_data import (
     HOUR_MS,
     fetch_futures_data,
@@ -66,7 +71,9 @@ def synthetic_client(*, bad=None):
             if not spot and bad == "timestamp-overflow":
                 rows[0][0] = "9" * 100
             if not spot and bad == "close":
-                rows[0][6] = str(BASE + HOUR_MS - 2)
+                # A close after the hour ends is still invalid (Amendment 2 only
+                # accepts an exchange-shortened candle with an on-time successor).
+                rows[0][6] = str(BASE + HOUR_MS)
             if not spot and bad == "open":
                 rows.append(synthetic_rows(17)[-1])
         cursor = int(request.url.params["startTime"])
@@ -137,7 +144,9 @@ def test_synthetic_candle_quality_rules(defect):
     elif defect == "grid":
         rows[0][0] = str(BASE + 1)
     elif defect == "close":
-        rows[0][6] = str(BASE + HOUR_MS - 2)
+        # A close after the hour ends is still invalid (Amendment 2 only
+        # accepts an exchange-shortened candle with an on-time successor).
+        rows[0][6] = str(BASE + HOUR_MS)
     elif defect == "unclosed":
         rows.append(synthetic_rows(4)[-1])
     elif defect == "leading":
@@ -327,3 +336,109 @@ def test_fetch_snaps_late_funding_and_carry_loader_accepts_it(tmp_path):
     path.write_text(documents["funding"], encoding="utf-8")
     rows, _ = carry_inputs._futures_rows(path, "BTCUSDT", "funding")
     assert rows[1][0] == str(BASE + 8 * HOUR_MS)
+
+
+def test_amendment2_early_closed_candle_needs_an_on_time_successor():
+    # SYNTHETIC: an exchange outage closed the 01:00 candle 20 minutes early.
+    rows = synthetic_rows(4)
+    rows[1][6] = str(BASE + HOUR_MS + 40 * 60_000)
+    events = validate_rows(
+        rows,
+        symbol="XRPUSDT",
+        dataset="klines",
+        start_ms=BASE,
+        end_ms=BASE + 4 * HOUR_MS,
+    )
+    assert events == [
+        "XRPUSDT klines candle 2024-01-01T01:00:00+00:00 closed early"
+        " at 2024-01-01T01:40:00+00:00"
+    ]
+    last = synthetic_rows(4)
+    last[3][6] = str(BASE + 3 * HOUR_MS + 5)
+    with pytest.raises(CandleDataError, match="no on-time successor"):
+        validate_rows(
+            last,
+            symbol="XRPUSDT",
+            dataset="klines",
+            start_ms=BASE,
+            end_ms=BASE + 4 * HOUR_MS,
+        )
+    gap = synthetic_rows(4)
+    gap[1][6] = str(BASE + HOUR_MS + 5)
+    del gap[2]
+    with pytest.raises(CandleDataError, match="off-grid"):
+        validate_rows(
+            gap,
+            symbol="XRPUSDT",
+            dataset="klines",
+            start_ms=BASE,
+            end_ms=BASE + 4 * HOUR_MS,
+        )
+
+
+@pytest.mark.parametrize(
+    ("extra_ms", "accepted"),
+    [
+        (20 * HOUR_MS, True),
+        (20 * HOUR_MS + 18, True),
+        (20 * HOUR_MS + 30 * 60_000, False),
+    ],
+)
+def test_amendment2_extra_funding_settlement_on_an_exact_hour(extra_ms, accepted):
+    # SYNTHETIC: an off-schedule settlement between 16:00 and 24:00 (SOL, Nov 2022).
+    rows = [[str(BASE + h * HOUR_MS), "0.0001"] for h in (0, 8, 16)]
+    rows.append([str(BASE + extra_ms), "0.0003"])
+    rows.append([str(BASE + 24 * HOUR_MS), "0.0001"])
+    rows, _, _ = snap_funding(rows)
+    run = lambda: validate_rows(  # noqa: E731
+        rows,
+        symbol="SOLUSDT",
+        dataset="funding",
+        start_ms=BASE,
+        end_ms=BASE + 25 * HOUR_MS,
+    )
+    if accepted:
+        assert run() == ["SOLUSDT extra funding settlement 2024-01-01T20:00:00+00:00"]
+    else:
+        with pytest.raises(CandleDataError):
+            run()
+
+
+def test_amendment2_extra_settlement_does_not_replace_a_missing_regular_one():
+    rows = [[str(BASE + h * HOUR_MS), "0.0001"] for h in (0, 8, 20)]
+    with pytest.raises(CandleDataError):
+        validate_rows(
+            rows,
+            symbol="SOLUSDT",
+            dataset="funding",
+            start_ms=BASE,
+            end_ms=BASE + 17 * HOUR_MS,
+        )
+
+
+def test_amendment2_spot_flag_is_opt_in():
+    # SYNTHETIC Spot file with one early-closed candle; default parsing still rejects it.
+    rows = [
+        (
+            BASE + i * HOUR_MS,
+            "100",
+            "101",
+            "99",
+            "100",
+            "1",
+            BASE + (i + 1) * HOUR_MS - 1,
+        )
+        for i in range(3)
+    ]
+    rows[1] = (*rows[1][:6], BASE + HOUR_MS + 5_000)
+    document = format_candle_csv(
+        source="binance-spot-rest-v3-klines",
+        symbol="BTCUSDT",
+        timeframe="1h",
+        fetched_at=START + timedelta(days=1),
+        rows=rows,
+    )
+    with pytest.raises(CandleDataError, match="close_time_ms does not match"):
+        parse_candle_csv(document)
+    series = parse_candle_csv(document, allow_exchange_short=True)
+    assert series.short_candles == (START + timedelta(hours=1),)
