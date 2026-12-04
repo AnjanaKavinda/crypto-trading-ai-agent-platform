@@ -9,6 +9,7 @@ import { toolbarPills } from "./indicator-toolbar.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
+import { mountSignalsPanel } from "./signals-panel.mjs";
 import {
   createDrawing,
   DRAWING_LABEL,
@@ -2399,7 +2400,11 @@ export async function mountCharts({ desk }) {
       },
     },
   });
-  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); };
+  const refreshSignalsPanel = mountSignalsPanel({ document,
+    state: () => ({ preferences, selected, symbols }),
+    setSignals,
+  });
+  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
   $("#beginner-button").addEventListener("click", () => setPreferences({ ...preferences, mode: "beginner" }));
