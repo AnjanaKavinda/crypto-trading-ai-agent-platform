@@ -271,3 +271,13 @@ def test_run_endpoint_is_local_origin_bound_and_fails_closed_without_storage() -
         assert ran.status_code == 200, ran.text
         assert ran.headers["cache-control"] == "no-store"
         assert len(ran.json()["items"]) == 10
+
+
+def test_runner_evaluates_only_the_given_targets() -> None:
+    spot, store = FakeSpot(), FakeStore()
+    targets = frozenset({("4h", "BTC-USDT-SPOT"), ("4h", "ETH-USDT-SPOT")})
+    result = asyncio.run(
+        run_signal_engine(spot, FakeForward(), store, now=NOW, targets=targets)  # type: ignore[arg-type]
+    )
+    assert {(i["timeframe"], i["instrument_id"]) for i in result["items"]} == targets
+    assert all(timeframe == "4h" for _, timeframe in spot.reads)
