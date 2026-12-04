@@ -1,0 +1,91 @@
+"""Append-only store for C-110 signal-engine records (SE1).
+
+Signals are kept in the existing lineage store. One record per natural key
+(strategy, version, market, symbol, timeframe, candle close): the first stored
+evaluation wins and a repeat evaluation of the same candle returns it
+unchanged. A repeat that disagrees on the strategy digest, the side or the
+dataset digest means the evidence changed under the same identity and fails
+closed (reported as a conflict, never a silent no-op).
+
+Research evidence only: no order path and no execution authority.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from trading_platform_api.lineage.codec import LineageError, LineageKey
+from trading_platform_api.lineage.store import SqlAlchemyLineageStore
+from trading_platform_api.lineage.tables import records
+from trading_platform_api.research.signal_record import SignalRecord
+
+
+class SignalConflictError(LineageError):
+    """A repeat evaluation contradicts the stored signal for the same candle."""
+
+
+def signal_key(signal_id: str) -> LineageKey:
+    return LineageKey("C-110", signal_id, "1")
+
+
+class SignalStore:
+    def __init__(self, session_factory: Callable[[], AsyncSession]):
+        self.sessions = session_factory
+
+    async def _read(
+        self, store: SqlAlchemyLineageStore, signal_id: str
+    ) -> SignalRecord:
+        record = await store.get(signal_key(signal_id))
+        if type(record) is not SignalRecord:
+            raise LineageError("Not a signal record.")
+        return record
+
+    async def append(self, record: SignalRecord) -> tuple[SignalRecord, bool]:
+        """Store ``record`` unless its candle is already recorded.
+
+        Returns the stored record and whether this call created it.
+        """
+        if type(record) is not SignalRecord:
+            raise LineageError("Only C-110 signal records can be stored here.")
+        signal_id = str(record.signal_id)
+        async with self.sessions() as session:
+            async with session.begin():
+                await session.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            func.hashtextextended("C-110:" + signal_id, 0)
+                        )
+                    )
+                )
+                store = SqlAlchemyLineageStore(session)
+                exists = (
+                    await session.execute(
+                        select(records.c.record_id).where(
+                            records.c.contract_id == "C-110",
+                            records.c.record_id == signal_id,
+                            records.c.version == "1",
+                        )
+                    )
+                ).scalar_one_or_none()
+                if exists is not None:
+                    saved = await self._read(store, signal_id)
+                    if (
+                        saved.strategy_sha256,
+                        saved.side,
+                        saved.dataset_sha256,
+                    ) != (record.strategy_sha256, record.side, record.dataset_sha256):
+                        raise SignalConflictError(
+                            "A different signal is already recorded for this candle."
+                        )
+                    return saved, False
+                await store.append(record)
+                if await self._read(store, signal_id) != record:
+                    raise LineageError("Signal transaction readback failed.")
+        return record, True
+
+    async def get(self, signal_id: str) -> SignalRecord:
+        async with self.sessions() as session:
+            return await self._read(SqlAlchemyLineageStore(session), signal_id)

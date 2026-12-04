@@ -57,6 +57,37 @@ def covered_history(url):
     }
 
 
+# SYNTHETIC signal-engine run response (one recorded, one unavailable pair).
+SIGNAL_RUN = {
+    "items": [
+        {
+            "strategy_id": "range-reversion-4h",
+            "version": 1,
+            "instrument_id": "BTC-USDT-SPOT",
+            "timeframe": "4h",
+            "status": "STORED",
+            "side": "NO_TRADE",
+            "candle_close_time": "2026-11-26T16:00:00+00:00",
+            "validation_stage": "FAIL",
+            "actionable": False,
+            "reason_codes": ["STRATEGY_FAILED_VALIDATION", "NO_ENTRY_SIGNAL"],
+        },
+        {
+            "strategy_id": "trend-daily-regime",
+            "version": 1,
+            "instrument_id": "ETH-USDT-SPOT",
+            "timeframe": "1d",
+            "status": "ALREADY_RECORDED",
+            "side": "NO_TRADE",
+            "candle_close_time": "2026-11-26T00:00:00+00:00",
+            "validation_stage": "FAIL",
+            "actionable": False,
+            "reason_codes": ["STRATEGY_FAILED_VALIDATION"],
+        },
+    ]
+}
+
+
 class FakeTransport:
     def __init__(self, responses=None, history_covered=True):
         self.calls = []
@@ -69,6 +100,8 @@ class FakeTransport:
             if fragment in url:
                 status, payload = response
                 return status, json.dumps(payload).encode()
+        if url.endswith(daily_check.SIGNAL_ENGINE_PATH):
+            return 200, json.dumps(SIGNAL_RUN).encode()
         if method == "POST":
             timeframe = json.loads(body)["timeframe"]
             return 200, json.dumps(synthetic_snapshot(timeframe)).encode()
@@ -109,11 +142,17 @@ def test_all_ready_refreshes_every_pair_and_only_reads_otherwise():
     results = run(transport, sleeps)
 
     assert all(item.ready for item in results)
-    posts = [call for call in transport.calls if call[0] == "POST"]
+    posts = [call for call in transport.calls if call[1].endswith("/refresh")]
     assert [call[1].rsplit("/", 2)[1] for call in posts] == list(
         daily_check.INSTRUMENTS
     ) * 2
-    assert all(call[1].endswith("/refresh") for call in posts)
+    [engine] = [call for call in transport.calls if "signal-engine" in call[1]]
+    assert engine[:2] == (
+        "POST",
+        "http://127.0.0.1:5173/api/research/signal-engine/run",
+    )
+    assert engine[2]["Origin"] == "http://127.0.0.1:5173" and engine[3] is None
+    assert transport.calls[-1] == engine
     assert all(call[2]["Origin"] == "http://127.0.0.1:5173" for call in posts)
     gets = [call for call in transport.calls if call[0] == "GET"]
     assert [
@@ -130,8 +169,8 @@ def test_all_ready_refreshes_every_pair_and_only_reads_otherwise():
         "http://127.0.0.1:5173/api/research/forward/range-reversion-4h?version=1",
     ]
     assert all("Origin" not in call[2] for call in gets)
-    # Only refresh POSTs and reads: nothing else is ever written.
-    assert {call[0] for call in transport.calls} == {"POST", "GET"}
+    # Only refresh POSTs, the signal-engine run and reads: nothing else is written.
+    assert len(posts) + 1 == sum(call[0] == "POST" for call in transport.calls)
     assert len(sleeps) == 9 and all(value >= 1 for value in sleeps)
     one_day = next(
         item for item in results if item.name == "BTC-USDT-SPOT 1d indicators"
@@ -255,9 +294,13 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
     assert main(["daily-check", "--out", str(tmp_path)]) == 1
     [report] = tmp_path.glob("daily-check-*.md")
     text = report.read_text("utf-8")
-    assert "Overall: **PROBLEM** (1 problem(s), 35 checks)" in text
+    assert "Overall: **PROBLEM** (1 problem(s), 37 checks)" in text
     assert "| strategy-signal read | PROBLEM | HTTP 500 |" in text
     assert "no decision, journal entry, outcome or order was recorded" in text
+    assert (
+        "| signal range-reversion-4h v1 BTC-USDT-SPOT 4h | READY | STORED: NO_TRADE"
+        in text
+    )
 
     monkeypatch.setattr(
         daily_check, "run_daily_check", lambda base_url: run(FakeTransport())
@@ -318,7 +361,8 @@ def test_missing_history_is_backfilled_and_forward_stage_reported(monkeypatch):
     backfills = [
         json.loads(call[3])
         for call in transport.calls
-        if call[0] == "POST" and json.loads(call[3])["coverage_end"] < "2026-11"
+        if call[1].endswith("/refresh")
+        and json.loads(call[3])["coverage_end"] < "2026-11"
     ]
     assert len(backfills) == 2 * len(daily_check.INSTRUMENTS)
     assert {
@@ -353,3 +397,33 @@ def test_paxg_data_failure_is_visible_and_does_not_change_spot_calls():
     assert "data unavailable" in failed.detail
     assert failed.evidence is None
     assert all("PAXG" not in call[1] for call in transport.calls)
+
+
+def test_signal_engine_problems_are_visible_and_cli_exit_code(monkeypatch):
+    from trading_platform_api.research.__main__ import main
+
+    run_response = {
+        "items": [
+            {**SIGNAL_RUN["items"][0], "status": "CONFLICT"},
+            {
+                **SIGNAL_RUN["items"][1],
+                "status": "UNAVAILABLE",
+                "reason_codes": ["SPOT_SNAPSHOT_NOT_FOUND"],
+            },
+        ]
+    }
+    transport = FakeTransport({"signal-engine": (200, run_response)})
+    checks = daily_check.signal_engine_checks(
+        "http://127.0.0.1:5173", "http://127.0.0.1:5173", transport
+    )
+    assert [(c.ready, c.detail.split(";")[0]) for c in checks] == [
+        (False, "CONFLICT"),
+        (False, "UNAVAILABLE"),
+    ]
+    failed = FakeTransport({"signal-engine": (503, {"code": "X_UNAVAILABLE"})})
+    [check] = daily_check.signal_engine_checks("http://h", "http://h", failed)
+    assert not check.ready and "X_UNAVAILABLE" in check.detail
+    monkeypatch.setattr(daily_check, "urllib_transport", FakeTransport())
+    assert main(["signal-engine"]) == 0
+    monkeypatch.setattr(daily_check, "urllib_transport", transport)
+    assert main(["signal-engine"]) == 1

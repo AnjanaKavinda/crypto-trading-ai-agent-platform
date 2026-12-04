@@ -1,0 +1,232 @@
+"""Local-only signal-engine run (SE2, #580).
+
+``POST /api/research/signal-engine/run`` evaluates every registered strategy
+version (the protocol v2 forward candidates) on every approved Spot pair at
+the latest closed candle of its persisted snapshot and appends one C-110
+signal record per (strategy, version, market, symbol, timeframe, candle).
+The daily check and ``python -m trading_platform_api.research signal-engine``
+call it. A repeat run for the same candle returns the stored record; a repeat
+whose strategy digest, side or dataset digest differs is reported as
+``CONFLICT`` and nothing is overwritten. A pair whose snapshot cannot be read
+is reported as ``UNAVAILABLE`` and nothing is recorded for it.
+
+Research evidence only: SIMULATED levels, no order path, no exchange keys and
+no qualification/approval/execution authority.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from trading_platform_api.forward_api import (
+    ForwardService,
+    research_candles,
+    stitched_history,
+)
+from trading_platform_api.lineage.codec import LineageError
+from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
+from trading_platform_api.research.backtest import CostAssumptions
+from trading_platform_api.research.candles import TIMEFRAME_SECONDS, Candle
+from trading_platform_api.research.evaluation import WalkForwardProtocol
+from trading_platform_api.research.forward import (
+    FORWARD_STRATEGIES,
+    ForwardStrategy,
+    _day,
+    forward_record,
+    forward_stage,
+    history_start,
+)
+from trading_platform_api.research.signal_engine import (
+    FRESHNESS_RULE,
+    evaluate_latest,
+)
+from trading_platform_api.research.walk_forward import V2_STRATEGIES
+from trading_platform_api.signal_store import SignalConflictError, SignalStore
+from trading_platform_api.spot_research import SpotResearchError
+from trading_platform_api.spot_research_store import MAX_READ_CANDLES
+from trading_platform_api.strategy_api import StrategySignalApiError
+
+LABEL = "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER"
+
+
+def error(status: int, code: str) -> StrategySignalApiError:
+    return StrategySignalApiError(
+        status=status,
+        code=code,
+        title="Signal engine request rejected",
+        detail="The signal engine did not run; nothing was recorded.",
+    )
+
+
+async def strategy_stage(
+    spot: Any,
+    forward: ForwardService,
+    strategy: ForwardStrategy,
+    *,
+    now: datetime,
+    correlation_id: str | None,
+) -> tuple[str, str]:
+    """The strategy's validation stage from the verdict store and forward tracker.
+
+    Fails closed to NOT_VALIDATED when the forward replay cannot be verified.
+    """
+    verdict = await forward.latest_verdict(strategy.content_sha256)
+    historical = None if verdict is None else verdict.historical()
+    start = _day(WalkForwardProtocol().prospective_start)
+    if historical is None or historical.status != "HISTORICAL_PASS":
+        result = forward_stage(
+            strategy, historical, [], as_of=now, prospective_start=start
+        )
+        return str(result["stage"]), str(result["reason"])
+    timeframe = V2_STRATEGIES[strategy.strategy_id][0]
+    step = timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
+    series: dict[str, tuple[Candle, ...]] = {}
+    try:
+        for instrument in sorted(PERSONAL_SPOT_INSTRUMENTS):
+            symbol, candles = await stitched_history(
+                spot,
+                instrument,
+                timeframe,
+                start=history_start(strategy),
+                step=step,
+                correlation_id=correlation_id,
+            )
+            series[symbol] = candles
+        record = forward_record(strategy, series, historical=historical, as_of=now)
+    except (StrategySignalApiError, ValueError):
+        return "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
+    return str(record["stage"]), str(record["reason"])
+
+
+async def run_signal_engine(
+    spot: Any,
+    forward: ForwardService,
+    store: SignalStore,
+    *,
+    now: datetime,
+    correlation_id: str | None = None,
+) -> dict[str, Any]:
+    costs = CostAssumptions()
+    items: list[dict[str, Any]] = []
+    for strategy_id, strategy in sorted(FORWARD_STRATEGIES.items()):
+        timeframe = V2_STRATEGIES[strategy_id][0]
+        stage, stage_reason = await strategy_stage(
+            spot, forward, strategy, now=now, correlation_id=correlation_id
+        )
+        for instrument in sorted(PERSONAL_SPOT_INSTRUMENTS):
+            item: dict[str, Any] = {
+                "strategy_id": strategy_id,
+                "version": strategy.version,
+                "market": "spot",
+                "instrument_id": instrument,
+                "timeframe": timeframe,
+            }
+            items.append(item)
+            try:
+                served = await spot.read(
+                    instrument_id=instrument,
+                    timeframe=timeframe,
+                    as_of=None,
+                    limit=MAX_READ_CANDLES,
+                    correlation_id=correlation_id,
+                )
+                record = evaluate_latest(
+                    strategy,
+                    market="spot",
+                    symbol=str(served["symbol"]),
+                    timeframe=timeframe,
+                    candles=research_candles(served),
+                    data_quality_status=str(served["data_quality"]["status"]),
+                    snapshot_id=str(served["snapshot_id"]),
+                    stage=stage,
+                    stage_reason=stage_reason,
+                    costs=costs,
+                    now=now,
+                )
+            except SpotResearchError as exc:
+                item.update(status="UNAVAILABLE", reason_codes=[exc.code])
+                continue
+            except (KeyError, TypeError, ValueError, ArithmeticError):
+                item.update(status="UNAVAILABLE", reason_codes=["SNAPSHOT_UNUSABLE"])
+                continue
+            try:
+                stored, created = await store.append(record)
+            except SignalConflictError:
+                item.update(
+                    status="CONFLICT",
+                    signal_id=str(record.signal_id),
+                    reason_codes=["SIGNAL_EVIDENCE_CHANGED_FOR_SAME_CANDLE"],
+                )
+                continue
+            item.update(
+                status="STORED" if created else "ALREADY_RECORDED",
+                signal_id=str(stored.signal_id),
+                symbol=stored.symbol,
+                candle_close_time=stored.candle_close_time.isoformat(),
+                side=stored.side,
+                validation_stage=stored.validation_stage,
+                data_quality_status=stored.data_quality_status,
+                data_fresh=stored.data_fresh,
+                actionable=stored.actionable,
+                reason_codes=list(stored.reason_codes),
+            )
+    return {
+        "label": LABEL,
+        "evaluated_at": now.astimezone(UTC).isoformat(),
+        "freshness_rule": FRESHNESS_RULE,
+        "costs": {
+            "fee_bps_per_side": str(costs.fee_bps_per_side),
+            "slippage_bps_per_side": str(costs.slippage_bps_per_side),
+        },
+        "items": items,
+        "authority": {
+            "qualification_authorized": False,
+            "approval_authorized": False,
+            "execution_authorized": False,
+        },
+    }
+
+
+def create_signal_engine_router(
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> APIRouter:
+    router = APIRouter(prefix="/api/research/signal-engine", tags=["signal-engine"])
+
+    @router.post("/run")
+    async def run(request: Request) -> JSONResponse:
+        settings = request.app.state.settings
+        if settings.mode.value != "research" or settings.environment.value not in {
+            "dev",
+            "test",
+        }:
+            raise error(403, "SIGNAL_ENGINE_LOCAL_RESEARCH_REQUIRED")
+        allowed = request.app.state.allowed_origin
+        if allowed is None or request.headers.get("origin") != allowed:
+            raise error(403, "SIGNAL_ENGINE_ORIGIN_REQUIRED")
+        spot = getattr(request.app.state, "spot_research_service", None)
+        forward = getattr(request.app.state, "forward_service", None)
+        store = getattr(request.app.state, "signal_store", None)
+        if spot is None or forward is None or store is None:
+            raise error(503, "SIGNAL_ENGINE_STORAGE_UNAVAILABLE")
+        try:
+            content = await run_signal_engine(
+                spot,
+                forward,
+                store,
+                now=clock(),
+                correlation_id=request.state.correlation_id,
+            )
+        except StrategySignalApiError:
+            raise
+        except (LineageError, ValueError, TypeError, ArithmeticError) as exc:
+            raise error(422, "SIGNAL_ENGINE_EVIDENCE_INVALID") from exc
+        except Exception as exc:
+            raise error(503, "SIGNAL_ENGINE_STORAGE_UNCONFIRMED") from exc
+        return JSONResponse(content, headers={"Cache-Control": "no-store"})
+
+    return router

@@ -6,8 +6,10 @@ indicators and the journal and strategy-signal reads. For the protocol v2
 forward stage it also refreshes any missing historical window back to each
 candidate's fixed warm-up start (fixed, aligned windows) and reads each
 candidate's forward stage. It separately reads public PAXG daily candles for
-the C2 paper tracker. The READY / PROBLEM report records check results and
-simulated research evidence. It has no decision, journal or order write path.
+the C2 paper tracker. Last it runs the signal engine (SE2), which appends one
+SIMULATED C-110 research signal record per strategy, pair and closed candle.
+The READY / PROBLEM report records check results and simulated research
+evidence. It has no decision, journal or order write path.
 """
 
 from __future__ import annotations
@@ -278,7 +280,54 @@ def run_daily_check(
     as_of = now()
     results.extend(_forward_checks(base, origin, transport, as_of, sleep))
     results.append(_paxg_forward_check(as_of, paxg_fetch))
+    results.extend(signal_engine_checks(base, origin, transport))
     return results
+
+
+SIGNAL_ENGINE_PATH = "/api/research/signal-engine/run"
+_RECORDED = {"STORED", "ALREADY_RECORDED"}
+
+
+def signal_engine_checks(
+    base: str, origin: str, transport: Transport
+) -> list[CheckResult]:
+    """Run the signal engine once; one check per strategy x pair evaluation.
+
+    NO_TRADE is a normal, READY outcome. UNAVAILABLE and CONFLICT are PROBLEMs.
+    """
+    name = "signal engine run"
+    try:
+        status, payload = transport(
+            "POST",
+            f"{base}{SIGNAL_ENGINE_PATH}",
+            _headers(origin=origin, json_body=False),
+            None,
+        )
+    except OSError as exc:
+        return [CheckResult(name, False, f"unreachable: {exc}")]
+    if status != 200:
+        return [CheckResult(name, False, _problem_text(status, payload))]
+    try:
+        items = json.loads(payload)["items"]
+        results = []
+        for item in items:
+            reasons = ", ".join(item.get("reason_codes") or ()) or "none"
+            label = (
+                f"signal {item['strategy_id']} v{item['version']} "
+                f"{item['instrument_id']} {item['timeframe']}"
+            )
+            if item["status"] in _RECORDED:
+                detail = (
+                    f"{item['status']}: {item['side']} at "
+                    f"{item['candle_close_time']}, stage {item['validation_stage']}, "
+                    f"actionable {str(item['actionable']).lower()}; reasons {reasons}"
+                )
+            else:
+                detail = f"{item['status']}; reasons {reasons}"
+            results.append(CheckResult(label, item["status"] in _RECORDED, detail))
+    except (ValueError, KeyError, TypeError):
+        return [CheckResult(name, False, "unreadable response")]
+    return results or [CheckResult(name, False, "no evaluations returned")]
 
 
 def _paxg_forward_check(now: datetime, fetch: Callable[..., str]) -> CheckResult:
@@ -400,8 +449,9 @@ def to_markdown(
         f"- Overall: **{overall}** ({problems} problem(s), {len(results)} checks)",
         f"- Run at: {generated_at.astimezone(UTC).isoformat()}",
         f"- Local API: {base_url}",
-        "- Scope: explicit refresh and reads only; no decision, journal entry, "
-        "outcome or order was recorded.",
+        "- Scope: explicit refresh and reads, plus SIMULATED research signal "
+        "records from the signal engine; no decision, journal entry, outcome "
+        "or order was recorded.",
         "",
         "| Check | Result | Detail |",
         "|---|---|---|",
