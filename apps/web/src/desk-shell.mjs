@@ -16,7 +16,8 @@ const DEEP_LINK_TABS = new Set(["strategy-lab", "my-results"]);
 async function mountTab(id, desk, initialTab, search) {
   const linked = id === initialTab ? search : "";
   if (id === "today") {
-    const { mountToday } = await import("./today.mjs");
+    const [{ mountToday }, { mountTodaySizing }] = await Promise.all([import("./today.mjs"), import("./today-sizing.mjs")]);
+    mountTodaySizing({ document });
     await mountToday({ document, desk, fetcher: globalThis.fetch, selectTab });
   } else if (id === "charts") {
     const { mountCharts } = await import("./app.mjs");

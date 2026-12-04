@@ -159,6 +159,17 @@ test("U9: Signals panel rows and imported verdicts are keyboard-reachable and la
   page.setDefaultTimeout(15_000);
   await syntheticApi(page);
   try {
+    // Today keeps the sizing form and the glossary terms, keyboard-reachable.
+    await page.goto(`${origin}/`);
+    const term = page.locator("#signal-glossary .term").first();
+    await term.waitFor();
+    assert.equal(await term.getAttribute("tabindex"), "0");
+    assert.match(await term.getAttribute("aria-label"), /: .{20,}/);
+    await page.locator("#signal-account").fill("1000");
+    await page.locator("#signal-entry").fill("100");
+    await page.locator("#signal-stop").fill("95");
+    assert.equal(await page.locator("#signal-size-result").innerText(), "Position size: 2.00000000 (risking 10.00 USDT).");
+    assert.equal(await page.locator('.today-signals-link a[href="#charts"]').count(), 1);
     // UF3: the Signals panel replaced the Signal Center cards.
     await page.goto(`${origin}/#charts`);
     await page.locator("#signals-turn-on").click();

@@ -99,7 +99,31 @@
           </section>
         </div>
 
-        <p class="card-note today-signals-link">Signals now live on the Charts desk: <a href="#charts">Charts › Signals</a> (actionable and research signals with their evidence).</p>
+        <section id="signal-center" class="card signal-center" aria-labelledby="signal-center-heading">
+          <div class="signal-head">
+            <h2 id="signal-center-heading" class="card-title">Position sizing and terms</h2>
+            <p class="card-note today-signals-link">Signal cards moved to the Charts desk: <a href="#charts">Charts › Signals</a> (actionable and research signals with their evidence). Research only — never an order.</p>
+          </div>
+          <form id="signal-sizing" class="signal-sizing" novalidate>
+            <label>Account size (USDT)
+              <input id="signal-account" inputmode="decimal" autocomplete="off" placeholder="e.g. 1000">
+            </label>
+            <label>Risk per trade (%)
+              <input id="signal-risk" inputmode="decimal" autocomplete="off" value="1">
+            </label>
+            <label>Entry (USDT)
+              <input id="signal-entry" inputmode="decimal" autocomplete="off" placeholder="from a signal's evidence">
+            </label>
+            <label>Stop (USDT)
+              <input id="signal-stop" inputmode="decimal" autocomplete="off" placeholder="below the entry">
+            </label>
+          </form>
+          <p id="signal-size-result" class="card-note" role="status"></p>
+          <details class="signal-glossary-box" open>
+            <summary>Terms used on the desk</summary>
+            <ul id="signal-glossary" class="signal-glossary"></ul>
+          </details>
+        </section>
 
 
         <details id="today-snapshots" class="card collapsible">
