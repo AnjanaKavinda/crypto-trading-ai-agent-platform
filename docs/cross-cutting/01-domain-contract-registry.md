@@ -1235,3 +1235,31 @@ imports a report (allowed Origin, JSON ≤ 4 MiB), GET `/verdicts` lists them, G
 `/{strategy_id}?version=1` returns the SIMULATED forward record and stage
 status derived from the latest matching verdict and the persisted snapshots.
 CLI: `python -m trading_platform_api.research record-verdict <report.json>`.
+
+## C-110 — Signal-engine record (SE1, #578)
+
+C-110 schema 1 `SignalRecord` is one signal-engine evaluation of one strategy
+version on one closed candle (owner direction 2026-12-04, #516
+`owner-answer:order-flow-desk`). It is written by the engine runner (SE2) and
+read by the signals API and the desk UI (SE3, UF3). Fields: strategy
+id/version/SHA-256; market (`spot` | `usdm`); symbol; timeframe (`1h`, `4h`,
+`8h`, `1d`); candle close time; side (`BUY` / `SELL` / `EXIT` / `NO_TRADE`);
+validation stage (`NOT_VALIDATED` / `HISTORICAL_PASS` / `FORWARD_TESTING` /
+`FORWARD_PASS` / `FAIL`, from the C-109 verdicts and the forward tracker);
+data quality status and freshness; UPPER_SNAKE_CASE reason codes; evidence
+(snapshot id, dataset SHA-256, indicator values); SIMULATED entry, stop,
+target and size fraction under fixed fee and slippage bps; created time.
+
+`actionable` is derived and true ONLY when the stage is `FORWARD_PASS`, the
+data is `VALID` and fresh, and the side is not `NO_TRADE`. Every other record
+is research / NO_TRADE evidence and needs at least one reason code. Data that
+is not `VALID` can only give `NO_TRADE`; `NO_TRADE` and `EXIT` carry no entry
+levels; a record cannot be created before its candle closes. All money and
+price values are `Decimal`.
+
+Identity is UUIDv5 of (strategy id, version, market, symbol, timeframe, candle
+close). Records are append-only in the existing lineage store (migration 0016
+only extends its contract allowlist): the first evaluation of a candle wins, a
+repeat returns it, and a repeat with a different strategy digest or side fails
+closed (`SignalConflictError`). Qualification, approval and execution flags
+are fixed false; there is no order path.
