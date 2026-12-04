@@ -5,11 +5,14 @@ from hashlib import sha256
 
 import httpx
 import pytest
+from trading_platform_api.research import carry_inputs
 from trading_platform_api.research.__main__ import main
 from trading_platform_api.research.candles import APPROVED_SPOT_SYMBOLS, CandleDataError
 from trading_platform_api.research.futures_data import (
     HOUR_MS,
     fetch_futures_data,
+    format_dataset,
+    snap_funding,
     validate_rows,
 )
 
@@ -250,3 +253,77 @@ def test_futures_cli_preserves_start_offset_and_rejects_empty_symbols(
     assert captured == [START]
     assert main([*args, "--symbols", ","]) == 2
     assert not list(tmp_path.rglob("*.csv"))
+
+
+@pytest.mark.parametrize("offset_ms", [1, 7, 1_000])
+def test_funding_settlements_a_few_ms_late_are_snapped_and_recorded(offset_ms):
+    # SYNTHETIC: Binance stamps some historical settlements a few ms late.
+    rows = [[str(BASE + hour * HOUR_MS + offset_ms), "0.0001"] for hour in (0, 8)]
+    snapped, moved, worst = snap_funding(rows)
+    assert [row[0] for row in snapped] == [str(BASE), str(BASE + 8 * HOUR_MS)]
+    assert (moved, worst) == (2, offset_ms)
+    validate_rows(
+        snapped,
+        symbol="BTCUSDT",
+        dataset="funding",
+        start_ms=BASE,
+        end_ms=BASE + 9 * HOUR_MS,
+    )
+    document = format_dataset(
+        snapped,
+        symbol="BTCUSDT",
+        dataset="funding",
+        fetched_at=datetime(2024, 1, 2, tzinfo=UTC),
+        snapped=(moved, worst),
+    )
+    assert f"grid_snapped_rows=2 grid_snap_max_offset_ms={offset_ms}" in document
+
+
+def test_funding_settlement_beyond_tolerance_still_fails_closed():
+    # SYNTHETIC: 1,001 ms late is outside the tolerance and must not be repaired.
+    rows = [[str(BASE), "0.0001"], [str(BASE + 8 * HOUR_MS + 1_001), "0.0001"]]
+    snapped, moved, _ = snap_funding(rows)
+    assert moved == 0
+    with pytest.raises(CandleDataError, match=r"off-grid .*\(got 2024-01-01T08:00:01"):
+        validate_rows(
+            snapped,
+            symbol="BTCUSDT",
+            dataset="funding",
+            start_ms=BASE,
+            end_ms=BASE + 9 * HOUR_MS,
+        )
+
+
+def test_fetch_snaps_late_funding_and_carry_loader_accepts_it(tmp_path):
+    # SYNTHETIC provider: every settlement 3 ms late; Spot and perp otherwise clean.
+    def response(request):
+        if request.url.path.endswith("fundingRate"):
+            cursor = int(request.url.params["startTime"])
+            rows = [
+                {
+                    "symbol": "BTCUSDT",
+                    "fundingTime": BASE + i * 8 * HOUR_MS + 3,
+                    "fundingRate": "0.0001",
+                }
+                for i in range(2)
+            ]
+            return httpx.Response(
+                200, json=[r for r in rows if r["fundingTime"] >= cursor]
+            )
+        cursor = int(request.url.params["startTime"])
+        rows = synthetic_rows(premium=request.url.path.endswith("premiumIndexKlines"))
+        return httpx.Response(200, json=[r for r in rows if int(r[0]) >= cursor])
+
+    client = httpx.Client(transport=httpx.MockTransport(response))
+    documents = fetch_futures_data(
+        symbol="BTCUSDT",
+        start=datetime.fromtimestamp(BASE / 1000, UTC),
+        now=datetime.fromtimestamp((BASE + 16 * HOUR_MS) / 1000, UTC),
+        client=client,
+        pause_seconds=0,
+    )
+    assert "grid_snapped_rows=2 grid_snap_max_offset_ms=3" in documents["funding"]
+    path = tmp_path / "BTCUSDT-funding.csv"
+    path.write_text(documents["funding"], encoding="utf-8")
+    rows, _ = carry_inputs._futures_rows(path, "BTCUSDT", "funding")
+    assert rows[1][0] == str(BASE + 8 * HOUR_MS)
