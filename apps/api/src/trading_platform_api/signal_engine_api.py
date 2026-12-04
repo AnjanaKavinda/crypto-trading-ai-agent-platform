@@ -1,7 +1,8 @@
-"""Local-only signal-engine run (SE2, #580).
+"""Local-only signal-engine run (SE2, #580; registry SE2c, #592).
 
-``POST /api/research/signal-engine/run`` evaluates every registered strategy
-version (the protocol v2 forward candidates) on every approved Spot pair at
+``POST /api/research/signal-engine/run`` evaluates every entry of the engine
+registry (``research/engine_registry.py``: the protocol v2 forward candidates
+and the tournament v1 shadow candidates) on its approved Spot pairs at
 the latest closed candle of its persisted snapshot and appends one C-110
 signal record per (strategy, version, market, symbol, timeframe, candle).
 The daily check and ``python -m trading_platform_api.research signal-engine``
@@ -32,6 +33,13 @@ from trading_platform_api.lineage.codec import LineageError
 from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
 from trading_platform_api.research.backtest import CostAssumptions
 from trading_platform_api.research.candles import TIMEFRAME_SECONDS, Candle
+from trading_platform_api.research.engine_registry import (
+    ENGINE_REGISTRY,
+    TOURNAMENT_V1_EVIDENCE,
+    TOURNAMENT_V1_REASON,
+    TOURNAMENT_V1_SHADOW,
+    TOURNAMENT_V1_VERDICT,
+)
 from trading_platform_api.research.evaluation import WalkForwardProtocol
 from trading_platform_api.research.forward import (
     FORWARD_STRATEGIES,
@@ -112,45 +120,67 @@ async def run_signal_engine(
     correlation_id: str | None = None,
     targets: Collection[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate every registered strategy and pair, or only ``targets``.
+    """Evaluate every registry entry (SE2c) and pair, or only ``targets``.
 
     ``targets`` holds (timeframe, instrument) pairs; the candle-close scheduler
     (SE2b) passes the pairs it has just refreshed so nothing else is evaluated.
+    Each snapshot is read once per run and shared by the entries that use it.
     """
     costs = CostAssumptions()
     items: list[dict[str, Any]] = []
-    for strategy_id, strategy in sorted(FORWARD_STRATEGIES.items()):
-        timeframe = V2_STRATEGIES[strategy_id][0]
-        instruments = sorted(
+    snapshots: dict[tuple[str, str], dict[str, Any] | SpotResearchError] = {}
+    for entry in ENGINE_REGISTRY:
+        strategy = entry.strategy
+        strategy_id = strategy.strategy_id
+        timeframe = entry.timeframe
+        instruments = [
             instrument
-            for instrument in PERSONAL_SPOT_INSTRUMENTS
+            for instrument in entry.instruments
             if targets is None or (timeframe, instrument) in targets
-        )
+        ]
         if not instruments:
             continue
-        stage, stage_reason = await strategy_stage(
-            spot, forward, strategy, now=now, correlation_id=correlation_id
-        )
+        if entry.stage_source == TOURNAMENT_V1_SHADOW:
+            stage, stage_reason = TOURNAMENT_V1_VERDICT, TOURNAMENT_V1_REASON
+        else:
+            stage, stage_reason = await strategy_stage(
+                spot,
+                forward,
+                FORWARD_STRATEGIES[strategy_id],
+                now=now,
+                correlation_id=correlation_id,
+            )
         for instrument in instruments:
             item: dict[str, Any] = {
                 "strategy_id": strategy_id,
                 "version": strategy.version,
-                "market": "spot",
+                "candidate_id": entry.candidate_id,
+                "stage_source": entry.stage_source,
+                "market": entry.market,
                 "instrument_id": instrument,
                 "timeframe": timeframe,
             }
             items.append(item)
             try:
-                served = await spot.read(
-                    instrument_id=instrument,
-                    timeframe=timeframe,
-                    as_of=None,
-                    limit=MAX_READ_CANDLES,
-                    correlation_id=correlation_id,
-                )
+                cached = snapshots.get((instrument, timeframe))
+                if cached is None:
+                    try:
+                        cached = await spot.read(
+                            instrument_id=instrument,
+                            timeframe=timeframe,
+                            as_of=None,
+                            limit=MAX_READ_CANDLES,
+                            correlation_id=correlation_id,
+                        )
+                    except SpotResearchError as exc:
+                        cached = exc
+                    snapshots[(instrument, timeframe)] = cached
+                if isinstance(cached, SpotResearchError):
+                    raise cached
+                served = cached
                 record = evaluate_latest(
                     strategy,
-                    market="spot",
+                    market=entry.market,
                     symbol=str(served["symbol"]),
                     timeframe=timeframe,
                     candles=research_candles(served),
@@ -241,6 +271,47 @@ def create_signal_engine_router(
         except Exception as exc:
             raise error(503, "SIGNAL_ENGINE_STORAGE_UNCONFIRMED") from exc
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
+
+    @router.get("/registry")
+    async def registry(request: Request) -> JSONResponse:
+        """What the engine evaluates (SE2c), with each entry's current stage."""
+        settings = request.app.state.settings
+        if settings.mode.value != "research" or settings.environment.value not in {
+            "dev",
+            "test",
+        }:
+            raise error(403, "SIGNAL_ENGINE_LOCAL_RESEARCH_REQUIRED")
+        spot = getattr(request.app.state, "spot_research_service", None)
+        forward = getattr(request.app.state, "forward_service", None)
+        entries = []
+        for entry in ENGINE_REGISTRY:
+            described = entry.describe()
+            if entry.stage_source == TOURNAMENT_V1_SHADOW:
+                stage, reason = TOURNAMENT_V1_VERDICT, TOURNAMENT_V1_REASON
+                described["stage_evidence"] = TOURNAMENT_V1_EVIDENCE
+            elif forward is None or spot is None:
+                stage, reason = "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
+            else:
+                try:
+                    stage, reason = await strategy_stage(
+                        spot,
+                        forward,
+                        FORWARD_STRATEGIES[entry.strategy.strategy_id],
+                        now=clock(),
+                        correlation_id=request.state.correlation_id,
+                    )
+                except Exception:  # noqa: BLE001 - fail closed, never guess
+                    stage, reason = "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
+            described.update(
+                validation_stage=stage,
+                stage_reason=reason,
+                actionable_possible=stage == "FORWARD_PASS",
+            )
+            entries.append(described)
+        return JSONResponse(
+            {"label": LABEL, "entries": entries},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.get("/schedule")
     async def schedule(request: Request) -> JSONResponse:

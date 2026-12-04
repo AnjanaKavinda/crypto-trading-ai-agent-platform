@@ -233,18 +233,32 @@ def test_runner_evaluates_every_strategy_and_pair_and_fails_closed() -> None:
         ("qualification_authorized", "approval_authorized", "execution_authorized"),
         False,
     )
-    assert len(items) == 10 and len(store.saved) == 8
-    assert {(i["strategy_id"], i["timeframe"]) for i in items} == {
+    # 2 protocol v2 + 8 tournament shadow entries (C9 = trend-daily-regime) x 5.
+    assert len(items) == 50 and len(store.saved) == 40
+    assert {
+        (i["strategy_id"], i["timeframe"]) for i in items if not i["candidate_id"]
+    } == {
         ("range-reversion-4h", "4h"),
         ("trend-daily-regime", "1d"),
     }
     missing = [i for i in items if i["status"] == "UNAVAILABLE"]
     assert {i["instrument_id"] for i in missing} == {"XRP-USDT-SPOT"}
     assert all(i["reason_codes"] == ["SPOT_SNAPSHOT_NOT_FOUND"] for i in missing)
+    # One snapshot read per (pair, timeframe) per run, shared by the entries.
+    assert len(spot.reads) == len(set(spot.reads)) == 10
     stored = [i for i in items if i["status"] == "STORED"]
     assert all(not i["actionable"] and i["data_fresh"] for i in stored)
-    assert all(i["validation_stage"] == "NOT_VALIDATED" for i in stored)
-    assert all("NO_HISTORICAL_VERDICT_RECORDED" in i["reason_codes"] for i in stored)
+    v2 = [i for i in stored if i["stage_source"] == "PROTOCOL_V2"]
+    shadow = [i for i in stored if i["stage_source"] == "TOURNAMENT_V1_SHADOW"]
+    assert len(v2) == 8 and len(shadow) == 32
+    assert all(i["validation_stage"] == "NOT_VALIDATED" for i in v2)
+    assert all("NO_HISTORICAL_VERDICT_RECORDED" in i["reason_codes"] for i in v2)
+    assert all(i["validation_stage"] == "FAIL" for i in shadow)
+    assert all(
+        {"STRATEGY_FAILED_VALIDATION", "TOURNAMENT_V1_RECORDED_FAIL"}
+        <= set(i["reason_codes"])
+        for i in shadow
+    )
     assert all(i["side"] != "SELL" for i in stored)
 
     again = asyncio.run(run_signal_engine(spot, FakeForward(), store, now=NOW))  # type: ignore[arg-type]
@@ -270,7 +284,23 @@ def test_run_endpoint_is_local_origin_bound_and_fails_closed_without_storage() -
         ran = client.post(path, headers={"origin": origin})
         assert ran.status_code == 200, ran.text
         assert ran.headers["cache-control"] == "no-store"
-        assert len(ran.json()["items"]) == 10
+        assert len(ran.json()["items"]) == 50
+        registry = client.get("/api/research/signal-engine/registry")
+        assert registry.status_code == 200, registry.text
+        entries = registry.json()["entries"]
+        assert len(entries) == 10
+        assert all(not e["actionable_possible"] for e in entries)
+        assert {e["candidate_id"] for e in entries} == {
+            None,
+            "C1",
+            "C2",
+            "C3",
+            "C4",
+            "C5",
+            "C6",
+            "C7",
+            "C8",
+        }
 
 
 def test_runner_evaluates_only_the_given_targets() -> None:
@@ -281,3 +311,21 @@ def test_runner_evaluates_only_the_given_targets() -> None:
     )
     assert {(i["timeframe"], i["instrument_id"]) for i in result["items"]} == targets
     assert all(timeframe == "4h" for _, timeframe in spot.reads)
+
+
+def test_registry_lists_v2_and_tournament_shadow_once() -> None:
+    from trading_platform_api.research.engine_registry import (
+        ENGINE_REGISTRY,
+        TOURNAMENT_V1_SHADOW,
+    )
+    from trading_platform_api.research.strategy import TOURNAMENT_CANDIDATES
+
+    keys = [entry.key for entry in ENGINE_REGISTRY]
+    assert len(keys) == len(set(keys)) == 10
+    shadow = [e for e in ENGINE_REGISTRY if e.stage_source == TOURNAMENT_V1_SHADOW]
+    assert [e.candidate_id for e in shadow] == [f"C{n}" for n in range(1, 9)]
+    c9 = dict(TOURNAMENT_CANDIDATES)["C9"]
+    v2 = {e.strategy.strategy_id: e for e in ENGINE_REGISTRY if not e.candidate_id}
+    assert v2[c9.strategy_id].strategy.content_sha256 == c9.content_sha256
+    assert all(e.timeframe == "1d" and e.market == "spot" for e in shadow)
+    assert all(len(e.instruments) == 5 for e in ENGINE_REGISTRY)
