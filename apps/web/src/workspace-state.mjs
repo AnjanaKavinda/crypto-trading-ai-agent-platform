@@ -6,7 +6,7 @@ export const DEFAULT_VISIBILITY = Object.freeze(["ema-20", "ema-50", "bollinger-
 // Beginner shows only these indicators (pills SIGNALS, EMA20, EMA50, BB, RSI, ATR, VOL).
 export const BEGINNER_INDICATORS = Object.freeze(["ema-20", "ema-50", "bollinger-bands-20", "rsi-14", "atr-14"]);
 // Backend spot analyses that are drawn as a price-pane overlay when toggled.
-export const OVERLAY_ANALYSES = Object.freeze(["vwap"]);
+export const OVERLAY_ANALYSES = Object.freeze(["vwap", "volume-profile"]);
 export const INDICATOR_IDS = Object.freeze([
   "ema-20",
   "ema-50",
