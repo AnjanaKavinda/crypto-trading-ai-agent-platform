@@ -1,0 +1,321 @@
+"""Candle-close scheduler for the signal engine (SE2b, #587).
+
+``claude-correction:se2-review-followups`` on #516: the engine ran only from
+the daily check, so strategies on shorter timeframes were DATA_STALE most of
+the day. This local scheduler runs inside the API service and, at each close
+of every timeframe the registered strategies use (plus a fixed delay for the
+exchange to publish the candle):
+
+1. refreshes each approved Spot pair's snapshot for that timeframe through the
+   existing validated refresh path (``SpotResearchService.refresh``), with
+   retries and backoff;
+2. runs the signal engine (SE2) for exactly the (timeframe, pair) targets that
+   refreshed; a pair whose refresh still failed is recorded as a gap and is not
+   evaluated.
+
+A close that the scheduler wakes up for later than ``LATE_TOLERANCE`` (for
+example after the computer slept) is recorded as a ``MISSED_CLOSE`` gap and is
+never run late or back-filled as if it had run on time. Closes before the
+scheduler started are not gaps. The engine's append-only store is idempotent
+per candle, so a scheduler run and the daily check never duplicate a record.
+
+The run log and gap report are kept in memory (bounded, newest first) and are
+served by ``GET /api/research/signal-engine/schedule``; they reset when the API
+restarts. The scheduler starts only when ``TRADING_PLATFORM_SIGNAL_SCHEDULER``
+is ``enabled`` in local research mode. Research evidence only: SIMULATED
+signals, public candle data, no order path, no exchange keys, no authority.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import deque
+from collections.abc import Awaitable, Callable, Collection
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
+from trading_platform_api.research.candles import TIMEFRAME_SECONDS
+from trading_platform_api.research.forward import FORWARD_STRATEGIES
+from trading_platform_api.research.walk_forward import V2_STRATEGIES
+from trading_platform_api.signal_engine_api import LABEL, run_signal_engine
+from trading_platform_api.spot_research import RefreshRequest, SpotResearchError
+from trading_platform_api.spot_research_store import MAX_READ_CANDLES
+
+LOGGER = logging.getLogger(__name__)
+
+ENABLE_ENV = "TRADING_PLATFORM_SIGNAL_SCHEDULER"
+CLOSE_DELAY = timedelta(seconds=30)
+LATE_TOLERANCE = timedelta(minutes=15)
+# Waits before the 2nd and 3rd refresh attempt of one pair.
+RETRY_DELAYS_SECONDS = (30.0, 120.0)
+# The refresh path refuses refreshes started less than one second apart.
+REFRESH_PAUSE_SECONDS = 1.5
+# Below 1d one refresh is bounded to 90 days as well as to the candle limit.
+MAX_REFRESH_SPAN = timedelta(days=90)
+RUN_LOG_SIZE = 50
+GAP_LOG_SIZE = 200
+# Refresh failures worth retrying: busy/rate limited and server-side failures.
+_RETRYABLE_STATUS = {409, 429}
+
+Engine = Callable[..., Awaitable[dict[str, Any]]]
+
+
+def engine_timeframes() -> tuple[str, ...]:
+    """Timeframes of the registered strategies, shortest first."""
+    return tuple(
+        sorted(
+            {V2_STRATEGIES[strategy_id][0] for strategy_id in FORWARD_STRATEGIES},
+            key=TIMEFRAME_SECONDS.__getitem__,
+        )
+    )
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def closes_between(timeframe: str, after: datetime, until: datetime) -> list[datetime]:
+    """Candle closes of ``timeframe`` in the interval ``(after, until]``."""
+    seconds = TIMEFRAME_SECONDS[timeframe]
+    first = int(after.astimezone(UTC).timestamp()) // seconds * seconds + seconds
+    last = int(until.astimezone(UTC).timestamp())
+    return [
+        datetime.fromtimestamp(moment, UTC)
+        for moment in range(first, last + 1, seconds)
+    ]
+
+
+def next_close(timeframes: Collection[str], after: datetime) -> datetime:
+    """The first close of any of ``timeframes`` strictly after ``after``."""
+    stamp = int(after.astimezone(UTC).timestamp())
+    return datetime.fromtimestamp(
+        min(
+            stamp // TIMEFRAME_SECONDS[tf] * TIMEFRAME_SECONDS[tf]
+            + TIMEFRAME_SECONDS[tf]
+            for tf in timeframes
+        ),
+        UTC,
+    )
+
+
+def refresh_request(timeframe: str, close: datetime) -> RefreshRequest:
+    """The bounded refresh window that ends at ``close`` (as the daily check)."""
+    step = timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
+    limit = MAX_READ_CANDLES
+    if timeframe != "1d":
+        limit = min(limit, int(MAX_REFRESH_SPAN / step))
+    return RefreshRequest(
+        timeframe=timeframe,  # type: ignore[arg-type]
+        coverage_start=close - step * limit,
+        coverage_end=close,
+        limit=limit,
+    )
+
+
+async def _never_disconnected() -> bool:
+    return False
+
+
+class CandleCloseScheduler:
+    def __init__(
+        self,
+        spot: Any,
+        forward: Any,
+        store: Any,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        engine: Engine = run_signal_engine,
+        timeframes: tuple[str, ...] | None = None,
+    ) -> None:
+        self.spot = spot
+        self.forward = forward
+        self.store = store
+        self.clock = clock
+        self.sleep = sleep
+        self.engine = engine
+        self.timeframes = timeframes or engine_timeframes()
+        self.started_at: datetime | None = None
+        self.next_due_close: datetime | None = None
+        self.runs: deque[dict[str, Any]] = deque(maxlen=RUN_LOG_SIZE)
+        self.gaps: deque[dict[str, Any]] = deque(maxlen=GAP_LOG_SIZE)
+
+    def _gap(
+        self,
+        close: datetime,
+        timeframe: str,
+        reason: str,
+        *,
+        instrument_id: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        gap = {
+            "candle_close_time": _iso(close),
+            "timeframe": timeframe,
+            "instrument_id": instrument_id,
+            "reason": reason,
+            "detail": detail,
+            "recorded_at": _iso(self.clock()),
+        }
+        self.gaps.appendleft(gap)
+        LOGGER.warning("signal_scheduler_gap", extra={"gap": gap})
+
+    async def _refresh(
+        self, instrument_id: str, timeframe: str, close: datetime
+    ) -> tuple[bool, int, str | None]:
+        """(refreshed, attempts, last failure code) for one pair."""
+        body = refresh_request(timeframe, close)
+        code: str | None = None
+        attempts = 0
+        for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
+            if attempt:
+                await self.sleep(RETRY_DELAYS_SECONDS[attempt - 1])
+            attempts += 1
+            try:
+                await self.spot.refresh(
+                    instrument_id=instrument_id,
+                    body=body,
+                    correlation_id=str(uuid4()),
+                    is_disconnected=_never_disconnected,
+                )
+            except SpotResearchError as exc:
+                code = exc.code
+                if exc.status < 500 and exc.status not in _RETRYABLE_STATUS:
+                    break
+            except Exception as exc:  # noqa: BLE001 - recorded, never hidden
+                code = type(exc).__name__
+            else:
+                return True, attempts, None
+            finally:
+                await self.sleep(REFRESH_PAUSE_SECONDS)
+        return False, attempts, code
+
+    async def run_close(self, close: datetime, timeframes: Collection[str]) -> None:
+        """Refresh, then evaluate, every pair of ``timeframes`` at ``close``."""
+        started = self.clock()
+        targets: set[tuple[str, str]] = set()
+        failed: list[dict[str, Any]] = []
+        for timeframe in sorted(timeframes, key=TIMEFRAME_SECONDS.__getitem__):
+            for instrument in sorted(PERSONAL_SPOT_INSTRUMENTS):
+                ok, attempts, code = await self._refresh(instrument, timeframe, close)
+                if ok:
+                    targets.add((timeframe, instrument))
+                    continue
+                failed.append(
+                    {
+                        "timeframe": timeframe,
+                        "instrument_id": instrument,
+                        "attempts": attempts,
+                        "code": code,
+                    }
+                )
+                self._gap(
+                    close,
+                    timeframe,
+                    "REFRESH_FAILED",
+                    instrument_id=instrument,
+                    detail=f"{code} after {attempts} attempt(s)",
+                )
+        run: dict[str, Any] = {
+            "candle_close_time": _iso(close),
+            "timeframes": sorted(timeframes, key=TIMEFRAME_SECONDS.__getitem__),
+            "started_at": _iso(started),
+            "refreshed": len(targets),
+            "refresh_failed": failed,
+            "engine": None,
+        }
+        if targets:
+            try:
+                result = await self.engine(
+                    self.spot,
+                    self.forward,
+                    self.store,
+                    now=self.clock(),
+                    correlation_id=str(uuid4()),
+                    targets=frozenset(targets),
+                )
+                counts: dict[str, int] = {}
+                for item in result["items"]:
+                    counts[str(item["status"])] = counts.get(str(item["status"]), 0) + 1
+                run["engine"] = {"items": len(result["items"]), "statuses": counts}
+            except Exception as exc:  # noqa: BLE001 - recorded, never hidden
+                run["engine"] = {"error": type(exc).__name__}
+                for timeframe in run["timeframes"]:
+                    self._gap(
+                        close, timeframe, "ENGINE_FAILED", detail=type(exc).__name__
+                    )
+        engine = run["engine"] or {}
+        clean = set((engine.get("statuses") or {}).keys()) <= {
+            "STORED",
+            "ALREADY_RECORDED",
+        }
+        if not targets or "error" in engine:
+            run["status"] = "FAILED"
+        elif failed or not clean:
+            run["status"] = "PARTIAL"
+        else:
+            run["status"] = "OK"
+        run["finished_at"] = _iso(self.clock())
+        self.runs.appendleft(run)
+
+    async def tick(self, cursor: datetime) -> datetime:
+        """Handle every close in ``(cursor, now - delay]``; return the new cursor.
+
+        On-time closes run in order; late ones become ``MISSED_CLOSE`` gaps.
+        """
+        now = self.clock()
+        horizon = now - CLOSE_DELAY
+        due: dict[datetime, list[str]] = {}
+        for timeframe in self.timeframes:
+            for close in closes_between(timeframe, cursor, horizon):
+                if now - (close + CLOSE_DELAY) > LATE_TOLERANCE:
+                    self._gap(
+                        close,
+                        timeframe,
+                        "MISSED_CLOSE",
+                        detail="scheduler woke after the late tolerance; not run late",
+                    )
+                else:
+                    due.setdefault(close, []).append(timeframe)
+        for close in sorted(due):
+            await self.run_close(close, due[close])
+        return max(cursor, horizon)
+
+    async def run_forever(self) -> None:
+        self.started_at = self.clock()
+        cursor = self.started_at - CLOSE_DELAY
+        while True:
+            try:
+                self.next_due_close = next_close(self.timeframes, cursor)
+                wait = (
+                    self.next_due_close + CLOSE_DELAY - self.clock()
+                ).total_seconds()
+                if wait > 0:
+                    await self.sleep(wait)
+                cursor = await self.tick(cursor)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - keep the scheduler alive
+                LOGGER.exception("signal_scheduler_iteration_failed")
+                await self.sleep(60)
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "label": LABEL,
+            "enabled": True,
+            "timeframes": list(self.timeframes),
+            "close_delay_seconds": int(CLOSE_DELAY.total_seconds()),
+            "late_tolerance_seconds": int(LATE_TOLERANCE.total_seconds()),
+            "retry_delays_seconds": list(RETRY_DELAYS_SECONDS),
+            "started_at": None if self.started_at is None else _iso(self.started_at),
+            "next_due_close": None
+            if self.next_due_close is None
+            else _iso(self.next_due_close),
+            "last_run": self.runs[0] if self.runs else None,
+            "runs": list(self.runs),
+            "gaps": list(self.gaps),
+            "log_scope": "IN_MEMORY_SINCE_API_START",
+        }

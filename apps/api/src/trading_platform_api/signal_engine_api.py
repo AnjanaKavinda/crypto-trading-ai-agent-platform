@@ -16,7 +16,7 @@ no qualification/approval/execution authority.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -110,15 +110,28 @@ async def run_signal_engine(
     *,
     now: datetime,
     correlation_id: str | None = None,
+    targets: Collection[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
+    """Evaluate every registered strategy and pair, or only ``targets``.
+
+    ``targets`` holds (timeframe, instrument) pairs; the candle-close scheduler
+    (SE2b) passes the pairs it has just refreshed so nothing else is evaluated.
+    """
     costs = CostAssumptions()
     items: list[dict[str, Any]] = []
     for strategy_id, strategy in sorted(FORWARD_STRATEGIES.items()):
         timeframe = V2_STRATEGIES[strategy_id][0]
+        instruments = sorted(
+            instrument
+            for instrument in PERSONAL_SPOT_INSTRUMENTS
+            if targets is None or (timeframe, instrument) in targets
+        )
+        if not instruments:
+            continue
         stage, stage_reason = await strategy_stage(
             spot, forward, strategy, now=now, correlation_id=correlation_id
         )
-        for instrument in sorted(PERSONAL_SPOT_INSTRUMENTS):
+        for instrument in instruments:
             item: dict[str, Any] = {
                 "strategy_id": strategy_id,
                 "version": strategy.version,
@@ -227,6 +240,33 @@ def create_signal_engine_router(
             raise error(422, "SIGNAL_ENGINE_EVIDENCE_INVALID") from exc
         except Exception as exc:
             raise error(503, "SIGNAL_ENGINE_STORAGE_UNCONFIRMED") from exc
+        return JSONResponse(content, headers={"Cache-Control": "no-store"})
+
+    @router.get("/schedule")
+    async def schedule(request: Request) -> JSONResponse:
+        """Candle-close scheduler (SE2b) status, run log and gap report."""
+        settings = request.app.state.settings
+        if settings.mode.value != "research" or settings.environment.value not in {
+            "dev",
+            "test",
+        }:
+            raise error(403, "SIGNAL_ENGINE_LOCAL_RESEARCH_REQUIRED")
+        scheduler = getattr(request.app.state, "signal_scheduler", None)
+        content = (
+            scheduler.status()
+            if scheduler is not None
+            else {
+                "label": LABEL,
+                "enabled": False,
+                "reason": getattr(
+                    request.app.state,
+                    "signal_scheduler_disabled_reason",
+                    "SCHEDULER_NOT_ENABLED",
+                ),
+                "runs": [],
+                "gaps": [],
+            }
+        )
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
     return router
