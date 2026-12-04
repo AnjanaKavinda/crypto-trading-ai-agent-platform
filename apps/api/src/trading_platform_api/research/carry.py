@@ -415,6 +415,77 @@ def evaluate_set(
         return {"status": "UNAVAILABLE", "reason": str(exc)}
 
 
+MARGIN_COVERAGE_MULTIPLE = D(4)
+
+
+def _set_definitions() -> tuple[tuple[tuple[str, ...], datetime, datetime], ...]:
+    return (
+        (
+            PROTOCOL.development_symbols,
+            day(PROTOCOL.development_start),
+            day(PROTOCOL.development_end_exclusive),
+        ),
+        (
+            PROTOCOL.development_symbols,
+            day(PROTOCOL.holdout_start),
+            day(PROTOCOL.holdout_end_exclusive),
+        ),
+        (
+            PROTOCOL.unseen_symbols,
+            day(PROTOCOL.development_start),
+            day(PROTOCOL.development_end_exclusive),
+        ),
+    )
+
+
+def _check_margin_coverage(
+    margins: MarginSchedule,
+    symbol: str,
+    start: datetime,
+    end: datetime,
+    ceiling: Decimal,
+) -> None:
+    """Brackets must be contiguous from 0 to ceiling at every effective date."""
+    tiers = [
+        t
+        for t in margins.tiers
+        if t.symbol == symbol and t.start < end and start < t.end
+    ]
+    edges = {start}
+    edges.update(t.start for t in tiers if start < t.start < end)
+    edges.update(t.end for t in tiers if start < t.end < end)
+    for at in sorted(edges):
+        reach = D(0)
+        for tier in sorted(
+            (t for t in tiers if t.start <= at < t.end), key=lambda t: t.floor
+        ):
+            if tier.floor != reach:
+                break
+            reach = tier.cap
+        if reach < ceiling:
+            raise StudyError(
+                f"{symbol} {at.isoformat()}: margin tiers do not cover notional "
+                f"0 to {ceiling} USDT"
+            )
+
+
+def preflight(directory: Path, margins: MarginSchedule, capital: Decimal) -> None:
+    """Validate every set's inputs before any evaluation or holdout claim.
+
+    Loads and checks files and margin coverage only; computes no returns, so a
+    bad input can never consume the one-time holdout.
+    """
+    ceiling = capital * MARGIN_COVERAGE_MULTIPLE
+    for symbols, start, end in _set_definitions():
+        for symbol in symbols:
+            data = load_carry_data(directory, symbol, start, end)
+            if tuple(c.open_time for c in data.mark) != tuple(
+                c.open_time for c in data.spot
+            ):
+                raise StudyError(f"{symbol}: mark/Spot timeline mismatch")
+            _check_margin_coverage(margins, symbol, start, end, ceiling)
+
+
 def _write_json(path: Path, value: Any, *, exclusive: bool = False) -> None:
     with path.open("x" if exclusive else "w", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(_jsonable(value), sort_keys=True, indent=2) + "\n")
@@ -490,14 +561,28 @@ def _run_carry_study(
         "margin_sha256": margins.content_sha256 if margins else None,
         "capital_usdt": capital,
     }
-    development = evaluate_set(
-        directory,
-        margins,
-        capital,
-        PROTOCOL.development_symbols,
-        day(PROTOCOL.development_start),
-        day(PROTOCOL.development_end_exclusive),
-        development=True,
+    preflight_error = ""
+    if margins is not None:
+        try:
+            preflight(directory, margins, capital)
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            preflight_error = str(exc)
+    blocked = {
+        "status": "UNAVAILABLE",
+        "reason": "Input preflight failed before any evaluation: " + preflight_error,
+    }
+    development = (
+        blocked
+        if preflight_error
+        else evaluate_set(
+            directory,
+            margins,
+            capital,
+            PROTOCOL.development_symbols,
+            day(PROTOCOL.development_start),
+            day(PROTOCOL.development_end_exclusive),
+            development=True,
+        )
     )
     report: dict[str, Any] = {
         "strategy": STRATEGY,
@@ -508,6 +593,7 @@ def _run_carry_study(
         "margin_source": margins.source if margins else None,
         "margin_retrieved_at": margins.retrieved_at if margins else None,
         "margin_error": margin_error,
+        "preflight_error": preflight_error,
         "label": "RESEARCH_SIMULATION_ONLY",
         "limitations": [
             "Hourly OHLC does not reveal intrabar ordering; mark-high liquidation has priority.",
@@ -528,14 +614,18 @@ def _run_carry_study(
             "status": "UNAVAILABLE",
             "reason": "Development unavailable; holdout not accessed",
         }
-    report["unseen"] = evaluate_set(
-        directory,
-        margins,
-        capital,
-        PROTOCOL.unseen_symbols,
-        day(PROTOCOL.development_start),
-        day(PROTOCOL.development_end_exclusive),
-        development=False,
+    report["unseen"] = (
+        blocked
+        if preflight_error
+        else evaluate_set(
+            directory,
+            margins,
+            capital,
+            PROTOCOL.unseen_symbols,
+            day(PROTOCOL.development_start),
+            day(PROTOCOL.development_end_exclusive),
+            development=False,
+        )
     )
     report["verdict"] = verdict(development, report["holdout"], report["unseen"])
     report["report_sha256"] = digest(report)

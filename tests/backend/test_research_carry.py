@@ -341,8 +341,8 @@ def test_public_mark_fetch_is_opt_in_and_roundtrip_loader(tmp_path):
         load_carry_data(tmp_path, "BTCUSDT", START, START + 16 * HOUR)
 
 
-def test_synthetic_full_runner_writes_development_before_holdout(tmp_path, monkeypatch):
-    # Shortened dates ONLY in this labelled synthetic test; CLI has no override.
+def synthetic_runner_inputs(tmp_path, monkeypatch):
+    # Shortened dates ONLY in these labelled synthetic tests; CLI has no override.
     protocol = replace(
         carry.PROTOCOL,
         development_start="2024-01-01",
@@ -398,6 +398,13 @@ def test_synthetic_full_runner_writes_development_before_holdout(tmp_path, monke
     table = json.loads(margin_path.read_text())
     table["tiers"] = [dict(table["tiers"][0], symbol=symbol) for symbol in symbols]
     margin_path.write_text(json.dumps(table))
+    return protocol, directory, out, margin_path
+
+
+def test_synthetic_full_runner_writes_development_before_holdout(tmp_path, monkeypatch):
+    protocol, directory, out, margin_path = synthetic_runner_inputs(
+        tmp_path, monkeypatch
+    )
     original = carry.evaluate_set
     calls = []
 
@@ -433,3 +440,29 @@ def test_synthetic_full_runner_writes_development_before_holdout(tmp_path, monke
         carry.run_carry_study(
             directory, tmp_path / "different-out", D(1000), margin_path
         )
+
+
+@pytest.mark.parametrize("defect", ["development_dates_only", "notional_gap"])
+def test_preflight_rejects_incomplete_margin_tiers_before_holdout_claim(
+    tmp_path, monkeypatch, defect
+):
+    protocol, directory, out, margin_path = synthetic_runner_inputs(
+        tmp_path, monkeypatch
+    )
+    table = json.loads(margin_path.read_text())
+    for tier in table["tiers"]:
+        if defect == "development_dates_only":
+            tier["effective_until"] = carry.day(protocol.holdout_start).isoformat()
+        else:
+            tier["notional_floor"] = "10"
+    margin_path.write_text(json.dumps(table))
+    calls = []
+    monkeypatch.setattr(carry, "evaluate_set", lambda *a, **k: calls.append(a))
+    report = carry.run_carry_study(directory, out, D(1000), margin_path)
+    assert calls == []
+    assert report["verdict"]["status"] == "UNAVAILABLE"
+    assert "margin tiers do not cover" in report["preflight_error"]
+    assert (
+        report["holdout"]["reason"] == "Development unavailable; holdout not accessed"
+    )
+    assert not (directory / ".futures-carry-v1-holdout.claim.json").exists()

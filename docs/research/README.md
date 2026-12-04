@@ -278,6 +278,10 @@ the relevant set `UNAVAILABLE`. A current tier table is not automatically a
 historical table. The runner records the file SHA256, source and retrieval
 time; it does not authenticate the owner's historical source claims.
 If the file or mark prices are missing, it writes an `UNAVAILABLE` verdict.
+Before any evaluation, an input preflight loads every file for all three sets
+and checks that the tiers cover every effective date with contiguous brackets
+from 0 to 4× the starting capital. Any failure writes an `UNAVAILABLE` report
+with `preflight_error`; no result is computed and the holdout is not claimed.
 
 Rules and accounting interpretations (recorded in the strategy digest):
 
