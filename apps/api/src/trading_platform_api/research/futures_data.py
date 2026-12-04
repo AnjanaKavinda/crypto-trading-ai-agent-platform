@@ -20,6 +20,10 @@ BASE_URL = "https://fapi.binance.com"
 HOUR_MS = 3_600_000
 FUNDING_MS = 8 * HOUR_MS
 MAX_ROWS = 200_000
+# Binance stamps some historical settlements a few milliseconds after the 8h
+# boundary. A settlement within this tolerance is placed on its boundary and
+# counted in the file's provenance; anything further off still fails closed.
+FUNDING_SNAP_TOLERANCE_MS = 1_000
 
 
 def _stamp(milliseconds: int) -> str:
@@ -59,7 +63,8 @@ def validate_rows(
             _fail(
                 symbol,
                 expected,
-                "missing, duplicate, off-grid or unexpected observation",
+                "missing, duplicate, off-grid or unexpected observation"
+                f" (got {_stamp(at)})",
             )
         try:
             if dataset == "funding":
@@ -92,8 +97,38 @@ def validate_rows(
         _fail(symbol, expected, "missing observation")
 
 
+def snap_funding(rows: list[list[str]]) -> tuple[list[list[str]], int, int]:
+    """Place settlements within the tolerance on their 8h boundary.
+
+    Returns the rows, how many were moved and the largest offset moved (ms).
+    Rows further off, or with an unreadable time, are left for validation to reject.
+    """
+    snapped: list[list[str]] = []
+    moved = worst = 0
+    for row in rows:
+        try:
+            at = int(row[0])
+        except (ValueError, IndexError):
+            snapped.append(row)
+            continue
+        boundary = (at + FUNDING_MS // 2) // FUNDING_MS * FUNDING_MS
+        offset = abs(at - boundary)
+        if 0 < offset <= FUNDING_SNAP_TOLERANCE_MS:
+            snapped.append([str(boundary), *row[1:]])
+            moved += 1
+            worst = max(worst, offset)
+        else:
+            snapped.append(row)
+    return snapped, moved, worst
+
+
 def format_dataset(
-    rows: list[list[str]], *, symbol: str, dataset: str, fetched_at: datetime
+    rows: list[list[str]],
+    *,
+    symbol: str,
+    dataset: str,
+    fetched_at: datetime,
+    snapped: tuple[int, int] | None = None,
 ) -> str:
     header = (
         "funding_time_ms,funding_rate" if dataset == "funding" else ",".join(CSV_HEADER)
@@ -107,7 +142,13 @@ def format_dataset(
     }[dataset]
     document = (
         f"# source=binance-usdm-rest-{source} venue=BINANCE-USDM symbol={symbol} "
-        f"dataset={dataset} interval={interval} fetched_at={fetched_at.isoformat()}\n"
+        f"dataset={dataset} interval={interval} fetched_at={fetched_at.isoformat()}"
+        + (
+            ""
+            if snapped is None
+            else f" grid_snapped_rows={snapped[0]} grid_snap_max_offset_ms={snapped[1]}"
+        )
+        + "\n"
         + header
         + "\n"
         + "".join(",".join(row) + "\n" for row in rows)
@@ -200,11 +241,19 @@ def fetch_futures_data(
                 cursor = next_cursor
                 if cursor < end_ms:
                     time.sleep(pause_seconds)
+            snapped = None
+            if dataset == "funding":
+                rows, moved, worst = snap_funding(rows)
+                snapped = (moved, worst)
             validate_rows(
                 rows, symbol=symbol, dataset=dataset, start_ms=start_ms, end_ms=end_ms
             )
             documents[dataset] = format_dataset(
-                rows, symbol=symbol, dataset=dataset, fetched_at=fetched
+                rows,
+                symbol=symbol,
+                dataset=dataset,
+                fetched_at=fetched,
+                snapped=snapped,
             )
         try:
             spot = fetch_klines(

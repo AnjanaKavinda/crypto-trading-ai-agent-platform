@@ -13,7 +13,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from trading_platform_api.research.candles import CSV_HEADER, Candle, parse_candle_csv
-from trading_platform_api.research.futures_data import HOUR_MS, SYMBOLS, validate_rows
+from trading_platform_api.research.futures_data import (
+    FUNDING_SNAP_TOLERANCE_MS,
+    HOUR_MS,
+    SYMBOLS,
+    validate_rows,
+)
 from trading_platform_api.research.report import StudyError
 
 
@@ -142,9 +147,25 @@ def _futures_rows(path: Path, symbol: str, dataset: str) -> tuple[list[list[str]
     meta = dict(part.split("=", 1) for part in parts)
     if len(parts) != len(meta):
         raise StudyError(f"{path.name}: duplicate provenance field")
+    snap_keys = {"grid_snapped_rows", "grid_snap_max_offset_ms"}
+    extra = set(meta) - {
+        "source",
+        "venue",
+        "symbol",
+        "dataset",
+        "interval",
+        "fetched_at",
+    }
+    if extra and (
+        dataset != "funding"
+        or extra != snap_keys
+        or not all(meta[key].isdigit() for key in snap_keys)
+        or int(meta["grid_snap_max_offset_ms"]) > FUNDING_SNAP_TOLERANCE_MS
+    ):
+        raise StudyError(f"{path.name}: provenance mismatch")
     if (
         not header.startswith("# ")
-        or len(meta) != 6
+        or len(meta) != 6 + len(extra)
         or meta["venue"] != "BINANCE-USDM"
         or meta["symbol"] != symbol
         or meta["dataset"] != dataset
