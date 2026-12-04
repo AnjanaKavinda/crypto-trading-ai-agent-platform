@@ -22,6 +22,7 @@ from trading_platform_api.research.evaluation import (
     curve_stats,
     portfolio_curve,
 )
+from trading_platform_api.research.futures_data import MAX_HALT_HOURS
 from trading_platform_api.research.report import StudyError, _jsonable
 from trading_platform_api.research.walk_forward import window_bounds
 
@@ -139,8 +140,12 @@ def _simulate(
     if (
         times != tuple(c.open_time for c in data.perp)
         or times != tuple(c.open_time for c in data.mark)
-        or any(b != a + HOUR for a, b in zip(times, times[1:]))
+        or any(
+            not HOUR <= b - a <= (MAX_HALT_HOURS + 1) * HOUR or (b - a) % HOUR
+            for a, b in zip(times, times[1:])
+        )
     ):
+        # Amendment 3: only trading halts of at most MAX_HALT_HOURS are allowed.
         raise StudyError("Carry candles must share a contiguous 1h timeline.")
     funding = dict(data.funding)
     expected_funding = {t for t in times if t.hour % 8 == 0 and t.minute == 0}

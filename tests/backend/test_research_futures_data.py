@@ -15,8 +15,10 @@ from trading_platform_api.research.candles import (
 )
 from trading_platform_api.research.futures_data import (
     HOUR_MS,
+    check_common_halts,
     fetch_futures_data,
     format_dataset,
+    scan_rows,
     snap_funding,
     validate_rows,
 )
@@ -138,7 +140,9 @@ def test_fetch_rejects_bad_provider_or_cross_market_coverage(bad):
 def test_synthetic_candle_quality_rules(defect):
     rows = synthetic_rows(3)
     if defect == "gap":
-        rows.pop(1)
+        # Amendment 3 accepts a halt of up to 3 hours; 4 missing still fails.
+        rows = synthetic_rows(7)
+        del rows[1:5]
     elif defect == "duplicate":
         rows[1] = rows[0]
     elif defect == "grid":
@@ -363,9 +367,9 @@ def test_amendment2_early_closed_candle_needs_an_on_time_successor():
             start_ms=BASE,
             end_ms=BASE + 4 * HOUR_MS,
         )
-    gap = synthetic_rows(4)
+    gap = synthetic_rows(7)
     gap[1][6] = str(BASE + HOUR_MS + 5)
-    del gap[2]
+    del gap[2:6]  # longer than an Amendment 3 halt
     with pytest.raises(CandleDataError, match="off-grid"):
         validate_rows(
             gap,
@@ -442,3 +446,137 @@ def test_amendment2_spot_flag_is_opt_in():
         parse_candle_csv(document)
     series = parse_candle_csv(document, allow_exchange_short=True)
     assert series.short_candles == (START + timedelta(hours=1),)
+
+
+@pytest.mark.parametrize(("missing", "accepted"), [(1, True), (3, True), (4, False)])
+def test_amendment3_trading_halt_of_at_most_three_hours(missing, accepted):
+    # SYNTHETIC: an exchange halt removed `missing` hourly candles after 01:00.
+    rows = synthetic_rows(10)
+    del rows[2 : 2 + missing]
+    run = lambda: validate_rows(  # noqa: E731
+        rows,
+        symbol="BTCUSDT",
+        dataset="klines",
+        start_ms=BASE,
+        end_ms=BASE + 10 * HOUR_MS,
+    )
+    if accepted:
+        assert run() == [
+            f"BTCUSDT klines trading halt: {missing} missing candle(s)"
+            " from 2024-01-01T02:00:00+00:00"
+        ]
+    else:
+        with pytest.raises(CandleDataError, match="off-grid"):
+            run()
+
+
+def test_amendment3_early_close_then_halt_is_accepted():
+    # SYNTHETIC: as XRP on 2023-03-24, a candle closes early and the next hour is missing.
+    rows = synthetic_rows(5)
+    rows[1][6] = str(BASE + HOUR_MS + 20 * 60_000)
+    del rows[2]
+    events = validate_rows(
+        rows,
+        symbol="XRPUSDT",
+        dataset="klines",
+        start_ms=BASE,
+        end_ms=BASE + 5 * HOUR_MS,
+    )
+    assert len(events) == 2 and "closed early" in events[0] and "halt" in events[1]
+
+
+def test_amendment3_halt_must_be_common_to_spot_and_perp():
+    rows = {name: synthetic_rows(6) for name in ("spot", "klines", "premium", "mark")}
+    for name in ("spot", "klines"):
+        del rows[name][3]
+    check_common_halts("BTCUSDT", rows, BASE, BASE + 6 * HOUR_MS)  # mark may trade on
+    only_spot = {**rows, "klines": synthetic_rows(6)}
+    with pytest.raises(CandleDataError, match="not common to Spot and perpetual"):
+        check_common_halts("BTCUSDT", only_spot, BASE, BASE + 6 * HOUR_MS)
+    mark_gap = {**rows, "mark": synthetic_rows(6)[:1] + synthetic_rows(6)[2:]}
+    with pytest.raises(CandleDataError, match="mark candle missing where Spot traded"):
+        check_common_halts("BTCUSDT", mark_gap, BASE, BASE + 6 * HOUR_MS)
+
+
+def test_scan_rows_lists_every_anomaly_without_raising():
+    # SYNTHETIC: one early close, one 5-hour gap (too long), one missing tail candle.
+    rows = synthetic_rows(12)
+    rows[0][6] = str(BASE + 60_000)
+    del rows[3:8]
+    rows.pop()
+    found = scan_rows(
+        rows,
+        symbol="BTCUSDT",
+        dataset="klines",
+        start_ms=BASE,
+        end_ms=BASE + 12 * HOUR_MS,
+    )
+    assert any("closed early" in f for f in found)
+    assert any("gap of 5 candle(s) from 2024-01-01T03:00:00" in f for f in found)
+    assert any("1 missing candle(s) at the end" in f for f in found)
+    funding = [
+        [str(BASE), "0"],
+        [str(BASE + 20 * HOUR_MS), "0"],
+        [str(BASE + 20 * HOUR_MS + 9), "0"],
+    ]
+    found = scan_rows(
+        funding,
+        symbol="SOLUSDT",
+        dataset="funding",
+        start_ms=BASE,
+        end_ms=BASE + 17 * HOUR_MS,
+    )
+    assert any("missing regular settlement 2024-01-01T08:00:00" in f for f in found)
+    assert any("extra settlement on the hour 2024-01-01T20:00:00" in f for f in found)
+    assert any("off-grid" in f for f in found)
+
+
+def test_amendment3_spot_halt_flag_is_opt_in():
+    # SYNTHETIC Spot file with the 01:00 candle missing; default parsing still rejects it.
+    rows = [
+        (
+            BASE + i * HOUR_MS,
+            "100",
+            "101",
+            "99",
+            "100",
+            "1",
+            BASE + (i + 1) * HOUR_MS - 1,
+        )
+        for i in (0, 2, 3)
+    ]
+    document = format_candle_csv(
+        source="binance-spot-rest-v3-klines",
+        symbol="BTCUSDT",
+        timeframe="1h",
+        fetched_at=START + timedelta(days=1),
+        rows=rows,
+    )
+    with pytest.raises(CandleDataError, match="not contiguous"):
+        parse_candle_csv(document)
+    series = parse_candle_csv(document, max_gap_steps=3)
+    assert series.missing_candles == (START + timedelta(hours=1),)
+
+
+def test_scan_mode_collects_failures_instead_of_raising():
+    # SYNTHETIC provider with a Spot/perp misalignment; scan mode must not raise.
+    findings: list[str] = []
+    fetch_futures_data(
+        symbol="BTCUSDT",
+        start=START,
+        now=START + timedelta(hours=16),
+        client=synthetic_client(bad="alignment"),
+        pause_seconds=0,
+        scan=findings,
+    )
+    assert any(f.startswith("WOULD FAIL") for f in findings)
+    clean: list[str] = []
+    fetch_futures_data(
+        symbol="BTCUSDT",
+        start=START,
+        now=START + timedelta(hours=16),
+        client=synthetic_client(),
+        pause_seconds=0,
+        scan=clean,
+    )
+    assert not any(f.startswith("WOULD FAIL") for f in clean)

@@ -489,3 +489,25 @@ def test_amendment2_still_requires_every_regular_settlement():
     missing = tuple(item for item in data.funding if item[0] != START + 8 * HOUR)
     with pytest.raises(StudyError, match="exact 8h grid"):
         carry.simulate(replace(data, funding=missing), synthetic_margins(), D(1000))
+
+
+def test_amendment3_pending_entry_fills_at_next_candle_after_a_halt():
+    # SYNTHETIC: the 17:00 candle (the planned entry hour) is missing in a halt.
+    data = synthetic_data()
+    keep = lambda bars: tuple(b for b in bars if b.open_time != START + 17 * HOUR)  # noqa: E731
+    halted = replace(
+        data, spot=keep(data.spot), perp=keep(data.perp), mark=keep(data.mark)
+    )
+    (episode,) = carry.simulate(halted, synthetic_margins(), D(1000)).episodes
+    assert episode.entry_time == START + 18 * HOUR
+
+
+def test_amendment3_longer_halt_still_fails():
+    data = synthetic_data()
+    gone = {START + h * HOUR for h in (17, 18, 19, 20)}
+    keep = lambda bars: tuple(b for b in bars if b.open_time not in gone)  # noqa: E731
+    halted = replace(
+        data, spot=keep(data.spot), perp=keep(data.perp), mark=keep(data.mark)
+    )
+    with pytest.raises(StudyError, match="contiguous 1h timeline"):
+        carry.simulate(halted, synthetic_margins(), D(1000))

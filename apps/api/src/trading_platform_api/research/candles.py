@@ -70,6 +70,8 @@ class CandleSeries:
     content_sha256: str
     # Amendment 2 (E11b only): exchange-shortened candles accepted as recorded.
     short_candles: tuple[datetime, ...] = ()
+    # Amendment 3 (E11b only): open times of candles missing in a trading halt.
+    missing_candles: tuple[datetime, ...] = ()
 
     @property
     def instrument_id(self) -> str:
@@ -119,13 +121,19 @@ def _parse_metadata(line: str) -> dict[str, str]:
 
 
 def parse_candle_csv(
-    text: str, *, research_only: bool = False, allow_exchange_short: bool = False
+    text: str,
+    *,
+    research_only: bool = False,
+    allow_exchange_short: bool = False,
+    max_gap_steps: int = 0,
 ) -> CandleSeries:
     """Parse and validate one provenance-stamped candle CSV document.
 
     ``research_only`` also accepts ``RESEARCH_ONLY_SPOT_SYMBOLS`` (tournament).
     ``allow_exchange_short`` (E11b Amendment 2 only) accepts a candle that the
-    exchange closed early, unchanged, if the next candle still opens on time.
+    exchange closed early, unchanged, if a later candle follows it.
+    ``max_gap_steps`` (E11b Amendment 3 only) accepts a run of at most that many
+    missing candles as a trading halt; they are reported, never filled.
     """
     lines = text.splitlines()
     if len(lines) < 3:
@@ -156,6 +164,7 @@ def parse_candle_csv(
     candles: list[Candle] = []
     previous_ms: int | None = None
     shorts: list[datetime] = []
+    missing: list[datetime] = []
     for offset, row in enumerate(reader):
         line = offset + 3
         if len(row) != len(CSV_HEADER):
@@ -165,7 +174,17 @@ def parse_candle_csv(
             raise CandleDataError(f"line {line}: open_time_ms must be an integer.")
         if open_ms % step_ms != 0:
             raise CandleDataError(f"line {line}: candle is not aligned to {timeframe}.")
-        if previous_ms is not None and open_ms != previous_ms + step_ms:
+        if (
+            previous_ms is not None
+            and open_ms > previous_ms + step_ms
+            and (open_ms - previous_ms) % step_ms == 0
+            and (open_ms - previous_ms) // step_ms - 1 <= max_gap_steps
+        ):
+            missing.extend(
+                _utc_from_ms(str(at), "gap", line)
+                for at in range(previous_ms + step_ms, open_ms, step_ms)
+            )
+        elif previous_ms is not None and open_ms != previous_ms + step_ms:
             gap_start = _utc_from_ms(str(previous_ms + step_ms), "gap", line)
             raise CandleDataError(
                 f"line {line}: candles are not contiguous; first missing candle "
@@ -216,6 +235,7 @@ def parse_candle_csv(
         candles=tuple(candles),
         content_sha256=digest,
         short_candles=tuple(shorts),
+        missing_candles=tuple(missing),
     )
 
 
