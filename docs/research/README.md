@@ -452,6 +452,40 @@ It prints one READY/PROBLEM line per evaluation and exits `1` on any PROBLEM.
 - Only the latest closed candle is evaluated per run; candles missed between
   runs are not backfilled.
 
+### Candle-close scheduler (SE2b)
+
+Opt-in, local research mode only. Set this before starting the API:
+
+```powershell
+$env:TRADING_PLATFORM_SIGNAL_SCHEDULER = "enabled"
+```
+
+(The Docker-local stack does not pass this variable to the API container yet;
+`compose.yaml` is outside this change, so use the local `.venv` API for now.)
+
+While the API runs, at each close of every timeframe the registered strategies
+use (today 4h and 1d) plus a 30-second delay for the exchange to publish the
+candle, the scheduler refreshes each approved Spot pair for that timeframe
+through the same validated refresh path as the browser (501-candle window
+ending at the close), then runs the signal engine for exactly the pairs that
+refreshed. Public candle data only; SIMULATED research records; no order path.
+
+- **Retries:** a busy/rate-limited (409/429) or server-side (5xx) refresh is
+  retried after 30 s and 120 s (3 attempts). Other refusals (e.g. collection
+  not enabled) are not retried. A pair still failing is a `REFRESH_FAILED` gap
+  and is not evaluated; an engine error is an `ENGINE_FAILED` gap.
+- **Missed closes:** a close the scheduler reaches more than 15 minutes late
+  (for example after the computer slept) is a `MISSED_CLOSE` gap. It is never
+  run late or back-filled as if it had run on time. Closes before the API
+  started are not gaps; the daily check still covers them.
+- **Idempotent with the daily check:** the signal store keeps one record per
+  strategy, version, market, symbol, timeframe and candle close.
+- **Status for the desk:** `GET /api/research/signal-engine/schedule` returns
+  `enabled` (or the reason it is off), timeframes, `next_due_close`,
+  `last_run` (status `OK` / `PARTIAL` / `FAILED`), the last 50 runs and the
+  last 200 gaps, newest first. The log is in memory and resets when the API
+  restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
+
 ### Signals API (SE3)
 
 Read-only, local research mode only (the desk reads it same-origin):

@@ -144,7 +144,13 @@ def _simulate(
         raise StudyError("Carry candles must share a contiguous 1h timeline.")
     funding = dict(data.funding)
     expected_funding = {t for t in times if t.hour % 8 == 0 and t.minute == 0}
-    if set(funding) != expected_funding or len(funding) != len(data.funding):
+    # Amendment 2: extra settlements on exact hours are real cash flows;
+    # every regular 00/08/16 settlement must still be present.
+    if (
+        not expected_funding <= set(funding)
+        or not set(funding) <= set(times)
+        or len(funding) != len(data.funding)
+    ):
         raise StudyError("Carry funding settlements must cover the exact 8h grid.")
     recent: list[Decimal] = []
     cash = capital
@@ -259,7 +265,8 @@ def _simulate(
                 )
                 if not always_on and adverse > D("0.02") * p["notional"]:
                     pending = "BASIS_STOP"
-        if at in funding and len(recent) == 3 and not always_on:
+        # Decisions stay at the regular 00/08/16 settlements only.
+        if at in expected_funding and len(recent) == 3 and not always_on:
             average = sum(recent, D(0)) / 3
             if position is None and average >= D("0.0001"):
                 pending = "ENTER"
@@ -409,6 +416,7 @@ def evaluate_set(
         naive = [simulate(d, margins, per_symbol, always_on=True) for d in data]
         summary = set_summary(results, naive, development=development)
         summary["datasets"] = {d.symbol: d.digests for d in data}
+        summary["exchange_events"] = {d.symbol: list(d.events) for d in data}
         summary["period"] = {"start": start, "end_exclusive": end}
         return summary
     except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError) as exc:
@@ -600,6 +608,7 @@ def _run_carry_study(
             "Historical margin tiers are owner-supplied sourced inputs, not independently authenticated.",
             "Bootstrap assumes independent episodes; correlated coins reduce effective evidence.",
             "No qualification, trading, promotion or live authority.",
+            "Amendment 2: exchange-shortened 1h candles and off-schedule funding settlements are accepted unchanged; each set lists them under exchange_events.",
         ],
     }
     out.mkdir(parents=True, exist_ok=True)

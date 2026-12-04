@@ -68,6 +68,8 @@ class CandleSeries:
     fetched_at: datetime
     candles: tuple[Candle, ...]
     content_sha256: str
+    # Amendment 2 (E11b only): exchange-shortened candles accepted as recorded.
+    short_candles: tuple[datetime, ...] = ()
 
     @property
     def instrument_id(self) -> str:
@@ -116,10 +118,14 @@ def _parse_metadata(line: str) -> dict[str, str]:
     return fields
 
 
-def parse_candle_csv(text: str, *, research_only: bool = False) -> CandleSeries:
+def parse_candle_csv(
+    text: str, *, research_only: bool = False, allow_exchange_short: bool = False
+) -> CandleSeries:
     """Parse and validate one provenance-stamped candle CSV document.
 
     ``research_only`` also accepts ``RESEARCH_ONLY_SPOT_SYMBOLS`` (tournament).
+    ``allow_exchange_short`` (E11b Amendment 2 only) accepts a candle that the
+    exchange closed early, unchanged, if the next candle still opens on time.
     """
     lines = text.splitlines()
     if len(lines) < 3:
@@ -149,6 +155,7 @@ def parse_candle_csv(text: str, *, research_only: bool = False) -> CandleSeries:
     step_ms = TIMEFRAME_SECONDS[timeframe] * 1000
     candles: list[Candle] = []
     previous_ms: int | None = None
+    shorts: list[datetime] = []
     for offset, row in enumerate(reader):
         line = offset + 3
         if len(row) != len(CSV_HEADER):
@@ -166,7 +173,14 @@ def parse_candle_csv(text: str, *, research_only: bool = False) -> CandleSeries:
             )
         open_time = _utc_from_ms(row[0], "open_time_ms", line)
         close_ms = row[6]
-        if close_ms != str(open_ms + step_ms - 1):
+        short = (
+            allow_exchange_short
+            and close_ms.isdigit()
+            and open_ms <= int(close_ms) < open_ms + step_ms - 1
+        )
+        if short:
+            shorts.append(open_time)
+        elif close_ms != str(open_ms + step_ms - 1):
             raise CandleDataError(
                 f"line {line}: {symbol} candle opening at {open_time.isoformat()} "
                 f"has close_time_ms {close_ms}, expected {open_ms + step_ms - 1}; "
@@ -188,6 +202,10 @@ def parse_candle_csv(text: str, *, research_only: bool = False) -> CandleSeries:
             raise CandleDataError("The candle file exceeds the supported size.")
     if not candles:
         raise CandleDataError("The candle file has no candles.")
+    if shorts and shorts[-1] == candles[-1].open_time:
+        raise CandleDataError(
+            "The last candle closed early; it must be followed by an on-time candle."
+        )
     digest = sha256(text.encode("utf-8")).hexdigest()
     return CandleSeries(
         source=meta["source"],
@@ -197,6 +215,7 @@ def parse_candle_csv(text: str, *, research_only: bool = False) -> CandleSeries:
         fetched_at=fetched_at,
         candles=tuple(candles),
         content_sha256=digest,
+        short_candles=tuple(shorts),
     )
 
 
