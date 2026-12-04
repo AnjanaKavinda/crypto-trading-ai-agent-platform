@@ -443,3 +443,12 @@ th { position: sticky; top: 0; background: var(--surface-raised); color: #cfe3ff
 .imported-verdict h4 { margin: .6rem 0 .2rem; font-size: .82rem; color: #cfe3ff; }
 .fullscreen-only { display: none; }
 .charts-workspace.is-fullscreen .fullscreen-only, .charts-workspace:fullscreen .fullscreen-only { display: inline-block; }
+
+/* UF1: Spot | Futures market switch. Futures mode shows only the Futures views. */
+.desk-market { flex: none; }
+.chip-futures { background: #2a1830; color: #e0a3f0; }
+body[data-market="futures"] .desk-panel > :not(.futures-view) { display: none !important; }
+body:not([data-market="futures"]) .futures-view { display: none; }
+.futures-sizing-result dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .8rem; margin: .4rem 0; }
+.futures-sizing-result dt { color: var(--muted, #9aa4b2); }
+.futures-sizing-result .skip-flag { color: #f0a35e; font-weight: 700; }

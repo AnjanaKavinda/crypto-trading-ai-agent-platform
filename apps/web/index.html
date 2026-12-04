@@ -18,9 +18,14 @@
         <button type="button" role="tab" id="tab-strategy-lab" aria-controls="panel-strategy-lab" aria-selected="false" tabindex="-1">Strategy lab</button>
         <button type="button" role="tab" id="tab-my-results" aria-controls="panel-my-results" aria-selected="false" tabindex="-1">My results</button>
       </div>
+      <div id="desk-market" class="segmented desk-market" role="group" aria-label="Market">
+        <button id="market-spot" type="button" data-market="spot" aria-pressed="true">Spot</button>
+        <button id="market-futures" type="button" data-market="futures" aria-pressed="false">Futures</button>
+      </div>
       <div class="desk-status" role="group" aria-label="Desk status">
         <span id="desk-mode" class="status-chip chip-mode">Mode: RESEARCH</span>
         <span id="desk-live" class="status-chip chip-live" title="This interface has no order, approval or execution path.">Live trading: OFF</span>
+        <span id="desk-futures-badge" class="status-chip chip-futures" hidden>Research only — simulation, no account, live OFF</span>
         <span id="desk-freshness" class="status-chip" role="status" aria-live="polite" data-state="pending">Data: reading stored snapshots…</span>
       </div>
     </header>
@@ -28,6 +33,43 @@
     <main class="desk-main">
       <!-- TODAY -->
       <section id="panel-today" class="desk-panel today-panel" role="tabpanel" aria-labelledby="tab-today">
+        <section class="card futures-view" aria-labelledby="futures-sizing-heading">
+          <h2 id="futures-sizing-heading" class="card-title">Futures sizing preview · RESEARCH_PROPOSAL</h2>
+          <p class="card-note">Simulation only: isolated margin, leverage 1–3×, no account and never an order. Liquidation is approximate (1 ÷ leverage − maintenance rate; fees and funding ignored).</p>
+          <form id="futures-sizing" class="signal-sizing futures-sizing" novalidate>
+            <label>Account size (USDT)
+              <input id="futures-account" inputmode="decimal" autocomplete="off" placeholder="e.g. 1000">
+            </label>
+            <label>Risk per trade (%)
+              <input id="futures-risk" inputmode="decimal" autocomplete="off" value="1">
+            </label>
+            <label>Leverage (isolated)
+              <select id="futures-leverage">
+                <option value="1" selected>1×</option>
+                <option value="2">2×</option>
+                <option value="3">3×</option>
+              </select>
+            </label>
+            <label>Side
+              <select id="futures-side">
+                <option value="long" selected>Long</option>
+                <option value="short">Short</option>
+              </select>
+            </label>
+            <label>Entry price
+              <input id="futures-entry" inputmode="decimal" autocomplete="off">
+            </label>
+            <label>Stop price
+              <input id="futures-stop" inputmode="decimal" autocomplete="off">
+            </label>
+            <label>Maintenance margin rate (%)
+              <input id="futures-maintenance" inputmode="decimal" autocomplete="off" placeholder="from the exchange tier table">
+            </label>
+          </form>
+          <div id="futures-sizing-result" class="futures-sizing-result" role="status" aria-live="polite">
+            <p class="card-note">Enter the account, entry, stop and maintenance rate to see a preview.</p>
+          </div>
+        </section>
         <div class="today-grid">
           <section class="card" aria-labelledby="today-heading">
             <h2 id="today-heading" class="card-title">Five coins · <span id="today-timeframe">4h</span></h2>
@@ -107,6 +149,10 @@
 
       <!-- CHARTS -->
       <section id="panel-charts" class="desk-panel charts-panel" role="tabpanel" aria-labelledby="tab-charts" hidden>
+        <section class="card futures-view" aria-labelledby="futures-chart-heading">
+          <h2 id="futures-chart-heading" class="card-title">Futures chart</h2>
+          <p id="futures-chart-status" class="error-text" role="status" data-state="unavailable">Futures chart unavailable: the local research API does not serve perpetual candles, funding rates or basis yet, so nothing is drawn.</p>
+        </section>
         <div id="charts-workspace" class="charts-workspace" data-drawer="open" data-markets="open">
           <div class="pillbar-row">
             <div id="indicator-toolbar" class="indicator-toolbar" role="toolbar" aria-label="Indicators"></div>
@@ -276,6 +322,10 @@
 
       <!-- STRATEGY LAB -->
       <section id="panel-strategy-lab" class="desk-panel lab-panel" role="tabpanel" aria-labelledby="tab-strategy-lab" hidden>
+        <section class="card futures-view" aria-labelledby="futures-lab-heading">
+          <h2 id="futures-lab-heading" class="card-title">Futures strategies</h2>
+          <p id="futures-lab-status" class="card-note" role="status" data-state="unavailable">No Futures verdict is served by the local research API yet, so no funding-carry result is shown.</p>
+        </section>
         <section class="card" aria-labelledby="lab-imported-heading">
           <h2 id="lab-imported-heading" class="card-title">Imported study verdicts</h2>
           <p class="card-note">Study reports the owner imported into the local research API. Research evidence only — a historical result, not the odds of the next trade.</p>
@@ -309,6 +359,10 @@
 
       <!-- MY RESULTS -->
       <section id="panel-my-results" class="desk-panel results-panel" role="tabpanel" aria-labelledby="tab-my-results" hidden>
+        <section class="card futures-view" aria-labelledby="futures-results-heading">
+          <h2 id="futures-results-heading" class="card-title">Futures results</h2>
+          <p class="card-note">Futures is research only in Phase 1: there is no account and no Futures trade to record.</p>
+        </section>
         <section class="card" aria-labelledby="results-heading">
           <h2 id="results-heading" class="card-title">My results vs baselines</h2>
           <p class="card-note">Your own results, scored by the pre-registered owner-results protocol. Recorded trades (net of fees) are compared with cash and buy-and-hold; NO_TRADE decisions with holding over a fixed horizon. Kept separate from strategy evidence.</p>
