@@ -10,7 +10,8 @@ state, reason codes, evidence and SIMULATED levels under fixed costs.
 ``actionable`` is derived, never supplied: it is true ONLY when the stage is
 FORWARD_PASS, the data quality is VALID and fresh, and the side is not
 NO_TRADE. Every other record is research / NO_TRADE evidence and must carry
-at least one reason code. Records are append-only; identity is the natural
+at least one reason code. ``SELL`` opens a simulated short and is allowed on
+``usdm`` only; a Spot long is closed with ``EXIT`` (SE2 review on #516). Records are append-only; identity is the natural
 key (strategy, version, market, symbol, timeframe, candle close), so a repeat
 evaluation of the same candle returns the first stored record.
 
@@ -214,6 +215,9 @@ class SignalRecord:
         has_levels = any(value is not None for value in levels.values())
         if self.data_quality_status != "VALID" and self.side != "NO_TRADE":
             raise ValueError("Data that is not VALID can only give NO_TRADE.")
+        if self.side == "SELL" and self.market == "spot":
+            # SELL with entry levels opens a short; a Spot long closes with EXIT.
+            raise ValueError("Spot cannot open a short: use EXIT to close a long.")
         if self.side in {"NO_TRADE", "EXIT"}:
             if has_levels or size is not None:
                 raise ValueError(f"{self.side} carries no simulated entry levels.")

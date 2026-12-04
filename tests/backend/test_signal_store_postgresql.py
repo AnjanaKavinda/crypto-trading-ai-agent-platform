@@ -34,6 +34,9 @@ def test_signal_append_is_idempotent_per_candle_and_fails_closed(database_url):
         assert await store.get(str(record.signal_id)) == record
         with pytest.raises(SignalConflictError):
             await store.append(replace(record, strategy_sha256="c" * 64))
+        # SE2: a repeat on different data for the same candle is a conflict.
+        with pytest.raises(SignalConflictError):
+            await store.append(replace(record, dataset_sha256="d" * 64))
         next_candle = replace(
             record,
             candle_close_time=datetime(2026, 12, 5, tzinfo=UTC),

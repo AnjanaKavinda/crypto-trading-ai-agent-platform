@@ -417,8 +417,40 @@ is `VALID` and `CURRENT`, that EMA 20/50/500, ATR 14, Bollinger 20 and RSI 14
 are `AVAILABLE` on both timeframes (501 candles warm up EMA 500 and give
 Strategy A's SMA200 enough history), and that the decision-journal and strategy-signal
 reads return 200. It writes `research-output/daily-check-<UTC date>.md` with
-READY/PROBLEM per check and exits `1` on any PROBLEM. It only refreshes and
-reads: it never records a decision, journal entry or outcome.
+READY/PROBLEM per check and exits `1` on any PROBLEM. It refreshes and reads,
+and finally runs the signal engine (below); it never records a decision,
+journal entry or outcome.
+
+### Signal engine (SE2)
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research signal-engine
+```
+
+Runs `POST /api/research/signal-engine/run` once (the daily check also calls it
+last). For each registered strategy version (`trend-daily-regime` v1 on 1d,
+`range-reversion-4h` v1 on 4h) and each approved Spot pair it evaluates the
+latest closed candle of the persisted snapshot and appends one C-110
+SIMULATED signal record (signal at the close, simulated fill at the next open).
+It prints one READY/PROBLEM line per evaluation and exits `1` on any PROBLEM.
+
+- **Freshness rule:** data is fresh only when the snapshot's last candle is the
+  most recent closed candle for that timeframe at run time. Otherwise the
+  record is `NO_TRADE` with `DATA_STALE` and
+  `FRESHNESS_RULE_LAST_CANDLE_IS_LATEST_CLOSED`, so refresh first.
+- **Fail closed:** quality not `VALID` → `NO_TRADE` / `DATA_INVALID`; too few
+  candles → `WARMUP`; a strategy whose stage is `FAIL` carries
+  `STRATEGY_FAILED_VALIDATION`; any stage other than `FORWARD_PASS` is research
+  only (`RESEARCH_ONLY_STAGE_<stage>`). Only `FORWARD_PASS` with `VALID`, fresh
+  data is `actionable`. Spot never gives `SELL` (a long closes with `EXIT`).
+- **Position state** is the backtest engine's replay of the frozen rules over
+  the snapshot window; the BUY entry level is the signal close plus modelled
+  slippage (reference only; the simulated fill is the next open).
+- A rerun for the same candle shows `ALREADY_RECORDED`; a rerun on different
+  data for the same candle shows `CONFLICT` and nothing is overwritten. A pair
+  without a readable snapshot shows `UNAVAILABLE` and nothing is recorded.
+- Only the latest closed candle is evaluated per run; candles missed between
+  runs are not backfilled.
 
 **Windows Task Scheduler** (daily, after the 00:00 UTC daily close, e.g.
 06:00 Asia/Colombo):
