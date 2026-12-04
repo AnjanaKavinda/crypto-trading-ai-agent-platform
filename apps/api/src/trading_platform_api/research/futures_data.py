@@ -48,10 +48,18 @@ def _number(value: str) -> Decimal:
 
 def validate_rows(
     rows: list[list[str]], *, symbol: str, dataset: str, start_ms: int, end_ms: int
-) -> None:
-    """Require the entire requested half-open grid; never repair provider data."""
+) -> list[str]:
+    """Require the entire requested half-open grid; never repair provider data.
+
+    E11b Amendment 2: an exchange-shortened 1h candle followed by an on-time
+    candle, and an extra funding settlement on an exact hour strictly between
+    two regular settlements, are accepted unchanged and returned as events.
+    """
     step = FUNDING_MS if dataset == "funding" else HOUR_MS
     expected = start_ms + (-start_ms) % step
+    events: list[str] = []
+    previous = -1
+    last_short = False
     for row in rows:
         try:
             at = int(row[0])
@@ -59,6 +67,21 @@ def validate_rows(
             raise CandleDataError(
                 f"{symbol} {_stamp(expected)}: invalid timestamp"
             ) from exc
+        if (
+            dataset == "funding"
+            and at != expected
+            and at % HOUR_MS == 0
+            and max(previous, expected - FUNDING_MS) < at < min(expected, end_ms)
+        ):
+            try:
+                if len(row) != 2:
+                    raise ValueError("invalid funding row")
+                _number(row[1])
+            except (ValueError, InvalidOperation) as exc:
+                _fail(symbol, at, str(exc))
+            events.append(f"{symbol} extra funding settlement {_stamp(at)}")
+            previous = at
+            continue
         if at != expected or at >= end_ms:
             _fail(
                 symbol,
@@ -74,7 +97,14 @@ def validate_rows(
             else:
                 if len(row) != 7:
                     raise ValueError("invalid candle row")
-                if int(row[6]) != at + HOUR_MS - 1:
+                close_ms = int(row[6])
+                last_short = at <= close_ms < at + HOUR_MS - 1
+                if last_short:
+                    events.append(
+                        f"{symbol} {dataset} candle {_stamp(at)} closed early"
+                        f" at {_stamp(close_ms)}"
+                    )
+                elif close_ms != at + HOUR_MS - 1:
                     raise ValueError("close_time mismatch")
                 if at + HOUR_MS > end_ms:
                     raise ValueError("unclosed candle")
@@ -91,14 +121,18 @@ def validate_rows(
                     raise ValueError("invalid price or volume")
         except (ValueError, InvalidOperation) as exc:
             _fail(symbol, at, str(exc))
+        previous = at
         expected += step
+    if last_short:
+        _fail(symbol, previous, "early-closed final candle has no on-time successor")
     if expected < end_ms or not rows:
         # Funding only needs settlements strictly before the closed-hour boundary.
         _fail(symbol, expected, "missing observation")
+    return events
 
 
 def snap_funding(rows: list[list[str]]) -> tuple[list[list[str]], int, int]:
-    """Place settlements within the tolerance on their 8h boundary.
+    """Place settlements within the tolerance on their 8h (else 1h) boundary.
 
     Returns the rows, how many were moved and the largest offset moved (ms).
     Rows further off, or with an unreadable time, are left for validation to reject.
@@ -112,6 +146,9 @@ def snap_funding(rows: list[list[str]]) -> tuple[list[list[str]], int, int]:
             snapped.append(row)
             continue
         boundary = (at + FUNDING_MS // 2) // FUNDING_MS * FUNDING_MS
+        if abs(at - boundary) > FUNDING_SNAP_TOLERANCE_MS:
+            # Amendment 2: an extra settlement may sit on an exact hour.
+            boundary = (at + HOUR_MS // 2) // HOUR_MS * HOUR_MS
         offset = abs(at - boundary)
         if 0 < offset <= FUNDING_SNAP_TOLERANCE_MS:
             snapped.append([str(boundary), *row[1:]])
@@ -263,6 +300,7 @@ def fetch_futures_data(
                 now=datetime.fromtimestamp(end_ms / 1000, UTC),
                 client=http,
                 pause_seconds=pause_seconds,
+                allow_exchange_short=True,
             )
         except (TypeError, IndexError, KeyError, OverflowError, OSError) as exc:
             raise CandleDataError(
