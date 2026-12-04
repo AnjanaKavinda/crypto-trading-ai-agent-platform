@@ -110,6 +110,8 @@ def test_simulated_levels_are_checked() -> None:
         simulated_size_fraction=Decimal("0.5"),
     )
     assert sell.actionable is True
+    with pytest.raises(ValueError, match="Spot cannot open a short"):
+        replace(sell, market="spot")
     with pytest.raises(ValueError, match="no simulated entry"):
         signal(side="EXIT")
 

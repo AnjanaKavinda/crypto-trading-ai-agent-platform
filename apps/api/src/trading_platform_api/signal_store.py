@@ -3,8 +3,9 @@
 Signals are kept in the existing lineage store. One record per natural key
 (strategy, version, market, symbol, timeframe, candle close): the first stored
 evaluation wins and a repeat evaluation of the same candle returns it
-unchanged. A repeat that disagrees on the strategy digest or the side means
-the evidence changed under the same identity and fails closed.
+unchanged. A repeat that disagrees on the strategy digest, the side or the
+dataset digest means the evidence changed under the same identity and fails
+closed (reported as a conflict, never a silent no-op).
 
 Research evidence only: no order path and no execution authority.
 """
@@ -71,10 +72,11 @@ class SignalStore:
                 ).scalar_one_or_none()
                 if exists is not None:
                     saved = await self._read(store, signal_id)
-                    if (saved.strategy_sha256, saved.side) != (
-                        record.strategy_sha256,
-                        record.side,
-                    ):
+                    if (
+                        saved.strategy_sha256,
+                        saved.side,
+                        saved.dataset_sha256,
+                    ) != (record.strategy_sha256, record.side, record.dataset_sha256):
                         raise SignalConflictError(
                             "A different signal is already recorded for this candle."
                         )

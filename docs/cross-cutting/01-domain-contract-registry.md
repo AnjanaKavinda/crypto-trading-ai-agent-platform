@@ -1254,12 +1254,15 @@ target and size fraction under fixed fee and slippage bps; created time.
 data is `VALID` and fresh, and the side is not `NO_TRADE`. Every other record
 is research / NO_TRADE evidence and needs at least one reason code. Data that
 is not `VALID` can only give `NO_TRADE`; `NO_TRADE` and `EXIT` carry no entry
-levels; a record cannot be created before its candle closes. All money and
+levels; `SELL` opens a simulated short and is allowed on `usdm` only (a Spot
+long closes with `EXIT`; SE2 review, #516 `claude-correction:se2-from-se1-review`);
+a record cannot be created before its candle closes. All money and
 price values are `Decimal`.
 
 Identity is UUIDv5 of (strategy id, version, market, symbol, timeframe, candle
 close). Records are append-only in the existing lineage store (migration 0016
 only extends its contract allowlist): the first evaluation of a candle wins, a
-repeat returns it, and a repeat with a different strategy digest or side fails
-closed (`SignalConflictError`). Qualification, approval and execution flags
+repeat returns it, and a repeat with a different strategy digest, side or
+dataset SHA-256 fails closed (`SignalConflictError`, reported by the SE2 runner
+as `CONFLICT`). Qualification, approval and execution flags
 are fixed false; there is no order path.

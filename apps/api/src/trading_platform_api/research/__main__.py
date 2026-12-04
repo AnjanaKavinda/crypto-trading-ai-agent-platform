@@ -8,6 +8,7 @@ python -m trading_platform_api.research run --strategy range-reversion-4h \
     --protocol v2 --timeframe 4h
 python -m trading_platform_api.research tournament --protocol tournament-v1
 python -m trading_platform_api.research daily-check
+python -m trading_platform_api.research signal-engine
 python -m trading_platform_api.research record-verdict research-output/<report>.json
 """
 
@@ -127,6 +128,12 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--base-url", default=daily_check.DEFAULT_BASE_URL)
     check.add_argument("--out", default="research-output", type=Path)
 
+    engine = commands.add_parser(
+        "signal-engine",
+        help="Run the signal engine once through the local API (SIMULATED records).",
+    )
+    engine.add_argument("--base-url", default=daily_check.DEFAULT_BASE_URL)
+
     verdict = commands.add_parser(
         "record-verdict",
         help="Import one protocol v2 study report into the local API (append-only).",
@@ -223,6 +230,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "record-verdict":
         return record_verdict(args.report, base_url=args.base_url)
+    if args.command == "signal-engine":
+        base = args.base_url.rstrip("/")
+        parts = urlsplit(base)
+        results = daily_check.signal_engine_checks(
+            base, f"{parts.scheme}://{parts.netloc}", daily_check.urllib_transport
+        )
+        for item in results:
+            print(f"{'READY' if item.ready else 'PROBLEM'} {item.name}: {item.detail}")
+        return 0 if all(item.ready for item in results) else 1
     if args.command == "daily-check":
         generated_at = datetime.now(UTC)
         results = daily_check.run_daily_check(base_url=args.base_url)
