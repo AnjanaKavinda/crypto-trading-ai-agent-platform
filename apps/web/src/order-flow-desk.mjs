@@ -3,17 +3,15 @@
 // Order-flow and Strategy menus, Replay, Single | 3 panels, status chips.
 // Below the chart: the research panel (evidence, data readiness, Record my
 // decision) and the status bar. Real API data only; no order path anywhere.
-import { badgeFor, READINESS, READINESS_STATUSES, readinessFor, toolsForMarket } from "./readiness.mjs";
+import { badgeFor, READINESS, READINESS_STATUSES, readinessFor } from "./readiness.mjs";
 import { filterRows, GOLD_PENDING, PERP_PENDING, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
 import { loadLayout, PANELS, panelState, saveLayout } from "./desk-layout.mjs";
 import { statusItems } from "./status-bar.mjs";
 import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.mjs";
-import { shownIndicators } from "./workspace-state.mjs";
+import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 
-const OVERLAYS = new Set(["vwap", "volume-profile"]);
-
-export function mountOrderFlowDesk({ document, desk, state, update, select, availability, redraw, replay, storage = globalThis.localStorage }) {
+export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -157,49 +155,46 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
     open.querySelector("summary").focus();
   }, true);
 
-  const toolOn = (id, preferences) => id === "bar-stats" ? preferences.volume !== false
-    : OVERLAYS.has(id) && shownIndicators(preferences).includes(id);
+  // Order-flow menu: the order-flow panels only. Green = validated data,
+  // cyan = live view (display only), grey = needs data.
+  const showPanel = (row) => {
+    menus.forEach((menu) => { menu.open = false; });
+    if (row.panel === "ladder") {
+      $("#ladder-slot").scrollIntoView({ block: "nearest" });
+      $("#ladder-slot").focus({ preventScroll: true });
+      return;
+    }
+    layout = { layout: "panels", maximised: null };
+    saveLayout(storage, layout);
+    refresh();
+    redraw();
+    $(`#of-panels [data-panel="${row.panel}"]`)?.scrollIntoView({ block: "nearest" });
+    $(`[data-maximise="${row.panel}"]`)?.focus({ preventScroll: true });
+  };
   const renderOrderFlowMenu = () => {
-    const { preferences, snapshot } = state();
-    const { favourites, all } = toolsForMarket(view() === "futures" ? "futures" : "spot");
     const panel = $("#order-flow-panel");
-    panel.replaceChildren();
-    let onCount = 0;
-    const row = (tool) => {
+    const rows = flowPanelRows(view() === "gold" ? "gold" : market(), { liveEnabled: Boolean(live?.enabled()) });
+    panel.replaceChildren(node("p", "Order-flow panels", "menu-section"));
+    for (const row of rows) {
       const el = node("div", undefined, "flow-row");
-      el.dataset.tool = tool.id;
+      el.dataset.tool = row.id;
       const text = node("div", undefined, "flow-text");
-      text.append(node("strong", tool.name), node("span", tool.description, "flow-description"));
-      const usable = READINESS_STATUSES[tool.status].usable && view() === "spot";
-      let reason = usable ? null : `Needs: ${tool.needs}`;
-      if (usable && !snapshot) reason = "Load a snapshot first.";
-      if (usable && snapshot && OVERLAYS.has(tool.id)) {
-        if (preferences.mode !== "pro") reason = "Switch to Pro to draw this candle-proxy overlay.";
-        else if (!availability("analysis", tool.id).available) reason = `Unavailable for this snapshot: ${availability("analysis", tool.id).reason ?? "not supplied"}.`;
-      }
-      const on = !reason && toolOn(tool.id, preferences);
-      if (on) onCount += 1;
-      const toggle = node("button", on ? "ON" : "OFF", "flow-toggle");
-      toggle.type = "button";
-      toggle.dataset.toggle = tool.id;
-      toggle.dataset.control = `toggle-flow-${tool.id}`;
-      toggle.setAttribute("aria-pressed", String(on));
-      toggle.setAttribute("aria-label", `${tool.name}: ${on ? "on — click to turn off" : reason ?? "off — click to turn on"}`);
-      toggle.disabled = Boolean(reason);
-      if (reason) toggle.title = reason;
-      toggle.addEventListener("click", () => {
-        const current = state().preferences;
-        if (tool.id === "bar-stats") { update({ ...current, volume: current.volume === false }); return; }
-        const visible = new Set(current.visible);
-        if (visible.has(tool.id)) visible.delete(tool.id); else visible.add(tool.id);
-        update({ ...current, visible: [...visible] });
-      });
-      el.append(text, badge(tool.status), toggle);
-      return el;
-    };
-    panel.append(node("p", "Favourites", "menu-section"), ...favourites.map(row), node("p", "All tools", "menu-section"), ...all.map(row));
-    if (view() !== "spot") panel.append(node("p", view() === "futures" ? `${PERP_PENDING}: nothing is drawn in Futures yet.` : GOLD_PENDING, "card-note"));
-    $("#order-flow-menu summary").textContent = `Order flow ${onCount}`;
+      text.append(node("strong", row.name), node("span", row.description, "flow-description"));
+      const tag = node("span", row.badge, "readiness-badge");
+      tag.dataset.tone = row.tone;
+      if (row.title) tag.title = row.title;
+      const open = node("button", "Show", "flow-toggle");
+      open.type = "button";
+      open.dataset.control = `show-flow-${row.id}`;
+      open.disabled = !row.showable;
+      open.setAttribute("aria-label", row.showable ? `Show ${row.name}` : `${row.name}: ${row.reason}`);
+      if (!row.showable) open.title = row.reason;
+      open.addEventListener("click", () => showPanel(row));
+      el.append(text, tag, open);
+      panel.append(el);
+    }
+    panel.append(node("p", "Live view panels draw public Binance streams from the moment the live view connects: display only, never evidence. Liquidation map stays a model estimate.", "card-note"));
+    $("#order-flow-menu summary").textContent = `Order flow ${rows.filter((row) => row.tone !== "blocked").length}`;
   };
 
   const loadVerdicts = async () => {
@@ -272,7 +267,16 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
         $(`[data-maximise="${panel.id}"]`)?.focus();
       });
       head.append(max);
-      card.append(head, node("p", info.message ?? "", "empty-state"));
+      const body = live?.panelBody(panel.id);
+      const liveHere = body && (panel.id !== "liquidation" || view() === "futures") && view() !== "gold";
+      if (liveHere) {
+        const tag = node("span", "Live view", "readiness-badge");
+        tag.dataset.tone = "live-view";
+        head.insertBefore(tag, max);
+      }
+      card.append(head);
+      if (info.message && !liveHere) card.append(node("p", info.message, "empty-state"));
+      if (liveHere) card.append(node("p", panel.id === "liquidation" ? "Liquidation map: model estimate, not built." : `Validated history: ${info.badge}. The live view below is display only.`, "card-note"), body);
       return card;
     }));
   };
@@ -366,6 +370,13 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
     const slot = $("#ladder-slot");
     const head = node("div", undefined, "of-panel-head");
     head.append(node("h3", "DOM ladder"), badge(tool.status));
+    if (live && view() !== "gold") {
+      const tag = node("span", "Live view", "readiness-badge");
+      tag.dataset.tone = "live-view";
+      head.append(tag);
+      slot.replaceChildren(head, node("p", `Validated history: ${badgeFor(tool.status)}.`, "card-note"), live.ladderBody());
+      return;
+    }
     slot.replaceChildren(head, node("p", `Not available yet. Needs: ${tool.needs}. No bid/ask sizes are shown until that data exists.`, "card-note"));
   };
 
@@ -381,6 +392,7 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
       button.setAttribute("aria-pressed", String(button.dataset.layout === layout.layout));
     }
     const symbol = symbols.find((item) => item.instrument_id === selected.instrumentId)?.symbol;
+    live?.sync({ market: current, symbol: current === "futures" ? perpSymbol ?? symbol : current === "gold" ? null : symbol });
     $("#symbol-button").textContent = `${symbolButtonLabel(current, current === "futures" ? perpSymbol ?? symbol : symbol)} ▾`;
     $("#of-pending").hidden = current === "spot";
     $("#of-pending-text").textContent = current === "futures"

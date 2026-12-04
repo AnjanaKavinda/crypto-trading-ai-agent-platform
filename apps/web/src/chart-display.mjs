@@ -1,4 +1,6 @@
 // Presentation geometry only. Every input remains the validated exchange OHLC.
+import { BINANCE_INTERVALS, DEFAULT_FAVORITE_TIMEFRAMES } from "./timeframes.mjs";
+
 export const CHART_STYLES = Object.freeze([
   { id: "bars", label: "Bars", group: "Price" },
   { id: "candles", label: "Candlesticks", group: "Price" },
@@ -22,7 +24,7 @@ export function normaliseToolbarPreferences(saved = {}) {
   return {
     chartStyle: ids.includes(saved.chartStyle) ? saved.chartStyle : "candles",
     favoriteStyles: list(saved.favoriteStyles, ids, []),
-    favoriteTimeframes: list(saved.favoriteTimeframes, ["1h", "4h", "1d"], ["1h", "4h", "1d"]),
+    favoriteTimeframes: list(saved.favoriteTimeframes, BINANCE_INTERVALS, [...DEFAULT_FAVORITE_TIMEFRAMES]),
     favoriteTools: list(saved.favoriteTools, ["vwap"], []),
     volume: saved.volume !== false,
     studyWidths: Object.fromEntries(Object.entries(saved.studyWidths ?? {}).filter(([id, width]) =>

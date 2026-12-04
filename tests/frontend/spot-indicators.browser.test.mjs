@@ -235,30 +235,27 @@ test("toolbar refinement: styles and favorites preserve candles, picker/settings
     await waitForLoadedSnapshot(page);
     assert.equal(await page.locator('[data-control="style-shortcut-line"]').count(), 1);
     assert.equal(await page.locator('[data-control="interval-shortcut-1h"]').count(), 0);
-    await page.locator("#indicators-menu > summary").click();
+    // UI Bundle 4: the Indicators dialog replaced the indicators menu.
+    await page.locator("#indicators-button").click();
     await page.getByRole("searchbox", { name: "Search indicators" }).fill("RSI");
-    assert.equal(await page.locator("#indicators-menu [data-study]").count(), 1);
-    await page.locator('[data-control="toggle-study-rsi-14"]').click();
+    assert.equal(await page.locator("#indicators-rows [data-row=\"rsi\"]").count(), 1);
+    await page.locator('[data-control="toggle-study-rsi"]').click();
     assert.equal(await page.locator('.indicator-pane[data-pane="rsi-14"]').count(), 1);
-    await page.locator('[data-study="rsi-14"] .study-settings > summary').click();
-    await page.getByRole("combobox", { name: "RSI 14 line width" }).selectOption("3");
+    await page.locator('[data-row="rsi"] .study-settings > summary').click();
+    await page.getByRole("combobox", { name: "RSI line width" }).selectOption("3");
     assert.equal(await page.locator(".rsi-line").evaluate((el) => getComputedStyle(el).strokeWidth), "3px");
     await page.getByRole("searchbox", { name: "Search indicators" }).fill("");
     await page.locator('[data-control="filter-Active"]').click();
-    assert.ok(await page.locator('#indicators-menu [data-study="rsi-14"]').count());
-    await page.locator('[data-control="toggle-study-ema-20"]').click();
+    assert.ok(await page.locator('#indicators-rows [data-row="rsi"]').count());
+    await page.locator('[data-control="toggle-study-ma"]').click();
     assert.equal(await page.locator("polyline.ema-20").count(), 0);
-    await page.locator("#order-flow-menu > summary").click();
-    assert.equal(await page.locator('[data-control="toggle-flow-vwap"]').getAttribute("aria-pressed"), "true");
-    await page.locator('[data-control="toggle-flow-vwap"]').click();
+    assert.equal(await page.locator('[data-control="toggle-study-vwap"]').getAttribute("aria-pressed"), "true");
+    await page.locator('[data-control="toggle-study-vwap"]').click();
     assert.equal(await page.locator(".spot-vwap-line").count(), 0);
-    // VWAP off; Bar statistics (the volume strip) stays on.
-    assert.match(await page.locator("#order-flow-menu > summary").innerText(), /^Order flow 1$/);
-    await page.locator("#indicators-menu > summary").click();
     await page.locator('[data-control="filter-All"]').click();
     assert.equal(await page.locator('[data-control="toggle-study-vwap"]').getAttribute("aria-pressed"), "false");
     await page.keyboard.press("Escape");
-    assert.equal(await page.locator("#indicators-menu > summary").evaluate((el) => el === document.activeElement), true);
+    assert.equal(await page.locator("#indicators-button").evaluate((el) => el === document.activeElement), true);
     await page.locator("#fullscreen-button").click();
     await page.locator("#chart-type-menu > summary").click();
     await page.keyboard.press("Escape");
@@ -266,9 +263,8 @@ test("toolbar refinement: styles and favorites preserve candles, picker/settings
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#fullscreen-button").getAttribute("aria-pressed"), "false");
     await page.setViewportSize({ width: 700, height: 900 });
-    await page.locator("#chart-overflow > summary").click();
-    await page.locator("#indicators-menu > summary").click();
-    const box = await page.locator("#indicators-menu .chart-menu-panel").boundingBox();
+    await page.locator("#indicators-button").click();
+    const box = await page.locator("#indicators-dialog").boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 700);
     assert.deepEqual(await page.evaluate(() => [document.documentElement.scrollWidth <= innerWidth]), [true]);
     assert.ok(apiRequests.every((request) => request.method === "GET"));
@@ -545,22 +541,23 @@ test("VWAP overlay shares picker and order-flow state, independent of other indi
   try {
     await waitForLoadedSnapshot(page);
     assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 1);
-    await page.locator("#indicators-menu > summary").click();
+    await page.locator("#indicators-button").click();
     assert.equal(await page.locator('[data-control="toggle-study-vwap"]').getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("Escape");
     await page.getByRole("checkbox", { name: "EMA 20", exact: true }).uncheck();
     assert.equal(await page.locator("#chart-container polyline.ema-20").count(), 0);
     assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 1);
-    // UR3: the pill and the checkbox always agree.
-    assert.equal(await page.locator('[data-control="toggle-study-ema-20"]').getAttribute("aria-pressed"), "false");
-    await page.locator("#indicators-menu > summary").click();
+    // UR3: the dialog and the checkbox always agree.
+    await page.locator("#indicators-button").click();
+    assert.equal(await page.locator('[data-control="toggle-study-ma"]').getAttribute("aria-pressed"), "false");
     await page.locator('[data-control="toggle-study-vwap"]').click();
     assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 0);
     await page.locator('[data-control="toggle-study-vwap"]').click();
     assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 1);
-    // VWAP is not one of the Beginner essentials.
+    await page.keyboard.press("Escape");
+    // UI-IND: VWAP is in the Beginner set; Beginner keeps its own choice.
     await page.getByRole("button", { name: "Beginner", exact: true }).click();
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 0);
-    assert.equal(await page.locator('#indicator-toolbar [data-pill="VWAP"]').count(), 0);
+    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 1);
     assert.equal(apiRequests.filter((request) => request.method === "POST").length, 0);
   } finally {
     await page.close();
@@ -735,7 +732,8 @@ test("browser chart toggles preserve series isolation and bind every point to it
       await checkbox.check();
       assert.deepEqual((await readSeries(page)).map((line) => line.series).sort(), expectedClasses);
     }
-    const beginnerClasses = ["atr-line", "bollinger-lower", "bollinger-middle", "bollinger-upper", "ema-20", "ema-50", "rsi-line"].sort();
+    // UI-IND: choices persist per set, so Beginner keeps its own (unchanged) choice.
+    const beginnerClasses = ["bollinger-lower", "bollinger-middle", "bollinger-upper", "ema-20", "ema-50", "spot-vwap-line"].sort();
     await page.getByRole("button", { name: "Beginner", exact: true }).click();
     assert.deepEqual((await readSeries(page)).map((line) => line.series).sort(), beginnerClasses);
     await page.getByRole("button", { name: "Pro", exact: true }).click();
@@ -1114,8 +1112,9 @@ test("chart workspace timeframe pills, markets list, volume average and market-t
     await page.keyboard.press("Escape");
     // Market trades are unavailable, never inferred.
     assert.match(await page.locator("#of-readiness-rows").textContent(), /Tape[\s\S]*#355[\s\S]*Needs trades/);
-    // One timeframe control: 1h / 4h / 1D only (1 minute and 1W/1M removed, UR1).
-    assert.deepEqual(await page.locator("#timeframe-pills .toolbar-shortcuts button").allInnerTexts(), ["1h", "4h", "1D"]);
+    // UI-TF favourites: 15m, 1h, 4h, 1D; 15m waits for validated data (TF1).
+    assert.deepEqual(await page.locator("#timeframe-pills .toolbar-shortcuts button").allInnerTexts(), ["15m", "1h", "4h", "1D"]);
+    assert.equal(await page.locator('#timeframe-pills [data-timeframe="15m"]').isDisabled(), true);
     assert.equal(await page.locator('#timeframe-pills [data-timeframe="4h"]').getAttribute("aria-pressed"), "false");
     const before = apiRequests.length;
     await page.locator('#timeframe-pills [data-timeframe="4h"]').click();
@@ -1134,8 +1133,8 @@ test("indicator picker toggles backend overlays and order-flow explains missing 
   const { page, apiRequests } = await openWorkspace({ storedSnapshot: createSnapshot({ count: 50 }) });
   try {
     await waitForLoadedSnapshot(page);
-    await page.locator("#indicators-menu > summary").click();
-    const pill = (short) => page.locator(`[data-control="toggle-study-${({ EMA20: "ema-20", RSI: "rsi-14" })[short]}"]`);
+    await page.locator("#indicators-button").click();
+    const pill = (short) => page.locator(`[data-control="toggle-study-${({ EMA20: "ma", RSI: "rsi" })[short]}"]`);
     assert.equal(await pill("EMA20").getAttribute("aria-pressed"), "true");
     assert.equal(await pill("RSI").getAttribute("aria-pressed"), "false");
     const before = apiRequests.length;
@@ -1146,8 +1145,10 @@ test("indicator picker toggles backend overlays and order-flow explains missing 
     await pill("EMA20").click();
     assert.equal(await pill("EMA20").getAttribute("aria-pressed"), "false");
     assert.ok(!(await readSeries(page)).some((line) => line.series === "ema-20"));
-    await page.locator("#order-flow-menu > summary").click();
-    assert.match(await page.locator("#order-flow-menu").innerText(), /Footprint[\s\S]*Needs trades[\s\S]*Book heatmap[\s\S]*Needs book/);
+    await page.locator('[data-control="filter-Order flow"]').click();
+    assert.match(await page.locator("#indicators-rows").innerText(), /Footprint[\s\S]*Needs data[\s\S]*Imbalance[\s\S]*Needs data/);
+    assert.equal(await page.locator('[data-control="toggle-study-footprint"]').isDisabled(), true);
+    await page.keyboard.press("Escape");
     assert.equal(apiRequests.length, before, "toolbar pills must not issue API requests");
   } finally {
     await page.close();
@@ -1354,19 +1355,22 @@ test("UR1: Beginner|Pro switch — 7 pills, 6 tools and a plain reading in Begin
   try {
     await waitForLoadedSnapshot(page);
     assert.equal(await page.locator("#beginner-button").getAttribute("aria-pressed"), "true");
-    assert.deepEqual(await page.locator("#indicator-toolbar .indicator-pill").allInnerTexts(), ["SIGNALS", "EMA20", "EMA50", "BB", "RSI", "ATR", "VOL"]);
+    // UI-IND: the Beginner set lives in the Indicators dialog (no pills on the bar).
+    await page.locator("#indicators-button").click();
+    assert.deepEqual(await page.locator("#indicators-rows .indicator-row strong").allInnerTexts(),
+      ["Moving average", "Bollinger Bands", "RSI", "Volume", "VWAP", "Previous day / week high-low", "ATR"]);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#pro-signals").isVisible(), true, "SIGNALS stays reachable in Beginner");
     assert.equal(await page.locator("#drawing-tools .drawing-tool").count(), 6);
     assert.match(await page.locator("#plain-reading").innerText(), /Trend: [\s\S]*Momentum: RSI[\s\S]*Volatility: ATR[\s\S]*Not a signal/);
     assert.equal(await page.locator("#indicator-details").isHidden(), true);
     await page.getByRole("button", { name: "Pro", exact: true }).click();
-    assert.equal(await page.locator("#indicator-toolbar .indicator-pill").count(), 0);
-    assert.equal(await page.locator("#indicators-menu > summary").isVisible(), true);
+    assert.equal(await page.locator("#indicators-button").isVisible(), true);
     assert.equal(await page.locator("#drawing-tools .drawing-tool").count(), 11);
     assert.equal(await page.locator("#indicator-details").isHidden(), false);
     await page.reload();
     await waitForLoadedSnapshot(page);
     assert.equal(await page.locator("#pro-button").getAttribute("aria-pressed"), "true");
-    assert.equal(await page.locator("#indicator-toolbar .indicator-pill").count(), 0);
   } finally {
     await page.close();
   }
@@ -1380,7 +1384,7 @@ test("UR1: full screen keeps pills, mode, timeframe and tools; the drawer opens 
     await button.click();
     assert.equal(await button.innerText(), "✕ Exit full screen");
     assert.match(await page.locator("#charts-workspace").getAttribute("class"), /is-fullscreen/);
-    for (const selector of ["#indicators-menu", "#pro-button", "#timeframe-pills", "#drawing-tools", "#chart-container svg"]) {
+    for (const selector of ["#indicators-button", "#pro-button", "#timeframe-pills", "#drawing-tools", "#chart-container svg"]) {
       assert.equal(await page.locator(selector).isVisible(), true, selector);
     }
     assert.equal(await page.locator("#chart-drawer").isVisible(), false);

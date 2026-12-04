@@ -5,10 +5,14 @@
 // API; the browser only draws and formats it.
 import { mountJournal, snapshotDecisionEligibility } from "./decision-journal.mjs";
 import { markerAnchors, markerFieldDisplay, markersBindingError, MARKER_LABELS, sizingInputs, tradeDetails } from "./strategy-markers.mjs";
-import { toolbarPills } from "./indicator-toolbar.mjs";
+import { mountIndicatorDialog } from "./indicator-dialog.mjs";
+import { BROWSER_STUDY_IDS } from "./indicator-catalog.mjs";
+import { browserStudy } from "./study-series.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
+import { mountLiveView } from "./live-view.mjs";
+import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
 import {
   createDrawing,
   DRAWING_LABEL,
@@ -53,6 +57,9 @@ import {
   plotValues,
   savePreferences,
   shownIndicators,
+  activeSeries,
+  volumeShown,
+  withActiveSeries,
   snapshotCandles,
   snapshotLabels,
   spotAnalysisBindingError,
@@ -266,67 +273,8 @@ function analysisAvailability(snapshot, id) {
   return { available: true };
 }
 
-function renderIndicatorToolbar(snapshot, preferences, updatePreferences, onSignals) {
-  const toolbar = $("#indicator-toolbar");
-  if (!toolbar) return;
-  toolbar.replaceChildren();
-  const pills = toolbarPills({
-    snapshotLoaded: Boolean(snapshot),
-    enabled: shownIndicators(preferences),
-    mode: preferences.mode,
-    signalsOn: preferences.signals,
-    volumeOn: preferences.volume,
-    availability: (kind, id) => kind === "indicator" ? indicatorAvailability(snapshot, id) : analysisAvailability(snapshot, id),
-  });
-  for (const pill of preferences.mode === "pro" ? [] : pills) {
-    const button = element("button", pill.short, `indicator-pill${pill.live ? "" : " not-ready"}`);
-    button.type = "button";
-    button.style.setProperty("--pill-color", pill.color);
-    button.dataset.pill = pill.short;
-    button.title = `${pill.label}${pill.hint ? ` — ${pill.hint}` : ""}\n${pill.group} · ${pill.badge}: ${pill.reason}`;
-    button.setAttribute("aria-label", `${pill.label} (${pill.group}), ${pill.badge}. ${pill.reason}`);
-    if (pill.pressed !== null) button.setAttribute("aria-pressed", pill.pressed);
-    if (!pill.action) {
-      if (!pill.live) button.disabled = true;
-      else button.setAttribute("aria-disabled", "true");
-    } else if (pill.action.type === "toggle") {
-      button.addEventListener("click", () => {
-        if (pill.action.id === "volume") {
-          updatePreferences({ ...preferences, volume: !preferences.volume });
-          return;
-        }
-        const visible = new Set(preferences.visible);
-        if (visible.has(pill.action.id)) visible.delete(pill.action.id);
-        else visible.add(pill.action.id);
-        updatePreferences({ ...preferences, visible: [...visible] });
-      });
-    } else if (pill.action.type === "signals") {
-      button.addEventListener("click", () => onSignals(!preferences.signals));
-    } else {
-      button.addEventListener("click", () => {
-        const card = document.querySelector(`[data-analysis-key="${pill.action.id}"]`);
-        const section = $("#analysis-section");
-        if (section) section.open = true;
-        if (card) {
-          card.tabIndex = -1;
-          card.scrollIntoView({ block: "start" });
-          card.focus({ preventScroll: true });
-        }
-      });
-    }
-    toolbar.append(button);
-  }
-  const hint = $("#pillbar-hint");
-  if (hint) {
-    hint.textContent = preferences.mode === "pro"
-      ? "Pro · display only"
-      : `Beginner: ${pills.length} essentials · hover a pill for a plain explanation`;
-  }
-}
-
 function renderIndicatorControls(snapshot, preferences, updatePreferences, onSignals) {
   refreshChartMenus();
-  renderIndicatorToolbar(snapshot, preferences, updatePreferences, onSignals);
   const details = $("#indicator-details");
   if (details) details.hidden = preferences.mode !== "pro";
   const controls = $("#indicator-controls");
@@ -354,14 +302,12 @@ function renderIndicatorControls(snapshot, preferences, updatePreferences, onSig
     toggle.hidden = !queryMatches(id);
     const checkbox = element("input");
     checkbox.type = "checkbox";
-    checkbox.checked = preferences.visible.includes(id);
+    checkbox.checked = shownIndicators(preferences).includes(id);
     checkbox.disabled = !available;
     checkbox.setAttribute("aria-label", `${descriptor.title}${available ? "" : `, unavailable: ${unavailableReason}`}`);
     checkbox.addEventListener("change", () => {
-      const visible = new Set(preferences.visible);
-      if (checkbox.checked) visible.add(id);
-      else visible.delete(id);
-      updatePreferences({ ...preferences, visible: [...visible] });
+      const ids = activeSeries(preferences).filter((value) => value !== id);
+      updatePreferences(withActiveSeries(preferences, checkbox.checked ? [...ids, id] : ids));
     });
     toggle.append(checkbox, element("span", available ? descriptor.title : `${descriptor.title} — unavailable (${unavailableReason})`));
     toggles.append(toggle);
@@ -1352,18 +1298,35 @@ function renderChart(snapshot, preferences) {
     if (!enabled.includes(id) || !available(id)) continue;
     for (const series of OVERLAY_SERIES[id]) overlays.push({ ...series, id, points: plotValues(snapshot.indicators[id].result, series.field) });
   }
-  const paneIds = orderedPanes(PANE_DEFINITIONS.map((definition) => definition.id)
-    .filter((id) => enabled.includes(id) && available(id)), preferences.paneOrder);
+  for (const overlay of overlays) {
+    const color = preferences.studySettings?.[overlay.id]?.color;
+    if (color && OVERLAY_SERIES[overlay.id]?.length === 1) overlay.color = color;
+  }
+  // UI-IND browser studies: computed from the validated candles up to the
+  // replay point (never later ones), only when the snapshot quality is VALID.
+  const studies = qualityValid
+    ? enabled.filter((id) => BROWSER_STUDY_IDS.includes(id)).map((id) => ({ id, ...browserStudy(id, allCandles, preferences.studySettings?.[id], TIMEFRAME_SECONDS[snapshot.timeframe]) }))
+    : [];
+  for (const study of studies) overlays.push(...study.overlays);
+  const studyShapes = studies.flatMap((study) => study.shapes);
+  const browserPanes = new Map(studies.filter((study) => study.pane).map((study) => [study.id, study.pane]));
+  const paneIds = orderedPanes([...PANE_DEFINITIONS.map((definition) => definition.id)
+    .filter((id) => enabled.includes(id) && available(id)), ...browserPanes.keys()], preferences.paneOrder);
   const panes = paneIds.map((id) => {
+    if (browserPanes.has(id)) {
+      const pane = browserPanes.get(id);
+      return { definition: pane.definition, series: pane.series.filter((item) => item.points.length > 1), collapsed: preferences.collapsedPanes.includes(id) };
+    }
     const definition = PANE_DEFINITIONS.find((item) => item.id === id);
+    const color = preferences.studySettings?.[id]?.color;
     const series = definition.series
-      .map((item) => ({ ...item, points: plotValues(snapshot.indicators[id].result, item.field) }))
+      .map((item) => ({ ...item, ...(color && definition.series.length === 1 ? { color } : {}), points: plotValues(snapshot.indicators[id].result, item.field) }))
       .filter((item) => item.points.length > 1);
     return { definition, series, collapsed: preferences.collapsedPanes.includes(id) };
   }).filter((pane) => pane.series.length);
 
   const { left, right, priceTop, pane: paneHeight, collapsed: collapsedHeight, gap, axis } = CHART_GEOMETRY;
-  const volumeHeight = preferences.volume === false ? 0 : CHART_GEOMETRY.volume;
+  const volumeHeight = volumeShown(preferences) ? CHART_GEOMETRY.volume : 0;
   const width = Math.max(480, Math.round(target.clientWidth || 960));
   chartView.width = width;
   const plotWidth = width - left - right;
@@ -1494,8 +1457,40 @@ function renderChart(snapshot, preferences) {
     }));
   });
   for (const overlay of overlays) {
-    const polyline = makeLine(overlay.points, candleIndexes, priceY, left, plotWidth);
-    if (polyline) svg.append(svgNode("polyline", { points: polyline, class: `indicator-line ${overlay.className}`, stroke: overlay.color, style: `stroke-width:${preferences.studyWidths?.[overlay.id] ?? 2}` }));
+    // Split series (levels per day, Supertrend sides) draw one line per run.
+    const runs = overlay.split
+      ? [...Map.groupBy(overlay.points, (point) => point.segment).values()]
+      : [overlay.points];
+    for (const run of runs) {
+      const polyline = makeLine(run, candleIndexes, priceY, left, plotWidth);
+      if (polyline) svg.append(svgNode("polyline", { points: polyline, class: `indicator-line ${overlay.className}`, stroke: overlay.color, style: `stroke-width:${preferences.studyWidths?.[overlay.id] ?? (overlay.split ? 1.5 : 2)}` }));
+    }
+  }
+  // SMC shapes (visual aid, not evidence), clipped to the price pane.
+  if (studyShapes.length) {
+    const group = svgNode("g", { class: "smc-overlay", "clip-path": "url(#price-pane-clip)" });
+    const shapeIndexes = new Map(allCandles.map(({ source }, index) => [Date.parse(source.close_time), index - view.start]));
+    for (const shape of studyShapes) {
+      const from = shapeIndexes.get(Date.parse(shape.from));
+      const to = shapeIndexes.get(Date.parse(shape.to));
+      if (from === undefined || to === undefined || to < 0 || from > candles.length - 1) continue;
+      const x1 = xOf(from);
+      const x2 = Math.max(x1 + 2, xOf(to));
+      if (shape.kind === "box") {
+        const top = priceY(shape.top);
+        const bottom = priceY(shape.bottom);
+        if (top === null || bottom === null) continue;
+        group.append(svgNode("rect", { x: x1, y: Math.min(top, bottom), width: x2 - x1, height: Math.max(1, Math.abs(bottom - top)), class: `smc-box ${shape.className}` }));
+      } else {
+        const y = priceY(shape.price);
+        if (y === null) continue;
+        group.append(svgNode("line", { x1, x2, y1: y, y2: y, class: `smc-line ${shape.className}` }));
+        const label = svgNode("text", { x: (x1 + x2) / 2, y: y - 3, class: `smc-label ${shape.className}`, "text-anchor": "middle" });
+        label.textContent = shape.label;
+        group.append(label);
+      }
+    }
+    svg.append(group);
   }
   const vwapLine = makeLine(vwapPoints, candleIndexes, priceY, left, plotWidth);
   if (vwapLine) svg.append(svgNode("polyline", { points: vwapLine, class: "indicator-line spot-vwap-line", stroke: VWAP_COLOR, style: `stroke-width:${preferences.studyWidths?.vwap ?? 2}` }));
@@ -1538,6 +1533,9 @@ function renderChart(snapshot, preferences) {
       { text: "VWAP ", color: VWAP_COLOR, className: "legend-label legend-spot-vwap-line" },
       { text: "—", color: VWAP_COLOR, series: "spot-vwap-line", className: "legend-value" },
       { text: "   " },
+    ] : []),
+    ...(studyShapes.length ? [
+      { text: "SMC · visual aid, not evidence   ", className: "legend-label legend-smc" },
     ] : []),
     ...(profile ? [
       { text: `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy)`, color: VOLUME_PROFILE_COLOR, className: "legend-label legend-volume-profile" },
@@ -1974,6 +1972,15 @@ export async function mountCharts({ desk }) {
   let refreshInFlight = false;
   let preferences = loadPreferences(localStorage);
   const selected = { instrumentId: null, timeframe: null };
+  // LV1: off until the owner turns it on with the toolbar chip.
+  const live = mountLiveView({ document });
+  const renderLiveStudies = () => {
+    const ids = shownIndicators(preferences).filter((id) => LIVE_STUDY_IDS.includes(id));
+    const box = $("#live-studies");
+    live.setStudies(ids);
+    box.hidden = !ids.length;
+    if (ids.length) box.replaceChildren(live.studiesBody()); else box.replaceChildren();
+  };
 
   const selectedHistory = () => {
     const limit = Number(history.value);
@@ -2016,6 +2023,7 @@ export async function mountCharts({ desk }) {
     renderIndicatorControls(snapshot, preferences, setPreferences, setSignals);
     renderIndicators(snapshot, preferences);
     renderDrawingTools(preferences.mode, redrawChart, clearDrawings);
+    renderLiveStudies();
     markerState.choice = resolveChoice(selected.timeframe);
     renderMarkerArea(snapshot);
     if (snapshot && redraw) renderChart(snapshot, preferences);
@@ -2365,17 +2373,21 @@ export async function mountCharts({ desk }) {
     section.open = true;
     section.querySelector(".nested-details").open = true;
   });
-  refreshChartMenus = mountChartToolbar({ document,
+  const refreshTimeframesAndStyles = mountChartToolbar({ document,
     state: () => ({ snapshot, preferences, selected, symbols }),
     update: setPreferences, select: (choice) => desk.select(choice), signals: setSignals,
-    availability: (kind, id) => kind === "analysis" ? analysisAvailability(snapshot, id) : indicatorAvailability(snapshot, id),
+    served: () => TIMEFRAMES,
   });
-  const refreshToolbar = refreshChartMenus;
-  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk,
-    state: () => ({ snapshot, preferences, selected, symbols }),
+  const refreshIndicatorDialog = mountIndicatorDialog({ document,
+    state: () => ({ snapshot, preferences }),
     update: setPreferences,
+    availability: (id) => SPOT_ANALYSIS_IDS.includes(id) ? analysisAvailability(snapshot, id)
+      : INDICATOR_IDS.includes(id) ? indicatorAvailability(snapshot, id) : null,
+  });
+  const refreshToolbar = () => { refreshTimeframesAndStyles(); refreshIndicatorDialog(); };
+  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live,
+    state: () => ({ snapshot, preferences, selected, symbols }),
     select: (choice) => desk.select(choice),
-    availability: (kind, id) => kind === "analysis" ? analysisAvailability(snapshot, id) : indicatorAvailability(snapshot, id),
     redraw: redrawChart,
     replay: {
       state: () => ({ active: chartView.replayEnd !== null, index: chartView.replayEnd, count: snapshot?.candles?.length ?? 0 }),
