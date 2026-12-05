@@ -572,6 +572,50 @@ $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
   container and sets the root to it. Run `docker compose up -d` again after
   changing it.
 
+### Gold study v1 (EX3)
+
+Pre-registered in `claude-question:EX3` on #516 and approved in
+`owner-answer:EX3`. Built exactly; run **once** by the operator. Research only.
+
+1. Fetch the data (public Binance; fail closed):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --research-only `
+  --symbols PAXGUSDT --timeframe 4h --start 2020-08-28 --data research-data/gold
+.venv\Scripts\python -m trading_platform_api.research fetch --research-only `
+  --symbols PAXGUSDT --timeframe 1h --start 2026-01-01 --data research-data/gold
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
+  --symbols XAUUSDT --timeframe 1h --start 2026-01-01 --include-mark --data research-data/gold
+```
+
+2. Run the study once:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research gold-study --protocol gold-study-v1
+```
+
+It writes `research-output/gold/gold-study-v1-4h-<stamp>.{json,md}`.
+
+- **Candidates (k = 3, PAXGUSDT 4h, long-only, next-open fills, no stop):**
+  - G1 `ema-cross-4h` (EMA20/EMA50 cross);
+  - G2 `donchian-4h-120-60`;
+  - G3 `tsmom-4h-180`.
+- **Costs:** 10 bps fee + 5 bps slippage per side.
+- **Sets:**
+  - **GU (judged, unseen):** 2020-08-28 12:00 to the candle opening 2021-09-29 20:00.
+  - **GD (sanity, seen):** 2021-09-30 to the candle opening 2026-11-26 20:00.
+  - Each set warms up from its own first candle.
+  - If GU fails its data checks it is UNAVAILABLE and nothing passes; no date is moved.
+- **Hurdles on GU:**
+  - expectancy > 0, with a Bonferroni bootstrap lower bound > 0 (5%/3; 20,000 resamples, seed 20261205);
+  - return/DD ≥ PAXG buy-and-hold;
+  - max DD ≤ 15%;
+  - ≥ 20 trades.
+- **Hurdles on GD:** expectancy > 0 and max DD ≤ 20%.
+- **Verdicts:** `GOLD_HIST_PASS`, `INCONCLUSIVE` (fewer than 20 GU trades) or `FAIL`. Every candidate is reported, with a weekend/weekday entry split.
+- **GI (informational, never judged):** XAUUSDT funding statistics at the interval Binance reports, basis vs the PAXGUSDT 1h close, and weekend vs weekday behaviour. Missing GI files make GI UNAVAILABLE without affecting any verdict.
+- **Forward tracking:** passing candidates and R1 (C2 `ema-cross-1d`) go to forward paper tracking on PAXGUSDT and XAUUSDT. That forward-stage item follows this run.
+
 ### Gold perpetual data (EX2)
 
 `XAUUSDT` (Binance USDⓈ-M gold perpetual) is a research data symbol of the
