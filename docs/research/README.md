@@ -428,9 +428,8 @@ journal entry or outcome.
 ```
 
 Runs `POST /api/research/signal-engine/run` once (the daily check also calls it
-last). For each registered strategy version (`trend-daily-regime` v1 on 1d,
-`range-reversion-4h` v1 on 4h) and each approved Spot pair it evaluates the
-latest closed candle of the persisted snapshot and appends one C-110
+last). For each entry of the engine registry (below) and each approved Spot
+pair it evaluates the latest closed candle of the persisted snapshot and appends one C-110
 SIMULATED signal record (signal at the close, simulated fill at the next open).
 It prints one READY/PROBLEM line per evaluation and exits `1` on any PROBLEM.
 
@@ -452,6 +451,25 @@ It prints one READY/PROBLEM line per evaluation and exits `1` on any PROBLEM.
 - Only the latest closed candle is evaluated per run; candles missed between
   runs are not backfilled.
 
+### Engine registry (SE2c)
+
+`research/engine_registry.py` is the one list of what the engine evaluates;
+`GET /api/research/signal-engine/registry` shows each entry's strategy id,
+version, sha256, market, pairs, timeframe and current stage:
+
+- **`PROTOCOL_V2`:** `trend-daily-regime` v1 (1d) and `range-reversion-4h` v1
+  (4h). Stage from the imported study verdict and the forward tracker.
+- **`TOURNAMENT_V1_SHADOW`:** tournament v1 candidates C1–C8 (1d) on the five
+  approved pairs, as shadow research so forward evidence keeps accruing. Stage
+  is the recorded tournament v1 verdict, `FAIL` for all (operator run, #516
+  comment 7213649154), so these records carry `STRATEGY_FAILED_VALIDATION`
+  and `TOURNAMENT_V1_RECORDED_FAIL` and are never actionable. C9 is
+  `trend-daily-regime` v1 and is evaluated once, under its protocol v2 entry.
+- C2 `ema-cross-1d` on PAXGUSDT joins after EX1 makes PAXG a research symbol
+  with validated snapshots.
+
+Each snapshot is read once per run and shared by the entries that use it.
+
 ### Candle-close scheduler (SE2b)
 
 Opt-in, local research mode only. Set this before starting the API:
@@ -464,7 +482,7 @@ $env:TRADING_PLATFORM_SIGNAL_SCHEDULER = "enabled"
 `compose.yaml` is outside this change, so use the local `.venv` API for now.)
 
 While the API runs, at each close of every timeframe the registered strategies
-use (today 4h and 1d) plus a 30-second delay for the exchange to publish the
+use (from the registry; today 4h and 1d) plus a 30-second delay for the exchange to publish the
 candle, the scheduler refreshes each approved Spot pair for that timeframe
 through the same validated refresh path as the browser (501-candle window
 ending at the close), then runs the signal engine for exactly the pairs that

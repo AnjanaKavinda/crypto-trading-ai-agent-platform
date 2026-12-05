@@ -38,8 +38,7 @@ from uuid import uuid4
 
 from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
 from trading_platform_api.research.candles import TIMEFRAME_SECONDS
-from trading_platform_api.research.forward import FORWARD_STRATEGIES
-from trading_platform_api.research.walk_forward import V2_STRATEGIES
+from trading_platform_api.research.engine_registry import ENGINE_REGISTRY
 from trading_platform_api.signal_engine_api import LABEL, run_signal_engine
 from trading_platform_api.spot_research import RefreshRequest, SpotResearchError
 from trading_platform_api.spot_research_store import MAX_READ_CANDLES
@@ -64,10 +63,10 @@ Engine = Callable[..., Awaitable[dict[str, Any]]]
 
 
 def engine_timeframes() -> tuple[str, ...]:
-    """Timeframes of the registered strategies, shortest first."""
+    """Timeframes of the engine registry entries (SE2c), shortest first."""
     return tuple(
         sorted(
-            {V2_STRATEGIES[strategy_id][0] for strategy_id in FORWARD_STRATEGIES},
+            {entry.timeframe for entry in ENGINE_REGISTRY},
             key=TIMEFRAME_SECONDS.__getitem__,
         )
     )
