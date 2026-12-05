@@ -80,19 +80,12 @@ from trading_platform_api.orchestration.spot_request_handoff import (
     SpotRequestAnalysisHandoff,
 )
 from trading_platform_api.persistence.session import transactional_session
+from trading_platform_api.spot_symbols import ALL_INSTRUMENTS, sql_instrument_list
 
 MAX_READ_CANDLES = 501
 MAX_SNAPSHOT_WINDOWS = 5000
 APPROVED_POLICY_VERSION = "personal-binance-spot-ohlcv-v1"
-SUPPORTED_INSTRUMENTS = frozenset(
-    {
-        "BTC-USDT-SPOT",
-        "ETH-USDT-SPOT",
-        "BNB-USDT-SPOT",
-        "SOL-USDT-SPOT",
-        "XRP-USDT-SPOT",
-    }
-)
+SUPPORTED_INSTRUMENTS = ALL_INSTRUMENTS
 SUPPORTED_TIMEFRAMES = frozenset({"1m", "5m", "15m", "1h", "4h", "1d"})
 
 
@@ -127,9 +120,7 @@ spot_research_snapshots = Table(
     Column("policy_document", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     CheckConstraint(
-        "instrument_id IN "
-        "('BTC-USDT-SPOT','ETH-USDT-SPOT','BNB-USDT-SPOT',"
-        "'SOL-USDT-SPOT','XRP-USDT-SPOT')",
+        f"instrument_id IN ({sql_instrument_list()})",
         name="ck_spot_research_instrument",
     ),
     CheckConstraint(

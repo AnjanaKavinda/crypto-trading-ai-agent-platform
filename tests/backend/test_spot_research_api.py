@@ -200,7 +200,9 @@ def complete_batch(
                     MetricValue("high", close + Decimal("1"), "USDT"),
                     MetricValue("low", close - Decimal("1"), "USDT"),
                     MetricValue("close", close, "USDT"),
-                    MetricValue("volume", Decimal("2"), "BTC"),
+                    MetricValue(
+                        "volume", Decimal("2"), request.instrument_id.split("-")[0]
+                    ),
                 ),
             )
         )
@@ -623,6 +625,7 @@ def test_health_and_symbol_read_do_not_contact_provider() -> None:
     with client_for(research, allowed_origin="http://localhost:5173") as client:
         assert client.get("/health").status_code == 200
         symbols = client.get("/api/research/spot/symbols")
+        every = client.get("/api/research/spot/symbols", params={"include": "all"})
         missing = client.get(
             f"/api/research/spot/{INSTRUMENT}/candles",
             params={"timeframe": "1m", "limit": 21},
@@ -635,6 +638,10 @@ def test_health_and_symbol_read_do_not_contact_provider() -> None:
         "SOLUSDT",
         "XRPUSDT",
     ]
+    assert {i["status"] for i in symbols.json()["instruments"]} == {"APPROVED"}
+    # EX1: include=all adds the research symbols with their status.
+    listed = {i["symbol"]: i["status"] for i in every.json()["instruments"]}
+    assert listed["PAXGUSDT"] == "RESEARCH" and len(listed) == 14
     assert missing.status_code == 404
     assert calls == []
 
@@ -2255,14 +2262,14 @@ def test_refresh_validation_uses_standard_problem_response_and_never_fetches() -
     research, calls, _ = service(quality_policy=policy_template())
     with client_for(research) as client:
         response = client.post(
-            "/api/research/spot/DOGE-USDT-SPOT/refresh",
+            "/api/research/spot/SHIB-USDT-SPOT/refresh",
             json=refresh_body(),
         )
 
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("application/problem+json")
     assert response.json()["code"] == "REQUEST_VALIDATION_FAILED"
-    assert "doge" not in response.text.lower()
+    assert "shib" not in response.text.lower()
     assert calls == []
 
 
@@ -3032,7 +3039,9 @@ class WaveProvider(FakeProvider):
                         MetricValue("high", max(previous, price) + 1, "USDT"),
                         MetricValue("low", min(previous, price) - 1, "USDT"),
                         MetricValue("close", price, "USDT"),
-                        MetricValue("volume", Decimal("2"), "BTC"),
+                        MetricValue(
+                            "volume", Decimal("2"), request.instrument_id.split("-")[0]
+                        ),
                     ),
                 )
             )
@@ -3228,3 +3237,24 @@ def test_strategy_markers_require_a_strategy_and_carry_its_recorded_verdict() ->
     assert verdict["strategy_sha256"] == daily.content_sha256
     assert verdict["protocol_id"] == "spot-walk-forward-prospective"
     assert store.asked == [EmaTrendAtrStop().content_sha256, daily.content_sha256]
+
+
+def test_research_symbol_refresh_and_read_use_the_same_checks() -> None:
+    """EX1 (#606): a RESEARCH symbol (SYNTHETIC PAXG candles) is refreshed and
+    read through exactly the same validated path as an approved pair."""
+    research, calls, _ = service(quality_policy=policy_template())
+    with client_for(research) as client:
+        refreshed = client.post(
+            "/api/research/spot/PAXG-USDT-SPOT/refresh", json=refresh_body()
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        body = refreshed.json()
+        assert body["symbol"] == "PAXGUSDT"
+        assert body["data_quality"]["status"] == "VALID"
+        read = client.get(
+            "/api/research/spot/PAXG-USDT-SPOT/candles",
+            params={"timeframe": "1m", "limit": 21},
+        )
+        assert read.status_code == 200, read.text
+        assert read.json()["instrument_id"] == "PAXG-USDT-SPOT"
+    assert calls == [1]

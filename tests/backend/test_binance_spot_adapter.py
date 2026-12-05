@@ -169,7 +169,7 @@ def test_disabled_and_scope_rejected_before_network() -> None:
             assert denied.value.code is ProviderFailureCode.LICENSING_RESTRICTED
             provider = BinanceSpotProvider(settings(), client=client, clock=lambda: NOW)
             for changes in (
-                dict(instrument_id="DOGE-USDT-SPOT"),
+                dict(instrument_id="SHIB-USDT-SPOT"),
                 dict(venue_id="BINANCE-FUTURES"),
                 dict(data_kind=ProviderDataKind.ORDER_BOOK),
             ):

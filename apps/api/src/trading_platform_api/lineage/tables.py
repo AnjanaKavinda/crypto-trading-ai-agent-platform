@@ -14,6 +14,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID
 
+from trading_platform_api.spot_symbols import sql_instrument_list
+
 metadata = MetaData()
 records = Table(
     "lineage_records",
@@ -87,7 +89,9 @@ market_payloads = Table(
     Column("document_sha256", String(64), nullable=False),
     Column("evidence_sha256", String(64), nullable=False),
     CheckConstraint(
-        "contract_id = 'C-001' AND document::jsonb #>> '{payload,observation_type}' = 'OHLCV' AND document::jsonb #>> '{payload,venue_id}' = 'BINANCE-SPOT' AND document::jsonb #>> '{payload,instrument_id}' IN ('BTC-USDT-SPOT','ETH-USDT-SPOT','BNB-USDT-SPOT','SOL-USDT-SPOT','XRP-USDT-SPOT')",
+        "contract_id = 'C-001' AND document::jsonb #>> '{payload,observation_type}' = 'OHLCV' AND document::jsonb #>> '{payload,venue_id}' = 'BINANCE-SPOT' AND document::jsonb #>> '{payload,instrument_id}' IN ("
+        + sql_instrument_list()
+        + ")",
         name="ck_market_payload_scope",
     ),
     CheckConstraint("octet_length(document) <= 1000000", name="ck_market_payload_size"),

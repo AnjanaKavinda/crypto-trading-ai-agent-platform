@@ -107,6 +107,7 @@ from trading_platform_api.spot_research_store import (
     policy_document,
     validate_approved_quality_policy,
 )
+from trading_platform_api.spot_symbols import BY_INSTRUMENT, SPOT_SYMBOLS
 from trading_platform_api.structured_logging import (
     CorrelationContext,
     build_structured_log_entry,
@@ -123,20 +124,34 @@ _TIMEFRAME_SECONDS = {
 }
 _REQUIRED_METRICS = frozenset({"open", "high", "low", "close", "volume"})
 _CORRELATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
-Instrument = Literal[
+# The five APPROVED pairs: decisions and outcomes are recorded only for these.
+ApprovedInstrument = Literal[
     "BTC-USDT-SPOT",
     "ETH-USDT-SPOT",
     "BNB-USDT-SPOT",
     "SOL-USDT-SPOT",
     "XRP-USDT-SPOT",
 ]
+# EX1 (#606): approved pairs and research symbols (spot_symbols.py).
+Instrument = Literal[
+    "BTC-USDT-SPOT",
+    "ETH-USDT-SPOT",
+    "BNB-USDT-SPOT",
+    "SOL-USDT-SPOT",
+    "XRP-USDT-SPOT",
+    "ADA-USDT-SPOT",
+    "DOGE-USDT-SPOT",
+    "LTC-USDT-SPOT",
+    "LINK-USDT-SPOT",
+    "AVAX-USDT-SPOT",
+    "DOT-USDT-SPOT",
+    "TRX-USDT-SPOT",
+    "BCH-USDT-SPOT",
+    "PAXG-USDT-SPOT",
+]
 Timeframe = Literal["1m", "5m", "15m", "1h", "4h", "1d"]
 _SYMBOLS: dict[Instrument, str] = {
-    "BTC-USDT-SPOT": "BTCUSDT",
-    "ETH-USDT-SPOT": "ETHUSDT",
-    "BNB-USDT-SPOT": "BNBUSDT",
-    "SOL-USDT-SPOT": "SOLUSDT",
-    "XRP-USDT-SPOT": "XRPUSDT",
+    cast(Instrument, item.instrument_id): item.symbol for item in SPOT_SYMBOLS
 }
 _Result = TypeVar("_Result")
 _LOG = logging.getLogger(__name__)
@@ -229,6 +244,7 @@ class SpotSymbolView(BaseModel):
     symbol: str
     venue_id: Literal["BINANCE-SPOT"]
     eligibility: Literal["CHECKED_ON_EACH_REFRESH"]
+    status: Literal["APPROVED", "RESEARCH"]
 
 
 class SpotSymbolsResponse(BaseModel):
@@ -1912,7 +1928,12 @@ def create_research_router() -> APIRouter:
     router = APIRouter(prefix="/api/research/spot", tags=["spot-research"])
 
     @router.get("/symbols", response_model=SpotSymbolsResponse)
-    async def get_symbols() -> SpotSymbolsResponse:
+    async def get_symbols(
+        include: Literal["approved", "all"] = Query(default="approved"),
+    ) -> SpotSymbolsResponse:
+        # EX1: the default stays the five APPROVED pairs, so existing desk
+        # pickers never show a research coin without its status badge;
+        # ``include=all`` adds the RESEARCH symbols with ``status``.
         return SpotSymbolsResponse(
             instruments=tuple(
                 SpotSymbolView(
@@ -1920,8 +1941,10 @@ def create_research_router() -> APIRouter:
                     symbol=symbol,
                     venue_id="BINANCE-SPOT",
                     eligibility="CHECKED_ON_EACH_REFRESH",
+                    status=BY_INSTRUMENT[instrument].status,
                 )
                 for instrument, symbol in _SYMBOLS.items()
+                if include == "all" or BY_INSTRUMENT[instrument].status == "APPROVED"
             ),
             provider="binance-spot-public",
             redistribution="NOT_AUTHORIZED",

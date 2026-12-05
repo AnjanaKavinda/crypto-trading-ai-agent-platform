@@ -30,6 +30,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from trading_platform_api.spot_research import Timeframe
+from trading_platform_api.spot_symbols import SPOT_SYMBOLS
 from trading_platform_api.strategy_api import StrategySignalApiError
 
 STATUSES = (
@@ -196,6 +197,16 @@ def readiness(market: str | None = None) -> dict[str, Any]:
         "statuses": list(STATUSES),
         "served_intervals": {name: list(SERVED_INTERVALS[name]) for name in markets},
         "tools": tools,
+        # EX1 (#606): RESEARCH symbols use the same data checks; their signals
+        # stay research-labelled until that symbol's own FORWARD_PASS.
+        "spot_symbols": [
+            {
+                "symbol": item.symbol,
+                "instrument_id": item.instrument_id,
+                "status": item.status,
+            }
+            for item in SPOT_SYMBOLS
+        ],
         "live_view_note": (
             "The browser live view is display only (not evidence) and never "
             "changes a status here."
