@@ -871,7 +871,20 @@ def test_registry_metadata_marks_method_validated_correlated_and_exact_versioned
     assert metadata.phase is IndicatorPhase.VALIDATED
     assert metadata.category is IndicatorCategory.PRICE_ACTION
     assert metadata.calculation_version == PRICE_ACTION_METHOD_VERSION
-    assert metadata.timeframes == ("1m", "5m", "15m", "1h", "4h", "1d")
+    assert metadata.timeframes == (
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "8h",
+        "12h",
+        "1d",
+    )
     assert not metadata.evidence_independent
     assert metadata.evidence_dependencies
     assert metadata.output_nullable

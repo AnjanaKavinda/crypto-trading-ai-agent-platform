@@ -8,6 +8,7 @@ from uuid import UUID, uuid5
 
 from trading_platform_api.contracts.serialization import canonical_sha256
 from trading_platform_api.strategy.contracts import VersionReference
+from trading_platform_api.timeframes import SPOT_TIMEFRAMES
 
 JOURNAL_NAMESPACE = UUID("f137c4ec-dab8-5bdd-a1f7-c46721f9b7db")
 SOURCE_SCHEMAS = {"C-026": "2", "C-023": "1", "C-070": "2"}
@@ -140,7 +141,7 @@ class ResearchDecisionJournalEntry:
         )
 
 
-SNAPSHOT_TIMEFRAMES = ("1m", "5m", "15m", "1h", "4h", "1d")
+SNAPSHOT_TIMEFRAMES = SPOT_TIMEFRAMES
 
 
 @dataclass(frozen=True, slots=True)

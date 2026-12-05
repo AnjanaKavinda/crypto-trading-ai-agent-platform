@@ -8,6 +8,8 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Mapping
 
+from trading_platform_api.timeframes import SPOT_TIMEFRAMES
+
 
 class IndicatorMetadataError(ValueError):
     """Invalid or ambiguous indicator metadata."""
@@ -39,7 +41,7 @@ class IndicatorTiming(StrEnum):
 
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9-]{1,63}\Z")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
-_TIMEFRAMES = frozenset({"1m", "5m", "15m", "1h", "4h", "1d"})
+_TIMEFRAMES = frozenset(SPOT_TIMEFRAMES)
 
 
 def _text(name: str, value: object) -> None:
@@ -210,7 +212,7 @@ class IndicatorRegistry:
         return tuple(self._entries[key] for key in sorted(self._entries))
 
 
-_SPOT_TIMEFRAMES = ("1m", "5m", "15m", "1h", "4h", "1d")
+_SPOT_TIMEFRAMES = SPOT_TIMEFRAMES
 
 
 def _ema(period: int) -> IndicatorMetadata:

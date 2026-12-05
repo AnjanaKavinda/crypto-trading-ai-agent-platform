@@ -50,6 +50,7 @@ from trading_platform_api.market_data.trades import (
     TradeTickIdentity,
     TradeTickQuality,
 )
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
 
 
 class DataQualityAssessmentError(ValueError):
@@ -58,9 +59,7 @@ class DataQualityAssessmentError(ValueError):
 
 _SPOT_OHLCV_REPORT_NAMESPACE = UUID("95489d73-4ab9-5ab9-9759-c242efb3d8c1")
 _APPROVED_SPOT_OHLCV_POLICY_ID = "personal-binance-spot-ohlcv-v1"
-_SPOT_OHLCV_INTERVALS = MappingProxyType(
-    {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
-)
+_SPOT_OHLCV_INTERVALS = MappingProxyType(dict(SPOT_TIMEFRAME_SECONDS))
 
 
 def _utc(name: str, value: object) -> datetime:

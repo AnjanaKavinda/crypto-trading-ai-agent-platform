@@ -24,16 +24,14 @@ from trading_platform_api.market_data.quality import (
     DataQualityAssessmentError,
     validate_spot_ohlcv_quality_v2,
 )
+from trading_platform_api.timeframes import (
+    SPOT_TIMEFRAME_SECONDS,
+    SPOT_TIMEFRAMES,
+    periods_per_year,
+)
 
-_INTERVALS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
-_PERIODS_PER_YEAR = {
-    "1m": 525_600,
-    "5m": 105_120,
-    "15m": 35_040,
-    "1h": 8_760,
-    "4h": 2_190,
-    "1d": 365,
-}
+_INTERVALS = dict(SPOT_TIMEFRAME_SECONDS)
+_PERIODS_PER_YEAR = {tf: periods_per_year(tf) for tf in SPOT_TIMEFRAMES}
 
 
 class VolatilityError(ValueError):

@@ -47,7 +47,20 @@ def test_endpoint_filters_by_market_and_rejects_unknown() -> None:
         spot = client.get(PATH, params={"market": "spot"}).json()
         assert {t["market"] for t in spot["tools"]} == {"spot"}
         assert spot["served_intervals"] == {
-            "spot": ["1m", "5m", "15m", "1h", "4h", "1d"]
+            "spot": [
+                "1m",
+                "3m",
+                "5m",
+                "15m",
+                "30m",
+                "1h",
+                "2h",
+                "4h",
+                "6h",
+                "8h",
+                "12h",
+                "1d",
+            ]
         }
         futures = client.get(PATH, params={"market": "futures"}).json()
         assert futures["served_intervals"] == {"futures": ["1h"]}

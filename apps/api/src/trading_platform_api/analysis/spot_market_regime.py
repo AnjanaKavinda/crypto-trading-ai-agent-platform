@@ -39,18 +39,12 @@ from trading_platform_api.market_data.quality import (
     DataQualityAssessmentError,
     validate_spot_ohlcv_quality_v2,
 )
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
 
 SPOT_MARKET_REGIME_METHOD_VERSION = "spot-market-regime-v1"
 SPOT_MARKET_REGIME_PROFILE_VERSION = "spot-ohlcv-regime-profile-v1"
 _IDENTITY_NAMESPACE = UUID("6c9239e9-cf4c-5f37-b8c2-9c13a6e1f82e")
-_TIMEFRAME_SECONDS = {
-    "1m": 60,
-    "5m": 300,
-    "15m": 900,
-    "1h": 3600,
-    "4h": 14400,
-    "1d": 86400,
-}
+_TIMEFRAME_SECONDS = dict(SPOT_TIMEFRAME_SECONDS)
 _VOLATILITY_REFERENCE_POINTS = 20
 _VOLATILITY_HIGH_RATIO = Decimal("1.5")
 _VOLATILITY_LOW_RATIO = Decimal("0.5")
