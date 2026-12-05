@@ -3,17 +3,15 @@
 // Order-flow and Strategy menus, Replay, Single | 3 panels, status chips.
 // Below the chart: the research panel (evidence, data readiness, Record my
 // decision) and the status bar. Real API data only; no order path anywhere.
-import { badgeFor, READINESS, READINESS_STATUSES, readinessFor, toolsForMarket } from "./readiness.mjs";
+import { badgeFor, READINESS, READINESS_STATUSES, readinessFor } from "./readiness.mjs";
 import { filterRows, GOLD_PENDING, PERP_PENDING, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
 import { loadLayout, PANELS, panelState, saveLayout } from "./desk-layout.mjs";
 import { statusItems } from "./status-bar.mjs";
 import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.mjs";
-import { shownIndicators } from "./workspace-state.mjs";
+import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 
-const OVERLAYS = new Set(["vwap", "volume-profile"]);
-
-export function mountOrderFlowDesk({ document, desk, state, update, select, availability, redraw, replay, storage = globalThis.localStorage }) {
+export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -40,9 +38,9 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
 
   // ---- Market switch (shared with the header switch via desk events) ----
   for (const button of document.querySelectorAll("#of-market [data-market]")) {
+    // desk-shell dispatches desk:set-market; here only leave the gold view.
     button.addEventListener("click", () => {
       gold = false;
-      document.dispatchEvent(new CustomEvent("desk:set-market", { detail: { market: button.dataset.market } }));
       refresh();
     });
   }
@@ -157,49 +155,46 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
     open.querySelector("summary").focus();
   }, true);
 
-  const toolOn = (id, preferences) => id === "bar-stats" ? preferences.volume !== false
-    : OVERLAYS.has(id) && shownIndicators(preferences).includes(id);
+  // Order-flow menu: the order-flow panels only. Green = validated data,
+  // cyan = live view (display only), grey = needs data.
+  const showPanel = (row) => {
+    menus.forEach((menu) => { menu.open = false; });
+    if (row.panel === "ladder") {
+      $("#ladder-slot").scrollIntoView({ block: "nearest" });
+      $("#ladder-slot").focus({ preventScroll: true });
+      return;
+    }
+    layout = { layout: "panels", maximised: null };
+    saveLayout(storage, layout);
+    refresh();
+    redraw();
+    $(`#of-panels [data-panel="${row.panel}"]`)?.scrollIntoView({ block: "nearest" });
+    $(`[data-maximise="${row.panel}"]`)?.focus({ preventScroll: true });
+  };
   const renderOrderFlowMenu = () => {
-    const { preferences, snapshot } = state();
-    const { favourites, all } = toolsForMarket(view() === "futures" ? "futures" : "spot");
     const panel = $("#order-flow-panel");
-    panel.replaceChildren();
-    let onCount = 0;
-    const row = (tool) => {
+    const rows = flowPanelRows(view() === "gold" ? "gold" : market(), { liveEnabled: Boolean(live?.enabled()) });
+    panel.replaceChildren(node("p", "Order-flow panels", "menu-section"));
+    for (const row of rows) {
       const el = node("div", undefined, "flow-row");
-      el.dataset.tool = tool.id;
+      el.dataset.tool = row.id;
       const text = node("div", undefined, "flow-text");
-      text.append(node("strong", tool.name), node("span", tool.description, "flow-description"));
-      const usable = READINESS_STATUSES[tool.status].usable && view() === "spot";
-      let reason = usable ? null : `Needs: ${tool.needs}`;
-      if (usable && !snapshot) reason = "Load a snapshot first.";
-      if (usable && snapshot && OVERLAYS.has(tool.id)) {
-        if (preferences.mode !== "pro") reason = "Switch to Pro to draw this candle-proxy overlay.";
-        else if (!availability("analysis", tool.id).available) reason = `Unavailable for this snapshot: ${availability("analysis", tool.id).reason ?? "not supplied"}.`;
-      }
-      const on = !reason && toolOn(tool.id, preferences);
-      if (on) onCount += 1;
-      const toggle = node("button", on ? "ON" : "OFF", "flow-toggle");
-      toggle.type = "button";
-      toggle.dataset.toggle = tool.id;
-      toggle.dataset.control = `toggle-flow-${tool.id}`;
-      toggle.setAttribute("aria-pressed", String(on));
-      toggle.setAttribute("aria-label", `${tool.name}: ${on ? "on — click to turn off" : reason ?? "off — click to turn on"}`);
-      toggle.disabled = Boolean(reason);
-      if (reason) toggle.title = reason;
-      toggle.addEventListener("click", () => {
-        const current = state().preferences;
-        if (tool.id === "bar-stats") { update({ ...current, volume: current.volume === false }); return; }
-        const visible = new Set(current.visible);
-        if (visible.has(tool.id)) visible.delete(tool.id); else visible.add(tool.id);
-        update({ ...current, visible: [...visible] });
-      });
-      el.append(text, badge(tool.status), toggle);
-      return el;
-    };
-    panel.append(node("p", "Favourites", "menu-section"), ...favourites.map(row), node("p", "All tools", "menu-section"), ...all.map(row));
-    if (view() !== "spot") panel.append(node("p", view() === "futures" ? `${PERP_PENDING}: nothing is drawn in Futures yet.` : GOLD_PENDING, "card-note"));
-    $("#order-flow-menu summary").textContent = `Order flow ${onCount}`;
+      text.append(node("strong", row.name), node("span", row.description, "flow-description"));
+      const tag = node("span", row.badge, "readiness-badge");
+      tag.dataset.tone = row.tone;
+      if (row.title) tag.title = row.title;
+      const open = node("button", "Show", "flow-toggle");
+      open.type = "button";
+      open.dataset.control = `show-flow-${row.id}`;
+      open.disabled = !row.showable;
+      open.setAttribute("aria-label", row.showable ? `Show ${row.name}` : `${row.name}: ${row.reason}`);
+      if (!row.showable) open.title = row.reason;
+      open.addEventListener("click", () => showPanel(row));
+      el.append(text, tag, open);
+      panel.append(el);
+    }
+    panel.append(node("p", "Live view panels draw public Binance streams from the moment the live view connects: display only, never evidence. Liquidation map stays a model estimate.", "card-note"));
+    $("#order-flow-menu summary").textContent = `Order flow ${rows.filter((row) => row.tone !== "blocked").length}`;
   };
 
   const loadVerdicts = async () => {
@@ -269,10 +264,20 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
         layout = { ...layout, maximised: layout.maximised === panel.id ? null : panel.id };
         saveLayout(storage, layout);
         renderPanels();
+        redraw();
         $(`[data-maximise="${panel.id}"]`)?.focus();
       });
       head.append(max);
-      card.append(head, node("p", info.message ?? "", "empty-state"));
+      const body = view() !== "gold" ? panelBody?.(panel.id, view()) : null;
+      const liveHere = Boolean(body);
+      if (liveHere) {
+        const tag = node("span", "Live view", "readiness-badge");
+        tag.dataset.tone = "live-view";
+        head.insertBefore(tag, max);
+      }
+      card.append(head);
+      if (info.message && !liveHere) card.append(node("p", info.message, "empty-state"));
+      if (liveHere) card.append(body);
       return card;
     }));
   };
@@ -312,10 +317,20 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
         : field("Data", "No snapshot loaded", "Waiting for a stored snapshot.");
     const forward = node("div", undefined, "evidence-field");
     forward.append(node("span", "Forward tracker", "evidence-label"));
-    for (const line of forwardSummary(stages)) {
-      const text = node("span", line.text, "evidence-detail");
-      text.dataset.tone = line.tone;
-      forward.append(text);
+    // Read on request only: building a forward record takes the API about
+    // 30 s, and while the snapshots are not VALID it fails closed (422).
+    if (!stagesRequested) {
+      const read = node("button", "Read forward records", "ghost-button");
+      read.type = "button";
+      read.id = "of-read-forward";
+      read.addEventListener("click", () => { void loadStages(); });
+      forward.append(read, node("span", "About 30 s per strategy; shown here, never auto-loaded.", "evidence-detail"));
+    } else {
+      for (const line of forwardSummary(stages)) {
+        const text = node("span", line.text, "evidence-detail");
+        text.dataset.tone = line.tone;
+        forward.append(text);
+      }
     }
     $("#of-evidence").replaceChildren(
       field("Decision now", decision.decision, decision.reason),
@@ -340,13 +355,14 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
   const loadStages = async () => {
     if (stagesRequested) return;
     stagesRequested = true;
+    renderEvidence();
     stages = await desk.forwardStages();
     renderEvidence();
   };
 
   // ---- Status bar, chips, ladder, pending view ----
   const renderStatus = () => {
-    const items = statusItems({ snapshot: state().snapshot, market: view() });
+    const items = statusItems({ snapshot: state().snapshot, market: view(), live: live?.summary() ?? null });
     $("#of-status").replaceChildren(...items.map((item) => {
       const el = node("span", undefined, "status-item");
       el.dataset.key = item.key;
@@ -355,17 +371,19 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
       el.append(node("span", item.label, "status-label"), node("span", item.value, "status-value"));
       return el;
     }));
-    const data = items.find((item) => item.key === "data");
-    const chip = $("#of-data-chip");
-    chip.textContent = `Data: ${data.value}`;
-    chip.dataset.state = data.state;
-    chip.title = data.title;
   };
   const renderLadder = () => {
     const tool = readinessFor("dom-ladder");
     const slot = $("#ladder-slot");
     const head = node("div", undefined, "of-panel-head");
     head.append(node("h3", "DOM ladder"), badge(tool.status));
+    if (live && view() !== "gold") {
+      const tag = node("span", "Live view", "readiness-badge");
+      tag.dataset.tone = "live-view";
+      head.append(tag);
+      slot.replaceChildren(head, node("p", `Validated history: ${badgeFor(tool.status)}.`, "card-note"), live.ladderBody());
+      return;
+    }
     slot.replaceChildren(head, node("p", `Not available yet. Needs: ${tool.needs}. No bid/ask sizes are shown until that data exists.`, "card-note"));
   };
 
@@ -381,6 +399,12 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
       button.setAttribute("aria-pressed", String(button.dataset.layout === layout.layout));
     }
     const symbol = symbols.find((item) => item.instrument_id === selected.instrumentId)?.symbol;
+    const lastClose = current === "spot" && snapshot && snapshot.symbol === symbol ? Date.parse(snapshot.candles?.at(-1)?.close_time) : NaN;
+    // Single view: the chart's timeframe after the last validated close.
+    // 3 panels: the panel interval (live candles; validated ones only at the chart's timeframe).
+    const interval = layout.layout === "panels" ? state().panelInterval ?? selected.timeframe : selected.timeframe;
+    live?.sync({ market: current, symbol: current === "futures" ? perpSymbol ?? symbol : current === "gold" ? null : symbol,
+      interval, since: Number.isFinite(lastClose) && interval === selected.timeframe ? lastClose : null });
     $("#symbol-button").textContent = `${symbolButtonLabel(current, current === "futures" ? perpSymbol ?? symbol : symbol)} ▾`;
     $("#of-pending").hidden = current === "spot";
     $("#of-pending-text").textContent = current === "futures"
@@ -403,8 +427,9 @@ export function mountOrderFlowDesk({ document, desk, state, update, select, avai
     renderEvidence();
     renderReadiness();
     if (dialog.open) renderPicker();
-    if (snapshot) void loadStages();
+    if (stagesRequested && !stages) void loadStages();
   }
   refresh();
+  refresh.status = renderStatus;
   return refresh;
 }

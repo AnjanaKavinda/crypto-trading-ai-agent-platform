@@ -114,7 +114,7 @@ test("UF3: Signals is the first research tab, off by default; actionable and res
     await page.locator("#signal-filter-stage").focus();
     await page.locator("#signal-filter-stage").selectOption("FAIL");
     await page.locator("#signals-notrade").waitFor();
-    assert.match(await page.locator("#signals-notrade").innerText(), /NO_TRADE — no strategy has reached FORWARD_PASS/);
+    assert.match(await page.locator("#signals-notrade").innerText(), /^NO_TRADE — no strategy has reached FORWARD_PASS for these filters$/m);
     assert.equal(await page.evaluate(() => document.activeElement.id), "signal-filter-stage", "focus stays on the filter");
     assert.ok(requests.some((request) => request.path === "/api/signals" && request.search === "?stage=FAIL"));
     assert.ok(requests.every((request) => request.method === "GET"), "the panel only reads");

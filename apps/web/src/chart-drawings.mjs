@@ -115,3 +115,19 @@ export function positionSummary(type, entry, stop, target) {
     rewardPercent: (reward / entry) * 100,
   };
 }
+
+// Stroke icons for the drawing rail (24×24, currentColor). Paths only; the
+// button carries the tooltip and accessible name.
+export const DRAWING_ICONS = Object.freeze({
+  cursor: "M5 3l13 8-6 1.5L9 19z",
+  cross: "M12 3v18M3 12h18M12 9.5a2.5 2.5 0 1 0 .01 0",
+  hline: "M3 12h18M6 9v6M18 9v6",
+  trend: "M4 19L20 5M4 19a1.5 1.5 0 1 0 .01 0M20 5a1.5 1.5 0 1 0 .01 0",
+  rect: "M4 6h16v12H4z",
+  long: "M4 18h16M4 12h16M4 6h16M8 18V6M8 6l-3 3M8 6l3 3",
+  short: "M4 18h16M4 12h16M4 6h16M8 6v12M8 18l-3-3M8 18l3-3",
+  range: "M12 4v16M8 7l4-3 4 3M8 17l4 3 4-3M5 4h14M5 20h14",
+  fib: "M3 5h18M3 9.5h18M3 13h18M3 16.5h18M3 20h18M5 20L19 5",
+  note: "M5 5h14M12 5v14M9 19h6",
+  clear: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
+});

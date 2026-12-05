@@ -24,7 +24,7 @@ try {
     return route.continue();
   });
   page.on("pageerror", (error) => report.errors.push(error.message));
-  for (const file of ["index.html", "styles.css", "src/app.mjs", ...(phase === "after" ? ["src/chart-display.mjs", "src/chart-toolbar.mjs", "src/workspace-state.mjs", "src/indicator-toolbar.mjs"] : [])]) {
+  for (const file of ["index.html", "styles.css", "src/app.mjs", ...(phase === "after" ? ["src/chart-display.mjs", "src/chart-toolbar.mjs", "src/workspace-state.mjs", "src/indicator-dialog.mjs"] : [])]) {
     const response = await page.request.get(`${origin}/${file}`);
     const served = await response.body();
     const local = await readFile(new URL(`../../apps/web/${file}`, import.meta.url));
@@ -54,7 +54,7 @@ try {
   if (phase === "after") {
     const viewport = SCREENSHOT_VIEWPORTS[0];
     await page.setViewportSize(viewport);
-    for (const menu of ["chart-type", "order-flow", "indicators", "timeframe"]) {
+    for (const menu of ["chart-type", "order-flow", "timeframe"]) {
       await page.locator(`#${menu}-menu > summary`).click();
       report.captures.push(await captureScreenshot(page, `menu-${menu}`, viewport));
       const box = await page.locator(`#${menu}-menu .chart-menu-panel`).boundingBox();
@@ -81,24 +81,23 @@ try {
         assert.notEqual(paint[0], paint[1]);
       }
     }
-    await page.locator("#indicators-menu > summary").click();
+    await page.locator("#indicators-button").click();
     await page.getByRole("searchbox", { name: "Search indicators" }).fill("RSI");
-    await page.locator('[data-control="toggle-study-rsi-14"]').click();
+    await page.locator('[data-control="toggle-study-rsi"]').click();
     assert.ok(await page.locator('.indicator-pane[data-pane="rsi-14"]').count());
-    await page.locator('#indicators-menu [data-study="rsi-14"] .study-settings > summary').click();
-    await page.getByRole("combobox", { name: "RSI 14 line width" }).selectOption("3");
+    await page.locator('#indicators-rows [data-row="rsi"] .study-settings > summary').click();
+    await page.getByRole("combobox", { name: "RSI line width" }).selectOption("3");
     assert.equal(await page.locator(".rsi-line").evaluate((el) => getComputedStyle(el).strokeWidth), "3px");
     await page.getByRole("searchbox", { name: "Search indicators" }).fill("");
     await page.locator('[data-control="filter-Active"]').click();
     await page.keyboard.press("Escape");
-    await page.locator("#order-flow-menu > summary").click();
-    const vwap = page.locator('[data-control="toggle-flow-vwap"]');
+    const vwap = page.locator('[data-control="toggle-study-vwap"]');
     if (await vwap.isEnabled()) {
       const wasOn = await vwap.getAttribute("aria-pressed") === "true";
       await vwap.click();
       assert.equal(await page.locator(".spot-vwap-line").count(), wasOn ? 0 : 1);
       report.orderFlow = "Backend candle-approximation VWAP toggle rendered correctly";
-    } else report.orderFlow = await page.locator("#order-flow-menu .chart-menu-panel").innerText();
+    } else report.orderFlow = await page.locator("#indicators-rows").innerText();
     await page.keyboard.press("Escape");
     await page.locator("#pro-signals").click();
     assert.equal(await page.locator("#marker-strategy").inputValue(), "");
@@ -115,8 +114,7 @@ try {
     report.captures.push(await captureScreenshot(page, "fullscreen-toolbar", viewport));
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 700, height: 900 });
-    await page.locator("#chart-overflow > summary").click();
-    await page.locator("#indicators-menu > summary").click();
+    await page.locator("#indicators-button").click();
     report.captures.push(await captureScreenshot(page, "narrow-toolbar", { width: 700, height: 900 }));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.keyboard.press("Escape");

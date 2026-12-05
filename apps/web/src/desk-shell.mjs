@@ -2,8 +2,9 @@
 // lab · My results. Each tab mounts the first time it is shown, so its
 // read-only API calls only run when needed. No refresh, polling or writes here.
 import {
-  adjacentTab, DESK_MARKETS, DESK_TABS, readMarket, saveMarket, summariseFreshness, tabFromHash, timeframeLabel,
+  adjacentTab, DESK_MARKETS, DESK_TABS, readMarket, saveMarket, tabFromHash, timeframeLabel,
 } from "./desk-state.mjs";
+import { dataItem } from "./status-bar.mjs";
 import { mountFuturesSizing } from "./futures-view.mjs";
 import { createDesk } from "./desk-data.mjs";
 
@@ -48,12 +49,19 @@ async function showFreshness(desk) {
   const status = $("#desk-freshness");
   const selection = await desk.selection();
   const timeframe = selection.timeframe;
+  // One data status: the snapshot on screen (same read and rule as the chart
+  // and the status bar), not a summary of every coin.
   try {
-    const summary = summariseFreshness(await desk.watchlist(timeframe), timeframe);
-    if (desk.current()?.timeframe !== timeframe) return;
-    status.textContent = summary.text;
-    status.title = summary.title;
-    status.dataset.state = summary.state;
+    const item = (await desk.symbols()).find((entry) => entry.instrument_id === selection.instrumentId);
+    if (!item) throw new Error("The selected coin is not in the API allowlist.");
+    const entry = await desk.entry(item, timeframe);
+    const current = desk.current();
+    if (current?.timeframe !== timeframe || current?.instrumentId !== item.instrument_id) return;
+    if (!entry.snapshot) throw new Error(entry.error ?? "No stored snapshot.");
+    const data = dataItem(entry.snapshot);
+    status.textContent = `Data: ${data.value} · ${item.symbol.replace(/USDT$/, "")} ${timeframeLabel(timeframe)}`;
+    status.title = data.title;
+    status.dataset.state = data.state;
   } catch (error) {
     status.textContent = `Data: unavailable · ${timeframeLabel(timeframe)}`;
     status.title = error.message;
@@ -103,24 +111,25 @@ function init() {
     const id = location.hash.replace(/^#/, "");
     if (DESK_TABS.some((tab) => tab.id === id)) selectTab(id, { updateHash: false });
   });
-  // UF1: the market switch is shared by all tabs and remembered per browser.
+  // UF1: one market switch (the Charts toolbar) for all tabs, remembered per browser.
   let storage = null;
   try { storage = globalThis.localStorage; } catch { storage = null; }
   const showMarket = (market) => {
-    for (const item of DESK_MARKETS) {
-      $(`#market-${item.id}`).setAttribute("aria-pressed", String(item.id === market));
-    }
     document.body.dataset.market = market;
+    // The toolbar switch shows the new state at once, before Charts has loaded.
+    for (const button of document.querySelectorAll("#of-market [data-market]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.market === market));
+    }
     $("#desk-futures-badge").hidden = market !== "futures";
     document.dispatchEvent(new CustomEvent("desk:market", { detail: { market } }));
   };
-  for (const item of DESK_MARKETS) {
-    $(`#market-${item.id}`).addEventListener("click", () => {
-      saveMarket(storage, item.id);
-      showMarket(item.id);
+  // The Charts toolbar switch works before the Charts module has loaded.
+  for (const button of document.querySelectorAll("#of-market [data-market]")) {
+    button.addEventListener("click", () => {
+      document.dispatchEvent(new CustomEvent("desk:set-market", { detail: { market: button.dataset.market } }));
     });
   }
-  // The Charts toolbar and symbol picker switch the same market.
+  // The Charts toolbar and the symbol picker switch the market.
   document.addEventListener("desk:set-market", (event) => {
     const market = event.detail?.market;
     if (!DESK_MARKETS.some((item) => item.id === market)) return;
