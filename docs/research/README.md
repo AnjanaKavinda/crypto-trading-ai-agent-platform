@@ -478,8 +478,10 @@ Opt-in, local research mode only. Set this before starting the API:
 $env:TRADING_PLATFORM_SIGNAL_SCHEDULER = "enabled"
 ```
 
-(The Docker-local stack does not pass this variable to the API container yet;
-`compose.yaml` is outside this change, so use the local `.venv` API for now.)
+Docker-local stack: set `TRADING_PLATFORM_SIGNAL_SCHEDULER=enabled` in `.env`
+(default `disabled`) and run `docker compose up -d` again; `compose.yaml`
+passes it to the api service. Refresh also needs
+`TRADING_PLATFORM_BINANCE_SPOT_ENABLED=true` with its three review references.
 
 While the API runs, at each close of every timeframe the registered strategies
 use (from the registry; today 4h and 1d) plus a 30-second delay for the exchange to publish the
@@ -510,7 +512,9 @@ Read-only, local research mode only (the desk reads it same-origin):
 
 - `GET /api/signals` — the latest stored signal per strategy version, market,
   symbol and timeframe (by candle close), over the 5,000 most recently created
-  records (`scanned` / `scan_limit` in the response). Filters: `market`
+  records (`scanned` / `scan_limit` in the response). When the scan limit is
+  reached the response has `complete: false`, because a key whose latest signal
+  is older may be missing; the desk then shows "list may be incomplete". Filters: `market`
   (`spot` | `usdm`), `symbol` (e.g. `BTCUSDT`), `timeframe`, `stage`
   (`NOT_VALIDATED`, `HISTORICAL_PASS`, `FORWARD_TESTING`, `FORWARD_PASS`,
   `FAIL`) and `actionable` (`true` | `false`); an unknown value returns 422

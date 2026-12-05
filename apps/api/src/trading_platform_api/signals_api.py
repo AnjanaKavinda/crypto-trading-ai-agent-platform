@@ -4,7 +4,8 @@
   market, symbol and timeframe (by candle close), optionally filtered by
   ``market``, ``symbol``, ``timeframe``, ``stage`` and ``actionable``. The
   latest-per-key view is computed over the ``SCAN_LIMIT`` most recently
-  created records; the response says how many were scanned.
+  created records; the response says how many were scanned and sets
+  ``complete: false`` when the scan limit was reached (SE2d, #595).
 - ``GET /api/signals/{signal_id}`` returns one record with its full evidence.
 
 Every item carries a ``label``: only a record that C-110 derives as
@@ -140,6 +141,9 @@ def create_signals_router() -> APIRouter:
                 "view": "LATEST_PER_STRATEGY_MARKET_SYMBOL_TIMEFRAME",
                 "scanned": len(scanned),
                 "scan_limit": SCAN_LIMIT,
+                # Reaching the limit means older records were not scanned, so a
+                # key whose latest signal is older may be missing: fail closed.
+                "complete": len(scanned) < SCAN_LIMIT,
                 "items": [summary(record) for record in items],
             }
 
