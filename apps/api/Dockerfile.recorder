@@ -1,0 +1,16 @@
+# OF5 24/7 public-data recorder (#603). Public Binance streams only: no keys,
+# no account, no orders. Build from the repository root:
+#   docker build -f apps/api/Dockerfile.recorder -t public-recorder .
+FROM python:3.12-slim
+WORKDIR /app
+COPY pyproject.toml ./
+COPY apps/api/README.md apps/api/README.md
+COPY apps/api/src apps/api/src
+RUN pip install --no-cache-dir . \
+    && useradd --system --uid 10001 recorder \
+    && mkdir -p /data && chown recorder /data
+USER recorder
+VOLUME ["/data"]
+HEALTHCHECK --interval=60s --timeout=5s --start-period=60s \
+  CMD python -c "import json,sys,datetime as d; h=json.load(open('/data/health.json')); t=d.datetime.fromisoformat(h['updated_at'].replace('Z','+00:00')); sys.exit(0 if (d.datetime.now(d.timezone.utc)-t).total_seconds() < 60 else 1)"
+ENTRYPOINT ["python", "-m", "trading_platform_api.recorder", "run", "--out", "/data"]
