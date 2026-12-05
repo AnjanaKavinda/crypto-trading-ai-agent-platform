@@ -88,7 +88,7 @@ def test_migration_lineage_and_single_head() -> None:
     scripts = ScriptDirectory.from_config(_config())
     assert migration.revision == "0002_audit_event_foundation"
     assert migration.down_revision == "0001_persistence_baseline"
-    assert scripts.get_heads() == ["0016_signal_records"]
+    assert scripts.get_heads() == ["0017_research_symbols"]
     assert scripts.get_revision("0007_strategy_registry").down_revision == (
         "0006_spot_research_read_model"
     )

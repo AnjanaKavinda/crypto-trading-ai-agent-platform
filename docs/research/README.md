@@ -506,6 +506,26 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
   last 200 gaps, newest first. The log is in memory and resets when the API
   restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
 
+### Research symbols (EX1)
+
+`apps/api/src/trading_platform_api/spot_symbols.py` is the one registry of
+Spot symbols. **APPROVED:** BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT.
+**RESEARCH:** ADAUSDT, DOGEUSDT, LTCUSDT, LINKUSDT, AVAXUSDT, DOTUSDT, TRXUSDT,
+BCHUSDT, PAXGUSDT.
+
+- Research symbols go through exactly the same refresh, quality, snapshot and
+  indicator path (`/api/research/spot/{instrument}/...`), with the same
+  fail-closed checks.
+- `GET /api/research/spot/symbols` and `GET /api/research/readiness`
+  (`spot_symbols`) list every symbol with its `status`, for the desk's picker.
+- Decisions, outcomes, the forward tracker and the signal engine stay on the
+  APPROVED pairs. A research symbol gets signals only through its own
+  per-symbol stage (first: C2 on PAXGUSDT from the E2v tracker), and they stay
+  research-labelled until that symbol's own FORWARD_PASS. A strategy's result
+  never transfers to another symbol.
+- Migration `0017_research_symbols` widens the two instrument allowlists
+  (market payloads, snapshots); existing rows are unchanged.
+
 ### Data readiness (OF1)
 
 `GET /api/research/readiness` (optional `market=spot|futures`; 422

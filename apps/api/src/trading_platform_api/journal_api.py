@@ -43,7 +43,7 @@ from trading_platform_api.market_data.contracts import (
     MarketSnapshot,
 )
 from trading_platform_api.spot_research import (
-    Instrument,
+    ApprovedInstrument,
     SpotResearchError,
     SpotResearchService,
     Timeframe,
@@ -129,7 +129,7 @@ class SnapshotJournalRequest(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     request_id: UUID
-    instrument_id: Instrument
+    instrument_id: ApprovedInstrument
     timeframe: Timeframe
     snapshot_id: UUID
     quality_report_id: UUID
