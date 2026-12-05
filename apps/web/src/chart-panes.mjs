@@ -83,10 +83,14 @@ export function niceTicks(min, max, target = 3) {
 }
 
 // Panes in the owner's chosen order; unknown or new panes keep the default order.
+// Panes added in the browser (not in PANE_IDS) follow the backend ones, in the
+// order they were given.
 export function orderedPanes(ids, order = []) {
   const rank = (id) => {
     const index = order.indexOf(id);
-    return index < 0 ? order.length + PANE_IDS.indexOf(id) : index;
+    if (index >= 0) return index;
+    const known = PANE_IDS.indexOf(id);
+    return order.length + (known >= 0 ? known : PANE_IDS.length + ids.indexOf(id));
   };
   return [...ids].sort((a, b) => rank(a) - rank(b));
 }

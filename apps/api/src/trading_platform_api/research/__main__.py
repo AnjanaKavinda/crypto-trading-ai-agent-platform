@@ -7,6 +7,7 @@ python -m trading_platform_api.research run --strategy trend-daily-regime \
 python -m trading_platform_api.research run --strategy range-reversion-4h \
     --protocol v2 --timeframe 4h
 python -m trading_platform_api.research tournament --protocol tournament-v1
+python -m trading_platform_api.research gold-study --protocol gold-study-v1
 python -m trading_platform_api.research daily-check
 python -m trading_platform_api.research signal-engine
 python -m trading_platform_api.research record-verdict research-output/<report>.json
@@ -37,6 +38,13 @@ from trading_platform_api.research.fetch import (
     write_dataset,
 )
 from trading_platform_api.research.futures_data import fetch_futures_data
+from trading_platform_api.research.gold_study import (
+    GoldStudyProtocol,
+    gold_informational,
+    load_paxg,
+    run_gold_study,
+    to_markdown_gold,
+)
 from trading_platform_api.research.report import (
     StudyError,
     run_study,
@@ -114,6 +122,18 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="Sourced, dated historical margin-tier JSON; missing input yields UNAVAILABLE.",
     )
+    gold = commands.add_parser(
+        "gold-study", help="Run the pre-registered gold study (EX3) once."
+    )
+    gold.add_argument("--protocol", required=True)
+    gold.add_argument(
+        "--paxg-4h", default="research-data/gold/PAXGUSDT_4h.csv", type=Path
+    )
+    gold.add_argument(
+        "--paxg-1h", default="research-data/gold/PAXGUSDT_1h.csv", type=Path
+    )
+    gold.add_argument("--futures-root", default="research-data/gold", type=Path)
+    gold.add_argument("--out", default="research-output/gold", type=Path)
     tournament.add_argument("--protocol", required=True)
     tournament.add_argument("--data", default="research-data", type=Path)
     tournament.add_argument("--early-data", default="research-data/early", type=Path)
@@ -219,6 +239,38 @@ def run_tournament_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_gold_study_command(args: argparse.Namespace) -> int:
+    if args.protocol != "gold-study-v1":
+        print(
+            f"Gold study not run (fail closed): protocol {args.protocol} is not "
+            "pre-registered; use gold-study-v1.",
+            file=sys.stderr,
+        )
+        return 2
+    protocol = GoldStudyProtocol()
+    try:
+        paxg = load_paxg(args.paxg_4h, protocol)
+    except StudyError as exc:
+        print(f"Gold study not run (fail closed): {exc}", file=sys.stderr)
+        return 2
+    informational = gold_informational(args.futures_root, args.paxg_1h, protocol)
+    report = run_gold_study(paxg, informational=informational, protocol=protocol)
+    args.out.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    json_path = args.out / f"gold-study-v1-4h-{stamp}.json"
+    md_path = json_path.with_suffix(".md")
+    json_path.write_text(to_json(report), encoding="utf-8")
+    md_path.write_text(to_markdown_gold(report), encoding="utf-8")
+    for row in report["candidates"]:
+        print(
+            f"{row['candidate_id']} {row['strategy']['strategy_id']}: "
+            f"{row['verdict']['status']}"
+        )
+    print(report["summary"]["conclusion"])
+    print(f"wrote {json_path}\nwrote {md_path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "carry":
@@ -258,6 +310,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if problems else 0
     if args.command == "tournament":
         return run_tournament_command(args)
+    if args.command == "gold-study":
+        return run_gold_study_command(args)
     chosen = [item.strip() for item in args.symbols.split(",") if item.strip()]
     if args.command == "fetch":
         start = datetime.fromisoformat(args.start).replace(tzinfo=UTC)
@@ -323,7 +377,9 @@ def main(argv: list[str] | None = None) -> int:
                     else:
                         directory = args.data / "um-futures"
                         directory.mkdir(parents=True, exist_ok=True)
-                        interval = "8h" if dataset == "funding" else "1h"
+                        # The funding interval is the one recorded in the
+                        # file's provenance (EX2: as Binance reports it).
+                        interval = document.split(" interval=", 1)[1].split()[0]
                         path = directory / f"{symbol}_{dataset}_{interval}.csv"
                         path.write_text(document, encoding="utf-8", newline="\n")
                     print(f"wrote {path}")

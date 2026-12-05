@@ -2,8 +2,8 @@
 
 from alembic import op
 
-revision = "0017_spot_timeframes"
-down_revision = "0016_signal_records"
+revision = "0018_spot_timeframes"
+down_revision = "0017_research_symbols"
 branch_labels = None
 depends_on = None
 

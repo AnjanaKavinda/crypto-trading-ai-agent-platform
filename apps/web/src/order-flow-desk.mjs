@@ -164,7 +164,8 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       $("#ladder-slot").focus({ preventScroll: true });
       return;
     }
-    layout = { layout: "panels", maximised: null };
+    // Open the 3-panel layout with this panel maximised (Restore shows all three).
+    layout = { layout: "panels", maximised: row.panel };
     saveLayout(storage, layout);
     refresh();
     redraw();
@@ -399,7 +400,11 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       button.setAttribute("aria-pressed", String(button.dataset.layout === layout.layout));
     }
     const symbol = symbols.find((item) => item.instrument_id === selected.instrumentId)?.symbol;
-    const lastClose = current === "spot" && snapshot && snapshot.symbol === symbol ? Date.parse(snapshot.candles?.at(-1)?.close_time) : NaN;
+    // Live catch-up starts at the next candle open after the last validated candle
+    // (open + its length in whole seconds, whatever the close-time convention).
+    const lastCandle = current === "spot" && snapshot && snapshot.symbol === symbol ? snapshot.candles?.at(-1) : null;
+    const lastOpen = Date.parse(lastCandle?.open_time);
+    const lastClose = lastCandle ? lastOpen + Math.ceil((Date.parse(lastCandle.close_time) - lastOpen) / 1000) * 1000 : NaN;
     // Single view: the chart's timeframe after the last validated close.
     // 3 panels: the panel interval (live candles; validated ones only at the chart's timeframe).
     const interval = layout.layout === "panels" ? state().panelInterval ?? selected.timeframe : selected.timeframe;

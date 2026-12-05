@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from test_research_futures_data import synthetic_client
-from trading_platform_api.research import carry
+from trading_platform_api.research import carry, carry_inputs
 from trading_platform_api.research.__main__ import main
 from trading_platform_api.research.candles import Candle, format_candle_csv
 from trading_platform_api.research.carry_inputs import (
@@ -552,3 +552,29 @@ def test_amendment3_halt_on_only_some_symbols_of_a_set_fails_closed(monkeypatch)
     )
     assert report["status"] == "UNAVAILABLE"
     assert "same 1h timeline" in report["reason"]
+
+
+def test_amendment4_loader_trades_only_hours_both_markets_traded(tmp_path, monkeypatch):
+    # SYNTHETIC files: Spot misses the 05:00 candle; the perpetual and mark trade on.
+    _, directory, _, _ = synthetic_runner_inputs(tmp_path, monkeypatch)
+    spot_file = directory / "spot" / "BTCUSDT_1h.csv"
+    lines = spot_file.read_text().splitlines()
+    hour = str(int((START + 5 * HOUR).timestamp() * 1000))
+    body = [line for line in lines[2:] if not line.startswith(hour + ",")]
+    rows = [tuple(line.split(",")) for line in body]
+    spot_file.write_text(
+        format_candle_csv(
+            source="SYNTHETIC",
+            symbol="BTCUSDT",
+            timeframe="1h",
+            fetched_at=START + 97 * HOUR,
+            rows=rows,
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    data = carry_inputs.load_carry_data(directory, "BTCUSDT", START, START + 48 * HOUR)
+    times = [c.open_time for c in data.spot]
+    assert START + 5 * HOUR not in times
+    assert times == [c.open_time for c in data.perp] == [c.open_time for c in data.mark]
+    assert any("05:00:00+00:00 skipped: Spot halted" in e for e in data.events)

@@ -48,7 +48,7 @@ export function mountChartToolbar({ document, state, update, select, signals, se
   $("pro-signals").addEventListener("click", () => signals(!state().preferences.signals));
   const timeframeShortcuts = node("span", undefined, "toolbar-shortcuts");
   $("timeframe-pills").append(timeframeShortcuts);
-  const timeframe = menu("timeframe-menu", "More ▾", $("timeframe-pills"));
+  const timeframe = menu("timeframe-menu", "More", $("timeframe-pills"));
   timeframe.panel.classList.add("timeframe-panel");
   const styles = menu("chart-type-menu", "Candlesticks", $("chart-style-control"));
   const styleShortcuts = node("span", undefined, "toolbar-shortcuts");
@@ -76,7 +76,7 @@ export function mountChartToolbar({ document, state, update, select, signals, se
     const focused = document.activeElement?.dataset.control;
     const options = timeframeOptions({ served: served(), favorites: preferences.favoriteTimeframes, selected: selected.timeframe });
     const chosen = options.find((option) => option.selected);
-    timeframe.summary.textContent = chosen && !chosen.favorite ? `${chosen.label} ▾` : "More ▾";
+    timeframe.summary.textContent = chosen && !chosen.favorite ? chosen.label : "More";
     timeframe.summary.setAttribute("aria-label", `More timeframes${chosen ? `, current ${chosen.name}` : ""}`);
     timeframe.panel.replaceChildren(node("p", "Binance intervals · validated Spot snapshots only", "menu-section"));
     timeframeShortcuts.replaceChildren();

@@ -125,7 +125,7 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
   const requestKlines = async () => {
     if (!endpoints.klines) return;
     try {
-      const response = await fetcher(endpoints.klines(Number.isFinite(since) ? since + 1 : undefined), { method: "GET", credentials: "omit", cache: "no-store" });
+      const response = await fetcher(endpoints.klines(Number.isFinite(since) ? since : undefined), { method: "GET", credentials: "omit", cache: "no-store" });
       if (!response.ok) throw new Error(`klines HTTP ${response.status}`);
       const rows = await response.json();
       if (stopped || !Array.isArray(rows)) return;

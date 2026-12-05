@@ -49,19 +49,14 @@ from trading_platform_api.market_data.trades import (
     TradeTickPolicy,
     normalize_trade_ticks,
 )
+from trading_platform_api.spot_symbols import SPOT_SYMBOLS
 from trading_platform_api.structured_logging import (
     CorrelationContext,
     build_structured_log_entry,
 )
 from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
 
-_SYMBOLS = {
-    "BTC-USDT-SPOT": ("BTCUSDT", "BTC"),
-    "ETH-USDT-SPOT": ("ETHUSDT", "ETH"),
-    "BNB-USDT-SPOT": ("BNBUSDT", "BNB"),
-    "SOL-USDT-SPOT": ("SOLUSDT", "SOL"),
-    "XRP-USDT-SPOT": ("XRPUSDT", "XRP"),
-}
+_SYMBOLS = {item.instrument_id: (item.symbol, item.base) for item in SPOT_SYMBOLS}
 _REST_ORIGIN = "https://data-api.binance.vision"
 _STREAM_ORIGIN = "wss://stream.binance.com:9443"
 _VENUE = "BINANCE-SPOT"

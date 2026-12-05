@@ -506,6 +506,47 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
   last 200 gaps, newest first. The log is in memory and resets when the API
   restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
 
+### Candle intervals (TF1 part 1)
+
+The validated Spot snapshot path (refresh, quality, store, read, indicators,
+journal snapshot references) serves 12 Binance kline intervals: 1m, 3m, 5m,
+15m, 30m, 1h, 2h, 4h, 6h, 8h, 12h, 1d. They are defined once in
+`apps/api/src/trading_platform_api/timeframes.py`. Every one is a fixed length
+that divides a UTC day, so the same fail-closed checks apply unchanged:
+- aligned windows;
+- no gaps;
+- closed candles only;
+- exact close_time.
+
+Refreshes below 1d keep the 90-day window bound, and reads keep the 501-candle limit.
+`GET /api/research/readiness` lists them in `served_intervals.spot`. The
+calendar- or listing-aligned intervals 3d, 1w and 1M are **not served yet**
+(422): they need their own boundary rules (TF1 part 2). The signal engine
+still uses only each strategy's pre-registered timeframe. Migration
+`0018_spot_timeframes` widens the snapshot timeframe allowlist (additive).
+
+### Research symbols (EX1)
+
+`apps/api/src/trading_platform_api/spot_symbols.py` is the one registry of
+Spot symbols. **APPROVED:** BTCUSDT, ETHUSDT, BNBUSDT, SOLUSDT, XRPUSDT.
+**RESEARCH:** ADAUSDT, DOGEUSDT, LTCUSDT, LINKUSDT, AVAXUSDT, DOTUSDT, TRXUSDT,
+BCHUSDT, PAXGUSDT.
+
+- Research symbols go through exactly the same refresh, quality, snapshot and
+  indicator path (`/api/research/spot/{instrument}/...`), with the same
+  fail-closed checks.
+- `GET /api/research/spot/symbols?include=all` and `GET /api/research/readiness`
+  (`spot_symbols`) list every symbol with its `status`, for the desk's picker.
+  Without `include=all` the symbols endpoint still returns only the five
+  APPROVED pairs, so no picker shows a research coin without its badge.
+- Decisions, outcomes, the forward tracker and the signal engine stay on the
+  APPROVED pairs. A research symbol gets signals only through its own
+  per-symbol stage (first: C2 on PAXGUSDT from the E2v tracker), and they stay
+  research-labelled until that symbol's own FORWARD_PASS. A strategy's result
+  never transfers to another symbol.
+- Migration `0017_research_symbols` widens the two instrument allowlists
+  (market payloads, snapshots); existing rows are unchanged.
+
 ### Data readiness (OF1)
 
 `GET /api/research/readiness` (optional `market=spot|futures`; 422
@@ -549,6 +590,73 @@ $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
   where `research fetch` writes) read-only at `/futures-research` in the api
   container and sets the root to it. Run `docker compose up -d` again after
   changing it.
+
+### Gold study v1 (EX3)
+
+Pre-registered in `claude-question:EX3` on #516 and approved in
+`owner-answer:EX3`. Built exactly; run **once** by the operator. Research only.
+
+1. Fetch the data (public Binance; fail closed):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --research-only `
+  --symbols PAXGUSDT --timeframe 4h --start 2020-08-28 --data research-data/gold
+.venv\Scripts\python -m trading_platform_api.research fetch --research-only `
+  --symbols PAXGUSDT --timeframe 1h --start 2026-01-01 --data research-data/gold
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
+  --symbols XAUUSDT --timeframe 1h --start 2026-01-01 --include-mark --data research-data/gold
+```
+
+2. Run the study once:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research gold-study --protocol gold-study-v1
+```
+
+It writes `research-output/gold/gold-study-v1-4h-<stamp>.{json,md}`.
+
+- **Candidates (k = 3, PAXGUSDT 4h, long-only, next-open fills, no stop):**
+  - G1 `ema-cross-4h` (EMA20/EMA50 cross);
+  - G2 `donchian-4h-120-60`;
+  - G3 `tsmom-4h-180`.
+- **Costs:** 10 bps fee + 5 bps slippage per side.
+- **Sets:**
+  - **GU (judged, unseen):** 2020-08-28 12:00 to the candle opening 2021-09-29 20:00.
+  - **GD (sanity, seen):** 2021-09-30 to the candle opening 2026-11-26 20:00.
+  - Each set warms up from its own first candle.
+  - If GU fails its data checks it is UNAVAILABLE and nothing passes; no date is moved.
+- **Hurdles on GU:**
+  - expectancy > 0, with a Bonferroni bootstrap lower bound > 0 (5%/3; 20,000 resamples, seed 20261205);
+  - return/DD ≥ PAXG buy-and-hold;
+  - max DD ≤ 15%;
+  - ≥ 20 trades.
+- **Hurdles on GD:** expectancy > 0 and max DD ≤ 20%.
+- **Verdicts:** `GOLD_HIST_PASS`, `INCONCLUSIVE` (fewer than 20 GU trades) or `FAIL`. Every candidate is reported, with a weekend/weekday entry split.
+- **GI (informational, never judged):** XAUUSDT funding statistics at the interval Binance reports, basis vs the PAXGUSDT 1h close, and weekend vs weekday behaviour. Missing GI files make GI UNAVAILABLE without affecting any verdict.
+- **Forward tracking:** passing candidates and R1 (C2 `ema-cross-1d`) go to forward paper tracking on PAXGUSDT and XAUUSDT. That forward-stage item follows this run.
+
+### Gold perpetual data (EX2)
+
+`XAUUSDT` (Binance USDⓈ-M gold perpetual) is a research data symbol of the
+Futures fetch and the OF2 API. It is **not** a `funding-carry-8h` symbol.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
+  --symbols XAUUSDT --timeframe 1h --start 2025-12-01 --include-mark
+```
+
+- **Listing check first:** `exchangeInfo` must show a TRADING USDT perpetual.
+  Data starts at the first full hour after its `onboardDate` (any earlier
+  `--start` is moved there). The files record `listed_at` and `first_candle`.
+- **Funding interval as Binance reports it:** taken from
+  `/fapi/v1/fundingInfo` (`funding_interval_source=binance-fundingInfo`) and
+  used for the settlement grid and the file name (`XAUUSDT_funding_<N>h.csv`).
+  If Binance does not report one, the fetch fails closed (8h is never
+  assumed); `--scan-only` says so and lists the settlement gaps.
+- **No Spot leg:** there is no Binance Spot XAUUSDT. Klines, premium index,
+  mark and funding pass the same fail-closed checks as the E11a symbols.
+- `GET /api/research/futures/XAUUSDT` serves it with the recorded interval
+  (`funding_interval_ms`) and the listing fields in `provenance`.
 
 ### Signals API (SE3)
 

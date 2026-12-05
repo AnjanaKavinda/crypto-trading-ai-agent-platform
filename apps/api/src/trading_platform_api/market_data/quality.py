@@ -50,6 +50,7 @@ from trading_platform_api.market_data.trades import (
     TradeTickIdentity,
     TradeTickQuality,
 )
+from trading_platform_api.spot_symbols import SPOT_SYMBOLS
 from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
 
 
@@ -487,13 +488,7 @@ _MAX_SPOT_RECORDS = 10_000
 _SPOT_METRIC_MINIMUM = Decimal("1e-18")
 _SPOT_METRIC_MAXIMUM = Decimal("1e18")
 _SPOT_INSTRUMENT_PROFILES = MappingProxyType(
-    {
-        "BTC-USDT-SPOT": ("BINANCE-SPOT", "USDT", "BTC"),
-        "ETH-USDT-SPOT": ("BINANCE-SPOT", "USDT", "ETH"),
-        "BNB-USDT-SPOT": ("BINANCE-SPOT", "USDT", "BNB"),
-        "SOL-USDT-SPOT": ("BINANCE-SPOT", "USDT", "SOL"),
-        "XRP-USDT-SPOT": ("BINANCE-SPOT", "USDT", "XRP"),
-    }
+    {item.instrument_id: ("BINANCE-SPOT", "USDT", item.base) for item in SPOT_SYMBOLS}
 )
 
 

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from trading_platform_api.research.candles import CSV_HEADER, Candle, parse_candle_csv
 from trading_platform_api.research.futures_data import (
     FUNDING_SNAP_TOLERANCE_MS,
+    GOLD_SYMBOLS,
     HOUR_MS,
     MAX_HALT_HOURS,
     SYMBOLS,
@@ -139,7 +140,13 @@ class CarryData:
     events: tuple[str, ...] = ()
 
 
-def _futures_rows(path: Path, symbol: str, dataset: str) -> tuple[list[list[str]], str]:
+# EX2 (#609): provenance keys a gold perpetual file carries (listing check).
+GOLD_KEYS = frozenset({"listed_at", "first_candle", "funding_interval_source"})
+
+
+def _futures_rows(
+    path: Path, symbol: str, dataset: str, funding_interval: str = "8h"
+) -> tuple[list[list[str]], str]:
     raw = path.read_bytes()
     document = raw.decode("utf-8")
     header, body = document.split("\n", 1)
@@ -159,6 +166,10 @@ def _futures_rows(path: Path, symbol: str, dataset: str) -> tuple[list[list[str]
         "interval",
         "fetched_at",
     }
+    if symbol in GOLD_SYMBOLS:
+        if not GOLD_KEYS <= extra:
+            raise StudyError(f"{path.name}: provenance mismatch")
+        extra = extra - GOLD_KEYS
     if extra and (
         dataset != "funding"
         or extra != snap_keys
@@ -168,12 +179,13 @@ def _futures_rows(path: Path, symbol: str, dataset: str) -> tuple[list[list[str]
         raise StudyError(f"{path.name}: provenance mismatch")
     if (
         not header.startswith("# ")
-        or len(meta) != 6 + len(extra)
+        or len(meta)
+        != 6 + len(extra) + (len(GOLD_KEYS) if symbol in GOLD_SYMBOLS else 0)
         or meta["venue"] != "BINANCE-USDM"
         or meta["symbol"] != symbol
         or meta["dataset"] != dataset
         or not meta["source"]
-        or meta["interval"] != ("8h" if dataset == "funding" else "1h")
+        or meta["interval"] != (funding_interval if dataset == "funding" else "1h")
     ):
         raise StudyError(f"{path.name}: provenance mismatch")
     fetched = utc(meta["fetched_at"])
@@ -192,8 +204,16 @@ def _futures_rows(path: Path, symbol: str, dataset: str) -> tuple[list[list[str]
     end_ms = last_ms + (1 if dataset == "funding" else HOUR_MS)
     if end_ms > int(fetched.timestamp() * 1000):
         raise StudyError(f"{path.name}: unsettled or unclosed data")
+    hours = funding_interval.removesuffix("h")
+    if not hours.isdigit() or int(hours) not in (1, 2, 4, 8):
+        raise StudyError(f"{path.name}: unsupported funding interval")
     validate_rows(
-        rows, symbol=symbol, dataset=dataset, start_ms=start_ms, end_ms=end_ms
+        rows,
+        symbol=symbol,
+        dataset=dataset,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        funding_ms=int(hours) * HOUR_MS,
     )
     return rows, sha256(raw).hexdigest()
 
@@ -248,12 +268,22 @@ def load_carry_data(
         )
 
     perp, mark = candles("klines"), candles("mark")
-    if tuple(c.open_time for c in spot) != tuple(c.open_time for c in perp):
-        raise StudyError(f"{symbol}: Spot/perpetual timeline mismatch")
-    # Amendment 3: mark candles may exist inside a common halt; use Spot's hours.
-    traded = {c.open_time for c in spot}
+    # Amendment 4: trade only hours where Spot and the perpetual both traded;
+    # a halt in either market skips the other's candle (validated <= 3h runs).
+    spot_times = {c.open_time for c in spot}
+    perp_times = {c.open_time for c in perp}
+    traded = spot_times & perp_times
+    events += [
+        f"{symbol} {at.isoformat()} skipped: "
+        + ("perpetual halted" if at in spot_times else "Spot halted")
+        for at in sorted(spot_times ^ perp_times)
+    ]
+    spot = tuple(c for c in spot if c.open_time in traded)
+    perp = tuple(c for c in perp if c.open_time in traded)
     if not traded <= {c.open_time for c in mark}:
-        raise StudyError(f"{symbol}: mark candle missing where Spot traded")
+        raise StudyError(
+            f"{symbol}: mark candle missing where Spot and perpetual traded"
+        )
     mark = tuple(c for c in mark if c.open_time in traded)
     funding = tuple(
         (datetime.fromtimestamp(int(r[0]) / 1000, UTC), Decimal(r[1]))

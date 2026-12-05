@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { DESK_TABS } from "../../apps/web/src/desk-state.mjs";
 import { captureScreenshot, SCREENSHOT_VIEWPORTS, screenshotDir } from "./screenshots.mjs";
 
@@ -36,7 +37,7 @@ test("UF1/UF3: Spot | Futures switch is shared by every tab, remembered, badged 
   const { server, origin } = await startServer();
   let browser;
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = quietAutoRefresh(await chromium.launch({ headless: true }));
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const apiCalls = [];
     // The local API is down: Futures views fail closed, nothing is invented.
