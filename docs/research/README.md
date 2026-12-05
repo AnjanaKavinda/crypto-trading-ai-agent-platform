@@ -506,6 +506,19 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
   last 200 gaps, newest first. The log is in memory and resets when the API
   restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
 
+### Data readiness (OF1)
+
+`GET /api/research/readiness` (optional `market=spot|futures`; 422
+`READINESS_MARKET_INVALID` otherwise) is the single source for the Order-flow
+desk's badges. Each tool and market has one status: `LIVE` (validated data the
+API serves), `CANDLE_PROXY` (an approximation from validated candles),
+`RESEARCH_DATA` (validated research data not yet served, e.g. E11a Futures until
+OF2), `NEEDS_TRADES`, `NEEDS_BOOK`, `NEEDS_LIQUIDATIONS` or `TO_BUILD`, plus the
+data it needs and the issue that tracks it (`usable` is true only for `LIVE`
+and `CANDLE_PROXY`). `served_intervals` lists the validated candle intervals
+the API serves per market. The browser live view is display only and never
+changes a status. Read-only, local research mode only.
+
 ### Signals API (SE3)
 
 Read-only, local research mode only (the desk reads it same-origin):

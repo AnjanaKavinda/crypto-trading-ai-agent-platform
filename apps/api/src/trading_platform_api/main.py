@@ -40,6 +40,7 @@ from trading_platform_api.problems import (
     problem_response,
     request_validation_problem,
 )
+from trading_platform_api.readiness_api import create_readiness_router
 from trading_platform_api.signal_engine_api import create_signal_engine_router
 from trading_platform_api.signal_scheduler import ENABLE_ENV, CandleCloseScheduler
 from trading_platform_api.signal_store import SignalStore
@@ -319,6 +320,7 @@ def create_app(
     app.include_router(create_forward_router())
     app.include_router(create_signal_engine_router())
     app.include_router(create_signals_router())
+    app.include_router(create_readiness_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
