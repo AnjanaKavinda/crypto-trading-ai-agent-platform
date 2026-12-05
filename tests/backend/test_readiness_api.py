@@ -26,7 +26,7 @@ def test_only_served_validated_data_is_usable() -> None:
     tools = {(t["id"], t["market"]): t for t in readiness()["tools"]}
     assert tools[("vwap", "spot")]["status"] == "CANDLE_PROXY"
     assert tools[("bar-stats", "spot")]["status"] == "LIVE"
-    # Futures candles are research data until OF2 serves them.
+    # Futures candles are historical research data (OF2), never usable.
     assert tools[("vwap", "futures")]["status"] == "RESEARCH_DATA"
     assert not any(
         t["usable"] for (_, market), t in tools.items() if market == "futures"
@@ -50,7 +50,7 @@ def test_endpoint_filters_by_market_and_rejects_unknown() -> None:
             "spot": ["1m", "5m", "15m", "1h", "4h", "1d"]
         }
         futures = client.get(PATH, params={"market": "futures"}).json()
-        assert futures["served_intervals"] == {"futures": []}
+        assert futures["served_intervals"] == {"futures": ["1h"]}
         bad = client.get(PATH, params={"market": "usdm"})
         assert bad.status_code == 422
         assert bad.json()["code"] == "READINESS_MARKET_INVALID"
