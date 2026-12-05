@@ -572,6 +572,29 @@ $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
   container and sets the root to it. Run `docker compose up -d` again after
   changing it.
 
+### Gold perpetual data (EX2)
+
+`XAUUSDT` (Binance USDⓈ-M gold perpetual) is a research data symbol of the
+Futures fetch and the OF2 API. It is **not** a `funding-carry-8h` symbol.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
+  --symbols XAUUSDT --timeframe 1h --start 2025-12-01 --include-mark
+```
+
+- **Listing check first:** `exchangeInfo` must show a TRADING USDT perpetual.
+  Data starts at the first full hour after its `onboardDate` (any earlier
+  `--start` is moved there). The files record `listed_at` and `first_candle`.
+- **Funding interval as Binance reports it:** taken from
+  `/fapi/v1/fundingInfo` (`funding_interval_source=binance-fundingInfo`) and
+  used for the settlement grid and the file name (`XAUUSDT_funding_<N>h.csv`).
+  If Binance does not report one, the fetch fails closed (8h is never
+  assumed); `--scan-only` says so and lists the settlement gaps.
+- **No Spot leg:** there is no Binance Spot XAUUSDT. Klines, premium index,
+  mark and funding pass the same fail-closed checks as the E11a symbols.
+- `GET /api/research/futures/XAUUSDT` serves it with the recorded interval
+  (`funding_interval_ms`) and the listing fields in `provenance`.
+
 ### Signals API (SE3)
 
 Read-only, local research mode only (the desk reads it same-origin):

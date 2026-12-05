@@ -323,7 +323,9 @@ def main(argv: list[str] | None = None) -> int:
                     else:
                         directory = args.data / "um-futures"
                         directory.mkdir(parents=True, exist_ok=True)
-                        interval = "8h" if dataset == "funding" else "1h"
+                        # The funding interval is the one recorded in the
+                        # file's provenance (EX2: as Binance reports it).
+                        interval = document.split(" interval=", 1)[1].split()[0]
                         path = directory / f"{symbol}_{dataset}_{interval}.csv"
                         path.write_text(document, encoding="utf-8", newline="\n")
                     print(f"wrote {path}")
