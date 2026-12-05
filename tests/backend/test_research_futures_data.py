@@ -485,17 +485,31 @@ def test_amendment3_early_close_then_halt_is_accepted():
     assert len(events) == 2 and "closed early" in events[0] and "halt" in events[1]
 
 
-def test_amendment3_halt_must_be_common_to_spot_and_perp():
+def test_amendment4_halt_in_either_market_skips_the_hour():
+    # SYNTHETIC: as on 2023-03-24, Spot misses 03:00 while the perpetual trades.
     rows = {name: synthetic_rows(6) for name in ("spot", "klines", "premium", "mark")}
-    for name in ("spot", "klines"):
-        del rows[name][3]
-    check_common_halts("BTCUSDT", rows, BASE, BASE + 6 * HOUR_MS)  # mark may trade on
-    only_spot = {**rows, "klines": synthetic_rows(6)}
-    with pytest.raises(CandleDataError, match="not common to Spot and perpetual"):
-        check_common_halts("BTCUSDT", only_spot, BASE, BASE + 6 * HOUR_MS)
+    del rows["spot"][3]
+    assert check_common_halts("BTCUSDT", rows, BASE, BASE + 6 * HOUR_MS) == [
+        "BTCUSDT 2024-01-01T03:00:00+00:00 skipped: Spot halted"
+    ]
+    perp_only = {**rows, "spot": synthetic_rows(6), "klines": synthetic_rows(6)}
+    del perp_only["klines"][2]
+    assert check_common_halts("BTCUSDT", perp_only, BASE, BASE + 6 * HOUR_MS) == [
+        "BTCUSDT 2024-01-01T02:00:00+00:00 skipped: perpetual halted"
+    ]
+    # mark may trade on in a halt, but not be missing where both markets traded
     mark_gap = {**rows, "mark": synthetic_rows(6)[:1] + synthetic_rows(6)[2:]}
-    with pytest.raises(CandleDataError, match="mark candle missing where Spot traded"):
+    with pytest.raises(CandleDataError, match="2024-01-01T01:00.*mark candle missing"):
         check_common_halts("BTCUSDT", mark_gap, BASE, BASE + 6 * HOUR_MS)
+
+
+def test_amendment4_combined_halt_over_three_hours_fails_at_its_start():
+    # SYNTHETIC: Spot misses 01:00-02:00 and the perpetual 03:00-04:00 (4h combined).
+    rows = {name: synthetic_rows(8) for name in ("spot", "klines", "premium", "mark")}
+    del rows["spot"][1:3]
+    del rows["klines"][3:5]
+    with pytest.raises(CandleDataError, match="2024-01-01T01:00.*longer than 3 hours"):
+        check_common_halts("BTCUSDT", rows, BASE, BASE + 8 * HOUR_MS)
 
 
 def test_amendment3_funding_settlement_inside_a_halt_fails():

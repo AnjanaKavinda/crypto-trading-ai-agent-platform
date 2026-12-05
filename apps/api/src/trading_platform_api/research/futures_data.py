@@ -156,26 +156,55 @@ def missing_hours(rows: list[list[str]], start_ms: int, end_ms: int) -> set[int]
 
 def check_common_halts(
     symbol: str, rows: dict[str, list[list[str]]], start_ms: int, end_ms: int
-) -> None:
-    """Amendment 3: Spot and perp miss exactly the same hours; others no more."""
+) -> list[str]:
+    """Amendments 3-4: the strategy trades only hours where Spot and perp both traded.
+
+    A halt in either market (or both) of at most ``MAX_HALT_HOURS`` consecutive
+    hours is accepted; the other market's candles there are skipped. Mark and
+    premium candles may not be missing where both traded, and no funding
+    settlement may fall inside a halt. Returns one event per skipped hour.
+    """
     spot = missing_hours(rows["spot"], start_ms, end_ms)
-    if missing_hours(rows["klines"], start_ms, end_ms) != spot:
-        _fail(symbol, start_ms, "trading halt not common to Spot and perpetual")
+    perp = missing_hours(rows["klines"], start_ms, end_ms)
+    halted = spot | perp
+    previous, run_start, length = -1, -1, 0
+    for at in sorted(halted):
+        if at == previous + HOUR_MS:
+            length += 1
+        else:
+            run_start, length = at, 1
+        if length > MAX_HALT_HOURS:
+            _fail(symbol, run_start, "combined Spot/perpetual halt longer than 3 hours")
+        previous = at
     for dataset in ("premium", "mark"):
-        if (
-            dataset in rows
-            and not missing_hours(rows[dataset], start_ms, end_ms) <= spot
-        ):
-            _fail(symbol, start_ms, f"{dataset} candle missing where Spot traded")
+        if dataset in rows:
+            gaps = missing_hours(rows[dataset], start_ms, end_ms) - halted
+            if gaps:
+                _fail(
+                    symbol,
+                    min(gaps),
+                    f"{dataset} candle missing where Spot and perpetual traded",
+                )
     settled = set()
     for row in rows.get("funding", []):
         try:
             settled.add(int(row[0]))
         except (ValueError, IndexError):
             continue  # unreadable rows already fail in validate_rows
-    if settled & spot:
-        # The simulator settles funding only on an existing candle.
-        _fail(symbol, start_ms, "funding settlement inside a trading halt")
+    if settled & halted:
+        # The simulator settles funding only on an hour where both legs traded.
+        _fail(symbol, min(settled & halted), "funding settlement inside a trading halt")
+    return [
+        f"{symbol} {_stamp(at)} skipped: "
+        + (
+            "both markets halted"
+            if at in spot and at in perp
+            else "Spot halted"
+            if at in spot
+            else "perpetual halted"
+        )
+        for at in sorted(halted)
+    ]
 
 
 def scan_rows(
@@ -431,7 +460,9 @@ def fetch_futures_data(
         check("spot", spot_rows)
         all_rows["spot"] = spot_rows
         try:
-            check_common_halts(symbol, all_rows, start_ms, end_ms)
+            skipped = check_common_halts(symbol, all_rows, start_ms, end_ms)
+            if scan is not None:
+                scan.extend(skipped)
         except CandleDataError as exc:
             if scan is None:
                 raise
