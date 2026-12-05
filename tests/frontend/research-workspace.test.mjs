@@ -648,6 +648,7 @@ test("UR1/UR3: preferences are display-only, desk-wide and default to Beginner w
   const defaults = loadPreferences(storage);
   assert.deepEqual(defaults, {
     mode: "beginner", visible: [...DEFAULT_VISIBILITY], signals: false, strategy: null, collapsedPanes: [], paneOrder: [],
+    beginnerVisible: [...DEFAULT_VISIBILITY], beginnerVolume: true, studySettings: {},
     ...normaliseToolbarPreferences(),
   });
   savePreferences(storage, {
@@ -662,12 +663,13 @@ test("UR1/UR3: preferences are display-only, desk-wide and default to Beginner w
   assert.deepEqual(saved, {
     mode: "pro", visible: ["ema-20", "rsi-14", "macd-12-26-9", "vwap"], signals: true,
     strategy: "range-reversion-4h@1", collapsedPanes: ["rsi-14"], paneOrder: ["macd-12-26-9", "rsi-14"],
+    beginnerVisible: ["ema-20", "rsi-14", "vwap"], beginnerVolume: true, studySettings: {},
     ...normaliseToolbarPreferences(),
   });
   assert.equal([...values.keys()].join(), PREFERENCES_KEY, "one desk-wide key, not per coin or timeframe");
-  // Beginner draws only its essentials; Pro draws everything chosen.
+  // Beginner draws only its set (VWAP is in it since UI-IND); Pro draws everything chosen.
   assert.deepEqual(shownIndicators(saved), ["ema-20", "rsi-14", "macd-12-26-9", "vwap"]);
-  assert.deepEqual(shownIndicators({ ...saved, mode: "beginner" }), ["ema-20", "rsi-14"]);
+  assert.deepEqual(shownIndicators({ ...saved, mode: "beginner" }), ["ema-20", "rsi-14", "vwap"]);
   savePreferences(storage, { ...saved, strategy: "../evil@1" });
   assert.equal(loadPreferences(storage).strategy, null);
   values.set(PREFERENCES_KEY, "{broken");

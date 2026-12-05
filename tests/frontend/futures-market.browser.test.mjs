@@ -45,12 +45,15 @@ test("UF1/UF3: Spot | Futures switch is shared by every tab, remembered, badged 
       return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
     });
     await page.goto(`${origin}/`);
-    assert.equal(await page.locator("#market-spot").getAttribute("aria-pressed"), "true");
+    // #590 review: one market switch, in the Charts toolbar.
+    assert.equal(await page.evaluate(() => document.body.dataset.market), "spot");
     assert.equal(await page.locator("#desk-futures-badge").isHidden(), true);
     assert.equal(await page.locator("#futures-sizing").isHidden(), true);
 
-    await page.locator("#market-futures").click();
-    assert.equal(await page.locator("#market-futures").getAttribute("aria-pressed"), "true");
+    await page.getByRole("tab", { name: "Charts" }).click();
+    await page.locator('#of-market [data-market="futures"]').click();
+    assert.equal(await page.locator('#of-market [data-market="futures"]').getAttribute("aria-pressed"), "true");
+    await page.getByRole("tab", { name: "Today" }).click();
     assert.equal(await page.locator("#desk-futures-badge").innerText(), "Research only — simulation, no account, live OFF");
     assert.equal(await page.locator("#today-rows").isHidden(), true, "Spot content is hidden in Futures mode");
     await page.locator("#futures-account").fill("1000");
@@ -69,7 +72,7 @@ test("UF1/UF3: Spot | Futures switch is shared by every tab, remembered, badged 
     assert.match(await page.locator("#of-pending-text").innerText(), /Futures data API pending \(OF2\)/);
     assert.equal(await page.locator("#chart-container").isHidden(), true);
     await page.reload();
-    assert.equal(await page.locator("#market-futures").getAttribute("aria-pressed"), "true", "remembered per browser");
+    assert.equal(await page.evaluate(() => document.body.dataset.market), "futures", "remembered per browser");
     assert.equal(await page.locator("#desk-futures-badge").isVisible(), true);
     assert.equal(await page.getByRole("button", { name: /order|buy|sell/i }).count(), 0);
     assert.ok(apiCalls.every((method) => method === "GET" || method === "OPTIONS"), "desk never writes");
@@ -84,7 +87,8 @@ test("UF1/UF3: Spot | Futures switch is shared by every tab, remembered, badged 
         }
       }
     }
-    await page.locator("#market-spot").click();
+    await page.goto(`${origin}/index.html#charts`);
+    await page.locator('#of-market [data-market="spot"]').click();
     assert.equal(await page.locator("#desk-futures-badge").isHidden(), true);
   } finally {
     await browser?.close();

@@ -8,7 +8,7 @@ test("display preferences migrate old values and reject unsupported styles, inte
     favoriteTimeframes: ["1m", "4h", "1s", "1d"], favoriteTools: ["cvd", "vwap"], studyWidths: { "ema-20": 3, "rsi-14": -1, html: "bad" } });
   assert.equal(prefs.chartStyle, "candles");
   assert.deepEqual(prefs.favoriteStyles, ["line"]);
-  assert.deepEqual(prefs.favoriteTimeframes, ["4h", "1d"]);
+  assert.deepEqual(prefs.favoriteTimeframes, ["1m", "4h", "1d"]);
   assert.deepEqual(prefs.favoriteTools, ["vwap"]);
   assert.deepEqual(prefs.studyWidths, { "ema-20": 3 });
   assert.equal(prefs.mode, "pro");

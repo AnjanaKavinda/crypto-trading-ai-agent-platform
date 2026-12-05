@@ -5,13 +5,21 @@
 // API; the browser only draws and formats it.
 import { mountJournal, snapshotDecisionEligibility } from "./decision-journal.mjs";
 import { markerAnchors, markerFieldDisplay, markersBindingError, MARKER_LABELS, sizingInputs, tradeDetails } from "./strategy-markers.mjs";
-import { toolbarPills } from "./indicator-toolbar.mjs";
+import { mountIndicatorDialog } from "./indicator-dialog.mjs";
+import { BROWSER_STUDY_IDS, rowActive, rowsForSet } from "./indicator-catalog.mjs";
+import { browserStudy } from "./study-series.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
+import { liveStatusLine, mountLiveView } from "./live-view.mjs";
+import { contiguousLive } from "./live-candles.mjs";
+import { drawFootprint, drawHeatmap, drawLiquidation } from "./panel-layers.mjs";
+import { MODEL_LABEL } from "./panel-models.mjs";
+import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
 import { mountSignalsPanel } from "./signals-panel.mjs";
 import {
   createDrawing,
+  DRAWING_ICONS,
   DRAWING_LABEL,
   drawingsKey,
   drawingTool,
@@ -54,6 +62,9 @@ import {
   plotValues,
   savePreferences,
   shownIndicators,
+  activeSeries,
+  volumeShown,
+  withActiveSeries,
   snapshotCandles,
   snapshotLabels,
   spotAnalysisBindingError,
@@ -267,110 +278,12 @@ function analysisAvailability(snapshot, id) {
   return { available: true };
 }
 
-function renderIndicatorToolbar(snapshot, preferences, updatePreferences, onSignals) {
-  const toolbar = $("#indicator-toolbar");
-  if (!toolbar) return;
-  toolbar.replaceChildren();
-  const pills = toolbarPills({
-    snapshotLoaded: Boolean(snapshot),
-    enabled: shownIndicators(preferences),
-    mode: preferences.mode,
-    signalsOn: preferences.signals,
-    volumeOn: preferences.volume,
-    availability: (kind, id) => kind === "indicator" ? indicatorAvailability(snapshot, id) : analysisAvailability(snapshot, id),
-  });
-  for (const pill of preferences.mode === "pro" ? [] : pills) {
-    const button = element("button", pill.short, `indicator-pill${pill.live ? "" : " not-ready"}`);
-    button.type = "button";
-    button.style.setProperty("--pill-color", pill.color);
-    button.dataset.pill = pill.short;
-    button.title = `${pill.label}${pill.hint ? ` — ${pill.hint}` : ""}\n${pill.group} · ${pill.badge}: ${pill.reason}`;
-    button.setAttribute("aria-label", `${pill.label} (${pill.group}), ${pill.badge}. ${pill.reason}`);
-    if (pill.pressed !== null) button.setAttribute("aria-pressed", pill.pressed);
-    if (!pill.action) {
-      if (!pill.live) button.disabled = true;
-      else button.setAttribute("aria-disabled", "true");
-    } else if (pill.action.type === "toggle") {
-      button.addEventListener("click", () => {
-        if (pill.action.id === "volume") {
-          updatePreferences({ ...preferences, volume: !preferences.volume });
-          return;
-        }
-        const visible = new Set(preferences.visible);
-        if (visible.has(pill.action.id)) visible.delete(pill.action.id);
-        else visible.add(pill.action.id);
-        updatePreferences({ ...preferences, visible: [...visible] });
-      });
-    } else if (pill.action.type === "signals") {
-      button.addEventListener("click", () => onSignals(!preferences.signals));
-    } else {
-      button.addEventListener("click", () => {
-        const card = document.querySelector(`[data-analysis-key="${pill.action.id}"]`);
-        const section = $("#analysis-section");
-        if (section) section.open = true;
-        if (card) {
-          card.tabIndex = -1;
-          card.scrollIntoView({ block: "start" });
-          card.focus({ preventScroll: true });
-        }
-      });
-    }
-    toolbar.append(button);
-  }
-  const hint = $("#pillbar-hint");
-  if (hint) {
-    hint.textContent = preferences.mode === "pro"
-      ? "Pro · display only"
-      : `Beginner: ${pills.length} essentials · hover a pill for a plain explanation`;
-  }
-}
-
-function renderIndicatorControls(snapshot, preferences, updatePreferences, onSignals) {
+// Indicators are switched only in the Indicators dialog (one control); the
+// drawer keeps their education and provenance cards.
+function renderIndicatorControls(snapshot, preferences) {
   refreshChartMenus();
-  renderIndicatorToolbar(snapshot, preferences, updatePreferences, onSignals);
   const details = $("#indicator-details");
   if (details) details.hidden = preferences.mode !== "pro";
-  const controls = $("#indicator-controls");
-  controls.hidden = preferences.mode !== "pro";
-  controls.replaceChildren();
-  const search = element("label", undefined, "search-label");
-  search.append(element("span", "Search supported response indicators"));
-  const input = element("input");
-  input.type = "search";
-  input.id = "indicator-search";
-  input.placeholder = "Search indicator name or purpose";
-  input.autocomplete = "off";
-  search.append(input);
-  controls.append(search);
-  const toggles = element("div", undefined, "indicator-toggle-list");
-  const queryMatches = (id) => {
-    const descriptor = EDUCATION[id];
-    const query = input.value.trim().toLowerCase();
-    return !query || `${id} ${descriptor.title} ${descriptor.group} ${descriptor.measure} ${descriptor.purpose}`.toLowerCase().includes(query);
-  };
-  for (const id of INDICATOR_IDS) {
-    const descriptor = EDUCATION[id];
-    const { available, reason: unavailableReason } = indicatorAvailability(snapshot, id);
-    const toggle = element("label", undefined, `indicator-toggle${available ? "" : " unavailable"}`);
-    toggle.hidden = !queryMatches(id);
-    const checkbox = element("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = preferences.visible.includes(id);
-    checkbox.disabled = !available;
-    checkbox.setAttribute("aria-label", `${descriptor.title}${available ? "" : `, unavailable: ${unavailableReason}`}`);
-    checkbox.addEventListener("change", () => {
-      const visible = new Set(preferences.visible);
-      if (checkbox.checked) visible.add(id);
-      else visible.delete(id);
-      updatePreferences({ ...preferences, visible: [...visible] });
-    });
-    toggle.append(checkbox, element("span", available ? descriptor.title : `${descriptor.title} — unavailable (${unavailableReason})`));
-    toggles.append(toggle);
-  }
-  input.addEventListener("input", () => {
-    for (const [index, id] of INDICATOR_IDS.entries()) toggles.children[index].hidden = !queryMatches(id);
-  });
-  controls.append(toggles);
 }
 
 function addIndicatorCard(container, id, snapshot) {
@@ -807,10 +720,11 @@ function makeLine(values, candleIndexes, yOf, left, width) {
 // width). It never changes which values are returned; the window resets when
 // the snapshot changes.
 const chartView = { key: null, window: null, scale: "auto", width: 0, replayEnd: null };
+const MAIN_CHART = { id: "main", target: () => $("#chart-container"), view: chartView, compact: false };
 const layoutState = { fullscreen: false };
 let refreshChartMenus = () => {};
 // Set by mountCharts: pane collapse/move actions.
-let chartHandlers = { onPane: () => {} };
+let chartHandlers = { onPane: () => {}, onStudy: () => {} };
 
 // U4: the owner's own annotations (browser-only, never evidence or API data).
 const drawingState = { tool: "cursor", pending: [] };
@@ -1166,7 +1080,10 @@ function renderDrawingTools(mode, onChange, onClear) {
     drawingState.pending = [];
   }
   for (const tool of tools) {
-    const button = element("button", tool.glyph, "drawing-tool");
+    const button = element("button", undefined, "drawing-tool");
+    const icon = svgNode("svg", { viewBox: "0 0 24 24", width: 20, height: 20, "aria-hidden": "true", focusable: "false", class: "drawing-icon" });
+    icon.append(svgNode("path", { d: DRAWING_ICONS[tool.id] ?? "", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    button.append(icon);
     button.type = "button";
     button.dataset.drawingTool = tool.id;
     button.title = `${tool.title} — ${DRAWING_LABEL}`;
@@ -1187,22 +1104,24 @@ function renderDrawingTools(mode, onChange, onClear) {
   if (note) note.hidden = drawingState.tool !== "note";
 }
 
-function syncChartView(snapshot, candleCount) {
-  const key = `${snapshot.snapshot_id}|${snapshot.instrument_id}|${snapshot.timeframe}|${candleCount}`;
-  if (chartView.key !== key) {
-    chartView.key = key;
-    chartView.window = null;
+// The window resets when the snapshot changes, not when a live candle is added.
+function syncChartView(snapshot, candleCount, view = chartView, validatedCount = candleCount) {
+  const key = `${snapshot.snapshot_id}|${snapshot.instrument_id}|${snapshot.timeframe}|${validatedCount}`;
+  if (view.key !== key) {
+    view.key = key;
+    view.window = view.defaultWindow ?? null;
   }
-  return normaliseChartWindow(chartView.window, candleCount);
+  return normaliseChartWindow(view.window, candleCount);
 }
 
-function renderChartToolbar(snapshot, preferences, view, candleCount, scale) {
+function renderChartToolbar(snapshot, preferences, view, candleCount, scale, ctx = MAIN_CHART) {
+  const chartView = ctx.view;
   const toolbar = element("div", undefined, "chart-toolbar");
   toolbar.setAttribute("role", "toolbar");
   toolbar.setAttribute("aria-label", "Chart view controls (display only)");
   const rerender = (action) => {
-    renderChart(snapshot, preferences);
-    $(`#chart-container [data-chart-action="${action}"]`)?.focus();
+    if (ctx.rerender) ctx.rerender(); else renderChart(snapshot, preferences, ctx);
+    ctx.target()?.querySelector(`[data-chart-action="${action}"]`)?.focus();
   };
   const button = (action, label, title, onClick, pressed) => {
     const node = element("button", label, "chart-tool");
@@ -1240,7 +1159,7 @@ function renderChartToolbar(snapshot, preferences, view, candleCount, scale) {
     `Showing candles ${view.start + 1}–${view.start + view.count} of ${candleCount} · scale: ${scale.mode === "percent" ? "%" : scale.mode === "log" ? "Log" : "Auto"}`,
     "chart-view-range",
   );
-  range.id = "chart-view-range";
+  if (ctx === MAIN_CHART) range.id = "chart-view-range";
   range.setAttribute("role", "status");
   const scaleGroup = element("span", undefined, "chart-tool-group");
   scaleGroup.setAttribute("role", "group");
@@ -1308,36 +1227,46 @@ function volumeProfileOverlay(snapshot) {
     pocLine: (Number(pocBin.lower_bound) + Number(pocBin.upper_bound)) / 2, vah: String(result.value_area_high), val: String(result.value_area_low) };
 }
 
-function renderChart(snapshot, preferences) {
-  const target = $("#chart-container");
-  const response = snapshotCandles(snapshot);
+// One chart component for the main chart and the three desk panels (ctx).
+// ctx: { id, target(), view, compact, height?, liveCandles?(), layer?(geometry),
+// rerender?(), onInspect?(closeTime), offerLive?() }. Live candles are display
+// only: appended after the last validated candle, marked, never stored.
+function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
+  const target = ctx.target();
+  if (!target) return;
+  const chartView = ctx.view;
+  const main = ctx === MAIN_CHART;
+  const uid = main ? "" : `-${ctx.id}`;
+  const rerender = () => (ctx.rerender ? ctx.rerender() : renderChart(snapshot, preferences, ctx));
+  const response = snapshot.candles?.length ? snapshotCandles(snapshot) : { candles: [], error: null };
   if (response.error) {
     target.replaceChildren(element("p", response.error, "empty-state"));
     return;
   }
-  // Replay shows the closed candles up to the replay point only.
-  const allCandles = chartView.replayEnd === null ? response.candles : response.candles.slice(0, chartView.replayEnd + 1);
-  const view = syncChartView(snapshot, allCandles.length);
+  // Replay shows the closed candles up to the replay point only (no live candles).
+  const validated = chartView.replayEnd === null ? response.candles : response.candles.slice(0, chartView.replayEnd + 1);
+  const lastValidatedOpen = validated.length ? Date.parse(validated.at(-1).source.open_time) : -Infinity;
+  const liveCandidates = chartView.replayEnd === null
+    ? (ctx.liveCandles?.() ?? []).filter((candle) => Date.parse(candle.source.open_time) > lastValidatedOpen)
+    : [];
+  // No hidden time gaps: live candles are shown only while they continue the
+  // last validated candle (or each other) without a missing interval.
+  const { live, gap: liveGap } = contiguousLive(validated, liveCandidates, (TIMEFRAME_SECONDS[snapshot.timeframe] ?? 0) * 1000, ctx.liveError?.());
+  const allCandles = [...validated, ...live];
+  const liveStart = validated.length;
+  if (!allCandles.length) {
+    target.replaceChildren(element("p", ctx.emptyText ?? "No candle observations were returned.", "empty-state"));
+    return;
+  }
+  const view = syncChartView(snapshot, allCandles.length, chartView, response.candles.length);
   const candles = allCandles.slice(view.start, view.start + view.count);
   const candleIndexes = new Map(candles.map(({ source }, index) => [Date.parse(source.close_time), index]));
   const inView = (point) => candleIndexes.has(Date.parse(point.candleEnd));
   const enabled = shownIndicators(preferences);
   const qualityValid = snapshot.data_quality?.status === "VALID" && snapshot.data_quality?.report_status === "VALID";
-  const vwapAnalysis = snapshot.spot_analysis?.vwap;
-  const vwapPoints = enabled.includes("vwap") && qualityValid &&
-      ["AVAILABLE", "PARTIAL"].includes(vwapAnalysis?.status) &&
-      !spotAnalysisBindingError(snapshot, "vwap", vwapAnalysis) && Array.isArray(vwapAnalysis.result?.points)
-    ? vwapAnalysis.result.points.flatMap((point) =>
-      point?.value?.status === "READY" &&
-        typeof point.value.value === "string" &&
-        /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(point.value.value) &&
-        Number.isFinite(Number(point.value.value)) &&
-        candles.some(({ source }) =>
-          Date.parse(source.close_time) === Date.parse(point.candle_end))
-        ? [{ candleEnd: point.candle_end, value: point.value.value }]
-        : [],
-    )
-    : [];
+  // VWAP is the browser session VWAP study (UTC day/week), never the backend's
+  // whole-window VWAP; the backend result stays in its analysis card.
+  const vwapPoints = [];
   const volumeAnalysis = snapshot.spot_analysis?.["volume-confirmation"];
   const volumeReference = qualityValid && !spotAnalysisBindingError(snapshot, "volume-confirmation", volumeAnalysis)
     ? volumeReferenceLine(volumeAnalysis)
@@ -1347,29 +1276,48 @@ function renderChart(snapshot, preferences) {
     return indicator?.status === "AVAILABLE" && !indicatorBindingError(snapshot, id, indicator) && indicator.result;
   };
 
+  if (liveGap) target.dataset.liveGap = liveGap; else delete target.dataset.liveGap;
   // Overlays on the price pane and sub-panes (UR2), each with one colour.
   const overlays = [];
   for (const id of Object.keys(OVERLAY_SERIES)) {
     if (!enabled.includes(id) || !available(id)) continue;
     for (const series of OVERLAY_SERIES[id]) overlays.push({ ...series, id, points: plotValues(snapshot.indicators[id].result, series.field) });
   }
-  const paneIds = orderedPanes(PANE_DEFINITIONS.map((definition) => definition.id)
-    .filter((id) => enabled.includes(id) && available(id)), preferences.paneOrder);
+  for (const overlay of overlays) {
+    const color = preferences.studySettings?.[overlay.id]?.color;
+    if (color && OVERLAY_SERIES[overlay.id]?.length === 1) overlay.color = color;
+  }
+  // UI-IND browser studies: computed from the validated candles up to the
+  // replay point (never later ones), only when the snapshot quality is VALID.
+  // Indicators need a VALID snapshot; live candles are only added on top of it.
+  const studies = qualityValid
+    ? enabled.filter((id) => BROWSER_STUDY_IDS.includes(id)).map((id) => ({ id, ...browserStudy(id, allCandles, preferences.studySettings?.[id], TIMEFRAME_SECONDS[snapshot.timeframe]) }))
+    : [];
+  for (const study of studies) overlays.push(...study.overlays);
+  const studyShapes = studies.flatMap((study) => study.shapes);
+  const browserPanes = new Map(studies.filter((study) => study.pane).map((study) => [study.id, study.pane]));
+  const paneIds = ctx.compact ? [] : orderedPanes([...PANE_DEFINITIONS.map((definition) => definition.id)
+    .filter((id) => enabled.includes(id) && available(id)), ...browserPanes.keys()], preferences.paneOrder);
   const panes = paneIds.map((id) => {
+    if (browserPanes.has(id)) {
+      const pane = browserPanes.get(id);
+      return { definition: pane.definition, series: pane.series.filter((item) => item.points.length > 1), collapsed: preferences.collapsedPanes.includes(id) };
+    }
     const definition = PANE_DEFINITIONS.find((item) => item.id === id);
+    const color = preferences.studySettings?.[id]?.color;
     const series = definition.series
-      .map((item) => ({ ...item, points: plotValues(snapshot.indicators[id].result, item.field) }))
+      .map((item) => ({ ...item, ...(color && definition.series.length === 1 ? { color } : {}), points: plotValues(snapshot.indicators[id].result, item.field) }))
       .filter((item) => item.points.length > 1);
     return { definition, series, collapsed: preferences.collapsedPanes.includes(id) };
   }).filter((pane) => pane.series.length);
 
   const { left, right, priceTop, pane: paneHeight, collapsed: collapsedHeight, gap, axis } = CHART_GEOMETRY;
-  const volumeHeight = preferences.volume === false ? 0 : CHART_GEOMETRY.volume;
-  const width = Math.max(480, Math.round(target.clientWidth || 960));
+  const volumeHeight = volumeShown(preferences) && !ctx.compact ? CHART_GEOMETRY.volume : 0;
+  const width = Math.max(ctx.compact ? 260 : 480, Math.round(target.clientWidth || 960));
   chartView.width = width;
   const plotWidth = width - left - right;
   const panesHeight = panes.reduce((sum, pane) => sum + gap + (pane.collapsed ? collapsedHeight : paneHeight), 0);
-  const priceHeight = pricePaneHeight(panesHeight);
+  const priceHeight = ctx.height ? Math.max(180, ctx.height - priceTop - axis - volumeHeight - gap) : pricePaneHeight(panesHeight);
   const volumeTop = priceTop + priceHeight + gap;
   let cursor = volumeTop + volumeHeight;
   for (const pane of panes) {
@@ -1410,8 +1358,8 @@ function renderChart(snapshot, preferences) {
     width,
     height,
     role: "group",
-    "aria-labelledby": "chart-svg-title chart-svg-desc",
-    "aria-describedby": "chart-inspector",
+    "aria-labelledby": `chart-svg-title${uid} chart-svg-desc${uid}`,
+    "aria-describedby": `chart-inspector${uid}`,
     "aria-label": `${snapshot.symbol} ${snapshot.timeframe} candle chart. Use left and right arrow keys to inspect candles, plus and minus to zoom.`,
     tabindex: "0",
     focusable: "true",
@@ -1421,10 +1369,10 @@ function renderChart(snapshot, preferences) {
     "data-price-max": priceMax,
     "data-chart-style": preferences.chartStyle,
   });
-  const title = svgNode("title", { id: "chart-svg-title" });
+  const title = svgNode("title", { id: `chart-svg-title${uid}` });
   title.textContent = `${snapshot.symbol} ${snapshot.timeframe} ${CHART_STYLES.find((style) => style.id === preferences.chartStyle)?.label ?? "Candlesticks"} · exact API OHLC${snapshot.data_quality?.status === "STALE" ? ", stale" : ""}`;
   svg.append(title);
-  const description = svgNode("desc", { id: "chart-svg-desc" });
+  const description = svgNode("desc", { id: `chart-svg-desc${uid}` });
   description.textContent = `${candles.length} returned finalized candles. Hover over a candle or focus the chart and use the arrow keys to inspect exact returned values.`;
   svg.append(description);
   const priceUnit = candles.at(-1).values.close.unit;
@@ -1448,7 +1396,7 @@ function renderChart(snapshot, preferences) {
     const tick = svgText(svg, width - right + 8, y + 4, label ?? formatPrice(value), "axis-label price-axis-tick");
     tick.setAttribute("text-anchor", "start");
   }
-  for (const index of timeAxisIndexes(candles.length, Math.max(3, Math.min(10, Math.round(plotWidth / 150))))) {
+  for (const index of timeAxisIndexes(candles.length, Math.max(ctx.compact ? 2 : 3, Math.min(10, Math.round(plotWidth / (ctx.compact ? 190 : 150)))))) {
     const x = xOf(index);
     svg.append(svgNode("line", { x1: x, x2: x, y1: priceTop, y2: plotBottom, class: "gridline gridline-time" }));
     const label = svgText(svg, x, height - 7, axisTimeLabel(candles[index].source.open_time, snapshot.timeframe), "axis-label time-axis-tick");
@@ -1482,7 +1430,7 @@ function renderChart(snapshot, preferences) {
       y: Math.min(priceY(values.open.numeric), priceY(values.close.numeric)),
       width: candleWidth,
       height: Math.max(1, Math.abs(priceY(values.open.numeric) - priceY(values.close.numeric))),
-      class: `candle-body candle-${colorUp ? "up" : "down"}${style === "hollow" && up ? " hollow-body" : ""}`,
+      class: `candle-body candle-${colorUp ? "up" : "down"}${style === "hollow" && up ? " hollow-body" : ""}${view.start + index >= liveStart ? " candle-live" : ""}`,
     }));
     }
     const barHeight = volumeMax > 0 ? (values.volume.numeric / volumeMax) * volumeInner : 0;
@@ -1494,9 +1442,64 @@ function renderChart(snapshot, preferences) {
       class: `volume-bar volume-${up ? "up" : "down"}`,
     }));
   });
+  if (liveGap && validated.length) {
+    // The validated candles end here; the missing stretch is marked, never drawn as continuous.
+    const lastIndex = validated.length - 1 - view.start;
+    if (lastIndex >= 0 && lastIndex < candles.length) {
+      const x = xOf(lastIndex) + Math.max(4, candleWidth);
+      const group = svgNode("g", { class: "live-gap", "data-gap": liveGap });
+      group.append(svgNode("line", { x1: x, x2: x, y1: priceTop, y2: priceTop + priceHeight, class: "live-gap-line" }));
+      const label = svgNode("text", { x: x - 4, y: priceTop + 28, class: "live-gap-label", "text-anchor": "end" });
+      label.textContent = `GAP — ${liveGap}`;
+      group.append(label);
+      svg.append(group);
+    }
+  }
+  const boundary = liveStart - view.start;
+  if (live.length && boundary > 0 && boundary <= candles.length) {
+    const x = boundary >= candles.length ? xOf(candles.length - 1) + 4 : (xOf(boundary - 1) + xOf(boundary)) / 2;
+    const group = svgNode("g", { class: "live-boundary", "data-live-from": allCandles[liveStart].source.open_time });
+    group.append(svgNode("line", { x1: x, x2: x, y1: priceTop, y2: priceTop + priceHeight + volumeHeight + gap, class: "live-boundary-line" }));
+    const label = svgNode("text", { x: x + 4, y: priceTop + priceHeight - 6, class: "live-boundary-label" });
+    label.textContent = "LIVE — not validated →";
+    group.append(label);
+    svg.append(group);
+  }
   for (const overlay of overlays) {
-    const polyline = makeLine(overlay.points, candleIndexes, priceY, left, plotWidth);
-    if (polyline) svg.append(svgNode("polyline", { points: polyline, class: `indicator-line ${overlay.className}`, stroke: overlay.color, style: `stroke-width:${preferences.studyWidths?.[overlay.id] ?? 2}` }));
+    // Split series (levels per day, Supertrend sides) draw one line per run.
+    const runs = overlay.split
+      ? [...Map.groupBy(overlay.points, (point) => point.segment).values()]
+      : [overlay.points];
+    for (const run of runs) {
+      const polyline = makeLine(run, candleIndexes, priceY, left, plotWidth);
+      if (polyline) svg.append(svgNode("polyline", { points: polyline, class: `indicator-line ${overlay.className}`, stroke: overlay.color, style: `stroke-width:${preferences.studyWidths?.[overlay.id] ?? (overlay.split ? 1.5 : 2)}` }));
+    }
+  }
+  // SMC shapes (visual aid, not evidence), clipped to the price pane.
+  if (studyShapes.length) {
+    const group = svgNode("g", { class: "smc-overlay", "clip-path": `url(#price-pane-clip${uid})` });
+    const shapeIndexes = new Map(allCandles.map(({ source }, index) => [Date.parse(source.close_time), index - view.start]));
+    for (const shape of studyShapes) {
+      const from = shapeIndexes.get(Date.parse(shape.from));
+      const to = shapeIndexes.get(Date.parse(shape.to));
+      if (from === undefined || to === undefined || to < 0 || from > candles.length - 1) continue;
+      const x1 = xOf(from);
+      const x2 = Math.max(x1 + 2, xOf(to));
+      if (shape.kind === "box") {
+        const top = priceY(shape.top);
+        const bottom = priceY(shape.bottom);
+        if (top === null || bottom === null) continue;
+        group.append(svgNode("rect", { x: x1, y: Math.min(top, bottom), width: x2 - x1, height: Math.max(1, Math.abs(bottom - top)), class: `smc-box ${shape.className}` }));
+      } else {
+        const y = priceY(shape.price);
+        if (y === null) continue;
+        group.append(svgNode("line", { x1, x2, y1: y, y2: y, class: `smc-line ${shape.className}` }));
+        const label = svgNode("text", { x: (x1 + x2) / 2, y: y - 3, class: `smc-label ${shape.className}`, "text-anchor": "middle" });
+        label.textContent = shape.label;
+        group.append(label);
+      }
+    }
+    svg.append(group);
   }
   const vwapLine = makeLine(vwapPoints, candleIndexes, priceY, left, plotWidth);
   if (vwapLine) svg.append(svgNode("polyline", { points: vwapLine, class: "indicator-line spot-vwap-line", stroke: VWAP_COLOR, style: `stroke-width:${preferences.studyWidths?.vwap ?? 2}` }));
@@ -1504,7 +1507,7 @@ function renderChart(snapshot, preferences) {
   // drawn from the right edge of the price pane. Nothing is recalculated.
   const profile = enabled.includes("volume-profile") && qualityValid ? volumeProfileOverlay(snapshot) : null;
   if (profile) {
-    const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": "url(#price-pane-clip)", "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
+    const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": `url(#price-pane-clip${uid})`, "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
     const widest = Math.max(...profile.bins.map((bin) => bin.volume), 0);
     for (const bin of profile.bins) {
       const top = priceY(bin.upper);
@@ -1531,20 +1534,56 @@ function renderChart(snapshot, preferences) {
   // Legends: colour-matched to their lines, values follow the crosshair.
   const overlayLegend = [
     ...overlays.flatMap((overlay) => [
-      { text: `${overlay.label} `, color: overlay.color, className: `legend-label legend-${overlay.className}` },
-      { text: "—", color: overlay.color, series: overlay.className, className: "legend-value" },
-      { text: "   " },
+      { text: `${overlay.label} `, color: overlay.color, className: `legend-label legend-${overlay.className}`, owner: overlay.id },
+      { text: "—", color: overlay.color, series: overlay.className, className: "legend-value", owner: overlay.id },
     ]),
     ...(vwapLine ? [
-      { text: "VWAP ", color: VWAP_COLOR, className: "legend-label legend-spot-vwap-line" },
-      { text: "—", color: VWAP_COLOR, series: "spot-vwap-line", className: "legend-value" },
-      { text: "   " },
+      { text: "VWAP ", color: VWAP_COLOR, className: "legend-label legend-spot-vwap-line", owner: "vwap" },
+      { text: "—", color: VWAP_COLOR, series: "spot-vwap-line", className: "legend-value", owner: "vwap" },
+    ] : []),
+    ...(studyShapes.length ? [
+      { text: "SMC · visual aid, not evidence   ", className: "legend-label legend-smc" },
     ] : []),
     ...(profile ? [
-      { text: `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy)`, color: VOLUME_PROFILE_COLOR, className: "legend-label legend-volume-profile" },
+      { text: `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy)`, color: VOLUME_PROFILE_COLOR, className: "legend-label legend-volume-profile", owner: "volume-profile" },
     ] : []),
   ];
-  if (overlayLegend.length) legendText(svg, left + 6, priceTop + 15, overlayLegend, "overlay-legend");
+  const legendLine = element("div", undefined, "chart-legend overlay-legend html-legend");
+  legendLine.style.left = `${left + 6}px`;
+  legendLine.style.top = `${priceTop + 2}px`;
+  const partNode = (part) => {
+    const span = element("span", part.text, part.className ?? "");
+    if (part.color) span.style.color = part.color;
+    if (part.series) span.dataset.series = part.series;
+    return span;
+  };
+  const rowsActive = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
+  const used = new Set();
+  for (const row of rowsActive) {
+    const group = element("span", undefined, "legend-study");
+    group.dataset.study = row.id;
+    const name = element("button", row.name, "legend-name");
+    name.type = "button";
+    name.title = `${row.name} settings`;
+    name.setAttribute("aria-label", `${row.name} settings`);
+    name.addEventListener("click", () => chartHandlers.onStudy("settings", row.id));
+    group.append(name);
+    overlayLegend.forEach((part, index) => {
+      const owner = part.owner;
+      if (owner && row.ids.includes(owner)) { group.append(partNode(part)); used.add(index); }
+    });
+    const remove = element("button", "✕", "legend-remove");
+    remove.type = "button";
+    remove.dataset.control = `legend-remove-${row.id}`;
+    remove.setAttribute("aria-label", `Remove ${row.name}`);
+    remove.title = `Remove ${row.name}`;
+    remove.addEventListener("click", () => chartHandlers.onStudy("remove", row.id));
+    group.append(remove);
+    legendLine.append(group);
+  }
+  overlayLegend.forEach((part, index) => { if (!used.has(index) && part.text.trim()) legendLine.append(partNode(part)); });
+  if (live.length && studies.length) legendLine.append(element("span", "Indicators include live, unvalidated candles", "legend-label legend-live-note"));
+  legendLine.hidden = !legendLine.childElementCount;
   if (volumeHeight) legendText(svg, left + 6, volumeTop + 13, [
     { text: `Vol (${volumeUnit}) `, className: "legend-label" },
     { text: "—", series: "volume", className: "legend-value" },
@@ -1661,7 +1700,7 @@ function renderChart(snapshot, preferences) {
     const text = svgNode("text", { x: width - right + 8, y: y + 4, class: "last-price-text" });
     text.textContent = formatDisplayNumber(tag.text, priceDecimals);
     const exactTitle = svgNode("title");
-    exactTitle.textContent = `Exact returned close: ${tag.text} ${priceUnit}`;
+    exactTitle.textContent = allCandles.at(-1).source.live ? `Live forming close (not validated): ${tag.text} ${priceUnit}` : `Exact returned close: ${tag.text} ${priceUnit}`;
     group.append(exactTitle);
     group.setAttribute("role", "img");
     group.setAttribute("aria-label", `Last returned close: ${tag.text} ${priceUnit}${tagY !== y ? " (outside the visible range)" : ""}`);
@@ -1669,7 +1708,7 @@ function renderChart(snapshot, preferences) {
     svg.append(group);
   }
 
-  const clip = svgNode("clipPath", { id: "price-pane-clip" });
+  const clip = svgNode("clipPath", { id: `price-pane-clip${uid}` });
   clip.append(svgNode("rect", { x: left, y: priceTop, width: plotWidth, height: priceHeight }));
   svg.append(clip);
   const drawingKey = drawingsKey(snapshot.instrument_id, snapshot.timeframe);
@@ -1678,12 +1717,14 @@ function renderChart(snapshot, preferences) {
     const index = globalIndexes.get(Date.parse(time));
     return index === undefined ? null : xOf(index - view.start);
   };
-  renderDrawings(svg, {
-    drawings: loadDrawings(localStorage, drawingKey),
-    pending: drawingState.pending,
-    timeX, priceY, formatPrice, left, right: width - right,
-  });
-  renderStrategyMarkers(svg, snapshot, candles, xOf, priceY, preferences);
+  if (main) {
+    renderDrawings(svg, {
+      drawings: loadDrawings(localStorage, drawingKey),
+      pending: drawingState.pending,
+      timeX, priceY, formatPrice, left, right: width - right,
+    });
+    renderStrategyMarkers(svg, snapshot, candles, xOf, priceY, preferences);
+  }
 
   const crosshair = svgNode("line", {
     x1: 0, x2: 0, y1: priceTop, y2: plotBottom,
@@ -1693,10 +1734,10 @@ function renderChart(snapshot, preferences) {
   svg.append(crosshair, marker);
 
   const inspector = element("p", "", "chart-inspector");
-  inspector.id = "chart-inspector";
+  inspector.id = `chart-inspector${uid}`;
   inspector.setAttribute("aria-live", "polite");
   inspector.setAttribute("aria-atomic", "true");
-  const legendValues = [...svg.querySelectorAll(".legend-value[data-series]")];
+  const legendValues = [...svg.querySelectorAll(".legend-value[data-series]"), ...legendLine.querySelectorAll(".legend-value[data-series]")];
   const seriesValue = new Map();
   for (const overlay of overlays) seriesValue.set(overlay.className, { points: overlay.points, decimals: priceDecimals, label: overlay.label, priceUnit: true });
   if (vwapLine) seriesValue.set("spot-vwap-line", { points: vwapPoints, decimals: priceDecimals, label: "Spot VWAP", priceUnit: true });
@@ -1770,6 +1811,7 @@ function renderChart(snapshot, preferences) {
     drag = { clientX: event.clientX, width: svg.getBoundingClientRect().width };
   });
   svg.addEventListener("click", (event) => {
+    if (!main) return;
     const tool = drawingTool(drawingState.tool);
     if (!tool || tool.clicks === 0) return;
     const rect = svg.getBoundingClientRect();
@@ -1787,7 +1829,7 @@ function renderChart(snapshot, preferences) {
     }
     const status = $("#drawing-status");
     if (status) status.textContent = drawingStatusText();
-    renderChart(snapshot, preferences);
+    rerender();
   });
   svg.addEventListener("pointerup", (event) => {
     const started = drag;
@@ -1797,10 +1839,13 @@ function renderChart(snapshot, preferences) {
     const delta = -Math.round((viewDx / plotWidth) * Math.max(1, candles.length - 1));
     if (delta === 0) return;
     chartView.window = panChartWindow(view, delta, allCandles.length);
-    renderChart(snapshot, preferences);
+    rerender();
   });
   svg.addEventListener("pointermove", (event) => {
-    if (!drag) inspectCandle(indexAtPointer(event));
+    if (drag) return;
+    const index = indexAtPointer(event);
+    inspectCandle(index);
+    if (index !== null) ctx.onInspect?.(candles[Math.max(0, Math.min(candles.length - 1, index))].source.close_time);
   });
   svg.addEventListener("wheel", (event) => {
     if (!event.deltaY) return;
@@ -1808,14 +1853,14 @@ function renderChart(snapshot, preferences) {
     const index = indexAtPointer(event);
     const anchor = index === null || candles.length <= 1 ? 1 : index / (candles.length - 1);
     chartView.window = zoomChartWindow(view, event.deltaY < 0 ? 0.8 : 1.25, allCandles.length, anchor);
-    renderChart(snapshot, preferences);
+    rerender();
   }, { passive: false });
   svg.addEventListener("keydown", (event) => {
     if (["+", "=", "-", "_"].includes(event.key)) {
       event.preventDefault();
       chartView.window = zoomChartWindow(view, ["+", "="].includes(event.key) ? 0.5 : 2, allCandles.length);
-      renderChart(snapshot, preferences);
-      $("#chart-container svg")?.focus();
+      rerender();
+      ctx.target()?.querySelector("svg")?.focus();
       return;
     }
     const current = Number(svg.dataset.inspectedIndex ?? candles.length - 1);
@@ -1826,8 +1871,32 @@ function renderChart(snapshot, preferences) {
     }
   });
   inspectCandle(candles.length - 1);
-  stage.append(svg, ...paneTools);
-  target.replaceChildren(inspector, stage, renderChartToolbar(snapshot, preferences, view, allCandles.length, scale));
+  // Other panels move their crosshair to the same candle close.
+  ctx.inspectAt = (closeTime) => {
+    const index = candleIndexes.get(Date.parse(closeTime));
+    if (index !== undefined) inspectCandle(index);
+  };
+  stage.append(svg, legendLine, ...paneTools);
+  // Layers (book heatmap, footprint, liquidation model) get the same geometry.
+  const timeframeMs = (TIMEFRAME_SECONDS[snapshot.timeframe] ?? 3600) * 1000;
+  const firstOpen = Date.parse(candles[0].source.open_time);
+  const spacing = candles.length <= 1 ? plotWidth : plotWidth / (candles.length - 1);
+  ctx.layer?.({
+    svg, stage, width, height, left, plotWidth, priceTop, priceHeight, priceY, xOf, candles, allCandles,
+    view, liveStart, spacing, priceDecimals, priceMin: scale.valueAt(1), priceMax: scale.valueAt(0),
+    timeX: (ms) => left + ((ms - firstOpen) / timeframeMs - 0.5) * spacing,
+  });
+  const notes = [];
+  if (main && ctx.offerLive && !live.length && snapshot.data_quality?.status === "STALE") {
+    const offer = element("p", `Snapshot is STALE: the last validated candle closed ${isoText(response.candles.at(-1).source.close_time)}. `, "stale-offer");
+    offer.id = "chart-stale-offer";
+    const button = element("button", "Turn on the live view", "ghost-button");
+    button.type = "button";
+    button.addEventListener("click", () => ctx.offerLive());
+    offer.append(button, element("span", " (display only, never evidence)"));
+    notes.push(offer);
+  }
+  target.replaceChildren(...notes, inspector, stage, renderChartToolbar(snapshot, preferences, view, allCandles.length, scale, ctx));
 }
 
 function renderCandles(snapshot) {
@@ -1975,6 +2044,139 @@ export async function mountCharts({ desk }) {
   let refreshInFlight = false;
   let preferences = loadPreferences(localStorage);
   const selected = { instrumentId: null, timeframe: null };
+  // LV1: off until the owner turns it on with the toolbar chip.
+  let onLiveFrame = () => {};
+  let indicatorDialog = { open: () => {}, remove: () => {}, refresh: () => {} };
+  const live = mountLiveView({ document, onFrame: () => onLiveFrame() });
+  // Live candles for display only (never stored, never sent anywhere).
+  const displayLive = (candle, symbol) => {
+    const base = String(symbol).replace(/USDT$/, "");
+    const metric = (key, unit) => ({ exact: String(candle[key]), numeric: candle[key], unit });
+    return {
+      source: { open_time: new Date(candle.openTime).toISOString(), close_time: new Date(candle.closeTime).toISOString(), live: true, closed: candle.closed, market_data_id: null },
+      values: { open: metric("open", "USDT"), high: metric("high", "USDT"), low: metric("low", "USDT"), close: metric("close", "USDT"), volume: metric("volume", base) },
+    };
+  };
+  const liveDisplayCandles = (market, symbol, interval = selected.timeframe) => {
+    const state = live.state();
+    if (!state || !symbol || state.market !== market || state.symbol !== symbol || state.interval !== interval) return [];
+    return [...state.candles.values()].map((candle) => displayLive(candle, symbol));
+  };
+  MAIN_CHART.liveCandles = () => liveDisplayCandles("spot", snapshot?.symbol);
+  MAIN_CHART.offerLive = () => live.setEnabled(true);
+  MAIN_CHART.liveError = () => live.state()?.klineError ?? null;
+
+  // The three desk panels: the same chart component, one shared time window
+  // and a shared crosshair.
+  const PANEL_IDS = ["liquidation", "heatmap", "footprint"];
+  // Panels open on the latest candles (a count without a start follows the newest candle).
+  const panelView = { key: null, window: null, defaultWindow: { count: 24 }, scale: "auto", width: 0, replayEnd: null };
+  const panelHosts = {};
+  const panelHost = (id) => {
+    if (!panelHosts[id]) {
+      const root = element("div", undefined, "panel-chart-host");
+      root.dataset.panelHost = id;
+      const label = element("p", "", "live-label");
+      const note = element("p", "", "card-note panel-note");
+      const chart = element("div", undefined, "chart-container panel-chart");
+      chart.id = `panel-chart-${id}`;
+      root.append(label, note, chart);
+      panelHosts[id] = { root, label, note, chart };
+    }
+    return panelHosts[id];
+  };
+  const panelMarket = () => (document.body.dataset.market === "futures" ? "futures" : "spot");
+  // The panels' candle interval: live candles only (1m/5m/15m), or the chart's
+  // timeframe (validated candles plus live ones). Remembered per browser.
+  const PANEL_INTERVAL_KEY = "spot-research.panel-interval.v1";
+  let panelChoice = "1m";
+  try { panelChoice = ["1m", "5m", "15m", "chart"].includes(localStorage.getItem(PANEL_INTERVAL_KEY)) ? localStorage.getItem(PANEL_INTERVAL_KEY) : "1m"; } catch { panelChoice = "1m"; }
+  const panelInterval = () => (panelChoice === "chart" ? selected.timeframe : panelChoice);
+  const panelsUseSnapshot = () => panelMarket() === "spot" && panelInterval() === selected.timeframe;
+  $("#panel-interval").value = panelChoice;
+  $("#panel-interval").addEventListener("change", (event) => {
+    panelChoice = event.target.value;
+    try { localStorage.setItem(PANEL_INTERVAL_KEY, panelChoice); } catch { /* convenience only */ }
+    refreshChartMenus();
+  });
+  // Live-only source (Futures, or a panel interval without validated candles).
+  const liveSource = () => {
+    const symbol = live.target().symbol;
+    const futures = panelMarket() === "futures";
+    return symbol ? { snapshot_id: `live-${panelInterval()}`, instrument_id: futures ? `${symbol}-PERP` : `${symbol}-LIVE`, symbol, timeframe: panelInterval(), venue_id: futures ? "BINANCE-USDM" : "BINANCE-SPOT",
+      data_quality: { status: "LIVE" }, indicators: {}, spot_analysis: {}, candles: [] } : null;
+  };
+  const PANEL_NOTES = {
+    heatmap: "Resting bid (blue) and ask (orange) size behind the candles, from the moment the live view connected. Nothing is drawn before the “since connect” line.",
+    footprint: "Bid × ask volume per price for candles since connect, from the live trade stream; highlighted cells are 3:1 imbalances; Δ = candle delta. Earlier candles: footprint needs trade history.",
+    liquidation: `${MODEL_LABEL}. Dots are forced orders observed since connect.`,
+  };
+  const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
+    id, view: panelView, compact: true, height: 0,
+    target: () => panelHosts[id]?.chart,
+    liveCandles: () => liveDisplayCandles(panelMarket(), panelMarket() === "futures" ? live.target().symbol : snapshot?.symbol, panelInterval()),
+    layer: (geometry) => {
+      const state = live.state();
+      if (id === "heatmap") drawHeatmap(document, geometry, state);
+      else if (id === "footprint") drawFootprint(document, geometry, state);
+      else drawLiquidation(document, geometry, state);
+    },
+    rerender: () => renderPanelCharts(),
+    liveError: () => live.state()?.klineError ?? null,
+    onInspect: (closeTime) => { for (const other of PANEL_IDS) if (other !== id) panelCtx[other].inspectAt?.(closeTime); },
+  }]));
+  const renderPanelCharts = () => {
+    if (workspace.dataset.layout !== "panels") return;
+    const market = panelMarket();
+    const maximised = Boolean($("#of-panels")?.dataset.maximised);
+    const status = live.enabled() ? live.state() : null;
+    for (const id of PANEL_IDS) {
+      const host = panelHosts[id];
+      if (!host?.root.isConnected || host.root.closest(".of-panel")?.hidden) continue;
+      host.label.replaceChildren(element("strong", "Live view — not evidence"), ` · ${liveStatusLine(status)}`);
+      host.note.textContent = PANEL_NOTES[id];
+      const source = panelsUseSnapshot() ? snapshot : liveSource();
+      const ctx = panelCtx[id];
+      ctx.height = Math.round(window.innerHeight * (maximised ? 0.72 : 0.5));
+      ctx.emptyText = panelsUseSnapshot()
+        ? "Load a snapshot first."
+        : `${market === "futures" ? "Futures candles here are live only (validated perpetual candles wait for OF2)" : `${panelInterval()} candles here are live only, not validated`}: turn on the live view.`;
+      if (!source) { host.chart.replaceChildren(element("p", ctx.emptyText, "empty-state")); continue; }
+      renderChart(source, preferences, ctx);
+    }
+  };
+  const panelBody = (id, market) => {
+    if (id === "liquidation" && market !== "futures") return null;
+    const host = panelHost(id);
+    if (id === "liquidation") host.root.append(live.liquidationsBody());
+    return host.root;
+  };
+  let liveCandleVersion = -1;
+  let lastPanelDraw = 0;
+  let panelTimer = null;
+  onLiveFrame = () => {
+    const state = live.state();
+    const version = state?.candleVersion ?? -1;
+    if (snapshot && workspace.dataset.layout === "single" && version !== liveCandleVersion) renderChart(snapshot, preferences);
+    liveCandleVersion = version;
+    // Panels redraw at most every 450 ms, always including the latest state.
+    const wait = 450 - (Date.now() - lastPanelDraw);
+    if (wait <= 0) {
+      lastPanelDraw = Date.now();
+      renderPanelCharts();
+    } else if (!panelTimer) {
+      panelTimer = setTimeout(() => { panelTimer = null; lastPanelDraw = Date.now(); renderPanelCharts(); }, wait);
+    }
+    refreshDeskStatus();
+  };
+  let refreshDeskStatus = () => {};
+  const renderLiveStudies = () => {
+    const ids = shownIndicators(preferences).filter((id) => LIVE_STUDY_IDS.includes(id));
+    const box = $("#live-studies");
+    live.setStudies(ids);
+    box.hidden = !ids.length;
+    if (ids.length) box.replaceChildren(live.studiesBody()); else box.replaceChildren();
+  };
 
   const selectedHistory = () => {
     const limit = Number(history.value);
@@ -2017,6 +2219,7 @@ export async function mountCharts({ desk }) {
     renderIndicatorControls(snapshot, preferences, setPreferences, setSignals);
     renderIndicators(snapshot, preferences);
     renderDrawingTools(preferences.mode, redrawChart, clearDrawings);
+    renderLiveStudies();
     markerState.choice = resolveChoice(selected.timeframe);
     renderMarkerArea(snapshot);
     if (snapshot && redraw) renderChart(snapshot, preferences);
@@ -2028,7 +2231,7 @@ export async function mountCharts({ desk }) {
     // Other tabs (the Signal Center) follow the Beginner|Pro choice.
     document.dispatchEvent(new CustomEvent("desk:preferences"));
   };
-  const redrawChart = () => { if (snapshot) renderChart(snapshot, preferences); };
+  const redrawChart = () => { if (snapshot) renderChart(snapshot, preferences); renderPanelCharts(); };
   const clearDrawings = () => {
     if (snapshot) saveDrawings(localStorage, drawingsKey(snapshot.instrument_id, snapshot.timeframe), []);
   };
@@ -2102,6 +2305,7 @@ export async function mountCharts({ desk }) {
     $("#marker-detail")?.scrollIntoView({ block: "nearest" });
   };
   chartHandlers = {
+    onStudy: (action, rowId) => (action === "remove" ? indicatorDialog.remove(rowId) : indicatorDialog.open(rowId)),
     onPane: (action, id, shownIds) => {
       if (action === "collapse") {
         const collapsed = new Set(preferences.collapsedPanes);
@@ -2366,17 +2570,21 @@ export async function mountCharts({ desk }) {
     section.open = true;
     section.querySelector(".nested-details").open = true;
   });
-  refreshChartMenus = mountChartToolbar({ document,
+  const refreshTimeframesAndStyles = mountChartToolbar({ document,
     state: () => ({ snapshot, preferences, selected, symbols }),
     update: setPreferences, select: (choice) => desk.select(choice), signals: setSignals,
-    availability: (kind, id) => kind === "analysis" ? analysisAvailability(snapshot, id) : indicatorAvailability(snapshot, id),
+    served: () => TIMEFRAMES,
   });
-  const refreshToolbar = refreshChartMenus;
-  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk,
-    state: () => ({ snapshot, preferences, selected, symbols }),
+  indicatorDialog = mountIndicatorDialog({ document,
+    state: () => ({ snapshot, preferences }),
     update: setPreferences,
+    availability: (id) => SPOT_ANALYSIS_IDS.includes(id) && id !== "vwap" ? analysisAvailability(snapshot, id)
+      : INDICATOR_IDS.includes(id) ? indicatorAvailability(snapshot, id) : null,
+  });
+  const refreshToolbar = () => { refreshTimeframesAndStyles(); indicatorDialog.refresh(); };
+  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody,
+    state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval() }),
     select: (choice) => desk.select(choice),
-    availability: (kind, id) => kind === "analysis" ? analysisAvailability(snapshot, id) : indicatorAvailability(snapshot, id),
     redraw: redrawChart,
     replay: {
       state: () => ({ active: chartView.replayEnd !== null, index: chartView.replayEnd, count: snapshot?.candles?.length ?? 0 }),
@@ -2400,11 +2608,12 @@ export async function mountCharts({ desk }) {
       },
     },
   });
+  refreshDeskStatus = () => refreshOrderFlowDesk.status?.();
   const refreshSignalsPanel = mountSignalsPanel({ document,
     state: () => ({ preferences, selected, symbols }),
     setSignals,
   });
-  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); };
+  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
   $("#beginner-button").addEventListener("click", () => setPreferences({ ...preferences, mode: "beginner" }));

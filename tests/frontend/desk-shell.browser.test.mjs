@@ -155,7 +155,8 @@ test("UR1/UR3/UR5: Today lists the coins and verdicts; coin and timeframe persis
     await page.locator("#today-rows .coin-row").nth(4).waitFor();
     assert.equal(await page.locator("#today-rows .coin-row").count(), 5);
     assert.match(await page.locator("#today-rows .coin-row").first().innerText(), /BTC[\s\S]*100\.\d{2}[\s\S]*%[\s\S]*NO_TRADE/);
-    assert.match(await page.locator("#desk-freshness").innerText(), /^Data: fresh · 4h · \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
+    // #590 review: one data status, from the snapshot on screen (same rule as the chart and status bar).
+    assert.match(await page.locator("#desk-freshness").innerText(), /^Data: VALID · fresh · BTC 4h$/);
     // UR5: all three recorded verdicts with their reasons.
     assert.equal(await page.locator("#today-verdicts .verdict-row").count(), 3);
     assert.match(await page.locator("#today-verdicts").innerText(), /ema-trend-atr-stop v1[\s\S]*FAIL[\s\S]*2026-11-26[\s\S]*trend-daily-regime v1[\s\S]*FAIL[\s\S]*2026-11-27[\s\S]*range-reversion-4h v1[\s\S]*FAIL[\s\S]*2026-11-27/);
@@ -183,7 +184,7 @@ test("UR1/UR3/UR5: Today lists the coins and verdicts; coin and timeframe persis
     await page.locator("#chart-container svg").waitFor();
     assert.equal(await page.locator("#chart-heading").innerText(), "ETH/USDT");
     assert.equal(await page.locator('#timeframe-pills [data-timeframe="4h"]').getAttribute("aria-pressed"), "true");
-    assert.deepEqual(await page.locator("#timeframe-pills .toolbar-shortcuts button").allInnerTexts(), ["1h", "4h", "1D"]);
+    assert.deepEqual(await page.locator("#timeframe-pills .toolbar-shortcuts button").allInnerTexts(), ["15m", "1h", "4h", "1D"]);
     // One read per coin and timeframe: Charts reuses Today's stored snapshot.
     assert.equal(new Set(reads).size, reads.length, `duplicate reads: ${reads.join(", ")}`);
 

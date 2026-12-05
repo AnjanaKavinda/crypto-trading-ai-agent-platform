@@ -224,7 +224,9 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
     if (view.noTrade) {
       const box = node("div", undefined, "signals-notrade");
       box.id = "signals-notrade";
-      box.append(node("strong", view.noTrade.headline));
+      // With a filter active, NO_TRADE is only about the filtered list.
+      const filtered = Boolean(filters.market || filters.timeframe || filters.stage || filters.scope !== "all");
+      box.append(node("strong", filtered ? `${view.noTrade.headline} for these filters` : view.noTrade.headline));
       if (view.noTrade.reasons.length) {
         const reasons = node("ul", undefined, "signal-reasons");
         for (const reason of view.noTrade.reasons) reasons.append(node("li", `${reason.code} × ${reason.count}`));
