@@ -520,3 +520,52 @@ def test_checked_archive_microsecond_schema_and_tamper_rejection(
     with pytest.raises(ProviderError) as result:
         run(check(True))
     assert result.value.code is ProviderFailureCode.INVALID_RESPONSE
+
+
+@pytest.mark.parametrize(
+    ("timeframe", "first"),
+    [
+        ("8h", datetime(2026, 12, 4, 8, tzinfo=UTC)),
+        ("3d", datetime(2026, 11, 28, tzinfo=UTC)),  # Binance 3d grid
+        ("1w", datetime(2026, 11, 23, tzinfo=UTC)),  # Monday
+    ],
+)
+def test_tf1_long_intervals_normalize_through_the_real_adapter(
+    timeframe: str, first: datetime
+) -> None:
+    """TF1 (#605): SYNTHETIC Binance klines for 8h / 3d / 1w pass the real
+    adapter and its OHLCV normalizer on Binance's own grid."""
+    from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
+
+    step = timedelta(seconds=SPOT_TIMEFRAME_SECONDS[timeframe])
+    now = first + step * 2 + timedelta(minutes=5)
+
+    def row(opened: datetime) -> list[object]:
+        item = candle(opened)
+        item[6] = MS(opened + step) - 1
+        return item
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("exchangeInfo"):
+            return httpx.Response(200, json=metadata())
+        assert req.url.params["interval"] == timeframe
+        return httpx.Response(200, json=[row(first), row(first + step)])
+
+    async def check() -> None:
+        async with client_for(handler) as client:
+            provider = BinanceSpotProvider(
+                settings(timeframe=timeframe), client=client, clock=lambda: now
+            )
+            result = await provider.fetch(
+                request(
+                    maximum_records=2,
+                    requested_at=now,
+                    as_of=now,
+                    range_start=first,
+                    range_end=first + step * 2,
+                )
+            )
+            assert result.status is ProviderBatchStatus.COMPLETE, result.warnings
+            assert [m.event_time for m in result.market_data] == [first, first + step]
+
+    run(check())

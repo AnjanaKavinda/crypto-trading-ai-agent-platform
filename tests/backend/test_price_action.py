@@ -884,6 +884,8 @@ def test_registry_metadata_marks_method_validated_correlated_and_exact_versioned
         "8h",
         "12h",
         "1d",
+        "3d",
+        "1w",
     )
     assert not metadata.evidence_independent
     assert metadata.evidence_dependencies

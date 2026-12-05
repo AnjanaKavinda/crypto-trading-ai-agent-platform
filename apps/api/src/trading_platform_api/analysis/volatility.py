@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from enum import StrEnum
 from uuid import UUID
@@ -27,6 +27,7 @@ from trading_platform_api.market_data.quality import (
 from trading_platform_api.timeframes import (
     SPOT_TIMEFRAME_SECONDS,
     SPOT_TIMEFRAMES,
+    is_aligned,
     periods_per_year,
 )
 
@@ -155,7 +156,7 @@ def _ohlc(
             raise VolatilityError("Candle time must be timezone-aware.")
         if previous_start is not None and item.event_time - previous_start != interval:
             raise VolatilityError("Candles must be ordered and contiguous.")
-        if item.event_time.astimezone(UTC).timestamp() % _INTERVALS[timeframe] != 0:
+        if not is_aligned(timeframe, item.event_time):
             raise VolatilityError("Candle time is not aligned to its timeframe.")
         if item.event_time + interval > snapshot.as_of:
             raise VolatilityError("A candle is not closed by the cutoff.")

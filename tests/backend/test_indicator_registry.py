@@ -183,6 +183,8 @@ def test_fibonacci_registry_covers_timeframes_policy_bounds_and_failure_modes() 
         "8h",
         "12h",
         "1d",
+        "3d",
+        "1w",
     )
     assert fibonacci.minimum_warmup_candles == 3
     assert fibonacci.output_nullable

@@ -54,7 +54,7 @@ from trading_platform_api.structured_logging import (
     CorrelationContext,
     build_structured_log_entry,
 )
-from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS, is_aligned
 
 _SYMBOLS = {item.instrument_id: (item.symbol, item.base) for item in SPOT_SYMBOLS}
 _REST_ORIGIN = "https://data-api.binance.vision"
@@ -72,8 +72,8 @@ _LOG = logging.getLogger(__name__)
 def _window_bound(timeframe: str, maximum_records: int) -> timedelta:
     """One ranged request spans at most 90 days, except daily candles, which
     are bounded by candle count (one day per requested record)."""
-    if timeframe == "1d":
-        return timedelta(seconds=_INTERVALS["1d"] * maximum_records)
+    if _INTERVALS[timeframe] >= _INTERVALS["1d"]:
+        return timedelta(seconds=_INTERVALS[timeframe] * maximum_records)
     return timedelta(days=90)
 
 
@@ -469,8 +469,8 @@ class BinanceSpotProvider:
             start, end = request.range_start, request.range_end
             if (
                 start >= end
-                or int(start.timestamp()) % step
-                or int(end.timestamp()) % step
+                or not is_aligned(self.settings.timeframe, start)
+                or not is_aligned(self.settings.timeframe, end)
             ):
                 raise ProviderError(
                     ProviderFailureCode.INVALID_REQUEST,

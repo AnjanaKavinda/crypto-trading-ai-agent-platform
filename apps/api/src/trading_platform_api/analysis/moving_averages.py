@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
@@ -24,7 +24,7 @@ from trading_platform_api.market_data.quality import (
     DataQualityAssessmentError,
     validate_spot_ohlcv_quality_v2,
 )
-from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS, is_aligned
 
 _INTERVALS = dict(SPOT_TIMEFRAME_SECONDS)
 
@@ -121,7 +121,7 @@ def _closes(
             raise MovingAverageError("Candles must be ordered and contiguous.")
         if item.event_time.tzinfo is None or item.event_time.utcoffset() is None:
             raise MovingAverageError("Candle time must be timezone-aware.")
-        if item.event_time.astimezone(UTC).timestamp() % _INTERVALS[timeframe] != 0:
+        if not is_aligned(timeframe, item.event_time):
             raise MovingAverageError("Candle time is not aligned to its timeframe.")
         if item.event_time + interval > snapshot.as_of:
             raise MovingAverageError("A candle is not closed by the cutoff.")

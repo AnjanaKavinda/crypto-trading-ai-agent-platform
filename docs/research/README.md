@@ -506,24 +506,30 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
   last 200 gaps, newest first. The log is in memory and resets when the API
   restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
 
-### Candle intervals (TF1 part 1)
+### Candle intervals (TF1)
 
 The validated Spot snapshot path (refresh, quality, store, read, indicators,
-journal snapshot references) serves 12 Binance kline intervals: 1m, 3m, 5m,
-15m, 30m, 1h, 2h, 4h, 6h, 8h, 12h, 1d. They are defined once in
-`apps/api/src/trading_platform_api/timeframes.py`. Every one is a fixed length
-that divides a UTC day, so the same fail-closed checks apply unchanged:
-- aligned windows;
-- no gaps;
-- closed candles only;
-- exact close_time.
+journal snapshot references) serves 14 Binance kline intervals: 1m, 3m, 5m,
+15m, 30m, 1h, 2h, 4h, 6h, 8h, 12h, 1d, 3d, 1w. They are defined once in
+`apps/api/src/trading_platform_api/timeframes.py`.
 
-Refreshes below 1d keep the 90-day window bound, and reads keep the 501-candle limit.
-`GET /api/research/readiness` lists them in `served_intervals.spot`. The
-calendar- or listing-aligned intervals 3d, 1w and 1M are **not served yet**
-(422): they need their own boundary rules (TF1 part 2). The signal engine
-still uses only each strategy's pre-registered timeframe. Migration
-`0018_spot_timeframes` widens the snapshot timeframe allowlist (additive).
+- **Fixed lengths:** every interval has a fixed length, so the same
+  fail-closed checks apply unchanged: aligned windows, no gaps, closed
+  candles only, exact close_time.
+- **Candle grid:** each interval follows Binance's own grid. Most align to the
+  Unix epoch. `3d` opens one day after an epoch 3-day boundary (e.g.
+  2026-12-04 00:00 UTC), and `1w` opens Monday 00:00 UTC. Both were checked
+  against Binance public klines on 2026-12-05.
+- **Limits:** refreshes below 1d keep the 90-day window bound; 1d, 3d and 1w
+  are bounded by candle count. Reads keep the 501-candle limit.
+
+`GET /api/research/readiness` lists them in `served_intervals.spot`.
+
+- **Not served yet:** `1M` (calendar months, variable length) returns 422.
+  That is TF1 part 3.
+- **Signal engine:** still uses only each strategy's pre-registered timeframe.
+- **Migrations:** `0018` and `0019` widen the snapshot timeframe allowlist
+  (additive).
 
 ### Research symbols (EX1)
 

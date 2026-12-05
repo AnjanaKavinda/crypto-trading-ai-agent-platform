@@ -30,12 +30,15 @@ _TIMEFRAMES = {
     "2h": 7200,
     "4h": 14400,
     "6h": 21600,
+    "8h": 28800,
     "12h": 43200,
     "1d": 86400,
+    "3d": 259200,
     "1w": 604800,
 }
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _WEEK_ANCHOR = datetime(1970, 1, 5, tzinfo=UTC)
+_THREE_DAY_ANCHOR = datetime(1970, 1, 2, tzinfo=UTC)
 _MAX_RECORDS = 10_000
 _MAX_SOURCE_BYTES = 1_048_576
 _SENSITIVE_REFERENCE = re.compile(
@@ -70,7 +73,14 @@ def _uuid(name: str, value: object) -> None:
 
 
 def _aligned(name: str, value: datetime, step: int, timeframe: str) -> None:
-    anchor = _WEEK_ANCHOR if timeframe == "1w" else _EPOCH
+    # Binance grids: 1w from Monday 1970-01-05, 3d from 1970-01-02 (TF1).
+    anchor = (
+        _WEEK_ANCHOR
+        if timeframe == "1w"
+        else _THREE_DAY_ANCHOR
+        if timeframe == "3d"
+        else _EPOCH
+    )
     elapsed = value - anchor
     if elapsed.microseconds or (elapsed.days * 86400 + elapsed.seconds) % step:
         raise CandleNormalizationError(f"{name} must align to the timeframe.")
