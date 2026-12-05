@@ -24,6 +24,8 @@ MAX_ROWS = 200_000
 # boundary. A settlement within this tolerance is placed on its boundary and
 # counted in the file's provenance; anything further off still fails closed.
 FUNDING_SNAP_TOLERANCE_MS = 1_000
+# Amendment 3: the longest run of missing 1h candles accepted as a trading halt.
+MAX_HALT_HOURS = 3
 
 
 def _stamp(milliseconds: int) -> str:
@@ -51,9 +53,11 @@ def validate_rows(
 ) -> list[str]:
     """Require the entire requested half-open grid; never repair provider data.
 
-    E11b Amendment 2: an exchange-shortened 1h candle followed by an on-time
+    E11b Amendment 2: an exchange-shortened 1h candle followed by a later
     candle, and an extra funding settlement on an exact hour strictly between
     two regular settlements, are accepted unchanged and returned as events.
+    Amendment 3: a run of at most ``MAX_HALT_HOURS`` missing 1h candles is
+    accepted as a trading halt (the cross-market rule is checked by callers).
     """
     step = FUNDING_MS if dataset == "funding" else HOUR_MS
     expected = start_ms + (-start_ms) % step
@@ -82,6 +86,18 @@ def validate_rows(
             events.append(f"{symbol} extra funding settlement {_stamp(at)}")
             previous = at
             continue
+        if (
+            dataset != "funding"
+            and previous >= 0  # a halt needs a candle before it
+            and expected < at < end_ms
+            and (at - expected) % HOUR_MS == 0
+            and (at - expected) // HOUR_MS <= MAX_HALT_HOURS
+        ):
+            events.append(
+                f"{symbol} {dataset} trading halt: {(at - expected) // HOUR_MS}"
+                f" missing candle(s) from {_stamp(expected)}"
+            )
+            expected = at
         if at != expected or at >= end_ms:
             _fail(
                 symbol,
@@ -129,6 +145,87 @@ def validate_rows(
         # Funding only needs settlements strictly before the closed-hour boundary.
         _fail(symbol, expected, "missing observation")
     return events
+
+
+def missing_hours(rows: list[list[str]], start_ms: int, end_ms: int) -> set[int]:
+    """Open times (ms) on the 1h grid in [start, end) with no candle row."""
+    present = {int(row[0]) for row in rows}
+    first = start_ms + (-start_ms) % HOUR_MS
+    return {at for at in range(first, end_ms, HOUR_MS) if at not in present}
+
+
+def check_common_halts(
+    symbol: str, rows: dict[str, list[list[str]]], start_ms: int, end_ms: int
+) -> None:
+    """Amendment 3: Spot and perp miss exactly the same hours; others no more."""
+    spot = missing_hours(rows["spot"], start_ms, end_ms)
+    if missing_hours(rows["klines"], start_ms, end_ms) != spot:
+        _fail(symbol, start_ms, "trading halt not common to Spot and perpetual")
+    for dataset in ("premium", "mark"):
+        if (
+            dataset in rows
+            and not missing_hours(rows[dataset], start_ms, end_ms) <= spot
+        ):
+            _fail(symbol, start_ms, f"{dataset} candle missing where Spot traded")
+    settled = set()
+    for row in rows.get("funding", []):
+        try:
+            settled.add(int(row[0]))
+        except (ValueError, IndexError):
+            continue  # unreadable rows already fail in validate_rows
+    if settled & spot:
+        # The simulator settles funding only on an existing candle.
+        _fail(symbol, start_ms, "funding settlement inside a trading halt")
+
+
+def scan_rows(
+    rows: list[list[str]], *, symbol: str, dataset: str, start_ms: int, end_ms: int
+) -> list[str]:
+    """List every anomaly (never raises); used by ``--scan-only``."""
+    found: list[str] = []
+    if dataset == "funding":
+        times = []
+        for row in rows:
+            try:
+                times.append(int(row[0]))
+            except (ValueError, IndexError):
+                found.append(f"{symbol} funding: unreadable row {row!r}")
+        first = start_ms + (-start_ms) % FUNDING_MS
+        for at in sorted(set(range(first, end_ms, FUNDING_MS)) - set(times)):
+            found.append(f"{symbol} funding: missing regular settlement {_stamp(at)}")
+        for at in times:
+            if at % FUNDING_MS == 0:
+                continue
+            kind = "extra settlement on the hour" if at % HOUR_MS == 0 else "off-grid"
+            found.append(f"{symbol} funding: {kind} {_stamp(at)}")
+        return found
+    expected = start_ms + (-start_ms) % HOUR_MS
+    for row in rows:
+        try:
+            at, close = int(row[0]), int(row[6])
+        except (ValueError, IndexError):
+            found.append(f"{symbol} {dataset}: unreadable row {row[:1]!r}")
+            continue
+        if at > expected:
+            count = (at - expected) // HOUR_MS
+            found.append(
+                f"{symbol} {dataset}: gap of {count} candle(s) from {_stamp(expected)}"
+            )
+        elif at < expected:
+            found.append(f"{symbol} {dataset}: duplicate or out-of-order {_stamp(at)}")
+        if close < at + HOUR_MS - 1:
+            found.append(
+                f"{symbol} {dataset}: candle {_stamp(at)} closed early at {_stamp(close)}"
+            )
+        elif close > at + HOUR_MS - 1:
+            found.append(f"{symbol} {dataset}: candle {_stamp(at)} close_time too late")
+        expected = max(expected, at + HOUR_MS)
+    if expected < end_ms:
+        count = (end_ms - expected) // HOUR_MS
+        found.append(
+            f"{symbol} {dataset}: {count} missing candle(s) at the end from {_stamp(expected)}"
+        )
+    return found
 
 
 def snap_funding(rows: list[list[str]]) -> tuple[list[list[str]], int, int]:
@@ -206,12 +303,15 @@ def fetch_futures_data(
     client: httpx.Client | None = None,
     pause_seconds: float = 0.7,
     include_mark: bool = False,
+    scan: list[str] | None = None,
 ) -> dict[str, str]:
     """Validate Spot + all three Futures datasets before the caller writes any file.
 
     Only full hours before fetch time are requested. The current candle is
     deliberately outside the request, rather than silently dropping bad rows.
     Premium-index OHLC can legitimately be negative or zero (it is a rate).
+    With ``scan`` (a list), nothing fails: every anomaly and every validation
+    failure is appended to it instead, and the caller writes nothing.
     """
     if start.tzinfo is None or (now is not None and now.tzinfo is None):
         raise CandleDataError("Research fetch requires timezone-aware timestamps.")
@@ -228,6 +328,26 @@ def fetch_futures_data(
     owned = client is None
     http = client or httpx.Client(timeout=20.0)
     documents: dict[str, str] = {}
+    all_rows: dict[str, list[list[str]]] = {}
+
+    def check(dataset: str, rows: list[list[str]]) -> None:
+        if scan is None:
+            validate_rows(
+                rows, symbol=symbol, dataset=dataset, start_ms=start_ms, end_ms=end_ms
+            )
+            return
+        scan.extend(
+            scan_rows(
+                rows, symbol=symbol, dataset=dataset, start_ms=start_ms, end_ms=end_ms
+            )
+        )
+        try:
+            validate_rows(
+                rows, symbol=symbol, dataset=dataset, start_ms=start_ms, end_ms=end_ms
+            )
+        except CandleDataError as exc:
+            scan.append(f"WOULD FAIL: {exc}")
+
     try:
         endpoints = (
             ("klines", "klines"),
@@ -282,9 +402,8 @@ def fetch_futures_data(
             if dataset == "funding":
                 rows, moved, worst = snap_funding(rows)
                 snapped = (moved, worst)
-            validate_rows(
-                rows, symbol=symbol, dataset=dataset, start_ms=start_ms, end_ms=end_ms
-            )
+            check(dataset, rows)
+            all_rows[dataset] = rows
             documents[dataset] = format_dataset(
                 rows,
                 symbol=symbol,
@@ -301,15 +420,22 @@ def fetch_futures_data(
                 client=http,
                 pause_seconds=pause_seconds,
                 allow_exchange_short=True,
+                max_gap_steps=MAX_HALT_HOURS,
+                validate=scan is None,
             )
         except (TypeError, IndexError, KeyError, OverflowError, OSError) as exc:
             raise CandleDataError(
                 f"{symbol} {_stamp(start_ms)}: malformed Spot provider response"
             ) from exc
         spot_rows = list(csv.reader(io.StringIO("\n".join(spot.splitlines()[2:]))))
-        validate_rows(
-            spot_rows, symbol=symbol, dataset="spot", start_ms=start_ms, end_ms=end_ms
-        )
+        check("spot", spot_rows)
+        all_rows["spot"] = spot_rows
+        try:
+            check_common_halts(symbol, all_rows, start_ms, end_ms)
+        except CandleDataError as exc:
+            if scan is None:
+                raise
+            scan.append(f"WOULD FAIL: {exc}")
         # Each side has been checked against exactly the same full UTC hour grid.
         documents["spot"] = spot
     finally:

@@ -79,6 +79,11 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also fetch public 1h mark prices for the approved carry simulation.",
     )
+    fetch.add_argument(
+        "--scan-only",
+        action="store_true",
+        help="Futures only: list every data anomaly for each symbol; write nothing.",
+    )
     fetch.add_argument("--timeframe", default="4h")
     fetch.add_argument("--start", default="2019-01-01")
     fetch.add_argument("--data", default="research-data", type=Path)
@@ -274,6 +279,29 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             failed = 0
             now = datetime.now(UTC)
+            if args.scan_only:
+                for symbol in chosen:
+                    findings: list[str] = []
+                    try:
+                        fetch_futures_data(
+                            symbol=symbol,
+                            start=start,
+                            now=now,
+                            include_mark=args.include_mark,
+                            scan=findings,
+                        )
+                    except (CandleDataError, ValueError, httpx.HTTPError) as exc:
+                        findings.append(f"WOULD FAIL: download error: {exc}")
+                    blocked = [f for f in findings if f.startswith("WOULD FAIL")]
+                    failed += bool(blocked)
+                    for finding in findings:
+                        print(f"SCAN {finding}")
+                    print(
+                        f"RESULT {symbol}: "
+                        + ("would FAIL closed" if blocked else "would be accepted")
+                        + f" ({len(findings)} finding(s)); nothing written"
+                    )
+                return 1 if failed else 0
             for symbol in chosen:
                 try:
                     documents = fetch_futures_data(
@@ -300,8 +328,11 @@ def main(argv: list[str] | None = None) -> int:
                         path.write_text(document, encoding="utf-8", newline="\n")
                     print(f"wrote {path}")
             return 1 if failed else 0
-        if args.include_mark:
-            print("--include-mark requires --market um-futures.", file=sys.stderr)
+        if args.include_mark or args.scan_only:
+            print(
+                "--include-mark and --scan-only require --market um-futures.",
+                file=sys.stderr,
+            )
             return 2
         failed = 0
         for symbol in chosen:

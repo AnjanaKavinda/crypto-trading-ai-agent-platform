@@ -90,6 +90,7 @@ READ_ID = "00000000-0000-4000-8000-000000000001"
         "/api/signals",
         f"/api/signals/{READ_ID}",
         "/api/research/signal-engine/schedule",
+        "/api/research/signal-engine/registry",
     ],
 )
 def test_research_record_reads_pass_without_origin(docker_environment, path):

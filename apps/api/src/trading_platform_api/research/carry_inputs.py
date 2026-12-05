@@ -16,6 +16,7 @@ from trading_platform_api.research.candles import CSV_HEADER, Candle, parse_cand
 from trading_platform_api.research.futures_data import (
     FUNDING_SNAP_TOLERANCE_MS,
     HOUR_MS,
+    MAX_HALT_HOURS,
     SYMBOLS,
     validate_rows,
 )
@@ -206,7 +207,9 @@ def load_carry_data(
     start_ms, end_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
     spot_bytes = (directory / "spot" / f"{symbol}_1h.csv").read_bytes()
     spot_series = parse_candle_csv(
-        spot_bytes.decode().replace("\r\n", "\n"), allow_exchange_short=True
+        spot_bytes.decode().replace("\r\n", "\n"),
+        allow_exchange_short=True,
+        max_gap_steps=MAX_HALT_HOURS,
     )
     if spot_series.symbol != symbol or spot_series.timeframe != "1h":
         raise StudyError("Spot symbol/timeframe mismatch.")
@@ -215,6 +218,11 @@ def load_carry_data(
     events = [
         f"{symbol} spot candle {at.isoformat()} closed early"
         for at in spot_series.short_candles
+        if start <= at < end
+    ]
+    events += [
+        f"{symbol} spot trading halt: candle {at.isoformat()} missing"
+        for at in spot_series.missing_candles
         if start <= at < end
     ]
     loaded: dict[str, list[list[str]]] = {}
@@ -242,6 +250,11 @@ def load_carry_data(
     perp, mark = candles("klines"), candles("mark")
     if tuple(c.open_time for c in spot) != tuple(c.open_time for c in perp):
         raise StudyError(f"{symbol}: Spot/perpetual timeline mismatch")
+    # Amendment 3: mark candles may exist inside a common halt; use Spot's hours.
+    traded = {c.open_time for c in spot}
+    if not traded <= {c.open_time for c in mark}:
+        raise StudyError(f"{symbol}: mark candle missing where Spot traded")
+    mark = tuple(c for c in mark if c.open_time in traded)
     funding = tuple(
         (datetime.fromtimestamp(int(r[0]) / 1000, UTC), Decimal(r[1]))
         for r in loaded["funding"]

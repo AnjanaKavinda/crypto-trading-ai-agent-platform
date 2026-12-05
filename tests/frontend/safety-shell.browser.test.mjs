@@ -8,6 +8,7 @@ import { extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createSnapshot } from "./spot-fixture.mjs";
+import { syntheticPage, syntheticSignal } from "./signals-fixture.mjs";
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { chromium } = require("playwright");
@@ -15,6 +16,7 @@ const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
 const API = "http://127.0.0.1:8000";
 const COINS = [["BTC-USDT-SPOT", "BTCUSDT"], ["ETH-USDT-SPOT", "ETHUSDT"], ["BNB-USDT-SPOT", "BNBUSDT"], ["SOL-USDT-SPOT", "SOLUSDT"], ["XRP-USDT-SPOT", "XRPUSDT"]];
 const TABS = ["Today", "Charts", "Strategy lab", "My results"];
+const SIGNAL = syntheticSignal();
 // Any control that could look like trading.
 const TRADING_CONTROL = /\b(buy|sell|order|execute|approve|place trade|submit trade|go live)\b/i;
 
@@ -87,6 +89,9 @@ function syntheticApi(page) {
       }));
     }
     if (url.pathname.endsWith("/forward/range-reversion-4h")) return json(forward("range-reversion-4h", "FAIL", "HISTORICAL_FAIL"));
+    // SYNTHETIC signal-engine page (UF3 Signals panel).
+    if (url.pathname === "/api/signals") return json(syntheticPage([SIGNAL]));
+    if (url.pathname === `/api/signals/${SIGNAL.signal_id}`) return json({ label: "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER", signal: SIGNAL });
     return json({}, 405);
   }).then(() => requests);
 }
@@ -97,7 +102,7 @@ test("U9: no order or execution control exists on any tab and Live trading OFF i
   const requests = await syntheticApi(page);
   try {
     await page.goto(`${origin}/`);
-    await page.locator('#signal-cards .signal-card[data-state="green"]').waitFor();
+    await page.locator(".coin-row").first().waitFor();
     for (const tab of TABS) {
       await page.getByRole("tab", { name: tab }).click();
       assert.equal(await page.locator("#desk-live").isVisible(), true, `${tab}: Live trading OFF visible`);
@@ -126,17 +131,19 @@ test("U9: no order or execution control exists on any tab and Live trading OFF i
   }
 });
 
-test("U9: with the API down, Signal Center and Strategy lab say so without crashing", async () => {
+test("U9: with the API down, the Signals panel and Strategy lab say so without crashing", async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
   const crashes = [];
   page.on("pageerror", (error) => crashes.push(error.message));
   await page.route(`${API}/**`, (route) => route.abort("connectionrefused"));
+  await page.addInitScript(() => localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", signals: true })));
   try {
-    await page.goto(`${origin}/`);
-    await page.waitForFunction(() => document.querySelector("#signal-status").dataset.state === "error");
-    assert.match(await page.locator("#signal-status").innerText(), /Signal Center unavailable — .*unreachable.*no signal/);
-    assert.equal(await page.locator("#signal-cards .signal-card").count(), 0);
+    // UF3: the Signals panel on the Charts desk replaced the Signal Center cards.
+    await page.goto(`${origin}/#charts`);
+    await page.locator("#signals-status[data-state=error]").waitFor();
+    assert.match(await page.locator("#signals-status").innerText(), /Signals unavailable — .*unreachable.*No signal is shown/);
+    assert.equal(await page.locator("#signals-actionable").count(), 0);
     await page.getByRole("tab", { name: "Strategy lab" }).click();
     await page.waitForFunction(() => document.querySelector("#lab-imported-status").dataset.state === "error");
     assert.match(await page.locator("#lab-imported-status").innerText(), /Imported verdicts unavailable — .*unreachable/);
@@ -147,28 +154,38 @@ test("U9: with the API down, Signal Center and Strategy lab say so without crash
   }
 });
 
-test("U9: Signal Center cards, glossary terms and imported verdicts are keyboard-reachable and labelled", async () => {
+test("U9: Signals panel rows and imported verdicts are keyboard-reachable and labelled", async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15_000);
   await syntheticApi(page);
   try {
+    // Today keeps the sizing form and the glossary terms, keyboard-reachable.
     await page.goto(`${origin}/`);
-    await page.locator("#signal-cards .signal-card").nth(4).waitFor();
-    // Tab from the sizing inputs into the first card.
-    await page.locator("#signal-reload").focus();
-    await page.keyboard.press("Tab");
-    const focused = await page.evaluate(() => ({
-      card: document.activeElement.classList.contains("signal-card"),
-      label: document.activeElement.getAttribute("aria-label"),
-    }));
-    assert.equal(focused.card, true);
-    assert.match(focused.label, /^BTCUSDT: Validated BUY\./);
-    for (const card of await page.locator("#signal-cards .signal-card").all()) {
-      assert.match(await card.getAttribute("aria-label"), /^[A-Z]+USDT: (No signal — stay out|Forward-testing — paper only|Validated BUY)\./);
-    }
-    const term = page.locator("#signal-cards .term").first();
+    const term = page.locator("#signal-glossary .term").first();
+    await term.waitFor();
     assert.equal(await term.getAttribute("tabindex"), "0");
     assert.match(await term.getAttribute("aria-label"), /: .{20,}/);
+    await page.locator("#signal-account").fill("1000");
+    await page.locator("#signal-entry").fill("100");
+    await page.locator("#signal-stop").fill("95");
+    assert.equal(await page.locator("#signal-size-result").innerText(), "Position size: 2.00000000 (risking 10.00 USDT).");
+    assert.equal(await page.locator('.today-signals-link a[href="#charts"]').count(), 1);
+    // UF3: the Signals panel replaced the Signal Center cards.
+    await page.goto(`${origin}/#charts`);
+    await page.locator("#signals-turn-on").click();
+    await page.locator("#signals-research .signal-open").waitFor();
+    // Tab from the last filter control into the first signal row.
+    await page.locator("#signals-reload").focus();
+    await page.keyboard.press("Tab");
+    const focused = await page.evaluate(() => ({
+      row: document.activeElement.classList.contains("signal-open"),
+      label: document.activeElement.getAttribute("aria-label"),
+    }));
+    assert.equal(focused.row, true);
+    assert.match(focused.label, /^Show evidence: synthetic-strategy v1, BTCUSDT · 4h, NO_TRADE, FORWARD_TESTING$/);
+    await page.keyboard.press("Enter");
+    await page.locator("#signal-evidence h3").waitFor();
+    assert.equal(await page.locator("#signal-evidence").getAttribute("aria-label"), "Signal evidence");
     await page.getByRole("tab", { name: "Strategy lab" }).click();
     const imported = page.locator("#lab-imported .imported-verdict").first();
     await imported.waitFor();

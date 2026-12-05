@@ -15,6 +15,7 @@ import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { drawFootprint, drawHeatmap, drawLiquidation } from "./panel-layers.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
+import { mountSignalsPanel } from "./signals-panel.mjs";
 import {
   createDrawing,
   DRAWING_ICONS,
@@ -2588,7 +2589,11 @@ export async function mountCharts({ desk }) {
     },
   });
   refreshDeskStatus = () => refreshOrderFlowDesk.status?.();
-  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); renderPanelCharts(); };
+  const refreshSignalsPanel = mountSignalsPanel({ document,
+    state: () => ({ preferences, selected, symbols }),
+    setSignals,
+  });
+  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
   $("#beginner-button").addEventListener("click", () => setPreferences({ ...preferences, mode: "beginner" }));
