@@ -11,7 +11,7 @@ import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.
 import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 
-export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, storage = globalThis.localStorage }) {
+export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -264,11 +264,12 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
         layout = { ...layout, maximised: layout.maximised === panel.id ? null : panel.id };
         saveLayout(storage, layout);
         renderPanels();
+        redraw();
         $(`[data-maximise="${panel.id}"]`)?.focus();
       });
       head.append(max);
-      const body = live?.panelBody(panel.id);
-      const liveHere = body && (panel.id !== "liquidation" || view() === "futures") && view() !== "gold";
+      const body = view() !== "gold" ? panelBody?.(panel.id, view()) : null;
+      const liveHere = Boolean(body);
       if (liveHere) {
         const tag = node("span", "Live view", "readiness-badge");
         tag.dataset.tone = "live-view";
@@ -276,7 +277,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       }
       card.append(head);
       if (info.message && !liveHere) card.append(node("p", info.message, "empty-state"));
-      if (liveHere) card.append(node("p", panel.id === "liquidation" ? "Liquidation map: model estimate, not built." : `Validated history: ${info.badge}. The live view below is display only.`, "card-note"), body);
+      if (liveHere) card.append(body);
       return card;
     }));
   };
@@ -316,10 +317,20 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
         : field("Data", "No snapshot loaded", "Waiting for a stored snapshot.");
     const forward = node("div", undefined, "evidence-field");
     forward.append(node("span", "Forward tracker", "evidence-label"));
-    for (const line of forwardSummary(stages)) {
-      const text = node("span", line.text, "evidence-detail");
-      text.dataset.tone = line.tone;
-      forward.append(text);
+    // Read on request only: building a forward record takes the API about
+    // 30 s, and while the snapshots are not VALID it fails closed (422).
+    if (!stagesRequested) {
+      const read = node("button", "Read forward records", "ghost-button");
+      read.type = "button";
+      read.id = "of-read-forward";
+      read.addEventListener("click", () => { void loadStages(); });
+      forward.append(read, node("span", "About 30 s per strategy; shown here, never auto-loaded.", "evidence-detail"));
+    } else {
+      for (const line of forwardSummary(stages)) {
+        const text = node("span", line.text, "evidence-detail");
+        text.dataset.tone = line.tone;
+        forward.append(text);
+      }
     }
     $("#of-evidence").replaceChildren(
       field("Decision now", decision.decision, decision.reason),
@@ -344,13 +355,14 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
   const loadStages = async () => {
     if (stagesRequested) return;
     stagesRequested = true;
+    renderEvidence();
     stages = await desk.forwardStages();
     renderEvidence();
   };
 
   // ---- Status bar, chips, ladder, pending view ----
   const renderStatus = () => {
-    const items = statusItems({ snapshot: state().snapshot, market: view() });
+    const items = statusItems({ snapshot: state().snapshot, market: view(), live: live?.summary() ?? null });
     $("#of-status").replaceChildren(...items.map((item) => {
       const el = node("span", undefined, "status-item");
       el.dataset.key = item.key;
@@ -359,11 +371,6 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       el.append(node("span", item.label, "status-label"), node("span", item.value, "status-value"));
       return el;
     }));
-    const data = items.find((item) => item.key === "data");
-    const chip = $("#of-data-chip");
-    chip.textContent = `Data: ${data.value}`;
-    chip.dataset.state = data.state;
-    chip.title = data.title;
   };
   const renderLadder = () => {
     const tool = readinessFor("dom-ladder");
@@ -392,7 +399,12 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       button.setAttribute("aria-pressed", String(button.dataset.layout === layout.layout));
     }
     const symbol = symbols.find((item) => item.instrument_id === selected.instrumentId)?.symbol;
-    live?.sync({ market: current, symbol: current === "futures" ? perpSymbol ?? symbol : current === "gold" ? null : symbol });
+    const lastClose = current === "spot" && snapshot && snapshot.symbol === symbol ? Date.parse(snapshot.candles?.at(-1)?.close_time) : NaN;
+    // Single view: the chart's timeframe after the last validated close.
+    // 3 panels: the panel interval (live candles; validated ones only at the chart's timeframe).
+    const interval = layout.layout === "panels" ? state().panelInterval ?? selected.timeframe : selected.timeframe;
+    live?.sync({ market: current, symbol: current === "futures" ? perpSymbol ?? symbol : current === "gold" ? null : symbol,
+      interval, since: Number.isFinite(lastClose) && interval === selected.timeframe ? lastClose : null });
     $("#symbol-button").textContent = `${symbolButtonLabel(current, current === "futures" ? perpSymbol ?? symbol : symbol)} ▾`;
     $("#of-pending").hidden = current === "spot";
     $("#of-pending-text").textContent = current === "futures"
@@ -415,8 +427,9 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     renderEvidence();
     renderReadiness();
     if (dialog.open) renderPicker();
-    if (snapshot) void loadStages();
+    if (stagesRequested && !stages) void loadStages();
   }
   refresh();
+  refresh.status = renderStatus;
   return refresh;
 }

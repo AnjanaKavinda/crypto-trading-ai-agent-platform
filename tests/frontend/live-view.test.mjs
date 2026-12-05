@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { bookDiff, bookSnapshot, createBook, topLevels } from "../../apps/web/src/live-book.mjs";
-import { backoffDelay, createLiveFeed, liveEndpoints, LIVE_STATUS } from "../../apps/web/src/live-feed.mjs";
+import { backoffDelay, createLiveFeed, klineCandle, liveEndpoints, LIVE_STATUS } from "../../apps/web/src/live-feed.mjs";
+import { statusItems } from "../../apps/web/src/status-bar.mjs";
 import { liveChipText, liveStatusLine } from "../../apps/web/src/live-view.mjs";
 
 const depth = (U, u, extra = {}) => ({ e: "depthUpdate", E: 1_000, U, u, b: [], a: [], ...extra });
@@ -68,6 +69,7 @@ test("feed: connect → snapshot → LIVE; a sequence gap shows GAP and re-syncs
   assert.deepEqual(liveEndpoints("spot", "BTCUSDT"), {
     stream: "wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth@100ms",
     depth: "https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=1000",
+    klines: null,
   });
   feed.start();
   assert.equal(feed.state.status, LIVE_STATUS.CONNECTING);
@@ -121,4 +123,41 @@ test("feed: a dropped connection shows DISCONNECTED and reconnects with backoff,
   assert.equal(liveChipText(LIVE_STATUS.LIVE), "● Live view: connected");
   assert.throws(() => liveEndpoints("spot", "btc/usdt?x=1"), /plain exchange symbol/);
   feed.stop();
+});
+
+test("live candles: REST history after the last validated close, the kline stream and trades move the forming candle; footprint since connect", async () => {
+  const sockets = [];
+  const fetches = [];
+  class FakeSocket { constructor(url) { this.url = url; sockets.push(this); } close() {} deliver(data) { this.onmessage?.({ data: JSON.stringify({ stream: "synthetic", data }) }); } }
+  const H = 3_600_000;
+  const T0 = Date.UTC(2026, 11, 4, 0);
+  const fetcher = async (url) => { fetches.push(url); return { ok: true, json: async () => url.includes("/klines") ? [
+    [T0, "100", "110", "95", "105", "10", T0 + H - 1], [T0 + H, "105", "108", "104", "106", "4", T0 + 2 * H - 1]] : { lastUpdateId: 1, bids: [["99", "1"]], asks: [["101", "1"]] } }; };
+  const feed = createLiveFeed({ market: "spot", symbol: "BTCUSDT", interval: "1h", since: T0 - 1, WebSocket: FakeSocket, fetch: fetcher,
+    now: () => T0 + H + 60_000, setTimeout: () => 0, clearTimeout: () => {} });
+  assert.match(feed.endpoints.stream, /btcusdt@kline_1h$/);
+  feed.start();
+  sockets[0].onopen();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(fetches.some((url) => url === `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1h&startTime=${T0}&limit=1000`));
+  assert.deepEqual([...feed.state.candles.values()].map((candle) => [candle.close, candle.closed]), [[105, true], [106, false]]);
+  // SYNTHETIC trades: a buy at 107.5 and a sell, inside the forming candle.
+  sockets[0].deliver({ e: "aggTrade", p: "107.5", q: "2", T: T0 + H + 61_000, m: false });
+  sockets[0].deliver({ e: "aggTrade", p: "103", q: "0.5", T: T0 + H + 62_000, m: true });
+  const forming = [...feed.state.candles.values()].at(-1);
+  assert.deepEqual([forming.close, forming.high, forming.low], [103, 108, 103]);
+  assert.deepEqual(Object.fromEntries(feed.state.footprint.get(T0 + H)), { "107.5": { bid: 0, ask: 2 }, 103: { bid: 0.5, ask: 0 } });
+  // The kline stream replaces it; a new candle starts at the close.
+  sockets[0].deliver({ e: "kline", k: { t: T0 + 2 * H, T: T0 + 3 * H - 1, o: "106", h: "106", l: "106", c: "106", v: "0.1", x: false } });
+  assert.equal(feed.state.candles.size, 3);
+  assert.equal(klineCandle({ t: 1, T: 2, o: "x" }), null, "malformed klines are dropped, never patched");
+  feed.stop();
+});
+
+test("status bar: live values are labelled LIVE — not validated; DATA keeps the snapshot quality", () => {
+  const candle = { exact: { close: "106.5" }, volume: 4.25, closed: false };
+  const items = statusItems({ snapshot: null, market: "spot", live: { candle, delta: -1.5, cvd: 2, spread: 0.01 } });
+  assert.deepEqual(items.map((item) => [item.key, item.value, item.state]), [
+    ["price", "106.50", "live"], ["bar-vol", "4.2500", "live"], ["bar-delta", "−1.5000", "live"], ["cvd", "+2.0000", "live"], ["spread", "0.010000", "live"], ["data", "no snapshot", "error"]]);
+  assert.match(items[0].title, /LIVE — not validated/);
 });

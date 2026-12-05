@@ -113,7 +113,9 @@ test("UI-IND: Indicators dialog — sets, categories, ADD/REMOVE, settings, lege
     const points = (await page.locator("#chart-container polyline.donchian-upper").getAttribute("points")).trim().split(/\s+/);
     assert.equal(points.length, 51);
     assert.match(await page.locator("#chart-container .overlay-legend").textContent(), /DC10 upper/);
-    assert.match(await page.locator("#study-legend").innerText(), /Donchian channel/);
+    // Active indicators appear only on the chart's legend line (name + ✕).
+    assert.equal(await page.locator("#study-legend").count(), 0);
+    assert.match(await page.locator('#chart-container .html-legend [data-study="donchian"]').innerText(), /Donchian channel[\s\S]*DC10 upper/);
     await page.getByRole("button", { name: "Remove Donchian channel" }).click();
     assert.equal(await page.locator("#chart-container polyline.donchian-upper").count(), 0);
 
@@ -164,6 +166,9 @@ test("LV1: live view connects to mocked public streams, shows LIVE, GAP with re-
     const depthCalls = [];
     await page.routeWebSocket(/stream\.binance\.com/, (ws) => { sockets.push(ws); });
     await page.route("https://api.binance.com/**", (route) => {
+      if (route.request().url().includes("/klines")) {
+        return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: "[]" });
+      }
       depthCalls.push(route.request().url());
       const lastUpdateId = depthCalls.length === 1 ? 100 : 200;
       return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" },
@@ -183,12 +188,13 @@ test("LV1: live view connects to mocked public streams, shows LIVE, GAP with re-
     await page.waitForFunction(() => document.querySelectorAll("#ladder-slot .live-ladder tbody tr").length === 5);
     assert.deepEqual(await page.locator("#ladder-slot .live-ladder tbody tr td:first-child").allInnerTexts(), ["100.5", "Spread 0.900000", "99.6", "99.5", "99.4"]);
     for (const panel of ["heatmap", "footprint"]) {
-      assert.match(await page.locator(`[data-panel="${panel}"] .live-label`).innerText(), /^Live view — not evidence · LIVE · since \d\d:\d\d:\d\d UTC$/);
+      // Panel labels follow the throttled panel redraw (at most 450 ms behind the chip).
+      await page.locator(`[data-panel="${panel}"] .live-label`, { hasText: /^Live view — not evidence · LIVE · since \d\d:\d\d:\d\d UTC$/ }).waitFor();
     }
     // A sequence break: GAP, the book is cleared and re-synced from a new snapshot.
     send({ e: "depthUpdate", E: Date.now(), U: 150, u: 151, b: [], a: [] });
     await page.waitForFunction(() => document.querySelector("#live-chip").dataset.state === "GAP");
-    assert.match(await page.locator('[data-panel="heatmap"] .live-label').innerText(), /GAP — order book re-syncing/);
+    await page.locator('[data-panel="heatmap"] .live-label', { hasText: /GAP — order book re-syncing/ }).waitFor();
     assert.equal(await page.locator("#ladder-slot .live-ladder tbody tr").count(), 0, "no book is drawn across the gap");
     for (let i = 0; i < 50 && depthCalls.length < 2; i += 1) await page.waitForTimeout(50);
     assert.equal(depthCalls.length, 2);
@@ -198,13 +204,103 @@ test("LV1: live view connects to mocked public streams, shows LIVE, GAP with re-
     await sockets.at(-1).close();
     await page.waitForFunction(() => document.querySelector("#live-chip").dataset.state === "DISCONNECTED");
     assert.match(await chip.innerText(), /^○ Live view: DISCONNECTED · retry in \ds$/);
-    assert.match(await page.locator('[data-panel="footprint"] .live-label').innerText(), /DISCONNECTED \(connection closed\) · reconnecting in \ds/);
+    await page.locator('[data-panel="footprint"] .live-label', { hasText: /DISCONNECTED \(connection closed\) · reconnecting in \ds/ }).waitFor();
     await page.waitForFunction(() => document.querySelector("#live-chip").dataset.state === "SYNCING", null, { timeout: 5000 });
     assert.equal(sockets.length, 2, "reconnects after the backoff");
     await chip.click();
     await page.waitForFunction(() => document.querySelector("#live-chip").getAttribute("aria-pressed") === "false");
     assert.equal(await chip.innerText(), "○ Live view: DISCONNECTED");
     assert.ok(requests.every((request) => request.method === "GET"), "the live view sends nothing to the backend");
+  } finally {
+    await page.close();
+  }
+});
+
+test("#590 review: drawing icons, live main chart (forming candle, boundary) and three functional synced panels", async () => {
+  const { page, requests } = await openDesk();
+  try {
+    // SYNTHETIC Binance-shaped klines, depth and stream messages; no network is used.
+    const sockets = [];
+    const binance = [];
+    await page.routeWebSocket(/stream\.binance\.com/, (ws) => { sockets.push(ws); });
+    const M = 60_000;
+    const H4 = 4 * 3_600_000;
+    const minuteStart = Math.floor(Date.now() / M) * M;
+    const T0 = Date.parse("2026-10-16T00:00:00Z");
+    await page.route("https://api.binance.com/**", (route) => {
+      const url = new URL(route.request().url());
+      binance.push(url.pathname);
+      const json = (body) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+      if (url.pathname.endsWith("/klines")) {
+        const minute = url.searchParams.get("interval") === "1m";
+        const [ms, start, count] = minute ? [M, minuteStart - 29 * M, 30] : [H4, T0, 2];
+        return json(Array.from({ length: count }, (_, i) => {
+          const t = start + i * ms;
+          const open = 100 + i * 0.1;
+          return [t, String(open), String(open + 0.5), String(open - 0.5), String(open + 0.2), "3", t + ms - 1];
+        }));
+      }
+      return json({ lastUpdateId: 100, bids: [["99.5", "2"]], asks: [["100.5", "3"]] });
+    });
+    const send = (data) => sockets.at(-1).send(JSON.stringify({ stream: "synthetic", data }));
+
+    // Drawing rail: stroke icons with names, no letters.
+    for (const tool of await page.locator("#drawing-tools .drawing-tool").all()) {
+      assert.equal((await tool.innerText()).trim(), "");
+      assert.equal(await tool.locator("svg path").count(), 1);
+      assert.ok((await tool.getAttribute("aria-label")).length > 8);
+    }
+    assert.equal(binance.length, 0, "no depth or kline request before the live view is on");
+
+    // Live main chart: candles after the last validated close, marked LIVE.
+    await page.locator("#live-chip").click();
+    await page.locator("#chart-container .live-boundary").waitFor();
+    assert.match(await page.locator("#chart-container .live-boundary-label").textContent(), /LIVE — not validated/);
+    assert.equal(await page.locator("#chart-container rect.candle-live").count(), 2);
+    await page.waitForFunction(() => document.querySelector("#live-chip").dataset.state === "SYNCING" || document.querySelector("#live-chip").dataset.state === "LIVE");
+    // The kline stream marks the forming candle; then each trade moves it.
+    send({ e: "kline", k: { t: T0 + H4, T: T0 + 2 * H4 - 1, o: "100.1", h: "100.6", l: "99.6", c: "100.3", v: "3", x: false } });
+    send({ e: "aggTrade", p: "123.45", q: "1", T: T0 + H4 + 1000, m: false });
+    await page.waitForFunction(() => document.querySelector("#chart-container .last-price-tag")?.dataset.lastPrice === "123.45");
+    assert.equal(await page.locator('#of-status [data-key="price"]').getAttribute("data-state"), "live");
+    assert.match(await page.locator('#of-status [data-key="price"]').innerText(), /123\.45/);
+    send({ e: "kline", k: { t: T0 + 2 * H4, T: T0 + 3 * H4 - 1, o: "123", h: "124", l: "122", c: "123.5", v: "1", x: false } });
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container rect.candle-live").length === 3);
+    assert.ok(binance.every((path) => /\/api\/v3\/(depth|klines)$/.test(path)));
+    assert.ok(requests.every((request) => request.method === "GET"), "live candles are never sent to the backend");
+
+    // 3 panels: the same chart component, live 1m candles, synced window and crosshair.
+    await page.locator('#layout-switch [data-layout="panels"]').click();
+    await page.waitForFunction(() => document.querySelectorAll("#of-panels svg[data-chart-style]").length === 2);
+    await page.waitForFunction(() => ["SYNCING", "LIVE"].includes(document.querySelector("#live-chip").dataset.state));
+    send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.6", "4"]], a: [] });
+    const minute = Math.floor(Date.now() / M) * M;
+    send({ e: "kline", k: { t: minute, T: minute + M - 1, o: "103", h: "103.3", l: "102.8", c: "103.1", v: "1", x: false } });
+    send({ e: "aggTrade", p: "103.2", q: "2", T: Date.now(), m: false });
+    send({ e: "aggTrade", p: "102.9", q: "0.5", T: Date.now(), m: true });
+    await page.locator("#panel-chart-footprint .footprint-cell").first().waitFor();
+    await page.locator("#panel-chart-heatmap canvas.heatmap-layer").waitFor();
+    assert.equal(await page.locator("#panel-chart-heatmap .since-connect").count(), 1);
+    for (const id of ["heatmap", "footprint"]) {
+      assert.ok(await page.locator(`#panel-chart-${id} .price-axis-tick`).count() > 2, `${id} price axis`);
+      assert.ok(await page.locator(`#panel-chart-${id} .time-axis-tick`).count() >= 2, `${id} time axis`);
+      assert.equal(await page.locator(`#panel-chart-${id} .last-price-tag`).count(), 1);
+      assert.equal(await page.locator(`#panel-chart-${id} [data-chart-action="zoom-in"]`).count(), 1);
+    }
+    const range = () => page.locator("#panel-chart-footprint .chart-view-range").innerText();
+    const before = await range();
+    await page.locator('#panel-chart-heatmap [data-chart-action="zoom-in"]').click();
+    await page.waitForFunction((text) => document.querySelector("#panel-chart-footprint .chart-view-range").textContent !== text, before);
+    const box = await page.locator("#panel-chart-heatmap svg").boundingBox();
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+    const inspected = await page.locator("#panel-chart-heatmap svg").getAttribute("data-inspected-index");
+    assert.equal(await page.locator("#panel-chart-footprint svg").getAttribute("data-inspected-index"), inspected, "crosshair is shared");
+    assert.match(await page.locator('[data-panel="liquidation"]').innerText(), /Futures only/);
+    const small = (await page.locator("#panel-chart-footprint svg").boundingBox()).height;
+    await page.getByRole("button", { name: "Maximise Footprint" }).click();
+    await page.waitForFunction((height) => document.querySelector("#panel-chart-footprint svg").getBoundingClientRect().height > height + 50, small);
+    assert.equal(await page.locator('#panel-chart-footprint [data-chart-action="zoom-in"]').count(), 1, "maximised is the same functional chart");
+    await page.locator("#live-chip").click();
   } finally {
     await page.close();
   }

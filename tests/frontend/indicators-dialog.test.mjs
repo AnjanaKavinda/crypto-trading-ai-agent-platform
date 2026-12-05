@@ -150,3 +150,19 @@ test("timeframes: every Binance interval is listed; only served ones can be chos
   assert.deepEqual(options.find((option) => option.id === "1M").name, "1 month");
   assert.equal(options.find((option) => option.selected).id, "4h");
 });
+
+test("VWAP is anchored per UTC session, never cumulative over the loaded window; anchored VWAP starts where chosen", async () => {
+  const { sessionVwap, anchoredVwapFrom } = await import("../../apps/web/src/indicator-studies.mjs");
+  // SYNTHETIC: 2 full UTC days of 1h candles; day 1 typical 10, day 2 typical 20.
+  const rows = [...Array.from({ length: 24 }, () => [10, 10, 10, 10, 1]), ...Array.from({ length: 24 }, () => [20, 20, 20, 20, 1])];
+  const series = candles(rows);
+  const values = sessionVwap(series, 3600);
+  assert.equal(values[23].value, 10);
+  assert.equal(values[24].value, 20, "resets at 00:00 UTC; a whole-window VWAP would be 10.4");
+  assert.notEqual(values[23].segment, values[24].segment);
+  assert.ok(sessionVwap(series.slice(3), 3600).slice(0, 21).every((value) => value === null), "a partly loaded first session has no value");
+  const daily = sessionVwap(candles(rows.slice(0, 14), 86_400_000), 86_400);
+  assert.equal(daily[0].segment, daily[6].segment, "daily candles use the UTC week");
+  const anchored = anchoredVwapFrom(series, Date.parse("2026-01-05T22:00:00Z"));
+  assert.deepEqual([anchored[21], anchored[22], anchored[24]].map((value) => value === null ? null : Number(value.toFixed(4))), [null, 10, 13.3333]);
+});

@@ -54,9 +54,9 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
     if (id === "live-delta" || id === "live-cvd") return "Live view, not evidence. Draws while Live view is connected.";
     if (!snapshot) return "Load a snapshot first.";
     if (id === "volume") return null;
-    if (snapshot.data_quality?.status !== "VALID") return `Withheld: snapshot quality ${snapshot.data_quality?.status ?? "unknown"} (needs VALID).`;
     const backend = availability(id);
-    return backend && !backend.available ? `Unavailable for this snapshot: ${backend.reason}.` : null;
+    if (backend && !backend.available) return `Unavailable for this snapshot: ${backend.reason}.`;
+    return snapshot.data_quality?.status !== "VALID" ? `Withheld: snapshot quality ${snapshot.data_quality?.status ?? "unknown"} (needs VALID).` : null;
   };
 
   const settingsFor = (item) => {
@@ -86,7 +86,10 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
       for (const param of STUDY_PARAMS[id] ?? []) {
         const label = node("label", `${param.label} `, "setting-field");
         let input;
-        if (param.type === "int") {
+        if (param.type === "datetime") {
+          input = node("input");
+          input.type = "datetime-local";
+        } else if (param.type === "int") {
           input = node("input");
           input.type = "number";
           input.min = String(param.min);
@@ -105,7 +108,7 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
         input.setAttribute("aria-label", `${SERIES_LABELS[id] ?? item.name} ${param.label.toLowerCase()}`);
         input.addEventListener("change", () => {
           const prefs = state().preferences;
-          const next = studySettings(id, { ...values, [param.key]: param.type === "int" ? Number(input.value) : input.value });
+          const next = studySettings(id, { ...values, [param.key]: param.type === "int" ? Number(input.value) : input.value.slice(0, 16) });
           update({ ...prefs, studySettings: { ...prefs.studySettings, [id]: next } });
         });
         label.append(input);
@@ -212,37 +215,27 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
     $("indicators-footer").textContent = `${dialogFooter(current, active())} · computed from the validated candles on screen; adding an indicator never creates a signal.`;
   }
 
-  // Legend line: each active indicator with ⚙ (settings) and ✕ (remove).
+  // The chart's legend line carries each active indicator's name (settings)
+  // and ✕ (remove); here only the toolbar count.
+  const remove = (rowId) => {
+    const item = rowsForSet(set()).find((row) => row.id === rowId);
+    if (item) write(active().filter((id) => !item.ids.includes(id)));
+    opener.focus({ preventScroll: true });
+  };
   const renderLegend = () => {
-    const legend = $("study-legend");
     const ids = active();
     const rows = rowsForSet(set()).filter((item) => rowActive(item, ids));
-    legend.replaceChildren(...rows.map((item) => {
-      const chip = node("span", undefined, "study-chip");
-      chip.dataset.study = item.id;
-      const name = node("button", item.name, "study-chip-name");
-      name.type = "button";
-      name.title = `${item.name} settings`;
-      name.setAttribute("aria-label", `${item.name} settings`);
-      name.addEventListener("click", () => open(item.id));
-      const remove = node("button", "✕", "study-chip-remove");
-      remove.type = "button";
-      remove.dataset.control = `legend-remove-${item.id}`;
-      remove.setAttribute("aria-label", `Remove ${item.name}`);
-      remove.addEventListener("click", () => {
-        write(active().filter((id) => !item.ids.includes(id)));
-        $("indicators-button").focus({ preventScroll: true });
-      });
-      chip.append(name, remove);
-      return chip;
-    }));
     const count = rows.length;
     opener.textContent = `Indicators ${count}`;
     opener.setAttribute("aria-label", `Indicators: ${count} active. Open the indicators dialog.`);
   };
 
-  return () => {
-    renderLegend();
-    if (dialog.open) render();
+  return {
+    open,
+    remove,
+    refresh() {
+      renderLegend();
+      if (dialog.open) render();
+    },
   };
 }

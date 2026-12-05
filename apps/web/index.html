@@ -18,10 +18,6 @@
         <button type="button" role="tab" id="tab-strategy-lab" aria-controls="panel-strategy-lab" aria-selected="false" tabindex="-1">Strategy lab</button>
         <button type="button" role="tab" id="tab-my-results" aria-controls="panel-my-results" aria-selected="false" tabindex="-1">My results</button>
       </div>
-      <div id="desk-market" class="segmented desk-market" role="group" aria-label="Market">
-        <button id="market-spot" type="button" data-market="spot" aria-pressed="true">Spot</button>
-        <button id="market-futures" type="button" data-market="futures" aria-pressed="false">Futures</button>
-      </div>
       <div class="desk-status" role="group" aria-label="Desk status">
         <span id="desk-mode" class="status-chip chip-mode">Mode: RESEARCH</span>
         <span id="desk-live" class="status-chip chip-live" title="This interface has no order, approval or execution path.">Live trading: OFF</span>
@@ -176,6 +172,14 @@
               <button type="button" data-layout="single" aria-pressed="true">Single</button>
               <button type="button" data-layout="panels" aria-pressed="false">3 panels</button>
             </div>
+            <label id="panel-interval-control" class="panel-interval" title="Interval of the live candles in the 3 panels (display only, not validated)">Panels
+              <select id="panel-interval" aria-label="Panel candle interval (live, not validated)">
+                <option value="1m">1m live</option>
+                <option value="5m">5m live</option>
+                <option value="15m">15m live</option>
+                <option value="chart">Chart timeframe</option>
+              </select>
+            </label>
             <div class="segmented" role="group" aria-label="Indicator set">
               <button id="beginner-button" type="button" aria-pressed="true">Beginner</button>
               <button id="pro-button" type="button" aria-pressed="false">Pro</button>
@@ -193,12 +197,10 @@
             <div class="of-chips" role="group" aria-label="Desk status">
               <span class="status-chip chip-mode">RESEARCH</span>
               <span class="status-chip chip-live" title="This interface has no order, approval or execution path.">Live trading OFF</span>
-              <span id="of-data-chip" class="status-chip" role="status">Data: reading…</span>
               <button id="live-chip" class="status-chip live-chip" type="button" aria-pressed="false" data-state="OFF">○ Live view: DISCONNECTED</button>
             </div>
           </div>
           <div class="chart-context-strip">
-            <div id="study-legend" class="study-legend" role="group" aria-label="Active indicators"></div>
             <section id="snapshot-status" class="snapshot-status" aria-live="polite" aria-atomic="true"><strong>No snapshot loaded.</strong></section>
           </div>
 
@@ -312,7 +314,6 @@
               <details id="indicator-details" class="card drawer-section pro-only">
                 <summary>Indicator details</summary>
                 <p class="education-note"><strong>Educational context — not validated statistical evidence.</strong> Indicator displays are descriptive research outputs, not probabilities, guarantees, signals, or trade instructions.</p>
-                <div id="indicator-controls" class="indicator-controls" aria-label="Indicator visibility"></div>
                 <div id="indicator-groups" class="indicator-groups"></div>
                 <section class="unavailable-panel" aria-labelledby="order-flow-heading">
                   <h3 id="order-flow-heading">Order flow and advanced layers — unavailable</h3>

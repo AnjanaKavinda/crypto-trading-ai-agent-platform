@@ -42,7 +42,8 @@ export const STUDY_PARAMS = Object.freeze({
   supertrend: [period(10, 100), { key: "multiplier", label: "ATR multiple", type: "select", default: "3", options: ["1", "2", "3", "4", "5"] }],
   obv: [color("#38bdf8")],
   rvol: [period(20, 200)],
-  "anchored-vwap": [{ key: "barsBack", label: "Anchor (candles back)", type: "int", default: 100, min: 2, max: 501 }, color("#f472b6")],
+  vwap: [{ key: "session", label: "Session (UTC)", type: "select", default: "auto", options: ["auto", "day", "week"] }, color("#f472b6")],
+  "anchored-vwap": [{ key: "start", label: "Anchor start (UTC)", type: "datetime", default: "" }, { key: "barsBack", label: "Else candles back", type: "int", default: 100, min: 2, max: 501 }, color("#c084fc")],
   "prev-hl": [{ key: "period", label: "Period", type: "select", default: "day", options: ["day", "week"] }],
   "smc-structure": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 }],
   "smc-liquidity": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 }],
@@ -71,9 +72,9 @@ export const INDICATOR_ROWS = Object.freeze([
   row({ id: "volume", name: "Volume", category: "Volume", placement: "sub-panel", sets: BOTH, kind: "candles",
     ids: ["volume"], description: "Traded volume of each candle",
     plain: "How much of the coin changed hands in each candle." }),
-  row({ id: "vwap", name: "VWAP", category: "Volume", placement: "overlay", sets: BOTH, kind: "backend",
-    ids: ["vwap"], description: "Average price weighted by volume, from the first candle on screen",
-    plain: "The average price paid, giving more weight to candles where more was traded (candle approximation)." }),
+  row({ id: "vwap", name: "VWAP", category: "Volume", placement: "overlay", sets: BOTH, kind: "browser",
+    ids: ["vwap"], description: "Session VWAP: restarts each UTC day (each UTC week on daily candles)",
+    plain: "The average price paid today, giving more weight to candles where more was traded (candle approximation)." }),
   row({ id: "prev-hl", name: "Previous day / week high-low", category: "Price action", placement: "overlay", sets: BOTH, kind: "browser",
     ids: ["prev-hl"], description: "Yesterday's and last week's high and low as lines",
     plain: "Where price topped and bottomed in the last full UTC day (or week). Many traders watch these levels." }),
@@ -86,6 +87,10 @@ export const INDICATOR_ROWS = Object.freeze([
     ids: ["macd-12-26-9"], description: "Fast minus slow EMA, its signal line and histogram (12/26/9)" }),
   row({ id: "stoch", name: "Stochastic / Stoch RSI", category: "Trend", placement: "sub-panel", sets: PRO, kind: "backend",
     ids: ["stochastic-14-3", "stoch-rsi"], defaultIds: ["stochastic-14-3"], description: "Where the close (or RSI) sits in its recent range, 0 to 100" }),
+  row({ id: "cci", name: "CCI", category: "Trend", placement: "sub-panel", sets: PRO, kind: "backend",
+    ids: ["cci-20"], description: "Typical price against its 20-candle average; ±100 marks unusual moves" }),
+  row({ id: "realized-volatility", name: "Realized volatility", category: "Volatility", placement: "sub-panel", sets: PRO, kind: "backend",
+    ids: ["realized-volatility-20"], description: "How much returns varied over the last 20 candles (annualised)" }),
   row({ id: "adx", name: "ADX / DMI", category: "Trend", placement: "sub-panel", sets: PRO, kind: "browser",
     ids: ["adx"], description: "Trend strength (ADX) with +DI and −DI" }),
   row({ id: "supertrend", name: "Supertrend", category: "Trend", placement: "overlay", sets: PRO, kind: "browser",
@@ -111,7 +116,7 @@ export const INDICATOR_ROWS = Object.freeze([
   row({ id: "volume-profile", name: "Volume profile", category: "Volume", placement: "overlay", sets: PRO, kind: "backend",
     ids: ["volume-profile"], description: "Volume by price for the snapshot, with POC, VAH and VAL (candle proxy)" }),
   row({ id: "anchored-vwap", name: "Anchored VWAP", category: "Volume", placement: "overlay", sets: PRO, kind: "browser",
-    ids: ["anchored-vwap"], description: "VWAP from a chosen number of candles back" }),
+    ids: ["anchored-vwap"], description: "VWAP from a chosen UTC start time (or a number of candles back)" }),
   row({ id: "volume-delta", name: "Volume delta", category: "Delta & CVD", placement: "sub-panel", sets: PRO, kind: "live",
     ids: ["live-delta"], description: "Buy minus sell volume per second since the live view connected · live view, not evidence" }),
   row({ id: "cvd", name: "CVD", category: "Delta & CVD", placement: "sub-panel", sets: PRO, kind: "live",
@@ -172,6 +177,9 @@ export function studySettings(id, saved = {}) {
   const params = STUDY_PARAMS[id] ?? [];
   return Object.fromEntries(params.map((param) => {
     const value = saved?.[param.key];
+    if (param.type === "datetime") {
+      return [param.key, typeof value === "string" && /^d{4}-d{2}-d{2}Td{2}:d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}Z`)) ? value : param.default];
+    }
     if (param.type === "int") {
       const number = Number(value);
       return [param.key, Number.isInteger(number) && number >= param.min && number <= param.max ? number : param.default];

@@ -11,7 +11,9 @@ const pending = (key, label) => {
   return { key, label, value: badgeFor(readiness.status), state: "pending", title: `Needs: ${readiness.needs}` };
 };
 
-function dataItem(snapshot) {
+// The one data status (header chip and status bar): quality and freshness
+// of the validated snapshot the chart shows.
+export function dataItem(snapshot) {
   if (!snapshot) return { key: "data", label: "DATA", value: "no snapshot", state: "error", title: "No snapshot is loaded." };
   const quality = snapshot.data_quality?.status ?? "UNAVAILABLE";
   const current = snapshot.temporal_context === "CURRENT";
@@ -25,7 +27,27 @@ function dataItem(snapshot) {
   };
 }
 
-export function statusItems({ snapshot = null, market = "spot" } = {}) {
+const LIVE_TITLE = "LIVE — not validated: Binance public stream, display only, never evidence.";
+const signed = (value) => `${value >= 0 ? "+" : "−"}${formatDisplayNumber(String(Math.abs(value)), 4)}`;
+
+// live (optional): { candle, delta, cvd, spread } from the live view.
+function liveItems(live) {
+  const { candle } = live;
+  return [
+    { key: "price", label: "PRICE", value: formatDisplayNumber(candle.exact.close, displayDecimals(candle.exact.close)), state: "live", title: `${LIVE_TITLE} Forming candle close ${candle.exact.close}.` },
+    { key: "bar-vol", label: "BAR VOL", value: formatDisplayNumber(String(candle.volume), 4), state: "live", title: LIVE_TITLE },
+    live.delta === null ? pending("bar-delta", "BAR Δ") : { key: "bar-delta", label: "BAR Δ", value: signed(live.delta), state: "live", title: `${LIVE_TITLE} Trades since connect in this candle.` },
+    { key: "cvd", label: "CVD", value: signed(live.cvd), state: "live", title: `${LIVE_TITLE} Since connect.` },
+    live.spread === null ? pending("spread", "SPREAD") : { key: "spread", label: "SPREAD", value: formatDisplayNumber(String(live.spread), 6), state: "live", title: LIVE_TITLE },
+  ];
+}
+
+export function statusItems({ snapshot = null, market = "spot", live = null } = {}) {
+  if (live?.candle && market !== "gold") {
+    return [...liveItems(live), market === "futures"
+      ? { key: "data", label: "DATA", value: "LIVE · not validated", state: "live", title: LIVE_TITLE }
+      : dataItem(snapshot)];
+  }
   if (market !== "spot") {
     const note = market === "futures" ? PERP_PENDING : "No snapshot API serves PAXG yet";
     const items = [

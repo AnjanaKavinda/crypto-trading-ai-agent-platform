@@ -13,20 +13,30 @@ export const LIVE_LABEL = "Live view — not evidence";
 
 const ENDPOINTS = Object.freeze({
   spot: Object.freeze({
-    stream: (symbol) => `wss://stream.binance.com:9443/stream?streams=${symbol}@aggTrade/${symbol}@depth@100ms`,
-    depth: (symbol) => `https://api.binance.com/api/v3/depth?symbol=${symbol.toUpperCase()}&limit=1000`,
+    streams: (symbol) => [`${symbol}@aggTrade`, `${symbol}@depth@100ms`],
+    socket: "wss://stream.binance.com:9443/stream?streams=",
+    rest: "https://api.binance.com/api/v3",
   }),
   futures: Object.freeze({
-    stream: (symbol) => `wss://fstream.binance.com/stream?streams=${symbol}@aggTrade/${symbol}@depth@100ms/${symbol}@markPrice@1s/${symbol}@forceOrder`,
-    depth: (symbol) => `https://fapi.binance.com/fapi/v1/depth?symbol=${symbol.toUpperCase()}&limit=1000`,
+    streams: (symbol) => [`${symbol}@aggTrade`, `${symbol}@depth@100ms`, `${symbol}@markPrice@1s`, `${symbol}@forceOrder`],
+    socket: "wss://fstream.binance.com/stream?streams=",
+    rest: "https://fapi.binance.com/fapi/v1",
   }),
 });
+export const KLINE_INTERVALS = Object.freeze(["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M"]);
 
-export function liveEndpoints(market, symbol) {
+// interval (optional) adds the kline stream and the REST kline history.
+export function liveEndpoints(market, symbol, interval = null) {
   const venue = ENDPOINTS[market === "futures" ? "futures" : "spot"];
   const name = String(symbol ?? "").toLowerCase();
   if (!/^[a-z0-9]{2,20}$/.test(name)) throw new Error("Live view needs a plain exchange symbol.");
-  return { stream: venue.stream(name), depth: venue.depth(name) };
+  const kline = KLINE_INTERVALS.includes(interval) ? interval : null;
+  const streams = [...venue.streams(name), ...(kline ? [`${name}@kline_${kline}`] : [])];
+  return {
+    stream: `${venue.socket}${streams.join("/")}`,
+    depth: `${venue.rest}/depth?symbol=${name.toUpperCase()}&limit=1000`,
+    klines: kline ? (since) => `${venue.rest}/klines?symbol=${name.toUpperCase()}&interval=${kline}${Number.isFinite(since) ? `&startTime=${since}` : ""}&limit=${Number.isFinite(since) ? 1000 : 300}` : null,
+  };
 }
 
 // 1s, 2s, 4s … capped at 30s.
@@ -37,11 +47,21 @@ export function backoffDelay(attempt) {
 const KEEP_TRADES = 4000;
 const KEEP_SECONDS = 600;
 const KEEP_LIQUIDATIONS = 50;
-const KEEP_COLUMNS = 240;
+const KEEP_COLUMNS = 1800;
+const KEEP_CANDLES = 1000;
 
-export function createLiveFeed({ market, symbol, WebSocket: Socket = globalThis.WebSocket, fetch: fetcher = globalThis.fetch,
+// A display candle from a Binance kline (REST array or stream object).
+export function klineCandle(raw) {
+  const k = Array.isArray(raw) ? { t: raw[0], o: raw[1], h: raw[2], l: raw[3], c: raw[4], v: raw[5], T: raw[6], x: true } : raw;
+  const fields = ["o", "h", "l", "c", "v"].map((key) => Number(k?.[key]));
+  if (!Number.isInteger(k?.t) || !Number.isInteger(k?.T) || fields.some((value) => !Number.isFinite(value))) return null;
+  const [open, high, low, close, volume] = fields;
+  return { openTime: k.t, closeTime: k.T, open, high, low, close, volume, exact: { open: String(k.o), high: String(k.h), low: String(k.l), close: String(k.c), volume: String(k.v) }, closed: Boolean(k.x) };
+}
+
+export function createLiveFeed({ market, symbol, interval = null, since = null, WebSocket: Socket = globalThis.WebSocket, fetch: fetcher = globalThis.fetch,
   setTimeout: later = globalThis.setTimeout, clearTimeout: cancel = globalThis.clearTimeout, now = () => Date.now(), onChange = () => {} }) {
-  const endpoints = liveEndpoints(market, symbol);
+  const endpoints = liveEndpoints(market, symbol, interval);
   const state = {
     market: market === "futures" ? "futures" : "spot",
     symbol: String(symbol).toUpperCase(),
@@ -60,6 +80,11 @@ export function createLiveFeed({ market, symbol, WebSocket: Socket = globalThis.
     liquidations: [],
     heatmap: [],
     gaps: 0,
+    interval: endpoints.klines ? interval : null,
+    candles: new Map(),
+    candleVersion: 0,
+    footprint: new Map(),
+    klineError: null,
   };
   let socket = null;
   let retryTimer = null;
@@ -89,6 +114,35 @@ export function createLiveFeed({ market, symbol, WebSocket: Socket = globalThis.
     }
   };
 
+  // Kline history (display only): from the last validated close, or recent.
+  const requestKlines = async () => {
+    if (!endpoints.klines) return;
+    try {
+      const response = await fetcher(endpoints.klines(Number.isFinite(since) ? since + 1 : undefined), { method: "GET", credentials: "omit", cache: "no-store" });
+      if (!response.ok) throw new Error(`klines HTTP ${response.status}`);
+      const rows = await response.json();
+      if (stopped || !Array.isArray(rows)) return;
+      for (const row of rows) {
+        const candle = klineCandle(row);
+        if (!candle) continue;
+        candle.closed = candle.closeTime < now();
+        const held = state.candles.get(candle.openTime);
+        if (!held || held.closed || candle.closed) state.candles.set(candle.openTime, candle);
+      }
+      trimCandles();
+      state.klineError = null;
+    } catch (error) {
+      state.klineError = error.message;
+    }
+    state.candleVersion += 1;
+    emit();
+  };
+  const trimCandles = () => {
+    const keys = [...state.candles.keys()].sort((a, b) => a - b);
+    for (const key of keys.slice(0, Math.max(0, keys.length - KEEP_CANDLES))) state.candles.delete(key);
+    state.candles = new Map([...state.candles].sort((a, b) => a[0] - b[0]));
+  };
+
   const afterBook = () => {
     if (state.book.status === BOOK_STATUS.GAP) {
       state.gaps += 1;
@@ -108,7 +162,7 @@ export function createLiveFeed({ market, symbol, WebSocket: Socket = globalThis.
     if (state.book.status !== BOOK_STATUS.LIVE) return;
     const second = Math.floor(time / 1000);
     if (state.heatmap.at(-1)?.second === second) return;
-    state.heatmap.push({ second, ...topLevels(state.book, 60) });
+    state.heatmap.push({ second, ...topLevels(state.book, 40) });
     if (state.heatmap.length > KEEP_COLUMNS) state.heatmap.shift();
   };
 
@@ -124,6 +178,24 @@ export function createLiveFeed({ market, symbol, WebSocket: Socket = globalThis.
     state.cvd += signed;
     state.cvdPoints.push({ time, value: state.cvd });
     if (state.cvdPoints.length > KEEP_TRADES) state.cvdPoints.shift();
+    // Footprint since connect: bid (sell aggressor) and ask (buy aggressor) volume per exact price.
+    const forming = [...state.candles.values()].findLast?.((candle) => candle.openTime <= time && time <= candle.closeTime)
+      ?? [...state.candles.values()].reverse().find((candle) => candle.openTime <= time && time <= candle.closeTime);
+    if (forming) {
+      const cells = state.footprint.get(forming.openTime) ?? new Map();
+      const cell = cells.get(data.p) ?? { bid: 0, ask: 0 };
+      if (side === "buy") cell.ask += quantity; else cell.bid += quantity;
+      cells.set(data.p, cell);
+      state.footprint.set(forming.openTime, cells);
+      // Tick-by-tick: the forming candle follows each trade until the next kline message.
+      if (!forming.closed) {
+        forming.close = price;
+        forming.exact.close = String(data.p);
+        forming.high = Math.max(forming.high, price);
+        forming.low = Math.min(forming.low, price);
+        state.candleVersion += 1;
+      }
+    }
     const second = Math.floor(time / 1000);
     state.deltaSeconds.set(second, (state.deltaSeconds.get(second) ?? 0) + signed);
     for (const key of state.deltaSeconds.keys()) {
@@ -145,6 +217,13 @@ export function createLiveFeed({ market, symbol, WebSocket: Socket = globalThis.
       sampleBook(Number(data.E) || now());
     } else if (data?.e === "aggTrade") {
       onTrade(data);
+    } else if (data?.e === "kline" && data.k) {
+      const candle = klineCandle(data.k);
+      if (candle) {
+        state.candles.set(candle.openTime, candle);
+        if (state.candles.size > KEEP_CANDLES || [...state.candles.keys()].at(-1) !== candle.openTime) trimCandles();
+        state.candleVersion += 1;
+      }
     } else if (data?.e === "markPriceUpdate") {
       state.markPrice = data.p ?? null;
       state.fundingRate = data.r ?? null;
@@ -180,6 +259,7 @@ export function createLiveFeed({ market, symbol, WebSocket: Socket = globalThis.
     state.cvdPoints = [];
     state.deltaSeconds = new Map();
     state.heatmap = [];
+    state.footprint = new Map();
     state.retryAt = null;
     setStatus(LIVE_STATUS.CONNECTING);
     try {
@@ -193,6 +273,7 @@ export function createLiveFeed({ market, symbol, WebSocket: Socket = globalThis.
       state.connectedAt = now();
       setStatus(LIVE_STATUS.SYNCING);
       void requestSnapshot();
+      void requestKlines();
     };
     socket.onmessage = (event) => onMessage(event.data);
     socket.onerror = () => {};

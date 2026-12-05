@@ -440,3 +440,37 @@ export function swingLiquidity(candles, width = 2) {
     return { ...swing, to: end, swept };
   });
 }
+
+// Session VWAP: the typical-price VWAP restarts at each UTC session (day, or
+// week on daily candles). A session only counts from its first candle, so a
+// partly loaded first session has no value; it is never cumulative over the
+// whole window.
+export function sessionVwap(candles, timeframeSeconds, session = "auto") {
+  const period = session === "week" || (session === "auto" && timeframeSeconds >= DAY) ? "week" : "day";
+  const length = period === "week" ? WEEK : DAY;
+  let current = null;
+  let priced = 0;
+  let volume = 0;
+  let complete = false;
+  return candles.map(({ source, values }) => {
+    const open = Date.parse(source.open_time) / 1000;
+    const start = periodStart(open, period);
+    if (start !== current) {
+      current = start;
+      priced = 0;
+      volume = 0;
+      complete = open === start && timeframeSeconds <= length;
+    }
+    if (!complete) return null;
+    priced += ((values.high.numeric + values.low.numeric + values.close.numeric) / 3) * values.volume.numeric;
+    volume += values.volume.numeric;
+    return volume > 0 ? { value: priced / volume, segment: start } : null;
+  });
+}
+
+// Anchored VWAP from a chosen UTC start (the first candle opening at or after it).
+export function anchoredVwapFrom(candles, startMs) {
+  const anchor = candles.findIndex(({ source }) => Date.parse(source.open_time) >= startMs);
+  if (anchor < 0) return candles.map(() => null);
+  return anchoredVwap(candles, candles.length - anchor);
+}

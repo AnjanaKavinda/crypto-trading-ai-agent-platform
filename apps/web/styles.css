@@ -696,3 +696,43 @@ body:not([data-market="futures"]) .futures-view { display: none; }
   .indicator-row { grid-template-columns: minmax(0, 1fr) auto; }
   .indicator-icon { display: none; }
 }
+.drawing-tool { display: grid; place-items: center; }
+.drawing-icon { display: block; }
+.charts-workspace:not(.is-fullscreen) .of-chips .chip-mode, .charts-workspace:not(.is-fullscreen) .of-chips .chip-live, .charts-workspace:not(.is-fullscreen) #of-data-chip { display: none; }
+
+/* ---------- #590 review: legend line, live candles, 3 functional panels ---------- */
+.chart-container .html-legend { position: absolute; z-index: 3; display: flex; flex-wrap: wrap; gap: .25rem .7rem; align-items: center; max-width: calc(100% - 110px); color: #c9d4df; pointer-events: none; }
+.html-legend .legend-study { display: inline-flex; align-items: center; gap: .3rem; background: #0b0f14cc; border-radius: .25rem; padding: 0 .15rem; pointer-events: auto; }
+.html-legend button { min-height: 1.3rem; padding: 0 .25rem; border: 0; background: transparent; font: 600 11px var(--mono); color: #e6edf3; }
+.html-legend .legend-remove { color: #9aa7b5; }
+.html-legend .legend-remove:hover, .html-legend .legend-remove:focus-visible { color: #ff9b9b; }
+.html-legend .legend-live-note { color: #67e8f9; }
+.chart-stage > svg { position: relative; z-index: 1; }
+.heatmap-layer { position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none; }
+.chart-container .candle-live { fill-opacity: .55; stroke-dasharray: 2 1; }
+.chart-container .live-boundary-line { stroke: #67e8f9; stroke-width: 1; stroke-dasharray: 5 4; }
+.chart-container .live-boundary-label { fill: #67e8f9; font: 700 11px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+.chart-container .since-connect-line { stroke: #e9c46a; stroke-width: 1; stroke-dasharray: 3 3; }
+.chart-container .since-connect-label { fill: #e9c46a; font: 600 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+.chart-container .footprint-cell { fill: #94a3b833; stroke: #0b0f14; stroke-width: .5; }
+.chart-container .footprint-cell.imbalance-buy { fill: #4ade8066; }
+.chart-container .footprint-cell.imbalance-sell { fill: #f8717166; }
+.chart-container .footprint-text { fill: #e6edf3; font: 600 9px var(--mono); }
+.chart-container .footprint-delta { font: 700 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+.chart-container .footprint-delta.delta-up { fill: #7ee2a0; }
+.chart-container .footprint-delta.delta-down { fill: #ff9b9b; }
+.chart-container .liq-band.liq-long { fill: #fb923c; }
+.chart-container .liq-band.liq-short { fill: #38bdf8; }
+.chart-container .forced-order { stroke: #0b0f14; stroke-width: 1; }
+.chart-container .forced-long { fill: #f87171; }
+.chart-container .forced-short { fill: #4ade80; }
+.panel-chart-host { display: grid; gap: .3rem; min-width: 0; }
+.panel-chart-host .panel-note { margin: 0; font-size: .72rem; }
+.stale-offer { margin: 0 0 .4rem; padding: .4rem .6rem; border-left: 3px solid var(--warning); background: #1d1a12; color: #f2dfa8; font-size: .8rem; display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.charts-workspace.order-flow-desk[data-layout="panels"] .charts-grid { grid-template-columns: 44px minmax(0, 1fr) 190px; }
+.charts-workspace.order-flow-desk[data-layout="panels"] .chart-drawer { display: none; }
+.panel-chart .chart-inspector { font-size: .68rem; gap: .15rem .4rem; }
+.panel-chart .chart-toolbar { font-size: .72rem; }
+.of-panels[data-maximised]:not([data-maximised=""]) .panel-chart .chart-inspector { font-size: .78rem; }
+.panel-interval { display: none; align-items: center; gap: .3rem; font-size: .78rem; color: var(--muted); }
+.order-flow-desk[data-layout="panels"] .panel-interval { display: inline-flex; }

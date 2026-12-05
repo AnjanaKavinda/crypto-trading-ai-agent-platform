@@ -158,6 +158,48 @@ function expectedPriceRange() {
   return { min, span: max - min };
 }
 
+// #590 review: indicators are switched only in the Indicators dialog.
+const DIALOG_SERIES = Object.freeze({
+  "EMA 20": ["ma", "ema-20"], "EMA 50": ["ma", "ema-50"], "EMA 500": ["ma", "ema-500"],
+  "Bollinger Bands 20": ["bollinger"], "ATR 14": ["atr"], "Realized volatility 20": ["realized-volatility"],
+  "RSI 14": ["rsi"], "MACD 12/26/9": ["macd"], "Stochastic 14/3": ["stoch"], "CCI 20": ["cci"],
+});
+async function setSeries(page, name, on) {
+  const [row, series] = DIALOG_SERIES[name];
+  await page.locator("#indicators-button").click();
+  await page.locator('[data-control="filter-All"]').click();
+  await page.locator("#indicators-search").fill("");
+  const toggle = page.locator(`[data-control="toggle-study-${row}"]`);
+  const active = await toggle.getAttribute("aria-pressed") === "true";
+  if (!series) {
+    if (active !== on) await toggle.click();
+  } else if (active || on) {
+    if (!active) await toggle.click();
+    const details = page.locator(`[data-row="${row}"] .study-settings`);
+    if (!(await details.evaluate((node) => node.open))) await details.locator("summary").click();
+    const box = page.locator(`[data-control="series-${series}"]`);
+    if ((await box.isChecked()) !== on) await box.click();
+  }
+  await page.keyboard.press("Escape");
+}
+// Turn the session VWAP off in Pro and count its Beginner lines (one per session).
+let sessionCount = 0;
+async function setSeriesOff(page) {
+  await page.locator("#beginner-button").click();
+  sessionCount = await page.locator("#chart-container polyline.spot-vwap-line").count();
+  await page.locator("#pro-button").click();
+  await page.locator("#indicators-button").click();
+  const vwap = page.locator('[data-control="toggle-study-vwap"]');
+  if (await vwap.getAttribute("aria-pressed") === "true") await vwap.click();
+  await page.keyboard.press("Escape");
+}
+async function rowNote(page, row) {
+  await page.locator("#indicators-button").click();
+  const text = await page.locator(`#indicators-rows [data-row="${row}"] .indicator-note`).innerText();
+  await page.keyboard.press("Escape");
+  return text;
+}
+
 async function readSeries(page) {
   const lines = await page.locator("#chart-container polyline.indicator-line").evaluateAll((nodes) =>
     nodes.map((line) => ({
@@ -325,10 +367,11 @@ test("spot analyses render backend results bound to the exact snapshot and candl
     assert.equal(await vwapRows.count(), fixture.candles.length);
     assert.ok((await vwapRows.first().innerText()).includes(fixture.candles[0].close_time));
     assert.ok((await vwapRows.first().innerText()).includes("100.0000 USDT"));
-    const vwapLine = page.locator("#chart-container polyline.spot-vwap-line");
-    assert.equal(await vwapLine.count(), 1);
-    const plottedVwapPoints = await vwapLine.getAttribute("points");
-    assert.equal(plottedVwapPoints.trim().split(/\s+/).length, fixture.candles.length);
+    // #590 review: the chart's VWAP restarts each UTC session; it never plots the
+    // backend's whole-window series (which stays in this card).
+    const sessionLines = await page.locator("#chart-container polyline.spot-vwap-line").evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("points").trim().split(/\s+/).length));
+    assert.ok(sessionLines.length >= 1 && sessionLines.every((count) => count <= 24), "at most one UTC day of candles per line");
 
     const profile = page.locator('[data-analysis-key="volume-profile"]');
     for (const detail of [
@@ -412,10 +455,6 @@ for (const scenario of [
       assert.match(await card.innerText(), new RegExp(scenario.name));
       assert.match(await card.innerText(), /ZERO_CUMULATIVE_VOLUME|INSUFFICIENT_WARMUP/);
       assert.match(await card.innerText(), new RegExp(scenario.expectedValue));
-      assert.equal(
-        await page.locator("#chart-container polyline.spot-vwap-line").count(),
-        scenario.name === "PARTIAL" ? 1 : 0,
-      );
       if (scenario.name !== "UNAVAILABLE") {
         assert.match(await card.innerText(), /UNDEFINED.*ZERO_CUMULATIVE_VOLUME|UNDEFINED.*INSUFFICIENT_WARMUP/s);
       }
@@ -484,7 +523,6 @@ test("spot analysis rejects mismatched snapshot provenance or candle timestamps"
         await page.locator('[data-analysis-key="vwap"]').innerText(),
         /Result payload withheld: ANALYSIS_(?:PROVENANCE|CANDLE_BINDING)_MISMATCH/,
       );
-      assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 0);
     } finally {
       await page.close();
     }
@@ -504,7 +542,6 @@ test("spot analysis unavailable and missing entries never expose supplied result
     assert.match(await unavailable.innerText(), /Backend status is UNAVAILABLE; result values are withheld/);
     assert.equal(await unavailable.locator("tbody tr").count(), fixture.candles.length);
     assert.equal(await unavailable.locator("tbody tr").first().locator("td").nth(2).innerText(), "Not available");
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 0);
 
     const missing = page.locator('[data-analysis-key="volume-profile"]');
     assert.match(await missing.innerText(), /MISSING/);
@@ -540,24 +577,24 @@ test("VWAP overlay shares picker and order-flow state, independent of other indi
   });
   try {
     await waitForLoadedSnapshot(page);
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 1);
+    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count() > 0, true);
     await page.locator("#indicators-button").click();
     assert.equal(await page.locator('[data-control="toggle-study-vwap"]').getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Escape");
-    await page.getByRole("checkbox", { name: "EMA 20", exact: true }).uncheck();
+    await setSeries(page, "EMA 20", false);
     assert.equal(await page.locator("#chart-container polyline.ema-20").count(), 0);
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 1);
+    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count() > 0, true);
     // UR3: the dialog and the checkbox always agree.
     await page.locator("#indicators-button").click();
     assert.equal(await page.locator('[data-control="toggle-study-ma"]').getAttribute("aria-pressed"), "false");
     await page.locator('[data-control="toggle-study-vwap"]').click();
     assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 0);
     await page.locator('[data-control="toggle-study-vwap"]').click();
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 1);
+    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count() > 0, true);
     await page.keyboard.press("Escape");
     // UI-IND: VWAP is in the Beginner set; Beginner keeps its own choice.
     await page.getByRole("button", { name: "Beginner", exact: true }).click();
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 1);
+    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count() > 0, true);
     assert.equal(apiRequests.filter((request) => request.method === "POST").length, 0);
   } finally {
     await page.close();
@@ -616,7 +653,7 @@ test("indicator provenance links use the loaded response and the synthetic examp
         "stochastic-14-3": "Stochastic 14/3",
         "cci-20": "CCI 20",
       }[id];
-      await page.getByRole("checkbox", { name, exact: true }).check();
+      await setSeries(page, name, true);
     }
     const cards = page.locator("#indicator-groups .indicator-card");
     assert.equal(await cards.count(), INDICATOR_IDS.length);
@@ -658,7 +695,7 @@ test("browser chart toggles preserve series isolation and bind every point to it
       "EMA 20", "EMA 50", "EMA 500", "Bollinger Bands 20", "ATR 14",
       "Realized volatility 20", "RSI 14", "MACD 12/26/9", "Stochastic 14/3", "CCI 20",
     ]) {
-      await page.getByRole("checkbox", { name, exact: true }).check();
+      await setSeries(page, name, true);
     }
 
     const seriesGroups = {
@@ -673,7 +710,8 @@ test("browser chart toggles preserve series isolation and bind every point to it
       "Stochastic 14/3": ["stochastic-k", "stochastic-d"],
       "CCI 20": ["cci-line"],
     };
-    const expectedClasses = [...Object.values(seriesGroups).flat(), "spot-vwap-line"].sort();
+    await setSeriesOff(page);
+    const expectedClasses = [...Object.values(seriesGroups).flat()].sort();
     const rendered = await readSeries(page);
     assert.deepEqual(rendered.map((line) => line.series).sort(), expectedClasses);
     const candleXs = await page.locator("#chart-container line.candle-wick").evaluateAll((wicks) =>
@@ -699,7 +737,6 @@ test("browser chart toggles preserve series isolation and bind every point to it
       "stochastic-k": snapshot.indicators["stochastic-14-3"].result.points.map((point) => [point.candle_end, point.k.value, "stochastic"]),
       "stochastic-d": snapshot.indicators["stochastic-14-3"].result.points.map((point) => [point.candle_end, point.d.value, "stochastic"]),
       "cci-line": snapshot.indicators["cci-20"].result.points.map((point) => [point.candle_end, point.value.value, "cci"]),
-      "spot-vwap-line": snapshot.spot_analysis.vwap.result.points.map((point) => [point.candle_end, point.value.value, "price"]),
     };
     const geometry = await chartGeometry(page);
     assert.ok(Math.abs(geometry.price.min - priceRange.min) < 1e-9 && Math.abs(geometry.price.max - priceRange.min - priceRange.span) < 1e-9);
@@ -725,15 +762,14 @@ test("browser chart toggles preserve series isolation and bind every point to it
     }
 
     for (const [name, removedClasses] of Object.entries(seriesGroups)) {
-      const checkbox = page.getByRole("checkbox", { name, exact: true });
-      await checkbox.uncheck();
+      await setSeries(page, name, false);
       const disabledClasses = (await readSeries(page)).map((line) => line.series).sort();
       assert.deepEqual(disabledClasses, expectedClasses.filter((value) => !removedClasses.includes(value)));
-      await checkbox.check();
+      await setSeries(page, name, true);
       assert.deepEqual((await readSeries(page)).map((line) => line.series).sort(), expectedClasses);
     }
     // UI-IND: choices persist per set, so Beginner keeps its own (unchanged) choice.
-    const beginnerClasses = ["bollinger-lower", "bollinger-middle", "bollinger-upper", "ema-20", "ema-50", "spot-vwap-line"].sort();
+    const beginnerClasses = ["bollinger-lower", "bollinger-middle", "bollinger-upper", "ema-20", "ema-50", ...Array(sessionCount).fill("spot-vwap-line")].sort();
     await page.getByRole("button", { name: "Beginner", exact: true }).click();
     assert.deepEqual((await readSeries(page)).map((line) => line.series).sort(), beginnerClasses);
     await page.getByRole("button", { name: "Pro", exact: true }).click();
@@ -786,10 +822,8 @@ for (const scenario of [
     });
     try {
       await waitForLoadedSnapshot(page);
-      const control = page.locator(".indicator-toggle", { hasText: "Realized volatility 20" });
       const card = page.locator(".indicator-card", { hasText: "Realized volatility 20" });
-      assert.match(await control.innerText(), scenario.controlReason);
-      assert.equal(await page.getByRole("checkbox", { name: /Realized volatility 20/ }).isDisabled(), true);
+      assert.match(await rowNote(page, "realized-volatility"), scenario.controlReason);
       assert.match(await card.innerText(), scenario.cardMessage);
       assert.equal(await card.locator(".indicator-value").count(), 0);
       assert.equal(await page.locator("#chart-container .realized-volatility-line").count(), 0);
@@ -972,11 +1006,7 @@ for (const state of ["STALE", "INVALID", "WARMUP", "HISTORICAL"]) {
           if (state === "STALE") {
             assert.ok((await page.locator("#snapshot-metadata").innerText()).includes("Underlying report status\nVALID"));
           }
-          assert.match(
-            await page.locator(".indicator-toggle", { hasText: "Realized volatility 20" }).innerText(),
-            new RegExp(expectedReason),
-          );
-          assert.equal(await page.getByRole("checkbox", { name: /Realized volatility 20/ }).isDisabled(), true);
+          assert.match(await rowNote(page, "realized-volatility"), new RegExp(expectedReason));
           assert.match(
             await page.locator(".indicator-card", { hasText: "Realized volatility 20" }).innerText(),
             new RegExp(`Backend reason: ${expectedReason}`),

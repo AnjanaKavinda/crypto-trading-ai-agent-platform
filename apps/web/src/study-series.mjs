@@ -3,7 +3,7 @@
 // of the candle they were computed on. Display only; never a signal.
 import { studySettings } from "./indicator-catalog.mjs";
 import {
-  adx, anchoredVwap, donchian, ema, fairValueGaps, ichimoku, keltner, marketStructure, obv, pivotPoints,
+  adx, anchoredVwap, anchoredVwapFrom, sessionVwap, donchian, ema, fairValueGaps, ichimoku, keltner, marketStructure, obv, pivotPoints,
   previousHighLow, relativeVolume, sma, sourceValues, stochRsi, supertrend, swingLiquidity, vwma, wma,
 } from "./indicator-studies.mjs";
 
@@ -85,8 +85,15 @@ export function browserStudy(id, candles, saved = {}, timeframeSeconds = 0) {
       line(id, "ichimoku-lagging", "Lagging", "#c084fc", points(result.lagging)),
     ] };
   }
+  if (id === "vwap") {
+    const values = sessionVwap(candles, timeframeSeconds, settings.session);
+    const label = `VWAP (UTC ${settings.session === "week" || (settings.session === "auto" && timeframeSeconds >= 86400) ? "week" : "day"})`;
+    return { ...empty, overlays: [line(id, "spot-vwap-line", label, settings.color, seriesPoints(candles, values), true)] };
+  }
   if (id === "anchored-vwap") {
-    return { ...empty, overlays: [line(id, "anchored-vwap-line", `AVWAP ${settings.barsBack} back`, settings.color, points(anchoredVwap(candles, settings.barsBack)))] };
+    const values = settings.start ? anchoredVwapFrom(candles, Date.parse(`${settings.start}Z`)) : anchoredVwap(candles, settings.barsBack);
+    const label = settings.start ? `AVWAP from ${settings.start.replace("T", " ")} UTC` : `AVWAP ${settings.barsBack} back`;
+    return { ...empty, overlays: [line(id, "anchored-vwap-line", label, settings.color, points(values))] };
   }
   if (id === "prev-hl") {
     const result = previousHighLow(candles, timeframeSeconds, settings.period);

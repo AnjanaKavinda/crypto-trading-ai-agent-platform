@@ -1,7 +1,7 @@
-// LV1 live order-flow view: draws the public live feed for the symbol on
-// screen into the 3-panel layout (Book heatmap, Footprint → trade bubbles and
-// CVD since connect, Liquidation map → recent liquidations), the DOM ladder
-// slot and the live Volume delta / CVD indicators. Every panel says
+// LV1 live order-flow view: owns the public live feed for the symbol and
+// timeframe on screen. The charts (main and 3-panel) read its candles, book
+// heatmap and footprint; this module draws the DOM ladder slot, the recent
+// liquidations list and the live Volume delta / CVD indicators. Every panel says
 // "Live view — not evidence". Off until the owner turns it on; nothing from
 // here reaches the backend, the signal engine or the journal.
 import { createLiveFeed, LIVE_LABEL, LIVE_STATUS } from "./live-feed.mjs";
@@ -9,8 +9,6 @@ import { topLevels } from "./live-book.mjs";
 
 const BUY = "#4ade80";
 const SELL = "#f87171";
-const BID = [56, 189, 248];
-const ASK = [251, 146, 60];
 const WINDOW_SECONDS = 180;
 
 export function liveChipText(status, { retryInSeconds = null } = {}) {
@@ -32,7 +30,7 @@ export function liveStatusLine(state, now = Date.now()) {
   return state.status === LIVE_STATUS.SYNCING ? `SYNCING order book${since}` : "CONNECTING…";
 }
 
-export function mountLiveView({ document, createFeed = createLiveFeed, onStatus = () => {}, requestFrame = globalThis.requestAnimationFrame?.bind(globalThis) }) {
+export function mountLiveView({ document, createFeed = createLiveFeed, onStatus = () => {}, onFrame = () => {}, requestFrame = globalThis.requestAnimationFrame?.bind(globalThis) }) {
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
     if (text !== undefined) el.textContent = text;
@@ -40,7 +38,7 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
     return el;
   };
   let enabled = false;
-  let target = { market: null, symbol: null };
+  let target = { market: null, symbol: null, interval: null, since: null };
   let feed = null;
   let framePending = false;
   let studies = [];
@@ -64,8 +62,6 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
     root.append(canvas);
     return { root, canvas };
   };
-  const heatmap = canvasBlock("heatmap", "Resting bid and ask size at each price since connect (brighter = larger)", 240);
-  const bubbles = canvasBlock("trades", "Trade bubbles (size = quantity, green buy / red sell) and CVD since connect, last 3 minutes", 240);
   const liquidations = block("liquidations", "Liquidation map — model estimate: not built (needs a recorded liquidation stream). Below: forced orders as they arrive.");
   const liquidationList = node("ol", undefined, "live-liquidations");
   liquidations.append(liquidationList);
@@ -86,89 +82,6 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
     const context = canvas.getContext?.("2d");
     if (context) context.clearRect(0, 0, canvas.width, canvas.height);
     return context;
-  };
-
-  const drawHeatmap = () => {
-    const context = sizeCanvas(heatmap.canvas);
-    const columns = feed?.state.heatmap ?? [];
-    if (!context || !columns.length) return;
-    const last = columns.at(-1);
-    const prices = [...last.bids, ...last.asks].map((level) => level.price);
-    if (!prices.length) return;
-    const low = Math.min(...prices);
-    const high = Math.max(...prices);
-    const span = high - low || 1;
-    const { width, height } = heatmap.canvas;
-    const columnWidth = width / Math.max(columns.length, 60);
-    const largest = Math.max(...columns.flatMap((column) => [...column.bids, ...column.asks].map((level) => level.quantity)), 1e-12);
-    const y = (price) => height - ((price - low) / span) * height;
-    columns.forEach((column, index) => {
-      const x = width - (columns.length - index) * columnWidth;
-      for (const [levels, rgb] of [[column.bids, BID], [column.asks, ASK]]) {
-        for (const level of levels) {
-          if (level.price < low || level.price > high) continue;
-          const alpha = Math.min(1, 0.08 + Math.log1p(level.quantity) / Math.log1p(largest));
-          context.fillStyle = `rgba(${rgb.join(",")},${alpha.toFixed(3)})`;
-          context.fillRect(x, y(level.price) - 1, Math.ceil(columnWidth), 2);
-        }
-      }
-      const bestBid = column.bids[0]?.price;
-      const bestAsk = column.asks[0]?.price;
-      if (bestBid && bestAsk) {
-        context.fillStyle = "#e2e8f0";
-        context.fillRect(x, y((bestBid + bestAsk) / 2), Math.ceil(columnWidth), 1);
-      }
-    });
-    context.fillStyle = "#cbd5e1";
-    context.font = "11px system-ui, sans-serif";
-    context.fillText(String(high), 4, 12);
-    context.fillText(String(low), 4, height - 4);
-  };
-
-  const drawBubbles = () => {
-    const context = sizeCanvas(bubbles.canvas);
-    const state = feed?.state;
-    if (!context || !state?.trades.length) return;
-    const end = state.trades.at(-1).time;
-    const start = end - WINDOW_SECONDS * 1000;
-    const trades = state.trades.filter((trade) => trade.time >= start);
-    const { width, height } = bubbles.canvas;
-    const priceHeight = height * 0.68;
-    const low = Math.min(...trades.map((trade) => trade.price));
-    const high = Math.max(...trades.map((trade) => trade.price));
-    const span = high - low || 1;
-    const largest = Math.max(...trades.map((trade) => trade.quantity));
-    const x = (time) => ((time - start) / (end - start || 1)) * (width - 8) + 4;
-    const shown = trades.length > 800 ? [...trades].sort((a, b) => b.quantity - a.quantity).slice(0, 800) : trades;
-    for (const trade of shown) {
-      const radius = Math.max(1.5, Math.sqrt(trade.quantity / largest) * 14);
-      context.beginPath();
-      context.arc(x(trade.time), 6 + (priceHeight - 12) * (1 - (trade.price - low) / span), radius, 0, Math.PI * 2);
-      context.fillStyle = trade.side === "buy" ? "rgba(74,222,128,0.45)" : "rgba(248,113,113,0.45)";
-      context.fill();
-    }
-    const cvd = state.cvdPoints.filter((point) => point.time >= start);
-    if (cvd.length > 1) {
-      const values = cvd.map((point) => point.value);
-      const min = Math.min(...values, 0);
-      const max = Math.max(...values, 0);
-      const range = max - min || 1;
-      const top = priceHeight + 8;
-      const strip = height - top - 4;
-      const yOf = (value) => top + strip * (1 - (value - min) / range);
-      context.strokeStyle = "rgba(148,163,184,0.4)";
-      context.beginPath();
-      context.moveTo(0, yOf(0));
-      context.lineTo(width, yOf(0));
-      context.stroke();
-      context.strokeStyle = state.cvd >= 0 ? BUY : SELL;
-      context.beginPath();
-      cvd.forEach((point, index) => (index ? context.lineTo : context.moveTo).call(context, x(point.time), yOf(point.value)));
-      context.stroke();
-      context.fillStyle = "#cbd5e1";
-      context.font = "11px system-ui, sans-serif";
-      context.fillText(`CVD since connect ${state.cvd >= 0 ? "+" : ""}${state.cvd.toPrecision(6)} ${state.symbol.replace(/USDT$/, "")}`, 4, top + 11);
-    }
   };
 
   const drawStudies = () => {
@@ -260,7 +173,7 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
 
   const updateLabels = () => {
     const line = enabled ? liveStatusLine(status()) : liveStatusLine(null);
-    for (const root of [heatmap.root, bubbles.root, liquidations, ladder, studyBlock.root]) {
+    for (const root of [liquidations, ladder, studyBlock.root]) {
       const span = root.querySelector(".live-status");
       span.textContent = line;
       root.dataset.status = enabled ? status()?.status ?? LIVE_STATUS.OFF : LIVE_STATUS.OFF;
@@ -287,13 +200,13 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
     // Keep the reconnect countdown current while waiting for the next try.
     if (enabled && status()?.status === LIVE_STATUS.DISCONNECTED) setTimeout(schedule, 1000);
     if (off()) {
-      for (const canvas of [heatmap.canvas, bubbles.canvas, studyBlock.canvas]) sizeCanvas(canvas);
+      sizeCanvas(studyBlock.canvas);
       ladderTable.replaceChildren();
       renderLiquidations();
+      onFrame();
       return;
     }
-    if (heatmap.root.isConnected) drawHeatmap();
-    if (bubbles.root.isConnected) drawBubbles();
+    onFrame();
     if (studyBlock.root.isConnected && studies.length) drawStudies();
     if (ladder.isConnected) renderLadder();
     if (liquidations.isConnected) renderLiquidations();
@@ -320,7 +233,7 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
     feed?.stop();
     feed = null;
     if (enabled && target.symbol && ["spot", "futures"].includes(target.market)) {
-      feed = createFeed({ market: target.market, symbol: target.symbol, onChange: schedule });
+      feed = createFeed({ market: target.market, symbol: target.symbol, interval: target.interval, since: target.since, onChange: schedule });
       feed.start();
     }
     schedule();
@@ -328,10 +241,24 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
 
   return {
     // The symbol and market on screen; gold (research only) has no live view.
-    sync({ market, symbol }) {
-      if (market === target.market && symbol === target.symbol) return;
-      target = { market, symbol };
+    // The symbol, market and timeframe on screen; since = last validated
+    // close (ms) so live candles start after it. Gold has no live view.
+    sync({ market, symbol, interval = null, since = null }) {
+      if (market === target.market && symbol === target.symbol && interval === target.interval && since === target.since) return;
+      target = { market, symbol, interval, since };
       if (enabled) restart();
+    },
+    target: () => ({ ...target }),
+    // For the status bar: the forming candle, its delta since connect, CVD and spread.
+    summary() {
+      const state = enabled ? feed?.state : null;
+      if (!state || state.status === LIVE_STATUS.OFF) return null;
+      const candle = [...state.candles.values()].at(-1) ?? null;
+      if (!candle) return null;
+      const cells = state.footprint.get(candle.openTime);
+      const delta = cells ? [...cells.values()].reduce((sum, cell) => sum + cell.ask - cell.bid, 0) : null;
+      const { bids, asks } = state.book.status === "LIVE" ? topLevels(state.book, 1) : { bids: [], asks: [] };
+      return { candle, delta, cvd: state.cvd, spread: bids[0] && asks[0] ? asks[0].price - bids[0].price : null };
     },
     setEnabled(value) {
       enabled = Boolean(value);
@@ -343,9 +270,7 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
       studies = ids.filter((id) => ["live-delta", "live-cvd"].includes(id));
       schedule();
     },
-    panelBody(panelId) {
-      return ({ heatmap: heatmap.root, footprint: bubbles.root, liquidation: liquidations })[panelId] ?? null;
-    },
+    liquidationsBody: () => liquidations,
     ladderBody: () => ladder,
     studiesBody: () => studyBlock.root,
     redraw: schedule,

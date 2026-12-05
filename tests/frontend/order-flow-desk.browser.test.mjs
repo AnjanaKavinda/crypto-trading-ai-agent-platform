@@ -83,7 +83,10 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
       ["#symbol-button", "#of-market", "#timeframe-pills", "#chart-style-control", "#order-flow-control", "#strategy-control", "#replay-button", "#layout-switch", ".of-chips"]
         .map((selector) => [...bar.querySelectorAll("*")].indexOf(bar.querySelector(selector))));
     assert.deepEqual([...order].sort((a, b) => a - b), order, "toolbar left-to-right order");
-    assert.match(await page.locator(".of-chips").innerText(), /RESEARCH[\s\S]*Live trading OFF[\s\S]*Data: VALID · fresh/);
+    // One data status (header); the toolbar repeats RESEARCH / Live trading OFF only in full screen.
+    assert.match(await page.locator("#desk-freshness").innerText(), /^Data: VALID · fresh · BTC 4h$/);
+    assert.equal(await page.locator("#of-data-chip").count(), 0);
+    assert.equal(await page.locator(".of-chips .chip-live").isVisible(), false);
     assert.equal(await page.locator("#symbol-button").innerText(), "BTC/USDT ▾");
 
     // Symbol picker: a labelled dialog with search, venue tabs and a pair count.
@@ -119,7 +122,6 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
     await page.locator("#symbol-button").click();
     await page.locator("#symbol-venue-perp").click();
     await page.locator('#symbol-rows [data-symbol-key="SOL-USDT-PERP"]').click();
-    assert.equal(await page.locator("#market-futures").getAttribute("aria-pressed"), "true", "the header switch agrees");
     assert.equal(await page.locator('#of-market [data-market="futures"]').getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator("#symbol-button").innerText(), "SOLUSDT PERP ▾");
     assert.match(await page.locator("#of-pending-text").innerText(), /Futures data API pending \(OF2\)/);
