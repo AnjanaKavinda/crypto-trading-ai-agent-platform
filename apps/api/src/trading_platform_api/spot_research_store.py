@@ -129,7 +129,8 @@ spot_research_snapshots = Table(
         name="ck_spot_research_venue",
     ),
     CheckConstraint(
-        "timeframe IN ('1m','3m','5m','15m','30m','1h','2h','4h','6h','8h','12h','1d')",
+        "timeframe IN ('1m','3m','5m','15m','30m','1h','2h','4h','6h','8h','12h',"
+        "'1d','3d','1w')",
         name="ck_spot_research_timeframe",
     ),
     CheckConstraint(

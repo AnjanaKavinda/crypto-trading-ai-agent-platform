@@ -126,7 +126,7 @@ from trading_platform_api.spot_research_store import (
     spot_research_snapshots,
     validate_approved_quality_policy,
 )
-from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS, floor_open
 
 NOW = datetime(2026, 10, 9, 5, 0, tzinfo=UTC)
 INSTRUMENT = "BTC-USDT-SPOT"
@@ -3263,12 +3263,16 @@ def test_research_symbol_refresh_and_read_use_the_same_checks() -> None:
     assert calls == [1]
 
 
-@pytest.mark.parametrize("timeframe", ["3m", "30m", "2h", "6h", "8h", "12h"])
+@pytest.mark.parametrize(
+    "timeframe", ["3m", "30m", "2h", "6h", "8h", "12h", "3d", "1w"]
+)
 def test_tf1_intervals_refresh_and_read_through_the_same_checks(timeframe: str) -> None:
     """TF1 (#605): each new fixed UTC-aligned interval is refreshed and read
     back through the unchanged validated path (SYNTHETIC candles)."""
     seconds = SPOT_TIMEFRAME_SECONDS[timeframe]
-    end = datetime.fromtimestamp(int(NOW.timestamp()) // seconds * seconds, UTC)
+    # The last candle boundary on the interval's own grid (3d and 1w are
+    # anchored as Binance serves them).
+    end = datetime.fromtimestamp(floor_open(timeframe, int(NOW.timestamp())), UTC)
     body = {
         "timeframe": timeframe,
         "coverage_start": (end - timedelta(seconds=seconds * 21)).isoformat(),
@@ -3289,10 +3293,10 @@ def test_tf1_intervals_refresh_and_read_through_the_same_checks(timeframe: str) 
     assert calls == [1]
 
 
-def test_tf1_calendar_intervals_are_not_served_yet() -> None:
+def test_tf1_calendar_month_is_not_served_yet() -> None:
     research, calls, _ = service(quality_policy=policy_template())
     with client_for(research) as client:
-        for timeframe in ("3d", "1w", "1M"):
+        for timeframe in ("1M",):
             response = client.get(
                 f"/api/research/spot/{INSTRUMENT}/candles",
                 params={"timeframe": timeframe, "limit": 21},

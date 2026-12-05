@@ -112,7 +112,7 @@ from trading_platform_api.structured_logging import (
     CorrelationContext,
     build_structured_log_entry,
 )
-from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS, is_aligned
 
 MAX_REFRESH_CANDLES = MAX_READ_CANDLES
 _TIMEFRAME_SECONDS = dict(SPOT_TIMEFRAME_SECONDS)
@@ -144,7 +144,20 @@ Instrument = Literal[
     "PAXG-USDT-SPOT",
 ]
 Timeframe = Literal[
-    "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d"
+    "1m",
+    "3m",
+    "5m",
+    "15m",
+    "30m",
+    "1h",
+    "2h",
+    "4h",
+    "6h",
+    "8h",
+    "12h",
+    "1d",
+    "3d",
+    "1w",
 ]
 _SYMBOLS: dict[Instrument, str] = {
     cast(Instrument, item.instrument_id): item.symbol for item in SPOT_SYMBOLS
@@ -429,8 +442,8 @@ class RefreshRequest(BaseModel):
         if (
             duration <= 0
             or duration % seconds
-            or start.timestamp() % seconds
-            or end.timestamp() % seconds
+            or not is_aligned(self.timeframe, start)
+            or not is_aligned(self.timeframe, end)
             or duration / seconds > self.limit
         ):
             raise ValueError("Coverage must be aligned and fit the bounded limit.")
@@ -1340,9 +1353,9 @@ class SpotResearchService:
             or slots > body.limit
             or body.coverage_end > now
             or (
-                # Daily candles are bounded by candle count (``limit``) only, so
+                # Daily and longer candles are bounded by candle count (``limit``), so
                 # one refresh can hold enough history for SMA200 and EMA500.
-                body.timeframe != "1d"
+                _TIMEFRAME_SECONDS[body.timeframe] < 86400
                 and body.coverage_end - body.coverage_start > timedelta(days=90)
             )
             or body.limit > MAX_REFRESH_CANDLES

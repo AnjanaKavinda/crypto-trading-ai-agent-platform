@@ -269,7 +269,7 @@ def test_snapshot_request_is_closed_and_server_owns_resolution():
     for changes in [
         {"recorded_at": NOW.isoformat()},
         {"content_sha256": "b" * 64},
-        {"timeframe": "3d"},
+        {"timeframe": "1M"},
         {"instrument_id": "DOGE-USDT-SPOT"},
         {"declared_action": "APPROVE"},
         {

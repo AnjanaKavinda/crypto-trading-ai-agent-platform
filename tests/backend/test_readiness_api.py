@@ -60,6 +60,8 @@ def test_endpoint_filters_by_market_and_rejects_unknown() -> None:
                 "8h",
                 "12h",
                 "1d",
+                "3d",
+                "1w",
             ]
         }
         futures = client.get(PATH, params={"market": "futures"}).json()
