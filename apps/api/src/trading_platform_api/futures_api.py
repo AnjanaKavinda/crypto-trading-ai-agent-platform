@@ -31,9 +31,8 @@ from fastapi.responses import JSONResponse
 from trading_platform_api.research.candles import CandleDataError
 from trading_platform_api.research.carry_inputs import _futures_rows
 from trading_platform_api.research.futures_data import (
-    FUNDING_MS,
+    DATA_SYMBOLS,
     HOUR_MS,
-    SYMBOLS,
     validate_rows,
 )
 from trading_platform_api.research.report import StudyError
@@ -70,40 +69,67 @@ class Dataset:
     sha256: str
     fetched_at: str
     events: tuple[str, ...]
+    interval: str
+    meta: tuple[tuple[str, str], ...] = ()
 
 
 # Validated files keyed by (path, size, mtime): a changed file is re-validated.
 _CACHE: dict[tuple[str, int, int], Dataset] = {}
 
 
-def _fetched_at(path: Path) -> str:
+def _header(path: Path) -> dict[str, str]:
     with path.open("r", encoding="utf-8") as handle:
         header = handle.readline()
-    for part in header.split():
-        if part.startswith("fetched_at="):
-            return part.removeprefix("fetched_at=")
-    raise StudyError(f"{path.name}: provenance mismatch")
+    return dict(
+        part.split("=", 1) for part in header.removeprefix("# ").split() if "=" in part
+    )
+
+
+def _path(root: Path, symbol: str, dataset: str) -> Path:
+    folder = root / "um-futures"
+    if dataset != "funding":
+        return folder / f"{symbol}_{dataset}_1h.csv"
+    # EX2: the funding interval is the one Binance reported (e.g. 8h or 4h);
+    # exactly one funding file per symbol, else fail closed.
+    found = sorted(folder.glob(f"{symbol}_funding_*h.csv"))
+    if not found:
+        raise FileNotFoundError(f"{symbol} funding file")
+    if len(found) > 1:
+        raise StudyError(f"{symbol}: more than one funding file")
+    return found[0]
 
 
 def load_dataset(root: Path, symbol: str, dataset: str) -> Dataset:
-    interval = "8h" if dataset == "funding" else "1h"
-    path = root / "um-futures" / f"{symbol}_{dataset}_{interval}.csv"
+    path = _path(root, symbol, dataset)
+    interval = path.stem.rsplit("_", 1)[1]
     stat = path.stat()  # FileNotFoundError -> 404 by the caller
     key = (str(path), stat.st_size, stat.st_mtime_ns)
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
-    rows, digest = _futures_rows(path, symbol, dataset)
+    rows, digest = _futures_rows(path, symbol, dataset, funding_interval=interval)
     start_ms = int(rows[0][0])
     end_ms = int(rows[-1][0]) + (1 if dataset == "funding" else HOUR_MS)
     events = validate_rows(
-        rows, symbol=symbol, dataset=dataset, start_ms=start_ms, end_ms=end_ms
+        rows,
+        symbol=symbol,
+        dataset=dataset,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        funding_ms=int(interval.removesuffix("h")) * HOUR_MS,
     )
+    header = _header(path)
     loaded = Dataset(
         rows=tuple(tuple(row) for row in rows),
         sha256=digest,
-        fetched_at=_fetched_at(path),
+        fetched_at=header["fetched_at"],
         events=tuple(events),
+        interval=interval,
+        meta=tuple(
+            (key, header[key])
+            for key in ("listed_at", "first_candle", "funding_interval_source")
+            if key in header
+        ),
     )
     for old in [k for k in _CACHE if k[0] == key[0]]:
         del _CACHE[old]
@@ -126,7 +152,7 @@ def _candle(row: tuple[str, ...]) -> dict[str, str]:
 def _provenance(dataset: str, loaded: Dataset) -> dict[str, Any]:
     return {
         "dataset": dataset,
-        "interval": "8h" if dataset == "funding" else "1h",
+        "interval": loaded.interval,
         "venue": "BINANCE-USDM",
         "file_sha256": loaded.sha256,
         "fetched_at": loaded.fetched_at,
@@ -134,6 +160,7 @@ def _provenance(dataset: str, loaded: Dataset) -> dict[str, Any]:
         "last": _iso(int(loaded.rows[-1][0])),
         "rows": len(loaded.rows),
         "accepted_exchange_events": list(loaded.events),
+        **dict(loaded.meta),
     }
 
 
@@ -165,7 +192,8 @@ def futures_view(root: Path, symbol: str, limit: int) -> dict[str, Any]:
         "perp_candles": [_candle(row) for row in perp],
         "premium_index": [_candle(row) for row in in_window],
         "funding": funding,
-        "funding_interval_ms": FUNDING_MS,
+        "funding_interval_ms": int(loaded["funding"].interval.removesuffix("h"))
+        * HOUR_MS,
         "mark_candles": (
             None
             if mark_reason
@@ -193,7 +221,7 @@ def create_futures_router() -> APIRouter:
     async def symbols(request: Request) -> JSONResponse:
         _local_only(request)
         return JSONResponse(
-            {"label": LABEL, "symbols": list(SYMBOLS), "research_only": True},
+            {"label": LABEL, "symbols": list(DATA_SYMBOLS), "research_only": True},
             headers={"Cache-Control": "no-store"},
         )
 
@@ -204,7 +232,7 @@ def create_futures_router() -> APIRouter:
         limit: int = Query(default=DEFAULT_LIMIT, ge=2, le=MAX_LIMIT),
     ) -> JSONResponse:
         _local_only(request)
-        if symbol not in SYMBOLS:
+        if symbol not in DATA_SYMBOLS:
             raise error(
                 404,
                 "FUTURES_SYMBOL_NOT_RESEARCH",
