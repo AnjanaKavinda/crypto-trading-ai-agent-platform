@@ -248,12 +248,22 @@ def load_carry_data(
         )
 
     perp, mark = candles("klines"), candles("mark")
-    if tuple(c.open_time for c in spot) != tuple(c.open_time for c in perp):
-        raise StudyError(f"{symbol}: Spot/perpetual timeline mismatch")
-    # Amendment 3: mark candles may exist inside a common halt; use Spot's hours.
-    traded = {c.open_time for c in spot}
+    # Amendment 4: trade only hours where Spot and the perpetual both traded;
+    # a halt in either market skips the other's candle (validated <= 3h runs).
+    spot_times = {c.open_time for c in spot}
+    perp_times = {c.open_time for c in perp}
+    traded = spot_times & perp_times
+    events += [
+        f"{symbol} {at.isoformat()} skipped: "
+        + ("perpetual halted" if at in spot_times else "Spot halted")
+        for at in sorted(spot_times ^ perp_times)
+    ]
+    spot = tuple(c for c in spot if c.open_time in traded)
+    perp = tuple(c for c in perp if c.open_time in traded)
     if not traded <= {c.open_time for c in mark}:
-        raise StudyError(f"{symbol}: mark candle missing where Spot traded")
+        raise StudyError(
+            f"{symbol}: mark candle missing where Spot and perpetual traded"
+        )
     mark = tuple(c for c in mark if c.open_time in traded)
     funding = tuple(
         (datetime.fromtimestamp(int(r[0]) / 1000, UTC), Decimal(r[1]))

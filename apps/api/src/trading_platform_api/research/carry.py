@@ -638,6 +638,7 @@ def _run_carry_study(
             "Historical margin tiers are owner-supplied sourced inputs, not independently authenticated.",
             "Bootstrap assumes independent episodes; correlated coins reduce effective evidence.",
             "No qualification, trading, promotion or live authority.",
+            "Amendments 3-4: hours where Spot or the perpetual was halted are skipped (no fills, stops or liquidation checks); perpetual moves inside a skipped hour are not checked for liquidation (at 1x this needs about a +100% move within the hour).",
             "Amendment 2: exchange-shortened 1h candles and off-schedule funding settlements are accepted unchanged; each set lists them under exchange_events.",
         ],
     }
