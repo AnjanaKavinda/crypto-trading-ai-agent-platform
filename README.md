@@ -98,7 +98,10 @@ and all three existing variables:
 `TRADING_PLATFORM_BINANCE_SPOT_REGION_REVIEW_REFERENCE`, and
 `TRADING_PLATFORM_BINANCE_SPOT_INTEGRATION_REFERENCE`.
 See [API research documentation](apps/api/README.md) for bounded refresh and
-quality requirements. There is no scheduler or continuous collector.
+quality requirements. There is no continuous collector. The candle-close
+signal scheduler stays off unless `TRADING_PLATFORM_SIGNAL_SCHEDULER=enabled`
+is set in `.env` (default `disabled`); see
+[research documentation](docs/research/README.md#candle-close-scheduler-se2b).
 After this PR is merged, the owner-authorized five-pair API→database→UI smoke test
 in #299 must precede the narrowed UI follow-up #147. CI smoke checks are offline
 infrastructure checks, not that market-data acceptance evidence.
