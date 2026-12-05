@@ -26,6 +26,7 @@ from trading_platform_api.docker_local import (
     load_docker_local_settings,
 )
 from trading_platform_api.forward_api import ForwardService, create_forward_router
+from trading_platform_api.futures_api import create_futures_router
 from trading_platform_api.health import create_router as create_health_router
 from trading_platform_api.journal_api import JournalService, create_journal_router
 from trading_platform_api.lineage.archive_storage import LocalFilesystemObjectStore
@@ -321,6 +322,7 @@ def create_app(
     app.include_router(create_signal_engine_router())
     app.include_router(create_signals_router())
     app.include_router(create_readiness_router())
+    app.include_router(create_futures_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(

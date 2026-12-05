@@ -44,6 +44,7 @@ ORIGINLESS_GET_PATTERNS = tuple(
         rf"/api/research/(decision-journal|owner-outcomes)/(requests/)?{_UUID}",
         r"/api/research/forward/(trend-daily-regime|range-reversion-4h)",
         rf"/api/signals/{_UUID}",
+        r"/api/research/futures/(symbols|[A-Z0-9]{2,20})",
     )
 )
 

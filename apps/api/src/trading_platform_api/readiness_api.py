@@ -10,8 +10,9 @@ Statuses describe what the backend SERVES as validated data today:
 - ``LIVE``: computed from validated data the API serves (Spot candles).
 - ``CANDLE_PROXY``: an approximation from validated candles; the exact tool
   needs trades.
-- ``RESEARCH_DATA``: validated research data exists (E11a Futures files) but
-  no API serves it yet (OF2).
+- ``RESEARCH_DATA``: validated historical research data (the E11a Futures
+  files, served read-only by OF2 ``GET /api/research/futures/{symbol}``), not
+  current market data.
 - ``NEEDS_TRADES`` / ``NEEDS_BOOK`` / ``NEEDS_LIQUIDATIONS``: the data is not
   collected yet.
 - ``TO_BUILD``: not planned in any approved item yet.
@@ -53,9 +54,9 @@ _BOOK = (
     PLAN,
 )
 _PERP_CANDLES = (
-    "Validated USDⓈ-M perpetual candles from E11a, served by the Futures data "
-    "API (OF2)",
-    PLAN,
+    "Validated E11a perpetual 1h research candles (historical files, as of "
+    "their fetch time), served by GET /api/research/futures/{symbol}",
+    "#600",
 )
 
 
@@ -141,8 +142,9 @@ TOOLS: tuple[Tool, ...] = (
         None,
         _r(
             "RESEARCH_DATA",
-            "Validated E11a settled funding, premium index and mark, served by "
-            "the Futures data API (OF2)",
+            "Validated E11a settled funding, premium index and mark (historical "
+            "files), served by GET /api/research/futures/{symbol}",
+            "#600",
         ),
     ),
     Tool(
@@ -164,10 +166,10 @@ TOOLS: tuple[Tool, ...] = (
 )
 
 # Validated candle intervals the API serves per market (TF1 extends Spot;
-# OF2 adds Futures).
+# Futures: the E11a 1h research files via OF2).
 SERVED_INTERVALS: dict[str, tuple[str, ...]] = {
     "spot": tuple(get_args(Timeframe)),
-    "futures": (),
+    "futures": ("1h",),
 }
 
 

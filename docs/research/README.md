@@ -519,6 +519,37 @@ and `CANDLE_PROXY`). `served_intervals` lists the validated candle intervals
 the API serves per market. The browser live view is display only and never
 changes a status. Read-only, local research mode only.
 
+### Futures research data API (OF2)
+
+Read-only, local research mode only. Set the folder that holds the E11a files
+(the `--data` folder of `research fetch --market um-futures`, which contains
+`um-futures/`) before starting the API:
+
+```powershell
+$env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
+```
+
+- `GET /api/research/futures/symbols`: the E11a research symbols.
+- `GET /api/research/futures/{symbol}?limit=500` (2–1000): the latest `limit`
+  perpetual 1h candles, the premium index (the exchange's basis measure) and
+  mark candles for the same hours, and the funding settlements in that window,
+  all as exact decimal strings. `provenance` lists each file's SHA-256,
+  `fetched_at`, first/last time, row count and the accepted exchange events
+  (E11b Amendments 2–3).
+- Every read re-validates each file in full (recorded digest, provenance
+  header, grid and amendment rules). Fail closed: root not set → 503
+  `FUTURES_DATA_NOT_CONFIGURED`; a required file missing → 404
+  `FUTURES_DATA_NOT_FOUND`; a file failing validation → 422
+  `FUTURES_DATA_INVALID`; a non-research symbol → 404. A missing mark file is
+  reported in `mark_unavailable_reason`, never invented.
+- This is historical research data as of each file's fetch time
+  (`temporal_context: RESEARCH_SNAPSHOT`), not current market data.
+- Docker-local stack: `compose.yaml` mounts the host folder
+  `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR` (default `./research-data`,
+  where `research fetch` writes) read-only at `/futures-research` in the api
+  container and sets the root to it. Run `docker compose up -d` again after
+  changing it.
+
 ### Signals API (SE3)
 
 Read-only, local research mode only (the desk reads it same-origin):
