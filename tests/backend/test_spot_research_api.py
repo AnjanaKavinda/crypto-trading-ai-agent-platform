@@ -126,9 +126,11 @@ from trading_platform_api.spot_research_store import (
     spot_research_snapshots,
     validate_approved_quality_policy,
 )
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
 
 NOW = datetime(2026, 10, 9, 5, 0, tzinfo=UTC)
 INSTRUMENT = "BTC-USDT-SPOT"
+# The original six intervals (READ_PAIRS); TF1 intervals are tested separately.
 TIMEFRAME_SECONDS = {
     "1m": 60,
     "5m": 300,
@@ -138,6 +140,7 @@ TIMEFRAME_SECONDS = {
     "1d": 86400,
 }
 HISTORY_LIMITS = (50, 90, 100, 250, 501)
+ALL_TIMEFRAME_SECONDS = dict(SPOT_TIMEFRAME_SECONDS)
 READ_PAIRS = tuple(
     (timeframe, limit) for timeframe in TIMEFRAME_SECONDS for limit in HISTORY_LIMITS
 )
@@ -160,7 +163,7 @@ def complete_batch(
     timeframe: str = "1m",
     now: datetime = NOW,
 ) -> ProviderBatch:
-    step = timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
+    step = timedelta(seconds=ALL_TIMEFRAME_SECONDS[timeframe])
     coverage_start = request.range_start
     assert coverage_start is not None
     snapshot_id = uuid4()
@@ -3258,3 +3261,41 @@ def test_research_symbol_refresh_and_read_use_the_same_checks() -> None:
         assert read.status_code == 200, read.text
         assert read.json()["instrument_id"] == "PAXG-USDT-SPOT"
     assert calls == [1]
+
+
+@pytest.mark.parametrize("timeframe", ["3m", "30m", "2h", "6h", "8h", "12h"])
+def test_tf1_intervals_refresh_and_read_through_the_same_checks(timeframe: str) -> None:
+    """TF1 (#605): each new fixed UTC-aligned interval is refreshed and read
+    back through the unchanged validated path (SYNTHETIC candles)."""
+    seconds = SPOT_TIMEFRAME_SECONDS[timeframe]
+    end = datetime.fromtimestamp(int(NOW.timestamp()) // seconds * seconds, UTC)
+    body = {
+        "timeframe": timeframe,
+        "coverage_start": (end - timedelta(seconds=seconds * 21)).isoformat(),
+        "coverage_end": end.isoformat(),
+        "limit": 21,
+    }
+    research, calls, _ = service(quality_policy=policy_template())
+    with client_for(research) as client:
+        refreshed = client.post(f"/api/research/spot/{INSTRUMENT}/refresh", json=body)
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["data_quality"]["status"] == "VALID"
+        read = client.get(
+            f"/api/research/spot/{INSTRUMENT}/candles",
+            params={"timeframe": timeframe, "limit": 21},
+        )
+        assert read.status_code == 200, read.text
+        assert len(read.json()["candles"]) == 21
+    assert calls == [1]
+
+
+def test_tf1_calendar_intervals_are_not_served_yet() -> None:
+    research, calls, _ = service(quality_policy=policy_template())
+    with client_for(research) as client:
+        for timeframe in ("3d", "1w", "1M"):
+            response = client.get(
+                f"/api/research/spot/{INSTRUMENT}/candles",
+                params={"timeframe": timeframe, "limit": 21},
+            )
+            assert response.status_code == 422
+    assert calls == []

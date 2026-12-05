@@ -170,7 +170,20 @@ def test_exact_version_lookup_does_not_silently_pick_a_newer_definition() -> Non
 
 def test_fibonacci_registry_covers_timeframes_policy_bounds_and_failure_modes() -> None:
     fibonacci = SPOT_RESEARCH_INDICATORS.get("spot-fibonacci", "1")
-    assert fibonacci.timeframes == ("1m", "5m", "15m", "1h", "4h", "1d")
+    assert fibonacci.timeframes == (
+        "1m",
+        "3m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "6h",
+        "8h",
+        "12h",
+        "1d",
+    )
     assert fibonacci.minimum_warmup_candles == 3
     assert fibonacci.output_nullable
     assert fibonacci.output_unit == "input-price-unit"

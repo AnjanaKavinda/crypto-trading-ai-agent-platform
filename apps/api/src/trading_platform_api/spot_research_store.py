@@ -81,12 +81,13 @@ from trading_platform_api.orchestration.spot_request_handoff import (
 )
 from trading_platform_api.persistence.session import transactional_session
 from trading_platform_api.spot_symbols import ALL_INSTRUMENTS, sql_instrument_list
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS, SPOT_TIMEFRAMES
 
 MAX_READ_CANDLES = 501
 MAX_SNAPSHOT_WINDOWS = 5000
 APPROVED_POLICY_VERSION = "personal-binance-spot-ohlcv-v1"
 SUPPORTED_INSTRUMENTS = ALL_INSTRUMENTS
-SUPPORTED_TIMEFRAMES = frozenset({"1m", "5m", "15m", "1h", "4h", "1d"})
+SUPPORTED_TIMEFRAMES = frozenset(SPOT_TIMEFRAMES)
 
 
 def _freeze_json_sequences(value: object) -> object:
@@ -128,7 +129,7 @@ spot_research_snapshots = Table(
         name="ck_spot_research_venue",
     ),
     CheckConstraint(
-        "timeframe IN ('1m','5m','15m','1h','4h','1d')",
+        "timeframe IN ('1m','3m','5m','15m','30m','1h','2h','4h','6h','8h','12h','1d')",
         name="ck_spot_research_timeframe",
     ),
     CheckConstraint(
@@ -243,14 +244,7 @@ spot_research_analysis = Table(
     ),
 )
 
-_TIMEFRAME_SECONDS = {
-    "1m": 60,
-    "5m": 300,
-    "15m": 900,
-    "1h": 3600,
-    "4h": 14400,
-    "1d": 86400,
-}
+_TIMEFRAME_SECONDS = dict(SPOT_TIMEFRAME_SECONDS)
 _APPROVED_POLICY_BOUNDS = {
     "open": (Decimal("1e-18"), Decimal("1e18")),
     "high": (Decimal("1e-18"), Decimal("1e18")),

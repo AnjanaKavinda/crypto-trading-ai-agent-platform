@@ -54,6 +54,7 @@ from trading_platform_api.structured_logging import (
     CorrelationContext,
     build_structured_log_entry,
 )
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
 
 _SYMBOLS = {item.instrument_id: (item.symbol, item.base) for item in SPOT_SYMBOLS}
 _REST_ORIGIN = "https://data-api.binance.vision"
@@ -63,7 +64,7 @@ _PROVIDER = "binance-spot-public"
 _VERSION = "spot-api-2026-09"
 _SCHEMA = "spot-public-v1"
 _ADAPTER = "binance-spot-adapter-v1"
-_INTERVALS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+_INTERVALS = dict(SPOT_TIMEFRAME_SECONDS)
 _MAX_BODY = 1_048_576
 _LOG = logging.getLogger(__name__)
 

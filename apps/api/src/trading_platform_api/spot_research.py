@@ -112,16 +112,10 @@ from trading_platform_api.structured_logging import (
     CorrelationContext,
     build_structured_log_entry,
 )
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
 
 MAX_REFRESH_CANDLES = MAX_READ_CANDLES
-_TIMEFRAME_SECONDS = {
-    "1m": 60,
-    "5m": 300,
-    "15m": 900,
-    "1h": 3600,
-    "4h": 14400,
-    "1d": 86400,
-}
+_TIMEFRAME_SECONDS = dict(SPOT_TIMEFRAME_SECONDS)
 _REQUIRED_METRICS = frozenset({"open", "high", "low", "close", "volume"})
 _CORRELATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 # The five APPROVED pairs: decisions and outcomes are recorded only for these.
@@ -149,7 +143,9 @@ Instrument = Literal[
     "BCH-USDT-SPOT",
     "PAXG-USDT-SPOT",
 ]
-Timeframe = Literal["1m", "5m", "15m", "1h", "4h", "1d"]
+Timeframe = Literal[
+    "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d"
+]
 _SYMBOLS: dict[Instrument, str] = {
     cast(Instrument, item.instrument_id): item.symbol for item in SPOT_SYMBOLS
 }

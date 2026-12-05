@@ -22,19 +22,13 @@ from trading_platform_api.market_data.contracts import (
     MarketData,
     MarketSnapshot,
 )
+from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS
 
 _DECIMAL_PRECISION = 34
 _MAX_DECIMAL_PRECISION = 4096
 _MAX_DECIMAL_EXPONENT = 4096
 _MAX_CANDLES = 10000
-_INTERVALS = {
-    "1m": 60,
-    "5m": 300,
-    "15m": 900,
-    "1h": 3600,
-    "4h": 14400,
-    "1d": 86400,
-}
+_INTERVALS = dict(SPOT_TIMEFRAME_SECONDS)
 
 VWAP_METHOD = "bar-based typical-price VWAP"
 VOLUME_PROFILE_METHOD = "candle-assigned volume-profile proxy"
