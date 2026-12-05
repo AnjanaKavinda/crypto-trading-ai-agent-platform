@@ -116,6 +116,10 @@ function init() {
   try { storage = globalThis.localStorage; } catch { storage = null; }
   const showMarket = (market) => {
     document.body.dataset.market = market;
+    // The toolbar switch shows the new state at once, before Charts has loaded.
+    for (const button of document.querySelectorAll("#of-market [data-market]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.market === market));
+    }
     $("#desk-futures-badge").hidden = market !== "futures";
     document.dispatchEvent(new CustomEvent("desk:market", { detail: { market } }));
   };
