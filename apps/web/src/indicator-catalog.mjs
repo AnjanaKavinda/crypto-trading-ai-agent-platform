@@ -44,7 +44,7 @@ export const STUDY_PARAMS = Object.freeze({
   rvol: [period(20, 200)],
   vwap: [{ key: "session", label: "Session (UTC)", type: "select", default: "auto", options: ["auto", "day", "week"] }, color("#f472b6")],
   "anchored-vwap": [{ key: "start", label: "Anchor start (UTC)", type: "datetime", default: "" }, { key: "barsBack", label: "Else candles back", type: "int", default: 100, min: 2, max: 501 }, color("#c084fc")],
-  "prev-hl": [{ key: "period", label: "Period", type: "select", default: "day", options: ["day", "week"] }],
+  "prev-hl": [{ key: "history", label: "History (stepped line)", type: "select", default: "off", options: ["off", "on"] }],
   "smc-structure": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 }],
   "smc-liquidity": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 }],
 });

@@ -164,7 +164,8 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       $("#ladder-slot").focus({ preventScroll: true });
       return;
     }
-    layout = { layout: "panels", maximised: null };
+    // Open the 3-panel layout with this panel maximised (Restore shows all three).
+    layout = { layout: "panels", maximised: row.panel };
     saveLayout(storage, layout);
     refresh();
     redraw();

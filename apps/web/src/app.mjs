@@ -13,7 +13,11 @@ import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
-import { drawFootprint, drawHeatmap, drawLiquidation } from "./panel-layers.mjs";
+import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
+import { barData, histogramData, lineData, seconds, volumeData } from "./chart-series.mjs";
+import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
+import { renderBookmap } from "./bookmap-panel.mjs";
+import { TICK_STEPS } from "./chart-series.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
 import { mountSignalsPanel } from "./signals-panel.mjs";
@@ -702,19 +706,6 @@ function numberForPlot(exact) {
   return Number.isFinite(value) ? value : null;
 }
 
-function makeLine(values, candleIndexes, yOf, left, width) {
-  const positions = [];
-  for (const item of values) {
-    const index = candleIndexes.get(Date.parse(item.candleEnd));
-    const value = numberForPlot(item.value);
-    if (index === undefined || value === null) continue;
-    const y = yOf(value);
-    if (y === null || !Number.isFinite(y)) continue;
-    const x = left + (candleIndexes.size <= 1 ? width / 2 : index * width / (candleIndexes.size - 1));
-    positions.push(`${x},${y}`);
-  }
-  return positions.length > 1 ? positions.join(" ") : "";
-}
 
 // Display-only chart view state (visible window, price scale, rendered
 // width). It never changes which values are returned; the window resets when
@@ -1104,103 +1095,10 @@ function renderDrawingTools(mode, onChange, onClear) {
   if (note) note.hidden = drawingState.tool !== "note";
 }
 
-// The window resets when the snapshot changes, not when a live candle is added.
-function syncChartView(snapshot, candleCount, view = chartView, validatedCount = candleCount) {
-  const key = `${snapshot.snapshot_id}|${snapshot.instrument_id}|${snapshot.timeframe}|${validatedCount}`;
-  if (view.key !== key) {
-    view.key = key;
-    view.window = view.defaultWindow ?? null;
-  }
-  return normaliseChartWindow(view.window, candleCount);
-}
 
-function renderChartToolbar(snapshot, preferences, view, candleCount, scale, ctx = MAIN_CHART) {
-  const chartView = ctx.view;
-  const toolbar = element("div", undefined, "chart-toolbar");
-  toolbar.setAttribute("role", "toolbar");
-  toolbar.setAttribute("aria-label", "Chart view controls (display only)");
-  const rerender = (action) => {
-    if (ctx.rerender) ctx.rerender(); else renderChart(snapshot, preferences, ctx);
-    ctx.target()?.querySelector(`[data-chart-action="${action}"]`)?.focus();
-  };
-  const button = (action, label, title, onClick, pressed) => {
-    const node = element("button", label, "chart-tool");
-    node.type = "button";
-    node.dataset.chartAction = action;
-    node.title = title;
-    if (pressed !== undefined) node.setAttribute("aria-pressed", String(pressed));
-    node.addEventListener("click", () => { onClick(); rerender(action); });
-    return node;
-  };
-  const zoomGroup = element("span", undefined, "chart-tool-group");
-  zoomGroup.setAttribute("role", "group");
-  zoomGroup.setAttribute("aria-label", "Zoom and pan");
-  const step = Math.max(1, Math.round(view.count / 4));
-  zoomGroup.append(
-    button("zoom-in", "+", "Zoom in (also mouse wheel or + key on the chart)", () => {
-      chartView.window = zoomChartWindow(view, 0.5, candleCount);
-    }),
-    button("zoom-out", "−", "Zoom out (also mouse wheel or - key on the chart)", () => {
-      chartView.window = zoomChartWindow(view, 2, candleCount);
-    }),
-    button("pan-left", "◀", "Show earlier candles (also drag the chart)", () => {
-      chartView.window = panChartWindow(view, -step, candleCount);
-    }),
-    button("pan-right", "▶", "Show later candles (also drag the chart)", () => {
-      chartView.window = panChartWindow(view, step, candleCount);
-    }),
-    button("reset", "Reset", "Show every returned candle with the Auto scale", () => {
-      chartView.window = null;
-      chartView.scale = "auto";
-    }),
-  );
-  const range = element(
-    "span",
-    `Showing candles ${view.start + 1}–${view.start + view.count} of ${candleCount} · scale: ${scale.mode === "percent" ? "%" : scale.mode === "log" ? "Log" : "Auto"}`,
-    "chart-view-range",
-  );
-  if (ctx === MAIN_CHART) range.id = "chart-view-range";
-  range.setAttribute("role", "status");
-  const scaleGroup = element("span", undefined, "chart-tool-group");
-  scaleGroup.setAttribute("role", "group");
-  scaleGroup.setAttribute("aria-label", "Price scale");
-  for (const [mode, label, title] of [
-    ["auto", "Auto", "Linear price scale fitted to the visible candles"],
-    ["log", "Log", "Logarithmic price scale"],
-    ["percent", "%", "Percent change from the first visible close"],
-  ]) {
-    scaleGroup.append(button(`scale-${mode}`, label, title, () => { chartView.scale = mode; }, chartView.scale === mode));
-  }
-  toolbar.append(zoomGroup, range);
-  if (scale.reason) toolbar.append(element("span", scale.reason, "chart-view-note"));
-  toolbar.append(scaleGroup);
-  return toolbar;
-}
 
-const CHART_GEOMETRY = Object.freeze({ left: 8, right: 84, priceTop: 6, volume: 76, pane: 112, collapsed: 24, gap: 6, axis: 24 });
 
-// Height of the price pane: the price + volume viewport is at least 60% of the
-// window (UR1); in full screen the whole chart fits the window.
-function pricePaneHeight(panesHeight) {
-  const { volume, gap, axis, priceTop } = CHART_GEOMETRY;
-  const viewport = layoutState.fullscreen
-    ? window.innerHeight - 230 - panesHeight
-    : Math.round(window.innerHeight * 0.6);
-  return Math.max(240, viewport - volume - gap - axis - priceTop);
-}
 
-function legendText(svg, x, y, parts, className) {
-  const node = svgNode("text", { x, y, class: `chart-legend ${className ?? ""}`.trim() });
-  for (const part of parts) {
-    const span = svgNode("tspan", { class: part.className ?? "" });
-    if (part.color) span.setAttribute("fill", part.color);
-    if (part.series) span.dataset.series = part.series;
-    span.textContent = part.text;
-    node.append(span);
-  }
-  svg.append(node);
-  return node;
-}
 
 const VOLUME_PROFILE_COLOR = "#f59e0b";
 const PROFILE_DECIMAL = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
@@ -1227,22 +1125,25 @@ function volumeProfileOverlay(snapshot) {
     pocLine: (Number(pocBin.lower_bound) + Number(pocBin.upper_bound)) / 2, vah: String(result.value_area_high), val: String(result.value_area_low) };
 }
 
-// One chart component for the main chart and the three desk panels (ctx).
-// ctx: { id, target(), view, compact, height?, liveCandles?(), layer?(geometry),
-// rerender?(), onInspect?(closeTime), offerLive?() }. Live candles are display
-// only: appended after the last validated candle, marked, never stored.
+// One chart component (TradingView Lightweight Charts, #598) for the main
+// chart and the three desk panels (ctx). ctx: { id, target(), view, compact,
+// height?, liveCandles?(), liveError?(), layer?(geometry), rerender?(),
+// onInspect?(closeTime), onRange?(range), offerLive?(), initialBars? }. Live
+// candles are display only: appended after the last validated candle, marked,
+// never stored or sent.
 function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const target = ctx.target();
   if (!target) return;
   const chartView = ctx.view;
   const main = ctx === MAIN_CHART;
   const uid = main ? "" : `-${ctx.id}`;
-  const rerender = () => (ctx.rerender ? ctx.rerender() : renderChart(snapshot, preferences, ctx));
+  const empty = (text) => {
+    ctx.host?.destroy();
+    ctx.host = null;
+    target.replaceChildren(element("p", text, "empty-state"));
+  };
   const response = snapshot.candles?.length ? snapshotCandles(snapshot) : { candles: [], error: null };
-  if (response.error) {
-    target.replaceChildren(element("p", response.error, "empty-state"));
-    return;
-  }
+  if (response.error) return empty(response.error);
   // Replay shows the closed candles up to the replay point only (no live candles).
   const validated = chartView.replayEnd === null ? response.candles : response.candles.slice(0, chartView.replayEnd + 1);
   const lastValidatedOpen = validated.length ? Date.parse(validated.at(-1).source.open_time) : -Infinity;
@@ -1254,30 +1155,20 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const { live, gap: liveGap } = contiguousLive(validated, liveCandidates, (TIMEFRAME_SECONDS[snapshot.timeframe] ?? 0) * 1000, ctx.liveError?.());
   const allCandles = [...validated, ...live];
   const liveStart = validated.length;
-  if (!allCandles.length) {
-    target.replaceChildren(element("p", ctx.emptyText ?? "No candle observations were returned.", "empty-state"));
-    return;
-  }
-  const view = syncChartView(snapshot, allCandles.length, chartView, response.candles.length);
-  const candles = allCandles.slice(view.start, view.start + view.count);
-  const candleIndexes = new Map(candles.map(({ source }, index) => [Date.parse(source.close_time), index]));
-  const inView = (point) => candleIndexes.has(Date.parse(point.candleEnd));
+  if (!allCandles.length) return empty(ctx.emptyText ?? "No candle observations were returned.");
+  if (liveGap) target.dataset.liveGap = liveGap; else delete target.dataset.liveGap;
   const enabled = shownIndicators(preferences);
   const qualityValid = snapshot.data_quality?.status === "VALID" && snapshot.data_quality?.report_status === "VALID";
-  // VWAP is the browser session VWAP study (UTC day/week), never the backend's
-  // whole-window VWAP; the backend result stays in its analysis card.
-  const vwapPoints = [];
-  const volumeAnalysis = snapshot.spot_analysis?.["volume-confirmation"];
-  const volumeReference = qualityValid && !spotAnalysisBindingError(snapshot, "volume-confirmation", volumeAnalysis)
-    ? volumeReferenceLine(volumeAnalysis)
-    : null;
   const available = (id) => {
     const indicator = snapshot.indicators?.[id];
     return indicator?.status === "AVAILABLE" && !indicatorBindingError(snapshot, id, indicator) && indicator.result;
   };
+  const priceDecimals = displayDecimals(allCandles.at(-1).values.close.exact);
+  const formatPrice = (value) => formatDisplayNumber(value, priceDecimals);
+  const style = preferences.chartStyle ?? "candles";
 
-  if (liveGap) target.dataset.liveGap = liveGap; else delete target.dataset.liveGap;
-  // Overlays on the price pane and sub-panes (UR2), each with one colour.
+  // Price-pane overlays: backend series (bound to this snapshot) and browser
+  // studies (VALID snapshot only; live candles are added on top of it).
   const overlays = [];
   for (const id of Object.keys(OVERLAY_SERIES)) {
     if (!enabled.includes(id) || !available(id)) continue;
@@ -1287,15 +1178,19 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     const color = preferences.studySettings?.[overlay.id]?.color;
     if (color && OVERLAY_SERIES[overlay.id]?.length === 1) overlay.color = color;
   }
-  // UI-IND browser studies: computed from the validated candles up to the
-  // replay point (never later ones), only when the snapshot quality is VALID.
-  // Indicators need a VALID snapshot; live candles are only added on top of it.
   const studies = qualityValid
     ? enabled.filter((id) => BROWSER_STUDY_IDS.includes(id)).map((id) => ({ id, ...browserStudy(id, allCandles, preferences.studySettings?.[id], TIMEFRAME_SECONDS[snapshot.timeframe]) }))
     : [];
   for (const study of studies) overlays.push(...study.overlays);
   const studyShapes = studies.flatMap((study) => study.shapes);
+  const priceLines = studies.flatMap((study) => study.levels ?? []);
   const browserPanes = new Map(studies.filter((study) => study.pane).map((study) => [study.id, study.pane]));
+  const volumeAnalysis = snapshot.spot_analysis?.["volume-confirmation"];
+  const volumeReference = qualityValid && !spotAnalysisBindingError(snapshot, "volume-confirmation", volumeAnalysis)
+    ? volumeReferenceLine(volumeAnalysis)
+    : null;
+
+  // Sub-panes: volume first, then the oscillators in the owner's order.
   const paneIds = ctx.compact ? [] : orderedPanes([...PANE_DEFINITIONS.map((definition) => definition.id)
     .filter((id) => enabled.includes(id) && available(id)), ...browserPanes.keys()], preferences.paneOrder);
   const panes = paneIds.map((id) => {
@@ -1310,255 +1205,211 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       .filter((item) => item.points.length > 1);
     return { definition, series, collapsed: preferences.collapsedPanes.includes(id) };
   }).filter((pane) => pane.series.length);
+  const volumeOn = volumeShown(preferences) && !ctx.compact;
+  const paneModels = [
+    ...(volumeOn ? [{ id: "volume", title: `Vol (${allCandles.at(-1).values.volume.unit})`, collapsed: false, series: [
+      { key: "volume", className: "volume", label: "Vol", type: "histogram", volume: true, color: "#64748b", data: volumeData(allCandles, { liveStart }) },
+      ...(volumeReference ? [{ key: "volume-average", className: "volume-average-line", label: `Prior-${volumeReference.lookback} average volume · backend`, color: VOLUME_AVERAGE_COLOR, width: 1, data: lineData(allCandles, volumeReference.points) }] : []),
+    ] }] : []),
+    ...panes.map((pane) => ({
+      id: pane.definition.id, title: pane.definition.title, collapsed: pane.collapsed,
+      series: pane.series.map((series, index) => ({
+        key: `${pane.definition.id}:${series.className}`, className: series.className, label: series.label, color: series.color,
+        type: series.kind === "bars" ? "histogram" : "line", width: preferences.studyWidths?.[pane.definition.id] ?? 2,
+        references: index === 0 ? pane.definition.reference : [],
+        data: series.kind === "bars" ? histogramData(allCandles, series.points) : lineData(allCandles, series.points),
+      })),
+    })),
+  ];
+  const overlayModels = overlays.map((overlay) => ({
+    key: overlay.className, className: overlay.className, label: overlay.label, color: overlay.color,
+    width: preferences.studyWidths?.[overlay.id] ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step),
+    data: lineData(allCandles, overlay.points, { split: overlay.split }), id: overlay.id,
+  }));
 
-  const { left, right, priceTop, pane: paneHeight, collapsed: collapsedHeight, gap, axis } = CHART_GEOMETRY;
-  const volumeHeight = volumeShown(preferences) && !ctx.compact ? CHART_GEOMETRY.volume : 0;
-  const width = Math.max(ctx.compact ? 260 : 480, Math.round(target.clientWidth || 960));
-  chartView.width = width;
-  const plotWidth = width - left - right;
-  const panesHeight = panes.reduce((sum, pane) => sum + gap + (pane.collapsed ? collapsedHeight : paneHeight), 0);
-  const priceHeight = ctx.height ? Math.max(180, ctx.height - priceTop - axis - volumeHeight - gap) : pricePaneHeight(panesHeight);
-  const volumeTop = priceTop + priceHeight + gap;
-  let cursor = volumeTop + volumeHeight;
-  for (const pane of panes) {
-    cursor += gap;
-    pane.top = cursor;
-    pane.height = pane.collapsed ? collapsedHeight : paneHeight;
-    cursor += pane.height;
+  // The chart host persists per target; it is rebuilt only when what is drawn changes.
+  if (!ctx.host || !target.contains(ctx.host.stage)) {
+    ctx.host?.destroy();
+    ctx.inspector = element("p", "", "chart-inspector");
+    ctx.inspector.setAttribute("aria-live", "polite");
+    ctx.inspector.setAttribute("aria-atomic", "true");
+    ctx.toolbar = element("div", undefined, "chart-toolbar");
+    ctx.notes = element("div", undefined, "chart-notes");
+    ctx.host = createDeskChart(target, {
+      compact: ctx.compact,
+      onCrosshair: (event) => ctx.crosshair?.(event),
+      onRange: (range, logical) => { ctx.rangeChanged?.(); if (range) ctx.onRange?.(range, logical); },
+    });
+    target.replaceChildren(ctx.notes, ctx.inspector, ctx.host.stage, ctx.toolbar);
   }
-  const plotBottom = cursor;
-  const height = plotBottom + axis;
-
-  const lows = candles.map(({ values }) => values.low.numeric);
-  const highs = candles.map(({ values }) => values.high.numeric);
-  const visiblePriceValues = [...lows, ...highs];
-  for (const point of vwapPoints.filter(inView)) {
-    const number = numberForPlot(point.value);
-    if (number !== null) visiblePriceValues.push(number);
-  }
-  for (const overlay of overlays) for (const point of overlay.points.filter(inView)) {
-    const number = numberForPlot(point.value);
-    if (number !== null) visiblePriceValues.push(number);
-  }
-  let priceMin = Math.min(...visiblePriceValues);
-  let priceMax = Math.max(...visiblePriceValues);
-  const padding = priceMax === priceMin ? Math.max(Math.abs(priceMax) * 0.02, 1) : (priceMax - priceMin) * 0.06;
-  const logScaleUsable = chartView.scale !== "log" || priceMin - padding > 0;
-  priceMin = logScaleUsable ? priceMin - padding : priceMin;
-  priceMax += padding;
-  const scale = priceScale({
-    minimum: priceMin,
-    maximum: priceMax,
-    mode: chartView.scale,
-    base: candles[0].values.close.numeric,
-    divisions: Math.max(4, Math.min(10, Math.round(priceHeight / 64))),
+  const host = ctx.host;
+  ctx.inspector.id = `chart-inspector${uid}`;
+  host.stage.setAttribute("aria-describedby", ctx.inspector.id);
+  host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
+  const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
+    overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
+    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : ""].join("#");
+  const sameSnapshot = ctx.lastSnapshot === `${snapshot.snapshot_id}|${snapshot.timeframe}`;
+  ctx.lastSnapshot = `${snapshot.snapshot_id}|${snapshot.timeframe}`;
+  const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
+  const priceHeight = layoutState.fullscreen && main
+    ? Math.max(280, window.innerHeight - 230 - panesHeight)
+    : Math.max(ctx.compact ? 220 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
+  const bars = barData(allCandles, { liveStart, style });
+  host.render({
+    structure, style, scaleMode: chartView.scale, bars,
+    overlays: overlayModels, panes: paneModels, priceLines,
+    height: priceHeight + panesHeight + 30,
+    transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
+    keepRange: sameSnapshot, initialBars: ctx.initialBars,
   });
-  const svg = svgNode("svg", {
-    viewBox: `0 0 ${width} ${height}`,
-    width,
-    height,
-    role: "group",
-    "aria-labelledby": `chart-svg-title${uid} chart-svg-desc${uid}`,
-    "aria-describedby": `chart-inspector${uid}`,
-    "aria-label": `${snapshot.symbol} ${snapshot.timeframe} candle chart. Use left and right arrow keys to inspect candles, plus and minus to zoom.`,
-    tabindex: "0",
-    focusable: "true",
-    "data-price-top": priceTop,
-    "data-price-height": priceHeight,
-    "data-price-min": priceMin,
-    "data-price-max": priceMax,
-    "data-chart-style": preferences.chartStyle,
-  });
-  const title = svgNode("title", { id: `chart-svg-title${uid}` });
-  title.textContent = `${snapshot.symbol} ${snapshot.timeframe} ${CHART_STYLES.find((style) => style.id === preferences.chartStyle)?.label ?? "Candlesticks"} · exact API OHLC${snapshot.data_quality?.status === "STALE" ? ", stale" : ""}`;
-  svg.append(title);
-  const description = svgNode("desc", { id: `chart-svg-desc${uid}` });
-  description.textContent = `${candles.length} returned finalized candles. Hover over a candle or focus the chart and use the arrow keys to inspect exact returned values.`;
-  svg.append(description);
-  const priceUnit = candles.at(-1).values.close.unit;
-  const volumeUnit = candles.at(-1).values.volume.unit;
-  const priceDecimals = displayDecimals(allCandles.at(-1).values.close.exact);
-  const formatPrice = (value) => formatDisplayNumber(value, priceDecimals);
-  const priceY = (value) => {
-    const fraction = scale.fractionOf(value);
-    return fraction === null ? null : priceTop + fraction * priceHeight;
-  };
-  const xOf = (index) => left + (candles.length <= 1 ? plotWidth / 2 : index * plotWidth / (candles.length - 1));
 
-  // Pane frames and the shared time axis.
-  svg.append(svgNode("line", { x1: width - right, x2: width - right, y1: priceTop, y2: plotBottom, class: "axis-line" }));
-  for (const y of [volumeTop - gap / 2, ...panes.map((pane) => pane.top - gap / 2)]) {
-    svg.append(svgNode("line", { x1: 0, x2: width, y1: y, y2: y, class: "pane-separator" }));
-  }
-  for (const { fraction, value, label } of scale.ticks) {
-    const y = priceTop + fraction * priceHeight;
-    svg.append(svgNode("line", { x1: left, x2: width - right, y1: y, y2: y, class: "gridline" }));
-    const tick = svgText(svg, width - right + 8, y + 4, label ?? formatPrice(value), "axis-label price-axis-tick");
-    tick.setAttribute("text-anchor", "start");
-  }
-  for (const index of timeAxisIndexes(candles.length, Math.max(ctx.compact ? 2 : 3, Math.min(10, Math.round(plotWidth / (ctx.compact ? 190 : 150)))))) {
-    const x = xOf(index);
-    svg.append(svgNode("line", { x1: x, x2: x, y1: priceTop, y2: plotBottom, class: "gridline gridline-time" }));
-    const label = svgText(svg, x, height - 7, axisTimeLabel(candles[index].source.open_time, snapshot.timeframe), "axis-label time-axis-tick");
-    label.setAttribute("text-anchor", index === 0 ? "start" : index === candles.length - 1 ? "end" : "middle");
-  }
-
-  const candleWidth = Math.max(1, Math.min(14, plotWidth / candles.length * 0.66));
-  const volumeMax = Math.max(...candles.map((item) => item.values.volume.numeric));
-  const volumeInner = volumeHeight - 18;
-  const style = preferences.chartStyle ?? "candles";
-  if (style === "line" || style === "step") {
-    svg.append(svgNode("path", { d: closePath(candles, xOf, priceY, style === "step"), class: "close-price-line" }));
-  }
-  candles.forEach(({ values }, index) => {
-    const x = xOf(index);
-    const up = values.close.numeric >= values.open.numeric;
-    if (!["line", "step"].includes(style)) {
-    const previous = allCandles[view.start + index - 1]?.values.close.numeric ?? values.open.numeric;
-    const colorUp = style === "hollow" ? values.close.numeric >= previous : up;
-    svg.append(svgNode("line", {
-      x1: x, x2: x, y1: priceY(values.high.numeric), y2: priceY(values.low.numeric),
-      class: `candle-wick candle-${colorUp ? "up" : "down"}`,
-    }));
-    if (style === "bars") {
-      svg.append(svgNode("path", {
-        d: `M ${x - candleWidth / 2} ${priceY(values.open.numeric)} H ${x} M ${x} ${priceY(values.close.numeric)} H ${x + candleWidth / 2}`,
-        class: `ohlc-bar candle-${colorUp ? "up" : "down"}`,
-      }));
-    } else svg.append(svgNode("rect", {
-      x: x - candleWidth / 2,
-      y: Math.min(priceY(values.open.numeric), priceY(values.close.numeric)),
-      width: candleWidth,
-      height: Math.max(1, Math.abs(priceY(values.open.numeric) - priceY(values.close.numeric))),
-      class: `candle-body candle-${colorUp ? "up" : "down"}${style === "hollow" && up ? " hollow-body" : ""}${view.start + index >= liveStart ? " candle-live" : ""}`,
-    }));
-    }
-    const barHeight = volumeMax > 0 ? (values.volume.numeric / volumeMax) * volumeInner : 0;
-    if (volumeHeight) svg.append(svgNode("rect", {
-      x: x - candleWidth / 2,
-      y: volumeTop + volumeHeight - barHeight,
-      width: candleWidth,
-      height: barHeight,
-      class: `volume-bar volume-${up ? "up" : "down"}`,
-    }));
-  });
-  if (liveGap && validated.length) {
-    // The validated candles end here; the missing stretch is marked, never drawn as continuous.
-    const lastIndex = validated.length - 1 - view.start;
-    if (lastIndex >= 0 && lastIndex < candles.length) {
-      const x = xOf(lastIndex) + Math.max(4, candleWidth);
-      const group = svgNode("g", { class: "live-gap", "data-gap": liveGap });
-      group.append(svgNode("line", { x1: x, x2: x, y1: priceTop, y2: priceTop + priceHeight, class: "live-gap-line" }));
-      const label = svgNode("text", { x: x - 4, y: priceTop + 28, class: "live-gap-label", "text-anchor": "end" });
-      label.textContent = `GAP — ${liveGap}`;
-      group.append(label);
-      svg.append(group);
-    }
-  }
-  const boundary = liveStart - view.start;
-  if (live.length && boundary > 0 && boundary <= candles.length) {
-    const x = boundary >= candles.length ? xOf(candles.length - 1) + 4 : (xOf(boundary - 1) + xOf(boundary)) / 2;
-    const group = svgNode("g", { class: "live-boundary", "data-live-from": allCandles[liveStart].source.open_time });
-    group.append(svgNode("line", { x1: x, x2: x, y1: priceTop, y2: priceTop + priceHeight + volumeHeight + gap, class: "live-boundary-line" }));
-    const label = svgNode("text", { x: x + 4, y: priceTop + priceHeight - 6, class: "live-boundary-label" });
-    label.textContent = "LIVE — not validated →";
-    group.append(label);
-    svg.append(group);
-  }
-  for (const overlay of overlays) {
-    // Split series (levels per day, Supertrend sides) draw one line per run.
-    const runs = overlay.split
-      ? [...Map.groupBy(overlay.points, (point) => point.segment).values()]
-      : [overlay.points];
-    for (const run of runs) {
-      const polyline = makeLine(run, candleIndexes, priceY, left, plotWidth);
-      if (polyline) svg.append(svgNode("polyline", { points: polyline, class: `indicator-line ${overlay.className}`, stroke: overlay.color, style: `stroke-width:${preferences.studyWidths?.[overlay.id] ?? (overlay.split ? 1.5 : 2)}` }));
-    }
-  }
-  // SMC shapes (visual aid, not evidence), clipped to the price pane.
-  if (studyShapes.length) {
-    const group = svgNode("g", { class: "smc-overlay", "clip-path": `url(#price-pane-clip${uid})` });
-    const shapeIndexes = new Map(allCandles.map(({ source }, index) => [Date.parse(source.close_time), index - view.start]));
-    for (const shape of studyShapes) {
-      const from = shapeIndexes.get(Date.parse(shape.from));
-      const to = shapeIndexes.get(Date.parse(shape.to));
-      if (from === undefined || to === undefined || to < 0 || from > candles.length - 1) continue;
-      const x1 = xOf(from);
-      const x2 = Math.max(x1 + 2, xOf(to));
-      if (shape.kind === "box") {
-        const top = priceY(shape.top);
-        const bottom = priceY(shape.bottom);
-        if (top === null || bottom === null) continue;
-        group.append(svgNode("rect", { x: x1, y: Math.min(top, bottom), width: x2 - x1, height: Math.max(1, Math.abs(bottom - top)), class: `smc-box ${shape.className}` }));
-      } else {
-        const y = priceY(shape.price);
-        if (y === null) continue;
-        group.append(svgNode("line", { x1, x2, y1: y, y2: y, class: `smc-line ${shape.className}` }));
-        const label = svgNode("text", { x: (x1 + x2) / 2, y: y - 3, class: `smc-label ${shape.className}`, "text-anchor": "middle" });
-        label.textContent = shape.label;
+  // Overlay SVG (above the candles): clip, live boundary, gap, SMC shapes,
+  // volume profile, drawings and strategy markers; then the panel layer.
+  const profile = enabled.includes("volume-profile") && qualityValid ? volumeProfileOverlay(snapshot) : null;
+  const closeIndex = new Map(allCandles.map(({ source }, index) => [Date.parse(source.close_time), index]));
+  const timeframeMs = (TIMEFRAME_SECONDS[snapshot.timeframe] ?? 3600) * 1000;
+  host.setOverlay((g) => {
+    const svg = host.overlay;
+    const width = g.plotWidth;
+    const top = 0;
+    const height = g.paneHeight;
+    const clip = svgNode("clipPath", { id: `price-pane-clip${uid}` });
+    clip.append(svgNode("rect", { x: 0, y: top, width, height }));
+    svg.append(clip);
+    const clipUrl = `url(#price-pane-clip${uid})`;
+    const xOfIndex = (index) => g.xOfIndex(index);
+    const timeX = (time) => {
+      const index = closeIndex.get(Date.parse(time));
+      return index === undefined ? null : xOfIndex(index);
+    };
+    if (live.length) {
+      const x = (xOfIndex(liveStart - 1) + xOfIndex(liveStart)) / 2;
+      if (Number.isFinite(x)) {
+        const group = svgNode("g", { class: "live-boundary", "data-live-from": allCandles[liveStart].source.open_time });
+        group.append(svgNode("line", { x1: x, x2: x, y1: top, y2: height, class: "live-boundary-line" }));
+        const label = svgNode("text", { x: x + 4, y: height - 8, class: "live-boundary-label" });
+        label.textContent = "LIVE — not validated →";
         group.append(label);
+        svg.append(group);
       }
     }
-    svg.append(group);
-  }
-  const vwapLine = makeLine(vwapPoints, candleIndexes, priceY, left, plotWidth);
-  if (vwapLine) svg.append(svgNode("polyline", { points: vwapLine, class: "indicator-line spot-vwap-line", stroke: VWAP_COLOR, style: `stroke-width:${preferences.studyWidths?.vwap ?? 2}` }));
-  // Volume profile (candle proxy): the backend's bins, value area and POC,
-  // drawn from the right edge of the price pane. Nothing is recalculated.
-  const profile = enabled.includes("volume-profile") && qualityValid ? volumeProfileOverlay(snapshot) : null;
-  if (profile) {
-    const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": `url(#price-pane-clip${uid})`, "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
-    const widest = Math.max(...profile.bins.map((bin) => bin.volume), 0);
-    for (const bin of profile.bins) {
-      const top = priceY(bin.upper);
-      const bottom = priceY(bin.lower);
-      if (top === null || bottom === null || widest <= 0) continue;
-      const barWidth = (bin.volume / widest) * plotWidth * 0.2;
-      group.append(svgNode("rect", {
-        x: left + plotWidth - barWidth, y: Math.min(top, bottom), width: barWidth, height: Math.max(1, Math.abs(bottom - top) - 1),
-        class: `vp-bin${bin.inValueArea ? " vp-value-area" : ""}${bin.poc ? " vp-poc" : ""}`,
-      }));
+    if (liveGap && validated.length) {
+      const x = xOfIndex(validated.length - 1) + Math.max(4, g.spacing / 2);
+      if (Number.isFinite(x)) {
+        const group = svgNode("g", { class: "live-gap", "data-gap": liveGap });
+        group.append(svgNode("line", { x1: x, x2: x, y1: top, y2: height, class: "live-gap-line" }));
+        const label = svgNode("text", { x: x - 4, y: top + 28, class: "live-gap-label", "text-anchor": "end" });
+        label.textContent = `GAP — ${liveGap}`;
+        group.append(label);
+        svg.append(group);
+      }
     }
-    for (const [key, value] of [["poc", profile.pocLine], ["vah", profile.vah], ["val", profile.val]]) {
-      const y = priceY(Number(value));
-      if (y !== null) group.append(svgNode("line", { x1: left, x2: left + plotWidth, y1: y, y2: y, class: `vp-line vp-line-${key}` }));
+    if (studyShapes.length) {
+      const group = svgNode("g", { class: "smc-overlay", "clip-path": clipUrl });
+      for (const shape of studyShapes) {
+        const x1 = timeX(shape.from);
+        const x2raw = timeX(shape.to);
+        if (x1 === null || x2raw === null) continue;
+        const x2 = Math.max(x1 + 2, x2raw);
+        if (shape.kind === "box") {
+          const y1 = g.priceY(shape.top);
+          const y2 = g.priceY(shape.bottom);
+          if (y1 === null || y2 === null) continue;
+          group.append(svgNode("rect", { x: x1, y: Math.min(y1, y2), width: x2 - x1, height: Math.max(1, Math.abs(y2 - y1)), class: `smc-box ${shape.className}` }));
+        } else {
+          const y = g.priceY(shape.price);
+          if (y === null) continue;
+          group.append(svgNode("line", { x1, x2, y1: y, y2: y, class: `smc-line ${shape.className}` }));
+          const label = svgNode("text", { x: (x1 + x2) / 2, y: y - 3, class: `smc-label ${shape.className}`, "text-anchor": "middle" });
+          label.textContent = shape.label;
+          group.append(label);
+        }
+      }
+      svg.append(group);
     }
-    svg.append(group);
-  }
-  const volumeY = (value) => volumeTop + volumeHeight - (value / volumeMax) * volumeInner;
-  const volumeLine = volumeHeight && volumeReference && volumeMax > 0
-    ? makeLine(volumeReference.points, candleIndexes, volumeY, left, plotWidth)
-    : "";
-  if (volumeLine) svg.append(svgNode("polyline", { points: volumeLine, class: "volume-average-line", stroke: VOLUME_AVERAGE_COLOR }));
+    if (profile) {
+      const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": clipUrl, "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
+      const widest = Math.max(...profile.bins.map((bin) => bin.volume), 0);
+      for (const bin of profile.bins) {
+        const y1 = g.priceY(bin.upper);
+        const y2 = g.priceY(bin.lower);
+        if (y1 === null || y2 === null || widest <= 0) continue;
+        const barWidth = (bin.volume / widest) * width * 0.2;
+        group.append(svgNode("rect", { x: width - barWidth, y: Math.min(y1, y2), width: barWidth, height: Math.max(1, Math.abs(y2 - y1) - 1),
+          class: `vp-bin${bin.inValueArea ? " vp-value-area" : ""}${bin.poc ? " vp-poc" : ""}` }));
+      }
+      for (const [key, value] of [["poc", profile.pocLine], ["vah", profile.vah], ["val", profile.val]]) {
+        const y = g.priceY(Number(value));
+        if (y !== null) group.append(svgNode("line", { x1: 0, x2: width, y1: y, y2: y, class: `vp-line vp-line-${key}` }));
+      }
+      svg.append(group);
+    }
+    if (main) {
+      const drawingKey = drawingsKey(snapshot.instrument_id, snapshot.timeframe);
+      renderDrawings(svg, { drawings: loadDrawings(localStorage, drawingKey), pending: drawingState.pending, timeX, priceY: g.priceY, formatPrice, left: 0, right: width });
+      renderStrategyMarkers(svg, snapshot, allCandles, xOfIndex, g.priceY, preferences);
+    }
+    if (ctx.layer) {
+      const from = Math.max(0, Math.floor(g.range.from));
+      const to = Math.min(allCandles.length - 1, Math.ceil(g.range.to));
+      const firstOpen = Date.parse(allCandles[0].source.open_time);
+      ctx.layer({
+        svg, stage: host.under, over: host.over, width: g.width, height: g.height, left: 0, plotWidth: width, priceTop: top, priceHeight: height,
+        priceY: g.priceY, xOf: (index) => xOfIndex(from + index), candles: allCandles.slice(from, to + 1), allCandles,
+        view: { start: from }, liveStart, spacing: g.spacing, priceDecimals,
+        priceMin: g.priceAt(height) ?? 0, priceMax: g.priceAt(top) ?? 0,
+        timeX: (ms) => g.chart.timeScale().logicalToCoordinate((ms - firstOpen) / timeframeMs - 0.5),
+      });
+    }
+  });
 
-  // Legends: colour-matched to their lines, values follow the crosshair.
-  const overlayLegend = [
-    ...overlays.flatMap((overlay) => [
-      { text: `${overlay.label} `, color: overlay.color, className: `legend-label legend-${overlay.className}`, owner: overlay.id },
-      { text: "—", color: overlay.color, series: overlay.className, className: "legend-value", owner: overlay.id },
-    ]),
-    ...(vwapLine ? [
-      { text: "VWAP ", color: VWAP_COLOR, className: "legend-label legend-spot-vwap-line", owner: "vwap" },
-      { text: "—", color: VWAP_COLOR, series: "spot-vwap-line", className: "legend-value", owner: "vwap" },
-    ] : []),
-    ...(studyShapes.length ? [
-      { text: "SMC · visual aid, not evidence   ", className: "legend-label legend-smc" },
-    ] : []),
-    ...(profile ? [
-      { text: `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy)`, color: VOLUME_PROFILE_COLOR, className: "legend-label legend-volume-profile", owner: "volume-profile" },
-    ] : []),
-  ];
-  const legendLine = element("div", undefined, "chart-legend overlay-legend html-legend");
-  legendLine.style.left = `${left + 6}px`;
-  legendLine.style.top = `${priceTop + 2}px`;
-  const partNode = (part) => {
-    const span = element("span", part.text, part.className ?? "");
-    if (part.color) span.style.color = part.color;
-    if (part.series) span.dataset.series = part.series;
+  // Drawing tools: while a tool is active the overlay takes the clicks.
+  const tool = main ? drawingTool(drawingState.tool) : null;
+  host.overlay.classList.toggle("drawing-active", Boolean(tool && tool.clicks > 0));
+  host.overlay.onclick = (event) => {
+    if (!main || !tool || tool.clicks === 0) return;
+    const rect = host.overlay.getBoundingClientRect();
+    const g = host.helpers();
+    const index = g.indexAt(event.clientX - rect.left);
+    const price = g.priceAt(event.clientY - rect.top);
+    if (index === null || !Number.isFinite(price) || price <= 0 || event.clientY - rect.top > g.paneHeight) return;
+    drawingState.pending.push({ time: allCandles[index].source.close_time, price });
+    if (drawingState.pending.length >= tool.clicks) {
+      const drawingKey = drawingsKey(snapshot.instrument_id, snapshot.timeframe);
+      const drawing = createDrawing(tool.id, drawingState.pending, $("#drawing-note-text")?.value);
+      drawingState.pending = [];
+      if (drawing) saveDrawings(localStorage, drawingKey, [...loadDrawings(localStorage, drawingKey), drawing]);
+    }
+    const status = $("#drawing-status");
+    if (status) status.textContent = drawingStatusText();
+    host.redraw();
+  };
+
+  // Legend: one compact line that collapses ("N indicators ▸").
+  const valueAt = new Map();
+  const seriesKeys = [];
+  const legendLine = host.legend;
+  legendLine.replaceChildren();
+  const rowsActive = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
+  const toggle = element("button", "", "legend-toggle");
+  toggle.type = "button";
+  ctx.legendOpen ??= rowsActive.length <= 3;
+  const body = element("span", undefined, "legend-body");
+  const setOpen = (open) => {
+    ctx.legendOpen = open;
+    body.hidden = !open;
+    toggle.textContent = `${rowsActive.length} indicator${rowsActive.length === 1 ? "" : "s"} ${open ? "▾" : "▸"}`;
+    toggle.setAttribute("aria-expanded", String(open));
+  };
+  toggle.addEventListener("click", () => setOpen(!ctx.legendOpen));
+  const valueSpan = (key, color, decimals) => {
+    const span = element("span", "—", "legend-value");
+    span.dataset.series = key;
+    span.style.color = color;
+    seriesKeys.push({ key, decimals });
     return span;
   };
-  const rowsActive = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
-  const used = new Set();
   for (const row of rowsActive) {
     const group = element("span", undefined, "legend-study");
     group.dataset.study = row.id;
@@ -1568,10 +1419,18 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     name.setAttribute("aria-label", `${row.name} settings`);
     name.addEventListener("click", () => chartHandlers.onStudy("settings", row.id));
     group.append(name);
-    overlayLegend.forEach((part, index) => {
-      const owner = part.owner;
-      if (owner && row.ids.includes(owner)) { group.append(partNode(part)); used.add(index); }
-    });
+    for (const overlay of overlayModels.filter((item) => row.ids.includes(item.id))) {
+      const label = element("span", `${overlay.label} `, `legend-label legend-${overlay.className}`);
+      label.style.color = overlay.color;
+      group.append(label, valueSpan(overlay.className, overlay.color, priceDecimals));
+      valueAt.set(overlay.className, overlay.data);
+    }
+    if (row.id === "volume-profile" && profile) {
+      const text = element("span", `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy)`, "legend-label legend-volume-profile");
+      text.style.color = VOLUME_PROFILE_COLOR;
+      group.append(text);
+    }
+    if (row.id === "prev-hl" && priceLines.length) group.append(element("span", priceLines.map((line) => `${line.title} ${formatPrice(line.price)}`).join(" · "), "legend-label legend-levels"));
     const remove = element("button", "✕", "legend-remove");
     remove.type = "button";
     remove.dataset.control = `legend-remove-${row.id}`;
@@ -1579,209 +1438,71 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     remove.title = `Remove ${row.name}`;
     remove.addEventListener("click", () => chartHandlers.onStudy("remove", row.id));
     group.append(remove);
-    legendLine.append(group);
+    body.append(group);
   }
-  overlayLegend.forEach((part, index) => { if (!used.has(index) && part.text.trim()) legendLine.append(partNode(part)); });
-  if (live.length && studies.length) legendLine.append(element("span", "Indicators include live, unvalidated candles", "legend-label legend-live-note"));
-  legendLine.hidden = !legendLine.childElementCount;
-  if (volumeHeight) legendText(svg, left + 6, volumeTop + 13, [
-    { text: `Vol (${volumeUnit}) `, className: "legend-label" },
-    { text: "—", series: "volume", className: "legend-value" },
-    ...(volumeLine ? [
-      { text: `   Prior-${volumeReference.lookback} average volume · backend `, color: VOLUME_AVERAGE_COLOR, className: "legend-label legend-volume-average-line" },
-      { text: "—", color: VOLUME_AVERAGE_COLOR, series: "volume-average", className: "legend-value" },
-    ] : []),
-  ], "volume-legend");
+  if (studyShapes.length) body.append(element("span", "SMC · visual aid, not evidence", "legend-label legend-smc"));
+  if (live.length && studies.length) body.append(element("span", "Indicators include live, unvalidated candles", "legend-label legend-live-note"));
+  if (rowsActive.length) legendLine.append(toggle, body);
+  setOpen(ctx.legendOpen);
+  legendLine.hidden = !rowsActive.length;
 
-  const stage = element("div", undefined, "chart-stage");
-  const paneTools = [];
-  for (const pane of panes) {
-    const { definition } = pane;
-    const group = svgNode("g", {
-      class: `indicator-pane pane-${definition.key}${pane.collapsed ? " collapsed" : ""}`,
-      "data-pane": definition.id,
-      "data-pane-key": definition.key,
-      "data-top": pane.top,
-      "data-height": pane.height,
-      "data-collapsed": String(pane.collapsed),
-    });
-    const decimals = definition.priceUnit ? priceDecimals : 2;
-    if (!pane.collapsed) {
-      const numbers = pane.series.flatMap((series) => series.points.filter(inView).map((point) => numberForPlot(point.value)))
-        .filter((value) => value !== null);
-      const range = paneRange(definition, numbers);
-      if (range) {
-        group.setAttribute("data-min", range.min);
-        group.setAttribute("data-max", range.max);
-        const inner = pane.height - 4;
-        const y = (value) => pane.top + 2 + inner - ((value - range.min) / (range.max - range.min)) * inner;
-        const ticks = niceTicks(range.min, range.max, 3);
-        for (const tick of ticks) {
-          group.append(svgNode("line", { x1: left, x2: width - right, y1: y(tick), y2: y(tick), class: "gridline pane-gridline" }));
-          const label = svgNode("text", { x: width - right + 8, y: y(tick) + 4, class: "axis-label pane-axis-tick" });
-          label.textContent = formatDisplayNumber(tick, Math.abs(tick) < 10 && !Number.isInteger(tick) ? decimals : 0);
-          group.append(label);
-        }
-        for (const reference of definition.reference) {
-          if (reference < range.min || reference > range.max) continue;
-          group.append(svgNode("line", { x1: left, x2: width - right, y1: y(reference), y2: y(reference), class: "pane-reference", "data-reference": reference }));
-          if (ticks.includes(reference)) continue;
-          const label = svgNode("text", { x: width - right + 8, y: y(reference) + 4, class: "axis-label pane-reference-label" });
-          label.textContent = String(reference);
-          group.append(label);
-        }
-        for (const series of pane.series) {
-          if (series.kind === "bars") {
-            const zero = y(Math.max(range.min, Math.min(range.max, 0)));
-            const barWidth = Math.max(1, candleWidth * 0.8);
-            for (const point of series.points) {
-              const index = candleIndexes.get(Date.parse(point.candleEnd));
-              const value = numberForPlot(point.value);
-              if (index === undefined || value === null) continue;
-              const top = y(value);
-              group.append(svgNode("rect", {
-                x: xOf(index) - barWidth / 2, y: Math.min(top, zero), width: barWidth, height: Math.max(1, Math.abs(zero - top)),
-                class: `${series.className}-bar ${value >= 0 ? "hist-up" : "hist-down"}`,
-                "data-candle-end": point.candleEnd, "data-value": point.value,
-              }));
-            }
-          } else {
-            const polyline = makeLine(series.points, candleIndexes, y, left, plotWidth);
-            if (polyline) group.append(svgNode("polyline", { points: polyline, class: `indicator-line ${series.className}`, stroke: series.color, style: `stroke-width:${preferences.studyWidths?.[definition.id] ?? 2}` }));
-          }
-        }
-      }
-    }
-    const legend = svgNode("text", { x: left + 6, y: pane.top + 15, class: "chart-legend pane-legend" });
-    const titleSpan = svgNode("tspan", { class: "legend-title" });
-    titleSpan.textContent = `${definition.title}  `;
-    legend.append(titleSpan);
+  // Pane headers: title, values and tools (collapse, move) on each sub-pane.
+  host.paneHeaders = [];
+  host.stage.querySelectorAll(".indicator-pane").forEach((node) => node.remove());
+  const headers = host.stage.querySelector(".pane-headers");
+  paneModels.forEach((pane, index) => {
+    const header = element("div", undefined, `indicator-pane pane-${pane.id}${pane.collapsed ? " collapsed" : ""}`);
+    header.dataset.pane = pane.id;
+    header.dataset.collapsed = String(pane.collapsed);
+    header.append(element("span", pane.title, "legend-title"));
     for (const series of pane.series) {
-      const name = svgNode("tspan", { fill: series.color, class: `legend-label legend-${series.className}` });
-      name.textContent = `${series.label} `;
-      const value = svgNode("tspan", { fill: series.color, class: "legend-value", "data-series": series.className, "data-decimals": decimals });
-      value.textContent = "—";
-      const spacer = svgNode("tspan");
-      spacer.textContent = "   ";
-      legend.append(name, value, spacer);
+      const label = element("span", ` ${series.label} `, `legend-label legend-${series.className}`);
+      label.style.color = series.color;
+      header.append(label, valueSpan(series.key, series.color, pane.id === "volume" ? 2 : PRICE_UNIT_INDICATORS.has(pane.id) ? priceDecimals : 2));
+      valueAt.set(series.key, series.data);
     }
-    group.append(legend);
-    svg.append(group);
-    const tools = element("div", undefined, "pane-tools");
-    tools.style.top = `${pane.top + 2}px`;
-    tools.style.right = `${right + 4}px`;
-    for (const [action, glyph, label] of [
-      ["collapse", pane.collapsed ? "▸" : "▾", `${pane.collapsed ? "Expand" : "Collapse"} the ${definition.title} pane`],
-      ["up", "↑", `Move the ${definition.title} pane up`],
-      ["down", "↓", `Move the ${definition.title} pane down`],
-    ]) {
-      const button = element("button", glyph, "pane-tool");
-      button.type = "button";
-      button.dataset.paneAction = action;
-      button.dataset.pane = definition.id;
-      button.title = label;
-      button.setAttribute("aria-label", label);
-      if (action === "collapse") button.setAttribute("aria-expanded", String(!pane.collapsed));
-      button.addEventListener("click", () => chartHandlers.onPane(action, definition.id, panes.map((item) => item.definition.id)));
-      tools.append(button);
+    if (main && pane.id !== "volume") {
+      const tools = element("span", undefined, "pane-tools");
+      for (const [action, glyph, label] of [
+        ["collapse", pane.collapsed ? "▸" : "▾", `${pane.collapsed ? "Expand" : "Collapse"} the ${pane.title} pane`],
+        ["up", "↑", `Move the ${pane.title} pane up`],
+        ["down", "↓", `Move the ${pane.title} pane down`],
+      ]) {
+        const button = element("button", glyph, "pane-tool");
+        button.type = "button";
+        button.dataset.paneAction = action;
+        button.dataset.pane = pane.id;
+        button.title = label;
+        button.setAttribute("aria-label", label);
+        if (action === "collapse") button.setAttribute("aria-expanded", String(!pane.collapsed));
+        button.addEventListener("click", () => chartHandlers.onPane(action, pane.id, panes.map((item) => item.definition.id)));
+        tools.append(button);
+      }
+      header.append(tools);
     }
-    paneTools.push(tools);
-  }
-
-  const tag = lastPriceTag(allCandles.at(-1), allCandles.at(-2));
-  const tagY = tag ? priceY(tag.value) : null;
-  if (tag && tagY !== null) {
-    const y = Math.max(priceTop, Math.min(priceTop + priceHeight, tagY));
-    const group = svgNode("g", { class: `last-price-tag last-price-${tag.direction}`, "data-last-price": tag.text });
-    group.append(
-      svgNode("line", { x1: left, x2: width - right, y1: y, y2: y, class: "last-price-line" }),
-      svgNode("rect", { x: width - right + 2, y: y - 10, width: right - 4, height: 20, rx: 3, class: "last-price-box" }),
-    );
-    const text = svgNode("text", { x: width - right + 8, y: y + 4, class: "last-price-text" });
-    text.textContent = formatDisplayNumber(tag.text, priceDecimals);
-    const exactTitle = svgNode("title");
-    exactTitle.textContent = allCandles.at(-1).source.live ? `Live forming close (not validated): ${tag.text} ${priceUnit}` : `Exact returned close: ${tag.text} ${priceUnit}`;
-    group.append(exactTitle);
-    group.setAttribute("role", "img");
-    group.setAttribute("aria-label", `Last returned close: ${tag.text} ${priceUnit}${tagY !== y ? " (outside the visible range)" : ""}`);
-    group.append(text);
-    svg.append(group);
-  }
-
-  const clip = svgNode("clipPath", { id: `price-pane-clip${uid}` });
-  clip.append(svgNode("rect", { x: left, y: priceTop, width: plotWidth, height: priceHeight }));
-  svg.append(clip);
-  const drawingKey = drawingsKey(snapshot.instrument_id, snapshot.timeframe);
-  const globalIndexes = new Map(allCandles.map(({ source }, index) => [Date.parse(source.close_time), index]));
-  const timeX = (time) => {
-    const index = globalIndexes.get(Date.parse(time));
-    return index === undefined ? null : xOf(index - view.start);
-  };
-  if (main) {
-    renderDrawings(svg, {
-      drawings: loadDrawings(localStorage, drawingKey),
-      pending: drawingState.pending,
-      timeX, priceY, formatPrice, left, right: width - right,
-    });
-    renderStrategyMarkers(svg, snapshot, candles, xOf, priceY, preferences);
-  }
-
-  const crosshair = svgNode("line", {
-    x1: 0, x2: 0, y1: priceTop, y2: plotBottom,
-    class: "chart-crosshair", "pointer-events": "none",
+    headers.append(header);
+    host.paneHeaders.push(header);
   });
-  const marker = svgNode("circle", { cx: 0, cy: 0, r: 4, class: "chart-inspection-marker", "pointer-events": "none" });
-  svg.append(crosshair, marker);
+  host.layoutPanes();
 
-  const inspector = element("p", "", "chart-inspector");
-  inspector.id = `chart-inspector${uid}`;
-  inspector.setAttribute("aria-live", "polite");
-  inspector.setAttribute("aria-atomic", "true");
-  const legendValues = [...svg.querySelectorAll(".legend-value[data-series]"), ...legendLine.querySelectorAll(".legend-value[data-series]")];
-  const seriesValue = new Map();
-  for (const overlay of overlays) seriesValue.set(overlay.className, { points: overlay.points, decimals: priceDecimals, label: overlay.label, priceUnit: true });
-  if (vwapLine) seriesValue.set("spot-vwap-line", { points: vwapPoints, decimals: priceDecimals, label: "Spot VWAP", priceUnit: true });
-  for (const pane of panes) {
-    for (const series of pane.series) {
-      seriesValue.set(series.className, {
-        points: series.points, decimals: pane.definition.priceUnit ? priceDecimals : 2,
-        label: `${pane.definition.title} ${series.label}`, priceUnit: Boolean(pane.definition.priceUnit),
-      });
-    }
-  }
-  const inspectCandle = (requestedIndex) => {
-    const index = Math.max(0, Math.min(candles.length - 1, requestedIndex));
-    const candle = candles[index];
-    const x = xOf(index);
-    crosshair.setAttribute("x1", String(x));
-    crosshair.setAttribute("x2", String(x));
-    crosshair.setAttribute("visibility", "visible");
-    marker.setAttribute("cx", String(x));
-    marker.setAttribute("cy", String(priceY(candle.values.close.numeric)));
-    marker.setAttribute("visibility", "visible");
-    const candleEnd = Date.parse(candle.source.close_time);
+  // Crosshair: the readout (OHLC + values) follows it; other panels follow too.
+  const inspect = (index) => {
+    const candle = allCandles[Math.max(0, Math.min(allCandles.length - 1, index))];
+    const time = seconds(candle.source.open_time);
     const exactReadouts = [];
-    for (const node of legendValues) {
-      const key = node.dataset.series;
-      if (key === "volume") {
-        node.textContent = formatDisplayNumber(candle.values.volume.exact, displayDecimals(candle.values.volume.exact));
-        continue;
-      }
-      if (key === "volume-average") {
-        const point = volumeReference?.points.find((item) => Date.parse(item.candleEnd) === candleEnd);
-        node.textContent = point ? formatDisplayNumber(point.value, displayDecimals(point.value)) : "—";
-        continue;
-      }
-      const series = seriesValue.get(key);
-      const point = series?.points.find((item) => Date.parse(item.candleEnd) === candleEnd);
-      node.textContent = point ? formatDisplayNumber(point.value, series.decimals) : "—";
-      if (point) exactReadouts.push(`${series.label}: ${point.value}`);
+    for (const node of host.stage.querySelectorAll(".legend-value[data-series]")) {
+      const data = valueAt.get(node.dataset.series);
+      const point = data?.find((item) => item.time === time && "value" in item);
+      const decimals = seriesKeys.find((item) => item.key === node.dataset.series)?.decimals ?? 2;
+      node.textContent = point ? formatDisplayNumber(String(point.value), decimals) : "—";
+      if (point) exactReadouts.push(`${node.dataset.series}: ${point.value}`);
     }
     const values = candle.values;
-    const previous = index > 0 ? candles[index - 1].values.close.numeric : null;
+    const at = allCandles.indexOf(candle);
+    const previous = at > 0 ? allCandles[at - 1].values.close.numeric : null;
     const change = previous ? ((values.close.numeric - previous) / previous) * 100 : null;
-    inspector.replaceChildren(
-      element("span", `${candle.source.open_time.slice(0, 16).replace("T", " ")} UTC`, "readout-time"),
+    ctx.inspector.replaceChildren(
+      element("span", `${candle.source.open_time.slice(0, 16).replace("T", " ")} UTC${candle.source.live ? " · LIVE — not validated" : ""}`, "readout-time"),
       ...[["O", values.open], ["H", values.high], ["L", values.low], ["C", values.close]].flatMap(([label, metric]) => [
         element("span", label, "readout-key"), element("span", formatDisplayNumber(metric.exact, priceDecimals), "readout-value"),
       ]),
@@ -1789,104 +1510,31 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       element("span", `Vol ${formatDisplayNumber(values.volume.exact, displayDecimals(values.volume.exact))} ${values.volume.unit}`, "readout-volume"),
     );
     const exact = candleInspectorText(candle, exactReadouts);
-    inspector.title = `Exact returned values: ${exact}`;
-    inspector.dataset.exact = exact;
-    svg.dataset.inspectedIndex = String(index);
+    ctx.inspector.title = `Exact returned values: ${exact}`;
+    ctx.inspector.dataset.exact = exact;
+    target.dataset.inspectedIndex = String(at);
+    return candle;
   };
-  const indexAtPointer = (event) => {
-    const rect = svg.getBoundingClientRect();
-    return chartIndexAtPointer({
-      clientX: event.clientX,
-      boundsLeft: rect.left,
-      boundsWidth: rect.width,
-      viewWidth: width,
-      plotLeft: left,
-      plotWidth,
-      candleCount: candles.length,
-    });
+  ctx.crosshair = ({ index, user }) => {
+    const candle = inspect(index);
+    if (user) ctx.onInspect?.(candle.source.close_time);
   };
-  let drag = null;
-  svg.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || drawingState.tool !== "cursor") return;
-    drag = { clientX: event.clientX, width: svg.getBoundingClientRect().width };
-  });
-  svg.addEventListener("click", (event) => {
-    if (!main) return;
-    const tool = drawingTool(drawingState.tool);
-    if (!tool || tool.clicks === 0) return;
-    const rect = svg.getBoundingClientRect();
-    if (rect.height <= 0) return;
-    const viewY = ((event.clientY - rect.top) / rect.height) * height;
-    const index = indexAtPointer(event);
-    if (index === null || viewY < priceTop || viewY > priceTop + priceHeight) return;
-    const price = scale.valueAt((viewY - priceTop) / priceHeight);
-    if (!Number.isFinite(price) || price <= 0) return;
-    drawingState.pending.push({ time: candles[index].source.close_time, price });
-    if (drawingState.pending.length >= tool.clicks) {
-      const drawing = createDrawing(tool.id, drawingState.pending, $("#drawing-note-text")?.value);
-      drawingState.pending = [];
-      if (drawing) saveDrawings(localStorage, drawingKey, [...loadDrawings(localStorage, drawingKey), drawing]);
-    }
-    const status = $("#drawing-status");
-    if (status) status.textContent = drawingStatusText();
-    rerender();
-  });
-  svg.addEventListener("pointerup", (event) => {
-    const started = drag;
-    drag = null;
-    if (!started || started.width <= 0) return;
-    const viewDx = ((event.clientX - started.clientX) / started.width) * width;
-    const delta = -Math.round((viewDx / plotWidth) * Math.max(1, candles.length - 1));
-    if (delta === 0) return;
-    chartView.window = panChartWindow(view, delta, allCandles.length);
-    rerender();
-  });
-  svg.addEventListener("pointermove", (event) => {
-    if (drag) return;
-    const index = indexAtPointer(event);
-    inspectCandle(index);
-    if (index !== null) ctx.onInspect?.(candles[Math.max(0, Math.min(candles.length - 1, index))].source.close_time);
-  });
-  svg.addEventListener("wheel", (event) => {
-    if (!event.deltaY) return;
-    event.preventDefault();
-    const index = indexAtPointer(event);
-    const anchor = index === null || candles.length <= 1 ? 1 : index / (candles.length - 1);
-    chartView.window = zoomChartWindow(view, event.deltaY < 0 ? 0.8 : 1.25, allCandles.length, anchor);
-    rerender();
-  }, { passive: false });
-  svg.addEventListener("keydown", (event) => {
-    if (["+", "=", "-", "_"].includes(event.key)) {
-      event.preventDefault();
-      chartView.window = zoomChartWindow(view, ["+", "="].includes(event.key) ? 0.5 : 2, allCandles.length);
-      rerender();
-      ctx.target()?.querySelector("svg")?.focus();
-      return;
-    }
-    const current = Number(svg.dataset.inspectedIndex ?? candles.length - 1);
-    const next = moveChartSelection(current, event.key, candles.length);
-    if (next !== null) {
-      event.preventDefault();
-      inspectCandle(next);
-    }
-  });
-  inspectCandle(candles.length - 1);
-  // Other panels move their crosshair to the same candle close.
   ctx.inspectAt = (closeTime) => {
-    const index = candleIndexes.get(Date.parse(closeTime));
-    if (index !== undefined) inspectCandle(index);
+    const index = closeIndex.get(Date.parse(closeTime));
+    if (index === undefined) return;
+    inspect(index);
+    host.showTime(seconds(allCandles[index].source.open_time));
   };
-  stage.append(svg, legendLine, ...paneTools);
-  // Layers (book heatmap, footprint, liquidation model) get the same geometry.
-  const timeframeMs = (TIMEFRAME_SECONDS[snapshot.timeframe] ?? 3600) * 1000;
-  const firstOpen = Date.parse(candles[0].source.open_time);
-  const spacing = candles.length <= 1 ? plotWidth : plotWidth / (candles.length - 1);
-  ctx.layer?.({
-    svg, stage, width, height, left, plotWidth, priceTop, priceHeight, priceY, xOf, candles, allCandles,
-    view, liveStart, spacing, priceDecimals, priceMin: scale.valueAt(1), priceMax: scale.valueAt(0),
-    timeX: (ms) => left + ((ms - firstOpen) / timeframeMs - 0.5) * spacing,
-  });
-  const notes = [];
+  if (!ctx.inspected || ctx.inspectedSnapshot !== ctx.lastSnapshot) {
+    ctx.inspectedSnapshot = ctx.lastSnapshot;
+    inspect(allCandles.length - 1);
+  } else {
+    inspect(Number(target.dataset.inspectedIndex ?? allCandles.length - 1));
+  }
+  ctx.inspected = true;
+
+  // Notes and the view toolbar.
+  ctx.notes.replaceChildren();
   if (main && ctx.offerLive && !live.length && snapshot.data_quality?.status === "STALE") {
     const offer = element("p", `Snapshot is STALE: the last validated candle closed ${isoText(response.candles.at(-1).source.close_time)}. `, "stale-offer");
     offer.id = "chart-stale-offer";
@@ -1894,10 +1542,68 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     button.type = "button";
     button.addEventListener("click", () => ctx.offerLive());
     offer.append(button, element("span", " (display only, never evidence)"));
-    notes.push(offer);
+    ctx.notes.append(offer);
   }
-  target.replaceChildren(...notes, inspector, stage, renderChartToolbar(snapshot, preferences, view, allCandles.length, scale, ctx));
+  renderChartToolbar(snapshot, preferences, ctx);
 }
+
+// Zoom, pan, reset and price-scale mode for one chart (display only).
+function renderChartToolbar(snapshot, preferences, ctx) {
+  const toolbar = ctx.toolbar;
+  const host = ctx.host;
+  const chartView = ctx.view;
+  toolbar.replaceChildren();
+  toolbar.setAttribute("role", "toolbar");
+  toolbar.setAttribute("aria-label", "Chart view controls (display only)");
+  const button = (action, label, title, onClick, pressed) => {
+    const node = element("button", label, "chart-tool");
+    node.type = "button";
+    node.dataset.chartAction = action;
+    node.title = title;
+    node.setAttribute("aria-label", title);
+    if (pressed !== undefined) node.setAttribute("aria-pressed", String(pressed));
+    node.addEventListener("click", () => { onClick(); updateRange(); });
+    return node;
+  };
+  const range = element("span", "", "chart-view-range");
+  if (ctx === MAIN_CHART) range.id = "chart-view-range";
+  range.setAttribute("role", "status");
+  const updateRange = () => {
+    range.textContent = `${host.visibleText()} · scale: ${chartView.scale === "percent" ? "%" : chartView.scale === "log" ? "Log" : "Auto"}`;
+  };
+  ctx.rangeChanged = updateRange;
+  const zoomGroup = element("span", undefined, "chart-tool-group");
+  zoomGroup.setAttribute("role", "group");
+  zoomGroup.setAttribute("aria-label", "Zoom and pan");
+  zoomGroup.append(
+    button("zoom-in", "+", "Zoom in (also mouse wheel or + key on the chart)", () => host.zoom(0.5)),
+    button("zoom-out", "−", "Zoom out (also mouse wheel or - key on the chart)", () => host.zoom(2)),
+    button("pan-left", "◀", "Show earlier candles (also drag the chart or Shift+←)", () => host.pan(-10)),
+    button("pan-right", "▶", "Show later candles (also drag the chart or Shift+→)", () => host.pan(10)),
+    button("reset", "Reset", "Show every candle with the Auto scale (also double-click the chart)", () => {
+      chartView.scale = "auto";
+      host.reset();
+      renderChart(snapshot, preferences, ctx);
+    }),
+  );
+  const scaleGroup = element("span", undefined, "chart-tool-group");
+  scaleGroup.setAttribute("role", "group");
+  scaleGroup.setAttribute("aria-label", "Price scale");
+  for (const [mode, label, title] of [
+    ["auto", "Auto", "Linear price scale fitted to the visible candles"],
+    ["log", "Log", "Logarithmic price scale"],
+    ["percent", "%", "Percent change from the first visible candle"],
+  ]) {
+    scaleGroup.append(button(`scale-${mode}`, label, title, () => { chartView.scale = mode; renderChart(snapshot, preferences, ctx); }, chartView.scale === mode));
+  }
+  const attribution = element("a", "Charts: TradingView Lightweight Charts™", "chart-attribution");
+  attribution.href = "https://www.tradingview.com/";
+  attribution.target = "_blank";
+  attribution.rel = "noopener noreferrer";
+  toolbar.append(zoomGroup, range, scaleGroup, attribution);
+  updateRange();
+}
+
 
 function renderCandles(snapshot) {
   const tbody = $("#candle-rows");
@@ -2069,6 +1775,7 @@ export async function mountCharts({ desk }) {
   // The three desk panels: the same chart component, one shared time window
   // and a shared crosshair.
   const PANEL_IDS = ["liquidation", "heatmap", "footprint"];
+  let footprintChoice = "auto";
   // Panels open on the latest candles (a count without a start follows the newest candle).
   const panelView = { key: null, window: null, defaultWindow: { count: 24 }, scale: "auto", width: 0, replayEnd: null };
   const panelHosts = {};
@@ -2080,7 +1787,24 @@ export async function mountCharts({ desk }) {
       const note = element("p", "", "card-note panel-note");
       const chart = element("div", undefined, "chart-container panel-chart");
       chart.id = `panel-chart-${id}`;
-      root.append(label, note, chart);
+      root.append(label, note);
+      if (id === "footprint") {
+        // CE4: tick aggregation for the footprint rows.
+        const control = element("label", "Rows ", "footprint-step");
+        const select = element("select");
+        select.id = "footprint-step";
+        select.setAttribute("aria-label", "Footprint price step (tick aggregation)");
+        for (const value of TICK_STEPS) {
+          const option = element("option", value === "auto" ? "Auto" : `${value} USDT`);
+          option.value = value;
+          select.append(option);
+        }
+        select.value = footprintChoice;
+        select.addEventListener("change", () => { footprintChoice = select.value; renderPanelCharts(); });
+        control.append(select);
+        root.append(control);
+      }
+      root.append(chart);
       panelHosts[id] = { root, label, note, chart };
     }
     return panelHosts[id];
@@ -2107,23 +1831,31 @@ export async function mountCharts({ desk }) {
       data_quality: { status: "LIVE" }, indicators: {}, spot_analysis: {}, candles: [] } : null;
   };
   const PANEL_NOTES = {
-    heatmap: "Resting bid (blue) and ask (orange) size behind the candles, from the moment the live view connected. Nothing is drawn before the “since connect” line.",
-    footprint: "Bid × ask volume per price for candles since connect, from the live trade stream; highlighted cells are 3:1 imbalances; Δ = candle delta. Earlier candles: footprint needs trade history.",
+    heatmap: "Bookmap-style: resting bid and ask size (blue → red, larger is hotter) behind the last-trade price line, trade bubbles sized by quantity (green buy, red sell, large prints labelled) and volume per second, since connect.",
+    footprint: "ATAS-style footprint for candles since connect: bid × ask per price row, 3:1 imbalances (green/red), the POC boxed, delta (Δ) and volume (V) under each bar. Earlier candles: footprint needs trade history.",
     liquidation: `${MODEL_LABEL}. Dots are forced orders observed since connect.`,
   };
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
-    id, view: panelView, compact: true, height: 0,
+    id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? 10 : 24,
     target: () => panelHosts[id]?.chart,
     liveCandles: () => liveDisplayCandles(panelMarket(), panelMarket() === "futures" ? live.target().symbol : snapshot?.symbol, panelInterval()),
     layer: (geometry) => {
       const state = live.state();
-      if (id === "heatmap") drawHeatmap(document, geometry, state);
-      else if (id === "footprint") drawFootprint(document, geometry, state);
+      if (id === "footprint") drawFootprint(document, geometry, state, { step: footprintChoice });
       else drawLiquidation(document, geometry, state);
     },
     rerender: () => renderPanelCharts(),
     liveError: () => live.state()?.klineError ?? null,
-    onInspect: (closeTime) => { for (const other of PANEL_IDS) if (other !== id) panelCtx[other].inspectAt?.(closeTime); },
+    // Shared crosshair and time range across the three panels.
+    onInspect: (closeTime) => {
+      for (const other of PANEL_IDS) {
+        if (other === id) continue;
+        panelCtx[other].inspectAt?.(closeTime);
+        panelCtx[other].showSecond?.(Math.floor(Date.parse(closeTime) / 1000));
+      }
+    },
+    onInspectSecond: (second) => { for (const other of PANEL_IDS) if (other !== id) panelCtx[other].host?.showTime(second); },
+    onRange: (range) => { for (const other of PANEL_IDS) if (other !== id) panelCtx[other].host?.setVisibleRange(range); },
   }]));
   const renderPanelCharts = () => {
     if (workspace.dataset.layout !== "panels") return;
@@ -2138,6 +1870,11 @@ export async function mountCharts({ desk }) {
       const source = panelsUseSnapshot() ? snapshot : liveSource();
       const ctx = panelCtx[id];
       ctx.height = Math.round(window.innerHeight * (maximised ? 0.72 : 0.5));
+      if (id === "heatmap") {
+        ctx.emptyText = live.enabled() ? "Waiting for live trades since connect." : "Turn on the live view: this panel is drawn from the public stream since connect.";
+        renderBookmap(ctx, live.enabled() ? live.state() : null, { document, height: ctx.height });
+        continue;
+      }
       ctx.emptyText = panelsUseSnapshot()
         ? "Load a snapshot first."
         : `${market === "futures" ? "Futures candles here are live only (validated perpetual candles wait for OF2)" : `${panelInterval()} candles here are live only, not validated`}: turn on the live view.`;

@@ -3,11 +3,10 @@
 //   heatmap     resting book since connect, on a canvas behind the candles
 //   footprint   bid × ask cells per price for candles since connect
 //   liquidation the MODEL ESTIMATE map (Futures) and observed forced orders
-import { bucketSize, footprintDelta, footprintRows, liquidationModel, liquidationRows } from "./panel-models.mjs";
+import { bucketSize, liquidationModel, liquidationRows } from "./panel-models.mjs";
+import { footprintCandle } from "./chart-series.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const BID = [56, 189, 248];
-const ASK = [251, 146, 60];
 
 function svg(document, tag, attributes = {}, text) {
   const node = document.createElementNS(SVG_NS, tag);
@@ -37,73 +36,55 @@ function connectLine(document, g, state) {
   g.svg.append(group);
 }
 
-export function drawHeatmap(document, g, state) {
-  connectLine(document, g, state);
-  const columns = state?.heatmap ?? [];
-  if (!columns.length) return;
-  const canvas = document.createElement("canvas");
-  canvas.className = "heatmap-layer";
-  canvas.width = g.width;
-  canvas.height = g.height;
-  canvas.style.width = `${g.width}px`;
-  canvas.style.height = `${g.height}px`;
-  canvas.setAttribute("aria-hidden", "true");
-  const context = canvas.getContext?.("2d");
-  if (!context) return;
-  const bottom = g.priceTop + g.priceHeight;
-  const rowHeight = Math.max(2, g.priceHeight / 140);
-  const largest = Math.max(...columns.flatMap((column) => [...column.bids, ...column.asks].map((level) => level.quantity)), 1e-12);
-  const scale = Math.log1p(largest);
-  context.save();
-  context.beginPath();
-  context.rect(g.left, g.priceTop, rightEdge(g) - g.left, g.priceHeight);
-  context.clip();
-  for (const column of columns) {
-    const x0 = g.timeX(column.second * 1000);
-    const x1 = g.timeX((column.second + 1) * 1000);
-    if (x1 < g.left || x0 > rightEdge(g)) continue;
-    const w = Math.max(1, x1 - x0);
-    for (const [levels, rgb] of [[column.bids, BID], [column.asks, ASK]]) {
-      for (const level of levels) {
-        const y = g.priceY(level.price);
-        if (y === null || y < g.priceTop || y > bottom) continue;
-        context.fillStyle = `rgba(${rgb.join(",")},${Math.min(0.9, 0.06 + Math.log1p(level.quantity) / scale).toFixed(3)})`;
-        context.fillRect(x0, y - rowHeight / 2, w, rowHeight);
-      }
-    }
-  }
-  context.restore();
-  g.stage.prepend(canvas);
+
+// CE4 ATAS-style footprint: per live candle since connect, bid × ask at each
+// price row (tick step selectable), 3:1 imbalances, the POC box, and the
+// candle's delta and volume under it. Earlier candles stay plain.
+export function footprintStep(choice, g) {
+  if (choice && choice !== "auto" && Number(choice) > 0) return Number(choice);
+  // Auto: rows of at least 14 px on the visible price range.
+  return bucketSize(Math.max(1e-9, g.priceMax - g.priceMin), Math.max(6, Math.floor(g.priceHeight / 14)));
 }
 
-export function drawFootprint(document, g, state) {
+export function drawFootprint(document, g, state, { step: choice = "auto" } = {}) {
   connectLine(document, g, state);
   const footprint = state?.footprint;
   if (!footprint?.size) return;
-  const step = bucketSize(g.priceMax - g.priceMin, 36);
-  const width = Math.max(4, g.spacing * 0.92);
+  const step = footprintStep(choice, g);
+  const width = Math.max(6, g.spacing * 0.86);
   const group = svg(document, "g", { class: "footprint-layer", "data-bucket": step });
+  const largest = Math.max(1e-12, ...[...footprint.values()].map((cells) => Math.max(0, ...[...cells.values()].map((cell) => cell.bid + cell.ask))));
   g.candles.forEach((candle, index) => {
     if (!candle.source.live) return;
     const cells = footprint.get(Date.parse(candle.source.open_time));
     if (!cells?.size) return;
-    const x = g.xOf(index) - width / 2;
-    const rows = footprintRows(cells, step);
+    const center = g.xOf(index);
+    if (!Number.isFinite(center)) return;
+    const x = center - width / 2;
+    const { rows, delta, volume } = footprintCandle(cells, step);
     for (const row of rows) {
       const top = g.priceY(row.high);
       const bottom = g.priceY(row.low);
       if (top === null || bottom === null) continue;
       const h = Math.max(1, bottom - top - 0.5);
-      const cell = svg(document, "rect", { x, y: top, width, height: h, class: `footprint-cell${row.imbalance ? ` imbalance-${row.imbalance}` : ""}`, "data-bid": row.bid, "data-ask": row.ask });
+      const shade = (0.12 + 0.55 * Math.sqrt((row.bid + row.ask) / largest)).toFixed(3);
+      const cell = svg(document, "rect", {
+        x, y: top, width, height: h, style: `fill: rgba(59,130,246,${shade})`,
+        class: `footprint-cell${row.imbalance ? ` imbalance-${row.imbalance}` : ""}${row.poc ? " footprint-poc" : ""}`,
+        "data-bid": row.bid, "data-ask": row.ask, "data-low": row.low,
+      });
       group.append(cell);
-      if (width >= 70 && h >= 10) {
-        group.append(svg(document, "text", { x: x + width / 2, y: top + h / 2 + 4, class: "footprint-text", "text-anchor": "middle" }, `${short(row.bid)} × ${short(row.ask)}`));
+      if (width >= 56 && h >= 10) {
+        group.append(svg(document, "text", { x: x + width / 2, y: top + h / 2 + 3.5, class: "footprint-text", "text-anchor": "middle" }, `${short(row.bid)} × ${short(row.ask)}`));
       }
     }
-    const delta = footprintDelta(cells);
     const low = g.priceY(candle.values.low.numeric);
     if (low !== null) {
-      group.append(svg(document, "text", { x: g.xOf(index), y: Math.min(g.priceTop + g.priceHeight - 2, low + 14), class: `footprint-delta delta-${delta >= 0 ? "up" : "down"}`, "text-anchor": "middle" }, `Δ ${delta >= 0 ? "+" : "−"}${short(Math.abs(delta))}`));
+      const y = Math.min(g.priceTop + g.priceHeight - 16, low + 14);
+      group.append(
+        svg(document, "text", { x: center, y, class: `footprint-delta delta-${delta >= 0 ? "up" : "down"}`, "text-anchor": "middle" }, `Δ ${delta >= 0 ? "+" : "−"}${short(Math.abs(delta))}`),
+        svg(document, "text", { x: center, y: y + 12, class: "footprint-volume", "text-anchor": "middle" }, `V ${short(volume)}`),
+      );
     }
   });
   g.svg.append(group);

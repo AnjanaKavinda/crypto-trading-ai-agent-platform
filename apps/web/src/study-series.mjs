@@ -2,6 +2,7 @@
 // (overlays), a sub-panel, or SMC shapes. Points are bound to the close time
 // of the candle they were computed on. Display only; never a signal.
 import { studySettings } from "./indicator-catalog.mjs";
+import { currentLevels } from "./chart-series.mjs";
 import {
   adx, anchoredVwap, anchoredVwapFrom, sessionVwap, donchian, ema, fairValueGaps, ichimoku, keltner, marketStructure, obv, pivotPoints,
   previousHighLow, relativeVolume, sma, sourceValues, stochRsi, supertrend, swingLiquidity, vwma, wma,
@@ -96,11 +97,16 @@ export function browserStudy(id, candles, saved = {}, timeframeSeconds = 0) {
     return { ...empty, overlays: [line(id, "anchored-vwap-line", label, settings.color, points(values))] };
   }
   if (id === "prev-hl") {
-    const result = previousHighLow(candles, timeframeSeconds, settings.period);
-    const name = settings.period === "week" ? "Prev week" : "Prev day";
-    return { ...empty, overlays: [
-      line(id, "prev-high", `${name} high`, UP, seriesPoints(candles, result.high), true),
-      line(id, "prev-low", `${name} low`, DOWN, seriesPoints(candles, result.low), true),
+    // #598 "598-levels": the current PDH/PDL/PWH/PWL as four labelled lines;
+    // the optional History draws past levels as connected stepped lines.
+    const day = previousHighLow(candles, timeframeSeconds, "day");
+    const week = previousHighLow(candles, timeframeSeconds, "week");
+    const levels = currentLevels({ dayHigh: day.high, dayLow: day.low, weekHigh: week.high, weekLow: week.low });
+    if (settings.history !== "on") return { ...empty, levels };
+    const stepped = (className, label, color, values) => ({ ...line(id, className, label, color, seriesPoints(candles, values.map((item) => item?.value ?? null))), step: true, width: 1 });
+    return { ...empty, levels, overlays: [
+      stepped("prev-day-high", "PDH history", UP, day.high), stepped("prev-day-low", "PDL history", DOWN, day.low),
+      stepped("prev-week-high", "PWH history", "#86efac", week.high), stepped("prev-week-low", "PWL history", "#fca5a5", week.low),
     ] };
   }
   if (id === "pivots") {

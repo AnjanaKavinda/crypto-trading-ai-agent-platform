@@ -226,7 +226,22 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
     const ids = active();
     const rows = rowsForSet(set()).filter((item) => rowActive(item, ids));
     const count = rows.length;
-    opener.textContent = `Indicators ${count}`;
+    // Icon + label, like the other toolbar buttons.
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("width", "16");
+    icon.setAttribute("height", "16");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("class", "toolbar-icon");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M3 17l5-6 4 4 8-9M3 21h18");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "2");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    icon.append(path);
+    opener.replaceChildren(icon, ` Indicators ${count}`);
     opener.setAttribute("aria-label", `Indicators: ${count} active. Open the indicators dialog.`);
   };
 
