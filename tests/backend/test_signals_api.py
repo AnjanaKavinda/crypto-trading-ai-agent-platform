@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 
+import pytest
 from test_signal_engine import FakeSpot
 from test_signal_record import CLOSE, signal
 from test_spot_research_api import client_for
@@ -81,6 +82,7 @@ def test_list_filters_label_and_read_by_id() -> None:
         body = listed.json()
         assert body["label"] == "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER"
         assert (body["scanned"], body["scan_limit"]) == (4, SCAN_LIMIT)
+        assert body["complete"] is True
         assert store.limits == [SCAN_LIMIT]
         assert len(body["items"]) == 3
         assert all("indicator_values" not in item for item in body["items"])
@@ -121,3 +123,20 @@ def test_list_filters_label_and_read_by_id() -> None:
         assert (
             client.post("/api/signals", headers={"origin": ORIGIN}).status_code == 405
         )
+
+
+def test_list_is_marked_incomplete_when_the_scan_limit_is_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SYNTHETIC: more stored records than the scan limit (SE2d, #595)."""
+    from trading_platform_api import signals_api
+
+    monkeypatch.setattr(signals_api, "SCAN_LIMIT", 3)
+    first = signal(**RESEARCH)
+    records = [first, *(later(first, n, **RESEARCH) for n in range(1, 5))]
+    store = FakeSignalStore(records)
+    with client_for(FakeSpot(), allowed_origin=ORIGIN) as client:  # type: ignore[arg-type]
+        client.app.state.signal_store = store  # type: ignore[attr-defined]
+        body = client.get("/api/signals").json()
+    assert store.limits == [3]
+    assert (body["scanned"], body["scan_limit"], body["complete"]) == (3, 3, False)
