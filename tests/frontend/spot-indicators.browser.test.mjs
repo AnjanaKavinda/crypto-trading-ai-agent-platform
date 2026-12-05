@@ -227,7 +227,10 @@ test("toolbar refinement: styles and favorites preserve candles, picker/settings
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
     await waitForLoadedSnapshot(page);
+    const initial = await page.locator("#chart-view-range").innerText();
     await page.locator('[data-chart-action="zoom-in"]').click();
+    // The engine reports the new range on its next frame.
+    await page.waitForFunction((text) => document.querySelector("#chart-view-range").textContent !== text, initial);
     const range = await page.locator("#chart-view-range").innerText();
     const readout = await page.locator("#chart-inspector").innerText();
     const reads = apiRequests.length;
@@ -1102,7 +1105,7 @@ test("chart workspace zooms, pans, switches scale and shows the exact last close
       return match && Number(match[2]) - Number(match[1]) + 1 > count;
     }, panned.count);
     await page.locator('[data-chart-action="reset"]').click();
-    assert.match(await range.innerText(), /Showing candles 1–50 of 50 · scale: Auto/);
+    await page.waitForFunction(() => /Showing candles 1–50 of 50 · scale: Auto/.test(document.querySelector("#chart-view-range").textContent));
     assert.equal(apiRequests.length, requestsBefore, "view controls must not issue API requests");
   } finally {
     await page.close();
