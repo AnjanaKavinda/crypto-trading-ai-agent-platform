@@ -1,0 +1,249 @@
+"""Read-only Futures research data API (OF2, #600).
+
+``claude-correction:order-flow-desk-plan`` on #516: perpetual 1h candles,
+settled funding, premium index (the exchange's basis measure) and mark price
+from the validated E11a research files, with provenance and digests.
+
+The files are the ones ``python -m trading_platform_api.research fetch
+--market um-futures`` writes under ``<root>/um-futures/``; the root is
+``TRADING_PLATFORM_FUTURES_RESEARCH_ROOT``. Every read re-validates each file
+completely (recorded SHA-256, provenance header, the 1h / 8h grid and the
+E11b amendment rules) through the same loader as the carry study, and fails
+closed: an unconfigured root is 503, a missing file 404, a file that does not
+validate 422. Nothing is repaired, filled or fetched here.
+
+This is RESEARCH DATA as of each file's ``fetched_at``, not current market
+data; symbols are the E11a research symbols only. No order path, no keys, no
+account data.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
+
+from trading_platform_api.research.candles import CandleDataError
+from trading_platform_api.research.carry_inputs import _futures_rows
+from trading_platform_api.research.futures_data import (
+    FUNDING_MS,
+    HOUR_MS,
+    SYMBOLS,
+    validate_rows,
+)
+from trading_platform_api.research.report import StudyError
+from trading_platform_api.strategy_api import StrategySignalApiError
+
+ROOT_ENV = "TRADING_PLATFORM_FUTURES_RESEARCH_ROOT"
+LABEL = "RESEARCH DATA - NOT CURRENT MARKET DATA - NOT AN ORDER"
+DEFAULT_LIMIT = 500
+MAX_LIMIT = 1000
+CANDLE_DATASETS = ("klines", "premium", "mark")
+REQUIRED = ("klines", "premium", "funding")
+
+
+def error(status: int, code: str, detail: str) -> StrategySignalApiError:
+    return StrategySignalApiError(
+        status=status,
+        code=code,
+        title="Futures research data unavailable",
+        detail=detail,
+    )
+
+
+def _iso(milliseconds: int) -> str:
+    return (
+        datetime.fromtimestamp(milliseconds / 1000, UTC)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+@dataclass(frozen=True)
+class Dataset:
+    rows: tuple[tuple[str, ...], ...]
+    sha256: str
+    fetched_at: str
+    events: tuple[str, ...]
+
+
+# Validated files keyed by (path, size, mtime): a changed file is re-validated.
+_CACHE: dict[tuple[str, int, int], Dataset] = {}
+
+
+def _fetched_at(path: Path) -> str:
+    with path.open("r", encoding="utf-8") as handle:
+        header = handle.readline()
+    for part in header.split():
+        if part.startswith("fetched_at="):
+            return part.removeprefix("fetched_at=")
+    raise StudyError(f"{path.name}: provenance mismatch")
+
+
+def load_dataset(root: Path, symbol: str, dataset: str) -> Dataset:
+    interval = "8h" if dataset == "funding" else "1h"
+    path = root / "um-futures" / f"{symbol}_{dataset}_{interval}.csv"
+    stat = path.stat()  # FileNotFoundError -> 404 by the caller
+    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    cached = _CACHE.get(key)
+    if cached is not None:
+        return cached
+    rows, digest = _futures_rows(path, symbol, dataset)
+    start_ms = int(rows[0][0])
+    end_ms = int(rows[-1][0]) + (1 if dataset == "funding" else HOUR_MS)
+    events = validate_rows(
+        rows, symbol=symbol, dataset=dataset, start_ms=start_ms, end_ms=end_ms
+    )
+    loaded = Dataset(
+        rows=tuple(tuple(row) for row in rows),
+        sha256=digest,
+        fetched_at=_fetched_at(path),
+        events=tuple(events),
+    )
+    for old in [k for k in _CACHE if k[0] == key[0]]:
+        del _CACHE[old]
+    _CACHE[key] = loaded
+    return loaded
+
+
+def _candle(row: tuple[str, ...]) -> dict[str, str]:
+    return {
+        "open_time": _iso(int(row[0])),
+        "close_time": _iso(int(row[0]) + HOUR_MS),
+        "open": row[1],
+        "high": row[2],
+        "low": row[3],
+        "close": row[4],
+        "volume": row[5],
+    }
+
+
+def _provenance(dataset: str, loaded: Dataset) -> dict[str, Any]:
+    return {
+        "dataset": dataset,
+        "interval": "8h" if dataset == "funding" else "1h",
+        "venue": "BINANCE-USDM",
+        "file_sha256": loaded.sha256,
+        "fetched_at": loaded.fetched_at,
+        "first": _iso(int(loaded.rows[0][0])),
+        "last": _iso(int(loaded.rows[-1][0])),
+        "rows": len(loaded.rows),
+        "accepted_exchange_events": list(loaded.events),
+    }
+
+
+def futures_view(root: Path, symbol: str, limit: int) -> dict[str, Any]:
+    loaded = {name: load_dataset(root, symbol, name) for name in REQUIRED}
+    try:
+        loaded["mark"] = load_dataset(root, symbol, "mark")
+        mark_reason = None
+    except FileNotFoundError:
+        mark_reason = "MARK_FILE_NOT_FETCHED (fetch with --include-mark)"
+    perp = loaded["klines"].rows[-limit:]
+    first_ms = int(perp[0][0])
+    end_ms = int(perp[-1][0]) + HOUR_MS
+    in_window = [
+        row for row in loaded["premium"].rows if first_ms <= int(row[0]) < end_ms
+    ]
+    funding = [
+        {"funding_time": _iso(int(row[0])), "funding_rate": row[1]}
+        for row in loaded["funding"].rows
+        if first_ms <= int(row[0]) < end_ms
+    ]
+    body: dict[str, Any] = {
+        "label": LABEL,
+        "symbol": symbol,
+        "market": "usdm",
+        "research_only": True,
+        "temporal_context": "RESEARCH_SNAPSHOT",
+        "window": {"start": _iso(first_ms), "end": _iso(end_ms), "limit": limit},
+        "perp_candles": [_candle(row) for row in perp],
+        "premium_index": [_candle(row) for row in in_window],
+        "funding": funding,
+        "funding_interval_ms": FUNDING_MS,
+        "mark_candles": (
+            None
+            if mark_reason
+            else [
+                _candle(row)
+                for row in loaded["mark"].rows
+                if first_ms <= int(row[0]) < end_ms
+            ]
+        ),
+        "mark_unavailable_reason": mark_reason,
+        "provenance": [_provenance(name, item) for name, item in loaded.items()],
+        "authority": {
+            "qualification_authorized": False,
+            "approval_authorized": False,
+            "execution_authorized": False,
+        },
+    }
+    return body
+
+
+def create_futures_router() -> APIRouter:
+    router = APIRouter(prefix="/api/research/futures", tags=["futures"])
+
+    @router.get("/symbols")
+    async def symbols(request: Request) -> JSONResponse:
+        _local_only(request)
+        return JSONResponse(
+            {"label": LABEL, "symbols": list(SYMBOLS), "research_only": True},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/{symbol}")
+    async def read(
+        request: Request,
+        symbol: str,
+        limit: int = Query(default=DEFAULT_LIMIT, ge=2, le=MAX_LIMIT),
+    ) -> JSONResponse:
+        _local_only(request)
+        if symbol not in SYMBOLS:
+            raise error(
+                404,
+                "FUTURES_SYMBOL_NOT_RESEARCH",
+                "Only the E11a research symbols are served.",
+            )
+        raw_root = os.environ.get(ROOT_ENV)
+        if not raw_root:
+            raise error(
+                503,
+                "FUTURES_DATA_NOT_CONFIGURED",
+                f"Set {ROOT_ENV} to the research data folder.",
+            )
+        try:
+            content = futures_view(Path(raw_root), symbol, limit)
+        except FileNotFoundError as exc:
+            raise error(
+                404,
+                "FUTURES_DATA_NOT_FOUND",
+                "A required E11a research file is missing; nothing is served.",
+            ) from exc
+        except (StudyError, CandleDataError, ValueError, IndexError) as exc:
+            raise error(
+                422,
+                "FUTURES_DATA_INVALID",
+                f"The research file failed validation; nothing is served ({exc}).",
+            ) from exc
+        return JSONResponse(content, headers={"Cache-Control": "no-store"})
+
+    return router
+
+
+def _local_only(request: Request) -> None:
+    settings = request.app.state.settings
+    if settings.mode.value != "research" or settings.environment.value not in {
+        "dev",
+        "test",
+    }:
+        raise error(
+            403,
+            "FUTURES_LOCAL_RESEARCH_REQUIRED",
+            "Futures research data is served in local research mode only.",
+        )
