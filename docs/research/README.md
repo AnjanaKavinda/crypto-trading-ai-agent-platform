@@ -543,8 +543,12 @@ $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
   `FUTURES_DATA_INVALID`; a non-research symbol → 404. A missing mark file is
   reported in `mark_unavailable_reason`, never invented.
 - This is historical research data as of each file's fetch time
-  (`temporal_context: RESEARCH_SNAPSHOT`), not current market data. The
-  Docker-local stack does not pass the root to the API container yet.
+  (`temporal_context: RESEARCH_SNAPSHOT`), not current market data.
+- Docker-local stack: `compose.yaml` mounts the host folder
+  `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR` (default `./research-data`,
+  where `research fetch` writes) read-only at `/futures-research` in the api
+  container and sets the root to it. Run `docker compose up -d` again after
+  changing it.
 
 ### Signals API (SE3)
 

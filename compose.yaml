@@ -61,6 +61,10 @@ services:
       TRADING_PLATFORM_BINANCE_SPOT_REGION_REVIEW_REFERENCE: ${TRADING_PLATFORM_BINANCE_SPOT_REGION_REVIEW_REFERENCE:-}
       TRADING_PLATFORM_BINANCE_SPOT_INTEGRATION_REFERENCE: ${TRADING_PLATFORM_BINANCE_SPOT_INTEGRATION_REFERENCE:-}
       TRADING_PLATFORM_SIGNAL_SCHEDULER: ${TRADING_PLATFORM_SIGNAL_SCHEDULER:-disabled}
+      # OF2: E11a Futures research files, mounted read-only below.
+      TRADING_PLATFORM_FUTURES_RESEARCH_ROOT: /futures-research
+    volumes:
+      - ${TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR:-./research-data}:/futures-research:ro
     networks: [proxy, database]
     depends_on:
       migrate:
