@@ -11,15 +11,21 @@ export const LIVE_STATUS = Object.freeze({
 });
 export const LIVE_LABEL = "Live view — not evidence";
 
+// Spot serves every stream on one socket. USDⓈ-M now splits them: the
+// /market path carries trades, klines, mark price and forced orders, and the
+// /public path carries the order book.
 const ENDPOINTS = Object.freeze({
   spot: Object.freeze({
-    streams: (symbol) => [`${symbol}@aggTrade`, `${symbol}@depth@100ms`],
-    socket: "wss://stream.binance.com:9443/stream?streams=",
+    sockets: (symbol, kline) => [{ base: "wss://stream.binance.com:9443/stream?streams=",
+      streams: [`${symbol}@aggTrade`, `${symbol}@depth@100ms`, ...(kline ? [`${symbol}@kline_${kline}`] : [])] }],
     rest: "https://api.binance.com/api/v3",
   }),
   futures: Object.freeze({
-    streams: (symbol) => [`${symbol}@aggTrade`, `${symbol}@depth@100ms`, `${symbol}@markPrice@1s`, `${symbol}@forceOrder`],
-    socket: "wss://fstream.binance.com/stream?streams=",
+    sockets: (symbol, kline) => [
+      { base: "wss://fstream.binance.com/market/stream?streams=",
+        streams: [`${symbol}@aggTrade`, `${symbol}@markPrice@1s`, `${symbol}@forceOrder`, ...(kline ? [`${symbol}@kline_${kline}`] : [])] },
+      { base: "wss://fstream.binance.com/public/stream?streams=", streams: [`${symbol}@depth@100ms`] },
+    ],
     rest: "https://fapi.binance.com/fapi/v1",
   }),
 });
@@ -31,9 +37,10 @@ export function liveEndpoints(market, symbol, interval = null) {
   const name = String(symbol ?? "").toLowerCase();
   if (!/^[a-z0-9]{2,20}$/.test(name)) throw new Error("Live view needs a plain exchange symbol.");
   const kline = KLINE_INTERVALS.includes(interval) ? interval : null;
-  const streams = [...venue.streams(name), ...(kline ? [`${name}@kline_${kline}`] : [])];
+  const sockets = venue.sockets(name, kline).map((item) => `${item.base}${item.streams.join("/")}`);
   return {
-    stream: `${venue.socket}${streams.join("/")}`,
+    stream: sockets[0],
+    sockets,
     depth: `${venue.rest}/depth?symbol=${name.toUpperCase()}&limit=1000`,
     klines: kline ? (since) => `${venue.rest}/klines?symbol=${name.toUpperCase()}&interval=${kline}${Number.isFinite(since) ? `&startTime=${since}` : ""}&limit=${Number.isFinite(since) ? 1000 : 300}` : null,
   };
@@ -86,7 +93,7 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     footprint: new Map(),
     klineError: null,
   };
-  let socket = null;
+  let sockets = [];
   let retryTimer = null;
   let snapshotRequest = 0;
   let stopped = true;
@@ -235,12 +242,11 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
   };
 
   function disconnect(reason) {
-    if (socket) {
-      const old = socket;
-      socket = null;
+    for (const old of sockets) {
       old.onopen = old.onmessage = old.onclose = old.onerror = null;
       try { old.close(); } catch { /* already closed */ }
     }
+    sockets = [];
     snapshotRequest += 1;
     if (stopped) return;
     const delay = backoffDelay(state.attempt);
@@ -263,21 +269,27 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     state.retryAt = null;
     setStatus(LIVE_STATUS.CONNECTING);
     try {
-      socket = new Socket(endpoints.stream);
+      sockets = endpoints.sockets.map((url) => new Socket(url));
     } catch (error) {
       disconnect(error.message);
       return;
     }
-    socket.onopen = () => {
-      state.attempt = 0;
-      state.connectedAt = now();
-      setStatus(LIVE_STATUS.SYNCING);
-      void requestSnapshot();
-      void requestKlines();
-    };
-    socket.onmessage = (event) => onMessage(event.data);
-    socket.onerror = () => {};
-    socket.onclose = () => disconnect("connection closed");
+    // Connected once every socket is open; any socket closing is a disconnect.
+    let opened = 0;
+    for (const socket of sockets) {
+      socket.onopen = () => {
+        opened += 1;
+        if (opened < sockets.length) return;
+        state.attempt = 0;
+        state.connectedAt = now();
+        setStatus(LIVE_STATUS.SYNCING);
+        void requestSnapshot();
+        void requestKlines();
+      };
+      socket.onmessage = (event) => onMessage(event.data);
+      socket.onerror = () => {};
+      socket.onclose = () => disconnect("connection closed");
+    }
   }
 
   return {

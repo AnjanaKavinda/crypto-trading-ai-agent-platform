@@ -68,9 +68,15 @@ test("feed: connect → snapshot → LIVE; a sequence gap shows GAP and re-syncs
   const { feed, sockets, fetches, changes } = harness();
   assert.deepEqual(liveEndpoints("spot", "BTCUSDT"), {
     stream: "wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth@100ms",
+    sockets: ["wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth@100ms"],
     depth: "https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=1000",
     klines: null,
   });
+  // USDⓈ-M: trades, klines, mark price and forced orders on /market; the book on /public.
+  assert.deepEqual(liveEndpoints("futures", "BTCUSDT", "1m").sockets, [
+    "wss://fstream.binance.com/market/stream?streams=btcusdt@aggTrade/btcusdt@markPrice@1s/btcusdt@forceOrder/btcusdt@kline_1m",
+    "wss://fstream.binance.com/public/stream?streams=btcusdt@depth@100ms",
+  ]);
   feed.start();
   assert.equal(feed.state.status, LIVE_STATUS.CONNECTING);
   sockets[0].onopen();
