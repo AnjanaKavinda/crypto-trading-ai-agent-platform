@@ -183,7 +183,8 @@ test("UF1/UF2: order-flow tools, strategy menu, replay, status bar and research 
     const status = await page.locator("#of-status").innerText();
     assert.match(status, /PRICE\s+\d+\.\d{2}[\s\S]*BAR VOL\s+[\d.,]+[\s\S]*BAR Δ\s+Needs trades[\s\S]*CVD\s+Needs trades[\s\S]*SPREAD\s+Needs book[\s\S]*DATA\s+VALID · fresh/);
 
-    // Research panel tabs (keyboard), readiness table and the journal.
+    // Research panel tabs (keyboard), readiness table and the journal. Signals is the first tab (UF3).
+    await page.locator("#of-tab-evidence").click();
     assert.match(await page.locator("#of-evidence").innerText(), /Decision now\s+NO_TRADE[\s\S]*No strategy has passed validation/);
     await page.locator("#of-tab-evidence").focus();
     await page.keyboard.press("ArrowRight");

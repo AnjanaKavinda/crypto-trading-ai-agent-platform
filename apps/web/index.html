@@ -101,8 +101,8 @@
 
         <section id="signal-center" class="card signal-center" aria-labelledby="signal-center-heading">
           <div class="signal-head">
-            <h2 id="signal-center-heading" class="card-title">Signal Center</h2>
-            <p class="card-note">Research only — never an order. A coin's state comes only from the forward-stage API: 🔴 no signal, 🟡 forward-testing (paper only), 🟢 validated.</p>
+            <h2 id="signal-center-heading" class="card-title">Position sizing and terms</h2>
+            <p class="card-note today-signals-link">Signal cards moved to the Charts desk: <a href="#charts">Charts › Signals</a> (actionable and research signals with their evidence). Research only — never an order.</p>
           </div>
           <form id="signal-sizing" class="signal-sizing" novalidate>
             <label>Account size (USDT)
@@ -111,12 +111,20 @@
             <label>Risk per trade (%)
               <input id="signal-risk" inputmode="decimal" autocomplete="off" value="1">
             </label>
-            <button id="signal-reload" type="button" class="ghost-button">Read forward records again</button>
+            <label>Entry (USDT)
+              <input id="signal-entry" inputmode="decimal" autocomplete="off" placeholder="from a signal's evidence">
+            </label>
+            <label>Stop (USDT)
+              <input id="signal-stop" inputmode="decimal" autocomplete="off" placeholder="below the entry">
+            </label>
           </form>
-          <p id="signal-status" class="card-note" role="status" data-state="pending">Waiting for the coin list…</p>
-          <ul id="signal-cards" class="signal-cards" aria-label="Signal per coin"></ul>
-          <div id="signal-failed" class="signal-failed"></div>
+          <p id="signal-size-result" class="card-note" role="status"></p>
+          <details class="signal-glossary-box" open>
+            <summary>Terms used on the desk</summary>
+            <ul id="signal-glossary" class="signal-glossary"></ul>
+          </details>
         </section>
+
 
         <details id="today-snapshots" class="card collapsible">
           <summary>All five stored snapshots — quality and lineage</summary>
@@ -349,11 +357,15 @@
 
           <section id="of-research" class="card of-research" aria-label="Research panel">
             <div id="of-research-tabs" class="of-research-tabs" role="tablist" aria-label="Research panel">
-              <button type="button" role="tab" id="of-tab-evidence" aria-controls="of-panel-evidence" aria-selected="true">Evidence &amp; decision state</button>
+              <button type="button" role="tab" id="of-tab-signals" aria-controls="of-panel-signals" aria-selected="true">Signals</button>
+              <button type="button" role="tab" id="of-tab-evidence" aria-controls="of-panel-evidence" aria-selected="false" tabindex="-1">Evidence &amp; decision state</button>
               <button type="button" role="tab" id="of-tab-readiness" aria-controls="of-panel-readiness" aria-selected="false" tabindex="-1">Data readiness</button>
               <button type="button" role="tab" id="of-tab-decision" aria-controls="of-panel-decision" aria-selected="false" tabindex="-1">Record my decision</button>
             </div>
-            <div id="of-panel-evidence" role="tabpanel" aria-labelledby="of-tab-evidence">
+            <div id="of-panel-signals" role="tabpanel" aria-labelledby="of-tab-signals">
+              <div id="of-signals" class="of-signals"></div>
+            </div>
+            <div id="of-panel-evidence" role="tabpanel" aria-labelledby="of-tab-evidence" hidden>
               <div id="of-evidence" class="of-evidence"></div>
             </div>
             <div id="of-panel-readiness" role="tabpanel" aria-labelledby="of-tab-readiness" hidden>

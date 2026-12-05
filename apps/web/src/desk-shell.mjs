@@ -16,12 +16,9 @@ const DEEP_LINK_TABS = new Set(["strategy-lab", "my-results"]);
 async function mountTab(id, desk, initialTab, search) {
   const linked = id === initialTab ? search : "";
   if (id === "today") {
-    const [{ mountToday }, { mountSignalCenter }] = await Promise.all([
-      import("./today.mjs"), import("./signal-center.mjs"),
-    ]);
+    const [{ mountToday }, { mountTodaySizing }] = await Promise.all([import("./today.mjs"), import("./today-sizing.mjs")]);
+    mountTodaySizing({ document });
     await mountToday({ document, desk, fetcher: globalThis.fetch, selectTab });
-    // The forward records are slow to build, so they are read after the coins.
-    await mountSignalCenter({ document, desk, fetcher: globalThis.fetch });
   } else if (id === "charts") {
     const { mountCharts } = await import("./app.mjs");
     await mountCharts({ desk });
