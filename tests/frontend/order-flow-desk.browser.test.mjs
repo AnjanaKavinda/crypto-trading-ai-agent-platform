@@ -83,7 +83,10 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
       ["#symbol-button", "#of-market", "#timeframe-pills", "#chart-style-control", "#order-flow-control", "#strategy-control", "#replay-button", "#layout-switch", ".of-chips"]
         .map((selector) => [...bar.querySelectorAll("*")].indexOf(bar.querySelector(selector))));
     assert.deepEqual([...order].sort((a, b) => a - b), order, "toolbar left-to-right order");
-    assert.match(await page.locator(".of-chips").innerText(), /RESEARCH[\s\S]*Live trading OFF[\s\S]*Data: VALID · fresh/);
+    // One data status (header); the toolbar repeats RESEARCH / Live trading OFF only in full screen.
+    assert.match(await page.locator("#desk-freshness").innerText(), /^Data: VALID · fresh · BTC 4h$/);
+    assert.equal(await page.locator("#of-data-chip").count(), 0);
+    assert.equal(await page.locator(".of-chips .chip-live").isVisible(), false);
     assert.equal(await page.locator("#symbol-button").innerText(), "BTC/USDT ▾");
 
     // Symbol picker: a labelled dialog with search, venue tabs and a pair count.
@@ -119,7 +122,6 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
     await page.locator("#symbol-button").click();
     await page.locator("#symbol-venue-perp").click();
     await page.locator('#symbol-rows [data-symbol-key="SOL-USDT-PERP"]').click();
-    assert.equal(await page.locator("#market-futures").getAttribute("aria-pressed"), "true", "the header switch agrees");
     assert.equal(await page.locator('#of-market [data-market="futures"]').getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator("#symbol-button").innerText(), "SOLUSDT PERP ▾");
     assert.match(await page.locator("#of-pending-text").innerText(), /Futures data API pending \(OF2\)/);
@@ -137,7 +139,7 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
     // 3 panels, each with its readiness; one can be maximised.
     await page.locator('#layout-switch [data-layout="panels"]').click();
     assert.equal(await page.locator("#of-panels .of-panel").count(), 3);
-    assert.match(await page.locator('[data-panel="heatmap"]').innerText(), /Book heatmap[\s\S]*Needs book[\s\S]*Not available yet\. Needs:/);
+    assert.match(await page.locator('[data-panel="heatmap"]').innerText(), /Book heatmap[\s\S]*Needs book[\s\S]*Live view[\s\S]*Live view — not evidence/);
     assert.equal(await page.locator(".chart-card").isVisible(), false);
     await page.getByRole("button", { name: "Maximise Footprint" }).click();
     assert.equal(await page.locator("#of-panels .of-panel:visible").count(), 1);
@@ -154,16 +156,18 @@ test("UF1/UF2: order-flow tools, strategy menu, replay, status bar and research 
   const { page } = await openDesk({ preferences: { mode: "pro", visible: ["ema-20"], signals: false } });
   try {
     await page.locator("#order-flow-menu summary").click();
-    assert.deepEqual(await page.locator("#order-flow-panel .menu-section").allTextContents(), ["Favourites", "All tools"]);
-    assert.deepEqual((await page.locator("#order-flow-panel .flow-row strong").allInnerTexts()).slice(0, 3), ["VWAP", "Volume Profile", "CVD"]);
-    assert.match(await page.locator('[data-tool="cvd"]').innerText(), /Cumulative volume delta[\s\S]*Needs trades[\s\S]*OFF/);
-    assert.equal(await page.locator('[data-toggle="cvd"]').isDisabled(), true);
-    assert.match(await page.locator('[data-tool="vwap"]').innerText(), /Live · candle proxy/);
-    await page.locator('[data-toggle="volume-profile"]').click();
+    // UI Bundle 4: the menu lists the order-flow panels only; overlays moved to Indicators.
+    assert.deepEqual(await page.locator("#order-flow-panel .menu-section").allTextContents(), ["Order-flow panels"]);
+    assert.match(await page.locator('[data-tool="book-heatmap"]').innerText(), /Book heatmap[\s\S]*Live view/);
+    assert.match(await page.locator('[data-tool="footprint"]').innerText(), /Footprint[\s\S]*Needs data/);
+    assert.equal(await page.locator('[data-control="show-flow-footprint"]').isDisabled(), true);
+    assert.match(await page.locator("#order-flow-menu summary").innerText(), /^Order flow 3$/);
+    await page.keyboard.press("Escape");
+    await page.locator("#indicators-button").click();
+    await page.locator('[data-control="toggle-study-volume-profile"]').click();
+    await page.keyboard.press("Escape");
     await page.locator("#chart-container .volume-profile-overlay").waitFor();
     assert.match(await page.locator("#chart-container .overlay-legend").textContent(), /POC [\d.]+–[\d.]+ · VAH 114\.00 · VAL 107\.00 \(candle proxy\)/);
-    assert.match(await page.locator("#order-flow-menu summary").innerText(), /^Order flow 2$/);
-    await page.keyboard.press("Escape");
 
     await page.locator("#strategy-menu summary").click();
     await page.locator("#strategy-panel .strategy-row", { hasText: "synthetic-strategy v1" }).waitFor();

@@ -27,10 +27,11 @@ test("UF1: Spot | Futures switch defaults to Spot and is remembered per browser"
   assert.equal(saveMarket(throwing, "futures"), false);
 });
 
-test("UF1: header has the market switch and the Futures research-only badge; no order path", async () => {
+test("UF1: one market switch (the Charts toolbar) and the Futures research-only badge; no order path", async () => {
   const html = await readFile(new URL("../../apps/web/index.html", import.meta.url), "utf8");
-  assert.match(html, /id="market-spot"[^>]*aria-pressed="true"/);
-  assert.match(html, /id="market-futures"[^>]*aria-pressed="false"/);
+  // #590 review: the header switch was a duplicate; the toolbar switch is the only one.
+  assert.doesNotMatch(html, /id="market-spot"|id="market-futures"/);
+  assert.equal(html.match(/data-market="futures"/g)?.length, 1);
   assert.match(html, new RegExp(`id="desk-futures-badge"[^>]*hidden>${FUTURES_BADGE}<`));
   // Today, Strategy lab and My results have a Futures card; Charts shows the Order-flow desk's pending view.
   assert.equal(html.match(/class="card futures-view"/g)?.length, 3, "one Futures view per non-Charts tab");

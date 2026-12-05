@@ -1,10 +1,11 @@
 // Beginner default: the two trend averages and Bollinger Bands on the price
 // pane. Oscillator panes and SIGNALS are opt-in.
 import { normaliseToolbarPreferences } from "./chart-display.mjs";
+import { BROWSER_STUDY_IDS, LIVE_STUDY_IDS, normaliseStudySettings, SET_SERIES_IDS } from "./indicator-catalog.mjs";
 
 export const DEFAULT_VISIBILITY = Object.freeze(["ema-20", "ema-50", "bollinger-bands-20"]);
-// Beginner shows only these indicators (pills SIGNALS, EMA20, EMA50, BB, RSI, ATR, VOL).
-export const BEGINNER_INDICATORS = Object.freeze(["ema-20", "ema-50", "bollinger-bands-20", "rsi-14", "atr-14"]);
+// Beginner draws only the series of its indicator set (UI-IND).
+export const BEGINNER_INDICATORS = Object.freeze(SET_SERIES_IDS.beginner.filter((id) => id !== "volume"));
 // Backend spot analyses that are drawn as a price-pane overlay when toggled.
 export const OVERLAY_ANALYSES = Object.freeze(["vwap", "volume-profile"]);
 export const INDICATOR_IDS = Object.freeze([
@@ -31,13 +32,17 @@ export const SPOT_ANALYSIS_IDS = Object.freeze([
 // Beginner|Pro mode, one set of shown overlays/panes, SIGNALS on/off with the
 // chosen strategy, and the sub-pane layout. They never change returned values.
 export const PREFERENCES_KEY = "spot-research.desk-preferences.v1";
-const TOGGLE_IDS = Object.freeze([...INDICATOR_IDS, ...OVERLAY_ANALYSES]);
+const TOGGLE_IDS = Object.freeze([...INDICATOR_IDS, ...OVERLAY_ANALYSES, ...BROWSER_STUDY_IDS, ...LIVE_STUDY_IDS]);
+const PANE_ORDER_IDS = Object.freeze([...INDICATOR_IDS, ...BROWSER_STUDY_IDS, ...LIVE_STUDY_IDS]);
 const STRATEGY_KEY = /^[a-z0-9-]{1,64}@[1-9]\d{0,5}$/;
 
 export function defaultPreferences() {
   return {
     mode: "beginner",
     visible: [...DEFAULT_VISIBILITY],
+    beginnerVisible: [...DEFAULT_VISIBILITY],
+    beginnerVolume: true,
+    studySettings: {},
     signals: false,
     strategy: null,
     collapsedPanes: [],
@@ -53,13 +58,21 @@ function knownIds(value, allowed) {
 export function normalisePreferences(saved) {
   const defaults = defaultPreferences();
   if (!saved || typeof saved !== "object") return defaults;
+  const visible = knownIds(saved.visible, TOGGLE_IDS) ?? defaults.visible;
+  // Choices are kept per set. A saved preference from before the per-set
+  // lists keeps what Beginner showed then: its shared list, filtered.
+  const beginnerVisible = knownIds(saved.beginnerVisible, BEGINNER_INDICATORS) ??
+    visible.filter((id) => BEGINNER_INDICATORS.includes(id));
   return {
     mode: saved.mode === "pro" ? "pro" : "beginner",
-    visible: knownIds(saved.visible, TOGGLE_IDS) ?? defaults.visible,
+    visible,
+    beginnerVisible,
+    beginnerVolume: typeof saved.beginnerVolume === "boolean" ? saved.beginnerVolume : saved.volume !== false,
+    studySettings: normaliseStudySettings(saved.studySettings),
     signals: saved.signals === true,
     strategy: typeof saved.strategy === "string" && STRATEGY_KEY.test(saved.strategy) ? saved.strategy : null,
-    collapsedPanes: knownIds(saved.collapsedPanes, INDICATOR_IDS) ?? [],
-    paneOrder: knownIds(saved.paneOrder, INDICATOR_IDS) ?? [],
+    collapsedPanes: knownIds(saved.collapsedPanes, PANE_ORDER_IDS) ?? [],
+    paneOrder: knownIds(saved.paneOrder, PANE_ORDER_IDS) ?? [],
     ...normaliseToolbarPreferences(saved),
   };
 }
@@ -81,10 +94,29 @@ export function savePreferences(storage, preferences) {
   return true;
 }
 
-// The overlays/panes actually drawn: Beginner limits the set to its essentials.
+// The overlays/panes actually drawn for the current set (Beginner | Pro).
 export function shownIndicators(preferences) {
-  const visible = preferences?.visible ?? [];
-  return preferences?.mode === "pro" ? [...visible] : visible.filter((id) => BEGINNER_INDICATORS.includes(id));
+  return preferences?.mode === "pro"
+    ? [...(preferences?.visible ?? [])]
+    : (preferences?.beginnerVisible ?? []).filter((id) => BEGINNER_INDICATORS.includes(id));
+}
+
+export function volumeShown(preferences) {
+  return (preferences?.mode === "pro" ? preferences?.volume : preferences?.beginnerVolume) !== false;
+}
+
+// Active series of the current set, "volume" included when the pane is on.
+export function activeSeries(preferences) {
+  return [...shownIndicators(preferences), ...(volumeShown(preferences) ? ["volume"] : [])];
+}
+
+// Write the current set's active series (from the dialog, legend or menus).
+export function withActiveSeries(preferences, ids) {
+  const volume = ids.includes("volume");
+  const list = ids.filter((id) => id !== "volume");
+  return preferences.mode === "pro"
+    ? { ...preferences, visible: list, volume }
+    : { ...preferences, beginnerVisible: list.filter((id) => BEGINNER_INDICATORS.includes(id)), beginnerVolume: volume };
 }
 
 export function snapshotLabels(snapshot) {
