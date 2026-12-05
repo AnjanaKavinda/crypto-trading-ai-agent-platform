@@ -1944,7 +1944,7 @@ export async function mountCharts({ desk }) {
       ? "Historical cutoffs are read-only. Clear the cutoff before requesting a current explicit refresh."
       : outsideBounds
         ? `The 90-day provider-window policy limits refresh to 2–${maxRefreshCandles} candles for ${selected.timeframe}. Stored historical reads remain available up to 501 candles.`
-        : "Refresh is never automatic. This action requests a bounded public Spot update.";
+        : "Requests a bounded public Spot update now. Auto-refresh (header) does the same about 5 s after each candle close while you watch.";
   };
 
   const resolveChoice = (timeframe) => {

@@ -215,7 +215,8 @@ test("CE6: a candle close triggers exactly one validated refresh and updates the
     // The toggle turns it off (remembered).
     await page.locator("#auto-refresh-toggle").click();
     assert.equal(await page.locator("#auto-refresh-toggle").getAttribute("aria-pressed"), "false");
-    assert.equal(await page.locator("#auto-refresh-status").innerText(), "Auto-refresh off");
+    assert.equal(await page.locator("#auto-refresh-toggle").innerText(), "Auto-refresh: off");
+    assert.equal(await page.locator("#auto-refresh-status").isHidden(), true, "no second chip repeating the toggle");
   } finally {
     await page.close();
   }

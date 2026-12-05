@@ -40,7 +40,7 @@ export function createAutoRefresh({
     timer = null;
     const seconds = timeframeSeconds();
     if (!enabled()) { status("off", "Auto-refresh off"); return; }
-    if (!seconds) { status("off", "Auto-refresh: not available here"); return; }
+    if (!seconds) { status("unavailable", "Auto-refresh: not available here"); return; }
     if (document?.hidden) { status("paused", "Auto-refresh paused (tab hidden)"); return; }
     const at = nextRefreshAt(now(), seconds);
     status("on", `Auto-refresh on · next ${clock(at)} UTC`);
