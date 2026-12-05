@@ -770,3 +770,5 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 @media (max-width: 1000px) { .signals-layout { grid-template-columns: 1fr; } }
 .signal-glossary-box summary { cursor: pointer; color: var(--muted); font-size: .85rem; }
 .signal-glossary { margin: .5rem 0 0; padding-left: 1.1rem; display: grid; gap: .3rem; font-size: .82rem; color: var(--muted); }
+.chart-container .live-gap-line { stroke: #f87171; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart-container .live-gap-label { fill: #ff9b9b; font: 700 11px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }

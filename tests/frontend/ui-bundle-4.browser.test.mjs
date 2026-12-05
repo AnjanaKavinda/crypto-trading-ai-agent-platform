@@ -42,7 +42,7 @@ test.after(async () => {
 });
 
 // SYNTHETIC API responses (labelled synthetic; not market data or real results).
-async function openDesk({ preferences } = {}) {
+async function openDesk({ preferences, mutate } = {}) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15_000);
   const requests = [];
@@ -63,7 +63,9 @@ async function openDesk({ preferences } = {}) {
     }
     if (url.pathname.endsWith("/candles")) {
       const instrumentId = url.pathname.split("/").at(-2);
-      return json(createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count: 60 }));
+      const fixture = createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count: 60 });
+      mutate?.(fixture);
+      return json(fixture);
     }
     if (url.pathname.endsWith("/forward/verdicts")) {
       return json({ items: [{ contract_id: "C-109", strategy_id: "synthetic-strategy", strategy_version: "1", verdict_status: "FAIL",
@@ -300,6 +302,40 @@ test("#590 review: drawing icons, live main chart (forming candle, boundary) and
     await page.getByRole("button", { name: "Maximise Footprint" }).click();
     await page.waitForFunction((height) => document.querySelector("#panel-chart-footprint svg").getBoundingClientRect().height > height + 50, small);
     assert.equal(await page.locator('#panel-chart-footprint [data-chart-action="zoom-in"]').count(), 1, "maximised is the same functional chart");
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});
+
+test("#590 review 2: STALE snapshot + live view draws no indicators; a broken catch-up shows a GAP, never continuous candles", async () => {
+  // SYNTHETIC: the snapshot is marked STALE; the Binance catch-up returns candles
+  // that start 2 intervals after the last validated candle (a hole).
+  const { page, requests } = await openDesk({
+    preferences: { mode: "pro", visible: ["ema-20", "donchian"], signals: false },
+    mutate: (fixture) => { fixture.data_quality.status = "STALE"; },
+  });
+  try {
+    const H4 = 4 * 3_600_000;
+    const T0 = Date.parse("2026-10-16T00:00:00Z");
+    await page.routeWebSocket(/stream\.binance\.com/, () => {});
+    await page.route("https://api.binance.com/**", (route) => {
+      const url = new URL(route.request().url());
+      const body = url.pathname.endsWith("/klines")
+        ? [2, 3].map((i) => [T0 + i * H4, "100", "101", "99", "100.5", "2", T0 + (i + 1) * H4 - 1])
+        : { lastUpdateId: 1, bids: [], asks: [] };
+      return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+    });
+    await page.locator("#chart-stale-offer").waitFor();
+    assert.equal(await page.locator("#chart-container polyline.donchian-upper").count(), 0, "STALE: no indicator");
+    await page.locator("#live-chip").click();
+    await page.locator("#chart-container .live-gap").waitFor();
+    assert.equal(await page.locator("#chart-container .live-gap-label").textContent(),
+      "GAP — 2 candles missing after the last validated candle; later live candles are not shown");
+    assert.equal(await page.locator("#chart-container rect.candle-live").count(), 0, "nothing is drawn as if continuous");
+    assert.equal(await page.locator("#chart-container polyline.donchian-upper").count(), 0, "still no indicator with the live view on");
+    assert.equal(await page.locator("#chart-container polyline.ema-20").count(), 0);
+    assert.ok(requests.every((request) => request.method === "GET"));
     await page.locator("#live-chip").click();
   } finally {
     await page.close();

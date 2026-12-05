@@ -12,6 +12,7 @@ import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
+import { contiguousLive } from "./live-candles.mjs";
 import { drawFootprint, drawHeatmap, drawLiquidation } from "./panel-layers.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
@@ -1245,9 +1246,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // Replay shows the closed candles up to the replay point only (no live candles).
   const validated = chartView.replayEnd === null ? response.candles : response.candles.slice(0, chartView.replayEnd + 1);
   const lastValidatedOpen = validated.length ? Date.parse(validated.at(-1).source.open_time) : -Infinity;
-  const live = chartView.replayEnd === null
+  const liveCandidates = chartView.replayEnd === null
     ? (ctx.liveCandles?.() ?? []).filter((candle) => Date.parse(candle.source.open_time) > lastValidatedOpen)
     : [];
+  // No hidden time gaps: live candles are shown only while they continue the
+  // last validated candle (or each other) without a missing interval.
+  const { live, gap: liveGap } = contiguousLive(validated, liveCandidates, (TIMEFRAME_SECONDS[snapshot.timeframe] ?? 0) * 1000, ctx.liveError?.());
   const allCandles = [...validated, ...live];
   const liveStart = validated.length;
   if (!allCandles.length) {
@@ -1272,6 +1276,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     return indicator?.status === "AVAILABLE" && !indicatorBindingError(snapshot, id, indicator) && indicator.result;
   };
 
+  if (liveGap) target.dataset.liveGap = liveGap; else delete target.dataset.liveGap;
   // Overlays on the price pane and sub-panes (UR2), each with one colour.
   const overlays = [];
   for (const id of Object.keys(OVERLAY_SERIES)) {
@@ -1284,8 +1289,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   }
   // UI-IND browser studies: computed from the validated candles up to the
   // replay point (never later ones), only when the snapshot quality is VALID.
-  // With live candles attached the studies include them (and say so).
-  const studies = qualityValid || live.length
+  // Indicators need a VALID snapshot; live candles are only added on top of it.
+  const studies = qualityValid
     ? enabled.filter((id) => BROWSER_STUDY_IDS.includes(id)).map((id) => ({ id, ...browserStudy(id, allCandles, preferences.studySettings?.[id], TIMEFRAME_SECONDS[snapshot.timeframe]) }))
     : [];
   for (const study of studies) overlays.push(...study.overlays);
@@ -1437,6 +1442,19 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       class: `volume-bar volume-${up ? "up" : "down"}`,
     }));
   });
+  if (liveGap && validated.length) {
+    // The validated candles end here; the missing stretch is marked, never drawn as continuous.
+    const lastIndex = validated.length - 1 - view.start;
+    if (lastIndex >= 0 && lastIndex < candles.length) {
+      const x = xOf(lastIndex) + Math.max(4, candleWidth);
+      const group = svgNode("g", { class: "live-gap", "data-gap": liveGap });
+      group.append(svgNode("line", { x1: x, x2: x, y1: priceTop, y2: priceTop + priceHeight, class: "live-gap-line" }));
+      const label = svgNode("text", { x: x - 4, y: priceTop + 28, class: "live-gap-label", "text-anchor": "end" });
+      label.textContent = `GAP — ${liveGap}`;
+      group.append(label);
+      svg.append(group);
+    }
+  }
   const boundary = liveStart - view.start;
   if (live.length && boundary > 0 && boundary <= candles.length) {
     const x = boundary >= candles.length ? xOf(candles.length - 1) + 4 : (xOf(boundary - 1) + xOf(boundary)) / 2;
@@ -2046,6 +2064,7 @@ export async function mountCharts({ desk }) {
   };
   MAIN_CHART.liveCandles = () => liveDisplayCandles("spot", snapshot?.symbol);
   MAIN_CHART.offerLive = () => live.setEnabled(true);
+  MAIN_CHART.liveError = () => live.state()?.klineError ?? null;
 
   // The three desk panels: the same chart component, one shared time window
   // and a shared crosshair.
@@ -2103,6 +2122,7 @@ export async function mountCharts({ desk }) {
       else drawLiquidation(document, geometry, state);
     },
     rerender: () => renderPanelCharts(),
+    liveError: () => live.state()?.klineError ?? null,
     onInspect: (closeTime) => { for (const other of PANEL_IDS) if (other !== id) panelCtx[other].inspectAt?.(closeTime); },
   }]));
   const renderPanelCharts = () => {

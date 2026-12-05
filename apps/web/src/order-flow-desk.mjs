@@ -38,9 +38,9 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
 
   // ---- Market switch (shared with the header switch via desk events) ----
   for (const button of document.querySelectorAll("#of-market [data-market]")) {
+    // desk-shell dispatches desk:set-market; here only leave the gold view.
     button.addEventListener("click", () => {
       gold = false;
-      document.dispatchEvent(new CustomEvent("desk:set-market", { detail: { market: button.dataset.market } }));
       refresh();
     });
   }

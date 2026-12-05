@@ -119,6 +119,12 @@ function init() {
     $("#desk-futures-badge").hidden = market !== "futures";
     document.dispatchEvent(new CustomEvent("desk:market", { detail: { market } }));
   };
+  // The Charts toolbar switch works before the Charts module has loaded.
+  for (const button of document.querySelectorAll("#of-market [data-market]")) {
+    button.addEventListener("click", () => {
+      document.dispatchEvent(new CustomEvent("desk:set-market", { detail: { market: button.dataset.market } }));
+    });
+  }
   // The Charts toolbar and the symbol picker switch the market.
   document.addEventListener("desk:set-market", (event) => {
     const market = event.detail?.market;
