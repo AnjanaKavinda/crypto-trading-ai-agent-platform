@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, localcontext
+from pathlib import Path
 
 import pytest
 from test_research_futures_data import synthetic_client
@@ -511,3 +512,43 @@ def test_amendment3_longer_halt_still_fails():
     )
     with pytest.raises(StudyError, match="contiguous 1h timeline"):
         carry.simulate(halted, synthetic_margins(), D(1000))
+
+
+def _halted(data, hours):
+    gone = {START + h * HOUR for h in hours}
+    keep = lambda bars: tuple(b for b in bars if b.open_time not in gone)  # noqa: E731
+    return replace(
+        data, spot=keep(data.spot), perp=keep(data.perp), mark=keep(data.mark)
+    )
+
+
+def test_amendment3_window_timestamps_follow_real_candles_after_a_halt():
+    # SYNTHETIC: two candles (03:00, 04:00) are missing in a halt.
+    result = carry.simulate(
+        _halted(synthetic_data(), (3, 4)), synthetic_margins(), D(1000)
+    )
+    summary = carry.set_summary([result], [result], development=True)
+    bounds = [(w["start_bar"], w["start"]) for w in summary["windows"]]
+    assert bounds[0] == (0, START)
+    assert all(start == result.times[bar] for bar, start in bounds)
+    assert summary["windows"][-1]["end_exclusive"] == START + 37 * HOUR
+
+
+def test_amendment3_halt_on_only_some_symbols_of_a_set_fails_closed(monkeypatch):
+    # SYNTHETIC: equal-length timelines, but the symbols miss different hours.
+    loaded = {
+        "BTCUSDT": _halted(synthetic_data(), (3,)),
+        "ETHUSDT": replace(_halted(synthetic_data(), (20,)), symbol="ETHUSDT"),
+    }
+    monkeypatch.setattr(carry, "load_carry_data", lambda _d, s, _a, _b: loaded[s])
+    report = carry.evaluate_set(
+        Path("unused"),
+        synthetic_margins(),
+        D(1000),
+        ("BTCUSDT", "ETHUSDT"),
+        START,
+        START + 37 * HOUR,
+        development=True,
+    )
+    assert report["status"] == "UNAVAILABLE"
+    assert "same 1h timeline" in report["reason"]

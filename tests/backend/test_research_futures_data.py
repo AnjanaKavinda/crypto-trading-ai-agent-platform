@@ -498,6 +498,16 @@ def test_amendment3_halt_must_be_common_to_spot_and_perp():
         check_common_halts("BTCUSDT", mark_gap, BASE, BASE + 6 * HOUR_MS)
 
 
+def test_amendment3_funding_settlement_inside_a_halt_fails():
+    # SYNTHETIC: the 08:00 settlement hour is missing on Spot and perp.
+    rows = {name: synthetic_rows(10) for name in ("spot", "klines", "premium", "mark")}
+    for name in ("spot", "klines"):
+        del rows[name][8]
+    rows["funding"] = [[str(BASE), "0.0001"], [str(BASE + 8 * HOUR_MS), "0.0001"]]
+    with pytest.raises(CandleDataError, match="funding settlement inside a trading"):
+        check_common_halts("BTCUSDT", rows, BASE, BASE + 10 * HOUR_MS)
+
+
 def test_scan_rows_lists_every_anomaly_without_raising():
     # SYNTHETIC: one early close, one 5-hour gap (too long), one missing tail candle.
     rows = synthetic_rows(12)

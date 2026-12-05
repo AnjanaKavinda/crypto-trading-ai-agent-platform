@@ -114,6 +114,8 @@ class CarryResult:
     episodes: tuple[Episode, ...]
     equity: tuple[Decimal, ...]
     buy_and_hold: tuple[Decimal, ...]
+    # Candle open times; may contain Amendment 3 trading-halt gaps.
+    times: tuple[datetime, ...] = ()
 
 
 def simulate(
@@ -298,7 +300,13 @@ def _simulate(
         equity.append(value / capital)
         holding.append(bh_units * spot.close * (1 - SLIP) * (1 - SPOT_FEE) / capital)
     return CarryResult(
-        data.symbol, capital, times[0], tuple(episodes), tuple(equity), tuple(holding)
+        data.symbol,
+        capital,
+        times[0],
+        tuple(episodes),
+        tuple(equity),
+        tuple(holding),
+        times,
     )
 
 
@@ -310,6 +318,15 @@ def set_summary(
     episodes = [e for r in results for e in r.episodes]
     positive = 0
     windows = []
+    times = results[0].times
+
+    def boundary(bar: int) -> datetime:
+        # Equity point ``bar`` is the open of candle ``bar``; the last one is
+        # the close of the final candle. Halt gaps keep real timestamps.
+        if not times:
+            return results[0].start + bar * HOUR
+        return times[bar] if bar < len(times) else times[-1] + HOUR
+
     for start, end in window_bounds(0, len(strategy_curve) - 1, 4):
         change = strategy_curve[end] - strategy_curve[start]
         positive += int(change > 0)
@@ -317,8 +334,8 @@ def set_summary(
             {
                 "start_bar": start,
                 "end_bar_exclusive": end,
-                "start": results[0].start + start * HOUR,
-                "end_exclusive": results[0].start + end * HOUR,
+                "start": boundary(start),
+                "end_exclusive": boundary(end),
                 "net_equity_change": change,
             }
         )
@@ -416,6 +433,14 @@ def evaluate_set(
         }
     try:
         data = [load_carry_data(directory, symbol, start, end) for symbol in symbols]
+        timelines = {tuple(c.open_time for c in d.spot) for d in data}
+        if len(timelines) > 1:
+            # Amendment 3 accepts halts per symbol; a set's portfolio curve adds
+            # bars position by position, so every symbol must miss the same hours.
+            raise StudyError(
+                "Carry set symbols must share the same 1h timeline; a trading "
+                "halt on only some symbols fails closed."
+            )
         per_symbol = capital / len(symbols)
         results = [simulate(d, margins, per_symbol) for d in data]
         naive = [simulate(d, margins, per_symbol, always_on=True) for d in data]

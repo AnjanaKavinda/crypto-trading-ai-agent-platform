@@ -167,6 +167,15 @@ def check_common_halts(
             and not missing_hours(rows[dataset], start_ms, end_ms) <= spot
         ):
             _fail(symbol, start_ms, f"{dataset} candle missing where Spot traded")
+    settled = set()
+    for row in rows.get("funding", []):
+        try:
+            settled.add(int(row[0]))
+        except (ValueError, IndexError):
+            continue  # unreadable rows already fail in validate_rows
+    if settled & spot:
+        # The simulator settles funding only on an existing candle.
+        _fail(symbol, start_ms, "funding settlement inside a trading halt")
 
 
 def scan_rows(
