@@ -1928,7 +1928,12 @@ def create_research_router() -> APIRouter:
     router = APIRouter(prefix="/api/research/spot", tags=["spot-research"])
 
     @router.get("/symbols", response_model=SpotSymbolsResponse)
-    async def get_symbols() -> SpotSymbolsResponse:
+    async def get_symbols(
+        include: Literal["approved", "all"] = Query(default="approved"),
+    ) -> SpotSymbolsResponse:
+        # EX1: the default stays the five APPROVED pairs, so existing desk
+        # pickers never show a research coin without its status badge;
+        # ``include=all`` adds the RESEARCH symbols with ``status``.
         return SpotSymbolsResponse(
             instruments=tuple(
                 SpotSymbolView(
@@ -1939,6 +1944,7 @@ def create_research_router() -> APIRouter:
                     status=BY_INSTRUMENT[instrument].status,
                 )
                 for instrument, symbol in _SYMBOLS.items()
+                if include == "all" or BY_INSTRUMENT[instrument].status == "APPROVED"
             ),
             provider="binance-spot-public",
             redistribution="NOT_AUTHORIZED",

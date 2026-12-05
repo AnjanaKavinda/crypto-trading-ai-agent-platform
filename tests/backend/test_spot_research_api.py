@@ -625,20 +625,22 @@ def test_health_and_symbol_read_do_not_contact_provider() -> None:
     with client_for(research, allowed_origin="http://localhost:5173") as client:
         assert client.get("/health").status_code == 200
         symbols = client.get("/api/research/spot/symbols")
+        every = client.get("/api/research/spot/symbols", params={"include": "all"})
         missing = client.get(
             f"/api/research/spot/{INSTRUMENT}/candles",
             params={"timeframe": "1m", "limit": 21},
         )
 
-    listed = {i["symbol"]: i["status"] for i in symbols.json()["instruments"]}
-    assert [s for s, status in listed.items() if status == "APPROVED"] == [
+    assert [item["symbol"] for item in symbols.json()["instruments"]] == [
         "BTCUSDT",
         "ETHUSDT",
         "BNBUSDT",
         "SOLUSDT",
         "XRPUSDT",
     ]
-    # EX1: research symbols are listed with their status (PAXG included).
+    assert {i["status"] for i in symbols.json()["instruments"]} == {"APPROVED"}
+    # EX1: include=all adds the research symbols with their status.
+    listed = {i["symbol"]: i["status"] for i in every.json()["instruments"]}
     assert listed["PAXGUSDT"] == "RESEARCH" and len(listed) == 14
     assert missing.status_code == 404
     assert calls == []

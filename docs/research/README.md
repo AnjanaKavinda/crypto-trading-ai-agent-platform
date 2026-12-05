@@ -516,8 +516,10 @@ BCHUSDT, PAXGUSDT.
 - Research symbols go through exactly the same refresh, quality, snapshot and
   indicator path (`/api/research/spot/{instrument}/...`), with the same
   fail-closed checks.
-- `GET /api/research/spot/symbols` and `GET /api/research/readiness`
+- `GET /api/research/spot/symbols?include=all` and `GET /api/research/readiness`
   (`spot_symbols`) list every symbol with its `status`, for the desk's picker.
+  Without `include=all` the symbols endpoint still returns only the five
+  APPROVED pairs, so no picker shows a research coin without its badge.
 - Decisions, outcomes, the forward tracker and the signal engine stay on the
   APPROVED pairs. A research symbol gets signals only through its own
   per-symbol stage (first: C2 on PAXGUSDT from the E2v tracker), and they stay
