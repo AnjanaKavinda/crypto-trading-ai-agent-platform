@@ -139,7 +139,7 @@ test("live candles: REST history after the last validated close, the kline strea
   const T0 = Date.UTC(2026, 11, 4, 0);
   const fetcher = async (url) => { fetches.push(url); return { ok: true, json: async () => url.includes("/klines") ? [
     [T0, "100", "110", "95", "105", "10", T0 + H - 1], [T0 + H, "105", "108", "104", "106", "4", T0 + 2 * H - 1]] : { lastUpdateId: 1, bids: [["99", "1"]], asks: [["101", "1"]] } }; };
-  const feed = createLiveFeed({ market: "spot", symbol: "BTCUSDT", interval: "1h", since: T0 - 1, WebSocket: FakeSocket, fetch: fetcher,
+  const feed = createLiveFeed({ market: "spot", symbol: "BTCUSDT", interval: "1h", since: T0, WebSocket: FakeSocket, fetch: fetcher,
     now: () => T0 + H + 60_000, setTimeout: () => 0, clearTimeout: () => {} });
   assert.match(feed.endpoints.stream, /btcusdt@kline_1h$/);
   feed.start();

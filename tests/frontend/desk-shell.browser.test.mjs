@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { DESK_TABS } from "../../apps/web/src/desk-state.mjs";
 import { captureScreenshot, SCREENSHOT_VIEWPORTS, screenshotDir } from "./screenshots.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
@@ -38,7 +39,7 @@ test("desk: one page, tabs route by hash without iframes, API failures fail clos
   const { server, origin } = await startServer();
   let browser;
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = quietAutoRefresh(await chromium.launch({ headless: true }));
     const page = await browser.newPage();
     const apiCalls = [];
     // The local API is down: every read fails, nothing is invented.
@@ -110,7 +111,7 @@ test("UR1/UR3/UR5: Today lists the coins and verdicts; coin and timeframe persis
   });
   let browser;
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = quietAutoRefresh(await chromium.launch({ headless: true }));
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const reads = [];
     const posts = [];
@@ -181,7 +182,7 @@ test("UR1/UR3/UR5: Today lists the coins and verdicts; coin and timeframe persis
 
     // The mini chart opens Charts on the same coin and timeframe.
     await page.locator("#today-chart").click();
-    await page.locator("#chart-container svg").waitFor();
+    await page.locator("#chart-container svg.chart-overlay").waitFor();
     assert.equal(await page.locator("#chart-heading").innerText(), "ETH/USDT");
     assert.equal(await page.locator('#timeframe-pills [data-timeframe="4h"]').getAttribute("aria-pressed"), "true");
     assert.deepEqual(await page.locator("#timeframe-pills .toolbar-shortcuts button").allInnerTexts(), ["15m", "1h", "4h", "1D"]);
@@ -191,7 +192,7 @@ test("UR1/UR3/UR5: Today lists the coins and verdicts; coin and timeframe persis
     await page.locator('#timeframe-pills [data-timeframe="1d"]').click();
     await page.waitForFunction(() => /1D/.test(document.querySelector("#desk-freshness").textContent));
     await page.reload();
-    await page.locator("#chart-container svg").waitFor();
+    await page.locator("#chart-container svg.chart-overlay").waitFor();
     assert.equal(await page.locator("#chart-heading").innerText(), "ETH/USDT");
     assert.equal(await page.locator('#timeframe-pills [data-timeframe="1d"]').getAttribute("aria-pressed"), "true");
     await page.getByRole("tab", { name: "Today" }).click();

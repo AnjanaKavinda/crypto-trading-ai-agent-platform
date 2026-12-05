@@ -7,7 +7,9 @@ import { createRequire } from "node:module";
 import { extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
+import { barCount } from "./chart-model.mjs";
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { chromium } = require("playwright");
@@ -34,7 +36,7 @@ test.before(async () => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
+  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
 });
 test.after(async () => {
   await browser?.close();
@@ -72,7 +74,7 @@ async function openDesk({ preferences } = {}) {
     return json({ code: "FORWARD_STRATEGY_NOT_REGISTERED" }, 404);
   });
   await page.goto(`${origin}/#charts`);
-  await page.locator("#chart-container svg").waitFor();
+  await page.locator("#chart-container svg.chart-overlay").waitFor();
   return { page, requests };
 }
 
@@ -177,11 +179,11 @@ test("UF1/UF2: order-flow tools, strategy menu, replay, status bar and research 
     // Replay steps through the closed candles only.
     await page.locator("#replay-button").click();
     assert.match(await page.locator("#replay-label").innerText(), /^Replay · candle 37 of 60 · closed candles only$/);
-    assert.equal(await page.locator("#chart-container line.candle-wick").count(), 37);
+    assert.equal(await barCount(page), 37);
     await page.getByRole("button", { name: "Replay: one candle forward" }).click();
-    assert.equal(await page.locator("#chart-container line.candle-wick").count(), 38);
+    assert.equal(await barCount(page), 38);
     await page.getByRole("button", { name: "Exit replay" }).click();
-    assert.equal(await page.locator("#chart-container line.candle-wick").count(), 60);
+    assert.equal(await barCount(page), 60);
 
     // Status bar: real values for price/volume/data, readiness for the rest.
     const status = await page.locator("#of-status").innerText();

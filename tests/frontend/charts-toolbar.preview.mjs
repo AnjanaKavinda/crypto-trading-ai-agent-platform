@@ -62,14 +62,14 @@ try {
       await page.keyboard.press("Escape");
     }
     const candleRequests = report.requests.filter((url) => url.includes("/candles?")).length;
-    await page.locator("#chart-container svg").evaluate((el) => { el.dataset.identity = "real-chart"; });
+    await page.locator("#chart-container svg.chart-overlay").evaluate((el) => { el.dataset.identity = "real-chart"; });
     await page.locator("#chart-type-menu > summary").click();
     await page.locator('[data-control="favorite-favoriteStyles-line"]').click();
-    assert.equal(await page.locator("#chart-container svg").getAttribute("data-identity"), "real-chart");
+    assert.equal(await page.locator("#chart-container svg.chart-overlay").getAttribute("data-identity"), "real-chart");
     await page.keyboard.press("Escape");
     await page.locator("#timeframe-menu > summary").click();
     await page.locator('[data-control="favorite-favoriteTimeframes-1h"]').click();
-    assert.equal(await page.locator("#chart-container svg").getAttribute("data-identity"), "real-chart");
+    assert.equal(await page.locator("#chart-container svg.chart-overlay").getAttribute("data-identity"), "real-chart");
     await page.keyboard.press("Escape");
     assert.equal(report.requests.filter((url) => url.includes("/candles?")).length, candleRequests);
     for (const [style, selector] of [["bars", ".ohlc-bar"], ["hollow", ".hollow-body"], ["line", ".close-price-line"], ["step", ".close-price-line"], ["candles", ".candle-body"]]) {
@@ -128,7 +128,7 @@ try {
     await page.locator('[data-control="interval-shortcut-1d"]').click();
     await page.waitForFunction(() => !/Reading|Loading/.test(document.querySelector("#snapshot-status").textContent), null, { timeout: 60000 });
     assert.match(await page.locator("#chart-heading").innerText(), /ETH/);
-    assert.match(await page.locator("#chart-container svg").getAttribute("aria-label"), /ETHUSDT 1d/);
+    assert.match(await page.locator("#chart-container svg.chart-overlay").getAttribute("aria-label"), /ETHUSDT 1d/);
     report.finalSelection = { market: await page.locator("#chart-heading").innerText(), status: await page.locator("#snapshot-status").innerText(), evidence: await page.locator("#markers-body").innerText() };
     await page.reload();
     await page.locator("#chart-type-menu > summary").waitFor();

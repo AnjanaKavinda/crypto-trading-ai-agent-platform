@@ -1,8 +1,25 @@
 # Local Spot research workspace
 
+## Chart engine (#598)
+
+Charts are drawn with **TradingView Lightweight Charts™ v5.2.1** (Apache-2.0),
+vendored as the standalone ES module (its one dependency, `fancy-canvas` 2.1.0,
+MIT, is bundled inside it). Nothing is fetched at run time.
+
+| File (`src/vendor/lightweight-charts/`) | sha256 |
+| --- | --- |
+| `lightweight-charts.standalone.production.mjs` | `1bb1ee79f9d4dd17261b53d930f7a8995748276f80e7ba0e24412b5068062f5f` |
+| `LICENSE` (Apache-2.0, from the npm package) | `70c9d5382506dd184465425c08a99ad9bd6d9ac1313c252968ba0b585e5ef823` |
+| `NOTICE` (from the v5.2.1 tag) | `f76c6afab94884448f0426e30d6e9d555ca7247894cd3484e477d2f87513036e` |
+
+Source: npm `lightweight-charts@5.2.1` (shasum `5a27ead719573607d4d3483ad2728c055ccea8fd`).
+`.gitattributes` keeps these files byte-for-byte. Every chart shows the
+TradingView attribution logo (licence requirement) and a "Charts: TradingView
+Lightweight Charts™" link under it. To upgrade: replace the three files from
+the new release, update the hashes here and the version in `chart-engine.mjs`.
+
 ## Charts toolbar
 
-Charts uses the existing browser-native SVG renderer (no external chart library).
 The Market selector reads the API's approved Spot instruments; Futures feeds are
 not exposed by this API. Timeframe offers only 1h, 4h and 1D. Stars independently
 save interval/style favorites in the existing desk preference key. Menus and

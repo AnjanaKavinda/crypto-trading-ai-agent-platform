@@ -1,0 +1,3 @@
+# Vendored third-party files are kept byte-for-byte (their sha256 is recorded
+# in apps/web/README.md), so no line-ending conversion.
+src/vendor/** -text
