@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
 import { syntheticPage, syntheticSignal } from "./signals-fixture.mjs";
 
@@ -38,7 +39,7 @@ test.before(async () => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
+  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
 });
 test.after(async () => {
   await browser?.close();
@@ -107,7 +108,7 @@ test("U9: no order or execution control exists on any tab and Live trading OFF i
       await page.getByRole("tab", { name: tab }).click();
       assert.equal(await page.locator("#desk-live").isVisible(), true, `${tab}: Live trading OFF visible`);
       assert.match(await page.locator("#desk-live").innerText(), /Live trading: OFF/);
-      if (tab === "Charts") await page.locator("#chart-container svg").waitFor();
+      if (tab === "Charts") await page.locator("#chart-container svg.chart-overlay").waitFor();
       // Visible text and accessible name of every control. The SIGNALS pill is
       // exempt: it only shows or hides illustrated BUY/SELL markers on the chart.
       const controls = await page.locator("button, a, [role=button], input[type=submit]").evaluateAll((nodes) =>

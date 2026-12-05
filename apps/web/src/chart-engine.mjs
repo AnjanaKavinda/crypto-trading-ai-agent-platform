@@ -57,6 +57,12 @@ export function createDeskChart(target, { document = globalThis.document, compac
   let syncing = false;
   let inspected = null;
   let redrawOverlay = () => {};
+  // Range sync follows the user (wheel, drag, keys, toolbar), never a data
+  // update such as a new live second or candle.
+  let userInput = 0;
+  const touched = () => { userInput = Date.now(); };
+  for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) stage.addEventListener(type, touched, { passive: true, capture: true });
+  stage.addEventListener("pointermove", (event) => { if (event.buttons) touched(); }, { passive: true, capture: true });
 
   const build = (next) => {
     chart?.remove();
@@ -77,14 +83,20 @@ export function createDeskChart(target, { document = globalThis.document, compac
     series = new Map();
     main = next.style === "none" ? null : mainSeriesFor(chart, next.style);
     chart.subscribeCrosshairMove((param) => {
-      if (param?.logical !== undefined && param.logical !== null && param.point) {
+      // The pointer left the chart: the readout goes back to the pinned candle.
+      if (!param?.point) { onCrosshair({ leave: true }); return; }
+      // Only real pointer moves (a data update under a still mouse is not one).
+      if (param.sourceEvent && param.logical !== undefined && param.logical !== null) {
         inspected = Math.round(param.logical);
         onCrosshair({ index: inspected, time: param.time, user: true });
       }
     });
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+      const visible = chart.timeScale().getVisibleRange();
+      if (visible) { target.dataset.visibleFrom = String(visible.from); target.dataset.visibleTo = String(visible.to); }
       redrawOverlay();
-      if (!syncing) onRange(chart.timeScale().getVisibleRange(), chart.timeScale().getVisibleLogicalRange());
+      if (!syncing && Date.now() - userInput < 1500) onRange(chart.timeScale().getVisibleRange(), chart.timeScale().getVisibleLogicalRange());
+      else if (!syncing) onRange(null, null);
     });
     structure = next.structure;
   };
@@ -112,7 +124,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     if (step === undefined && jump === undefined) return;
     event.preventDefault();
     const next = Math.max(0, Math.min(count - 1, jump ?? (inspected ?? count - 1) + step));
-    host.inspect(next, { user: true });
+    host.inspect(next, { user: true, keyboard: true });
     if (range && (next < range.from || next > range.to)) time.scrollToPosition(next - count + 1 + Math.floor((range.to - range.from) / 2), false);
   });
   stage.addEventListener("dblclick", (event) => {
@@ -162,9 +174,13 @@ export function createDeskChart(target, { document = globalThis.document, compac
         }
         api.setData(item.data);
       }
+      // Pane sizes as stretch factors: the price pane gets its height, each
+      // sub-pane PANE_HEIGHT px (COLLAPSED_PANE px when collapsed).
+      const panesApi = chart.panes();
+      const subHeights = (next.panes ?? []).map((pane) => (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT));
+      panesApi[0]?.setStretchFactor(Math.max(1, next.height - 30 - subHeights.reduce((sum, value) => sum + value, 0)));
+      subHeights.forEach((height, index) => panesApi[index + 1]?.setStretchFactor(height));
       if (rebuilt) {
-        const panesApi = chart.panes();
-        (next.panes ?? []).forEach((pane, index) => panesApi[index + 1]?.setHeight(pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT));
         if (next.keepRange && previous) chart.timeScale().setVisibleLogicalRange(previous);
         else if (next.initialBars) {
           const count = next.bars.length;
@@ -176,8 +192,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
         engine: ENGINE,
         style: next.style,
         bars: next.bars,
-        overlays: (next.overlays ?? []).map(({ key, label, className, data }) => ({ key, label, className, data })),
-        panes: (next.panes ?? []).map(({ id, title, series: items, collapsed }) => ({ id, title, collapsed, series: items.map(({ key, label, className, data }) => ({ key, label, className, data })) })),
+        overlays: (next.overlays ?? []).map(({ key, label, className, data, color, width }) => ({ key, label, className, data, color, width })),
+        panes: (next.panes ?? []).map(({ id, title, series: items, collapsed }) => ({ id, title, collapsed, series: items.map(({ key, label, className, data, color, width }) => ({ key, label, className, data, color, width })) })),
         priceLines: next.priceLines ?? [],
       };
       target.dataset.chartStyle = next.style;
@@ -237,12 +253,12 @@ export function createDeskChart(target, { document = globalThis.document, compac
         header.style.top = `${rect.top - stageRect.top + 2}px`;
       });
     },
-    inspect(index, { user = false } = {}) {
+    inspect(index, { user = false, keyboard = false } = {}) {
       if (!chart || !main || !model?.bars?.[index]) return;
       inspected = index;
       const bar = model.bars[index];
       chart.setCrosshairPosition(bar.close ?? bar.value, bar.time, main);
-      onCrosshair({ index, time: bar.time, user });
+      onCrosshair({ index, time: bar.time, user, keyboard });
     },
     // Other panels: move the crosshair to the same time (no event back).
     showTime(time) {
@@ -251,16 +267,19 @@ export function createDeskChart(target, { document = globalThis.document, compac
       if (index < 0) index = model.bars.length - 1;
       const bar = model.bars[index];
       chart.setCrosshairPosition(bar.close ?? bar.value, bar.time, main);
+      target.dataset.crosshairTime = String(bar.time);
     },
     clearCrosshair() { chart?.clearCrosshairPosition(); },
     setVisibleRange(range) {
       if (!chart || !range) return;
       syncing = true;
+      target.dataset.syncedFrom = String(range.from);
       try { chart.timeScale().setVisibleRange(range); } catch { /* range outside data */ }
       syncing = false;
       redrawOverlay();
     },
     zoom(factor) {
+      touched();
       const time = chart.timeScale();
       const range = time.getVisibleLogicalRange();
       if (!range) return;
@@ -268,12 +287,14 @@ export function createDeskChart(target, { document = globalThis.document, compac
       time.setVisibleLogicalRange({ from: range.to - span, to: range.to });
     },
     pan(bars) {
+      touched();
       const time = chart.timeScale();
       const range = time.getVisibleLogicalRange();
       if (range) time.setVisibleLogicalRange({ from: range.from + bars, to: range.to + bars });
     },
     reset() {
       if (!chart) return;
+      touched();
       chart.timeScale().fitContent();
       for (const pane of chart.panes()) for (const item of pane.getSeries()) item.priceScale().applyOptions({ autoScale: true });
     },

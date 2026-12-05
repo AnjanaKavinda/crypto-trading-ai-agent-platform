@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
 import { syntheticPage, syntheticSignal } from "./signals-fixture.mjs";
 
@@ -35,7 +36,7 @@ test.before(async () => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
+  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
 });
 test.after(async () => {
   await browser?.close();
@@ -73,7 +74,7 @@ async function openSignalsDesk({ signals, preferences = { mode: "pro", visible: 
     return json({ code: "FORWARD_STRATEGY_NOT_REGISTERED" }, 404);
   });
   await page.goto(`${origin}/#charts`);
-  await page.locator("#chart-container svg").waitFor();
+  await page.locator("#chart-container svg.chart-overlay").waitFor();
   return { page, requests };
 }
 

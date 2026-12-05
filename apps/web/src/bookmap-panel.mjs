@@ -112,7 +112,7 @@ export function renderBookmap(ctx, state, { document = globalThis.document, heig
     for (const bubble of bubbles) {
       const x = xOf(bubble.time);
       const y = g.priceY(bubble.price);
-      if (x === null || y === null || y < top || y > bottom) continue;
+      if (x === null || y === null || y < top || y > bottom || x < 0 || x > g.plotWidth) continue;
       const circle = document.createElementNS(SVG_NS, "circle");
       circle.setAttribute("cx", String(x));
       circle.setAttribute("cy", String(y));

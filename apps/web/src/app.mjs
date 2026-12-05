@@ -13,6 +13,7 @@ import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
+import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
 import { barData, histogramData, lineData, seconds, volumeData } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
@@ -1157,6 +1158,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const liveStart = validated.length;
   if (!allCandles.length) return empty(ctx.emptyText ?? "No candle observations were returned.");
   if (liveGap) target.dataset.liveGap = liveGap; else delete target.dataset.liveGap;
+  // The last close (exact, live or validated) for the price line and readers.
+  const lastCandle = allCandles.at(-1);
+  target.dataset.lastPrice = lastCandle.values.close.exact;
+  target.dataset.lastPriceTitle = lastCandle.source.live
+    ? `Live forming close (not validated): ${lastCandle.values.close.exact} ${lastCandle.values.close.unit}`
+    : `Exact returned close: ${lastCandle.values.close.exact} ${lastCandle.values.close.unit}`;
   const enabled = shownIndicators(preferences);
   const qualityValid = snapshot.data_quality?.status === "VALID" && snapshot.data_quality?.report_status === "VALID";
   const available = (id) => {
@@ -1288,7 +1295,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       if (Number.isFinite(x)) {
         const group = svgNode("g", { class: "live-boundary", "data-live-from": allCandles[liveStart].source.open_time });
         group.append(svgNode("line", { x1: x, x2: x, y1: top, y2: height, class: "live-boundary-line" }));
-        const label = svgNode("text", { x: x + 4, y: height - 8, class: "live-boundary-label" });
+        const nearEdge = x > width - 150;
+        const label = svgNode("text", { x: nearEdge ? x - 4 : x + 4, y: height - 8, class: "live-boundary-label", "text-anchor": nearEdge ? "end" : "start" });
         label.textContent = "LIVE — not validated →";
         group.append(label);
         svg.append(group);
@@ -1394,7 +1402,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const rowsActive = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
   const toggle = element("button", "", "legend-toggle");
   toggle.type = "button";
-  ctx.legendOpen ??= rowsActive.length <= 3;
+  ctx.legendOpen ??= !ctx.compact && rowsActive.length <= 3;
   const body = element("span", undefined, "legend-body");
   const setOpen = (open) => {
     ctx.legendOpen = open;
@@ -1515,7 +1523,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     target.dataset.inspectedIndex = String(at);
     return candle;
   };
-  ctx.crosshair = ({ index, user }) => {
+  ctx.crosshair = ({ index, user, keyboard, leave }) => {
+    if (leave) { inspect(ctx.pinned ?? allCandles.length - 1); return; }
+    if (keyboard) ctx.pinned = index;
     const candle = inspect(index);
     if (user) ctx.onInspect?.(candle.source.close_time);
   };
@@ -1527,6 +1537,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   };
   if (!ctx.inspected || ctx.inspectedSnapshot !== ctx.lastSnapshot) {
     ctx.inspectedSnapshot = ctx.lastSnapshot;
+    ctx.pinned = null;
     inspect(allCandles.length - 1);
   } else {
     inspect(Number(target.dataset.inspectedIndex ?? allCandles.length - 1));
@@ -1750,6 +1761,7 @@ export async function mountCharts({ desk }) {
   let refreshInFlight = false;
   let preferences = loadPreferences(localStorage);
   const selected = { instrumentId: null, timeframe: null };
+  let autoRefresh = { schedule() {} };
   // LV1: off until the owner turns it on with the toolbar chip.
   let onLiveFrame = () => {};
   let indicatorDialog = { open: () => {}, remove: () => {}, refresh: () => {} };
@@ -2172,6 +2184,7 @@ export async function mountCharts({ desk }) {
       renderLoaded(snapshot);
       markerAsOf = asOf;
       void loadMarkers(snapshot, { asOf });
+      autoRefresh.schedule();
     } catch (error) {
       showFailure(error, sequence);
     }
@@ -2355,7 +2368,11 @@ export async function mountCharts({ desk }) {
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
   $("#beginner-button").addEventListener("click", () => setPreferences({ ...preferences, mode: "beginner" }));
   $("#pro-button").addEventListener("click", () => setPreferences({ ...preferences, mode: "pro" }));
-  refreshButton.addEventListener("click", async () => {
+  refreshButton.addEventListener("click", () => { void runRefresh(); });
+  // The one validated refresh path: the Refresh button and CE6 auto-refresh.
+  // An auto-refresh failure keeps the data shown (stale, with the reason in
+  // the auto-refresh status) instead of clearing the chart.
+  async function runRefresh({ auto = false } = {}) {
     if (refreshInFlight || !selected.instrumentId || cutoff.value) return;
     const selectedInstrument = symbols.find((item) => item.instrument_id === selected.instrumentId);
     if (!selectedInstrument) return;
@@ -2384,13 +2401,41 @@ export async function mountCharts({ desk }) {
       void loadMarkers(snapshot);
       desk.seed(selectedInstrument, selectedTimeframe, response);
     } catch (error) {
+      if (auto) throw error;
       showFailure(error, sequence);
     } finally {
       refreshInFlight = false;
       refreshButton.textContent = "Explicitly refresh from provider";
       updateRefreshAvailability();
     }
+  }
+  // CE6: refresh the on-screen Spot snapshot shortly after each candle close
+  // while the desk is visible (default on; the header toggle turns it off).
+  let autoOn = loadAutoRefresh(localStorage);
+  const autoStatus = $("#auto-refresh-status");
+  const autoToggle = $("#auto-refresh-toggle");
+  const auto = autoRefresh = createAutoRefresh({
+    refresh: () => runRefresh({ auto: true }),
+    timeframeSeconds: () => (document.body.dataset.market === "futures" || cutoff.value ? 0 : TIMEFRAME_SECONDS[selected.timeframe] ?? 0),
+    enabled: () => autoOn,
+    onStatus: ({ state, text }) => {
+      if (!autoStatus) return;
+      autoStatus.textContent = text;
+      autoStatus.dataset.state = state;
+    },
   });
+  autoToggle?.setAttribute("aria-pressed", String(autoOn));
+  autoToggle?.addEventListener("click", () => {
+    autoOn = !autoOn;
+    saveAutoRefresh(localStorage, autoOn);
+    autoToggle.setAttribute("aria-pressed", String(autoOn));
+    autoToggle.textContent = autoOn ? "Auto-refresh: on" : "Auto-refresh: off";
+    auto.schedule();
+  });
+  if (autoToggle) autoToggle.textContent = autoOn ? "Auto-refresh: on" : "Auto-refresh: off";
+  desk.onChange(() => auto.schedule());
+  document.addEventListener("desk:market", () => auto.schedule());
+  auto.schedule();
   renderPreferences();
   await loadSymbols();
 }

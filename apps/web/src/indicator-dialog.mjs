@@ -241,7 +241,7 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
     path.setAttribute("stroke-linecap", "round");
     path.setAttribute("stroke-linejoin", "round");
     icon.append(path);
-    opener.replaceChildren(icon, ` Indicators ${count}`);
+    opener.replaceChildren(icon, `Indicators ${count}`);
     opener.setAttribute("aria-label", `Indicators: ${count} active. Open the indicators dialog.`);
   };
 

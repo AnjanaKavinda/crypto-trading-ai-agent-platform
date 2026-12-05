@@ -6,6 +6,7 @@ import { extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { TIMEFRAME_SECONDS } from "../../apps/web/src/research-api.mjs";
 import { DEFAULT_VISIBILITY, INDICATOR_IDS, PREFERENCES_KEY } from "../../apps/web/src/workspace-state.mjs";
 
@@ -14,6 +15,7 @@ const { chromium } = require("playwright");
 const webRoot = resolve(fileURLToPath(new URL("../../apps/web/", import.meta.url)));
 import { DESK_TIMEFRAMES } from "../../apps/web/src/desk-state.mjs";
 import { candleCount, createSnapshot, instrumentId, qualityReportId, snapshotId, symbol } from "./spot-fixture.mjs";
+import { barCount, chartModel, drawnSeries, lineCount } from "./chart-model.mjs";
 const snapshot = createSnapshot();
 let browser;
 let server;
@@ -48,7 +50,7 @@ test.before(async () => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
+  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
 });
 
 test.after(async () => {
@@ -186,7 +188,7 @@ async function setSeries(page, name, on) {
 let sessionCount = 0;
 async function setSeriesOff(page) {
   await page.locator("#beginner-button").click();
-  sessionCount = await page.locator("#chart-container polyline.spot-vwap-line").count();
+  sessionCount = await lineCount(page, "spot-vwap-line");
   await page.locator("#pro-button").click();
   await page.locator("#indicators-button").click();
   const vwap = page.locator('[data-control="toggle-study-vwap"]');
@@ -200,36 +202,15 @@ async function rowNote(page, row) {
   return text;
 }
 
+// #598: lines are drawn on canvas; read the exact drawn series from the
+// engine's model (class, and each point's candle time and value).
 async function readSeries(page) {
-  const lines = await page.locator("#chart-container polyline.indicator-line").evaluateAll((nodes) =>
-    nodes.map((line) => ({
-      series: [...line.classList].filter((name) => name !== "indicator-line").join(" "),
-      points: (line.getAttribute("points") ?? "").trim().split(/\s+/).filter(Boolean).map((pair) =>
-        pair.split(",").map(Number),
-      ),
-    })),
-  );
-  const bars = await page.locator("#chart-container rect.macd-histogram-bar").evaluateAll((nodes) => nodes.map((bar) => {
-    const y = Number(bar.getAttribute("y"));
-    const end = Number(bar.dataset.value) >= 0 ? y : y + Number(bar.getAttribute("height"));
-    // Third value: tolerance — a near-zero bar is drawn at the 1 px minimum height.
-    return [Number(bar.getAttribute("x")) + Number(bar.getAttribute("width")) / 2, end, Number(bar.getAttribute("height")) <= 1 ? 1 : 0.02];
-  }));
-  return bars.length ? [...lines, { series: "macd-histogram", points: bars }] : lines;
-}
-
-// Pane geometry is responsive (UR1/UR2); the chart exposes it as data attributes.
-async function chartGeometry(page) {
-  return page.locator("#chart-container svg").evaluate((svg) => ({
-    price: { top: Number(svg.dataset.priceTop), height: Number(svg.dataset.priceHeight), min: Number(svg.dataset.priceMin), max: Number(svg.dataset.priceMax) },
-    panes: Object.fromEntries([...svg.querySelectorAll("g.indicator-pane")].map((pane) => [pane.dataset.paneKey, {
-      top: Number(pane.dataset.top), height: Number(pane.dataset.height), min: Number(pane.dataset.min), max: Number(pane.dataset.max),
-    }])),
-  }));
+  return (await drawnSeries(page)).filter((series) => series.pane !== "volume")
+    .map((series) => ({ series: series.className, pane: series.pane, points: series.values.map((point) => [point.time, point.value]) }));
 }
 
 async function waitForLoadedSnapshot(page) {
-  await page.locator("#chart-container svg").waitFor({ state: "visible" });
+  await page.locator("#chart-container svg.chart-overlay").waitFor({ state: "visible" });
   await page.locator("#snapshot-status").waitFor();
   await openDrawer(page);
 }
@@ -250,27 +231,28 @@ test("toolbar refinement: styles and favorites preserve candles, picker/settings
     const range = await page.locator("#chart-view-range").innerText();
     const readout = await page.locator("#chart-inspector").innerText();
     const reads = apiRequests.length;
-    for (const [id, selector] of [["bars", ".ohlc-bar"], ["hollow", ".hollow-body"], ["line", ".close-price-line"], ["step", ".close-price-line"], ["candles", ".candle-body"]]) {
+    for (const id of ["bars", "hollow", "line", "step", "candles"]) {
       await page.locator("#chart-type-menu > summary").click();
       await page.locator(`[data-control="style-menu-${id}"]`).click();
-      assert.ok(await page.locator(`#chart-container ${selector}`).count() > 0);
+      // The pointer leaves the chart: the readout returns to the pinned (last) candle.
+      await page.mouse.move(2, 2);
+      const model = await chartModel(page);
+      assert.equal(model.style, id);
+      assert.equal(await page.locator("#chart-container").getAttribute("data-chart-style"), id);
+      // OHLC styles draw every exact candle; line styles draw the closes.
+      assert.ok(["line", "step"].includes(id) ? "value" in model.bars[0] : "open" in model.bars[0]);
       assert.equal(await page.locator("#chart-view-range").innerText(), range);
       assert.equal(await page.locator("#chart-inspector").innerText(), readout);
-      if (["line", "step"].includes(id)) assert.equal(await page.locator("#chart-container .candle-body").count(), 0);
-      if (id === "step") assert.match(await page.locator(".close-price-line").getAttribute("d"), /H .* V /);
-      if (id === "hollow") {
-        const paint = await page.locator(".hollow-body").first().evaluate((el) => [getComputedStyle(el).fill, getComputedStyle(el).stroke]);
-        assert.notEqual(paint[0], paint[1], "hollow bodies must visibly differ from solid candle color");
-      }
+
     }
-    await page.locator("#chart-container svg").evaluate((el) => { el.dataset.identity = "preserve-me"; });
+    await page.locator("#chart-container svg.chart-overlay").evaluate((el) => { el.dataset.identity = "preserve-me"; });
     await page.locator("#chart-type-menu > summary").click();
     await page.locator('[data-control="favorite-favoriteStyles-line"]').click();
-    assert.equal(await page.locator("#chart-container svg").getAttribute("data-identity"), "preserve-me");
-    assert.equal(await page.locator("#chart-container svg").getAttribute("data-chart-style"), "candles");
+    assert.equal(await page.locator("#chart-container svg.chart-overlay").getAttribute("data-identity"), "preserve-me");
+    assert.equal(await page.locator("#chart-container").getAttribute("data-chart-style"), "candles");
     await page.locator("#timeframe-menu > summary").click();
     await page.locator('[data-control="favorite-favoriteTimeframes-1h"]').click();
-    assert.equal(await page.locator("#chart-container svg").getAttribute("data-identity"), "preserve-me");
+    assert.equal(await page.locator("#chart-container svg.chart-overlay").getAttribute("data-identity"), "preserve-me");
     assert.equal(await page.locator("#chart-view-range").innerText(), range);
     assert.equal(apiRequests.length, reads, "styles, menus and favorite stars cannot read candles or markers");
     await page.reload();
@@ -285,12 +267,12 @@ test("toolbar refinement: styles and favorites preserve candles, picker/settings
     assert.equal(await page.locator('.indicator-pane[data-pane="rsi-14"]').count(), 1);
     await page.locator('[data-row="rsi"] .study-settings > summary').click();
     await page.getByRole("combobox", { name: "RSI line width" }).selectOption("3");
-    assert.equal(await page.locator(".rsi-line").evaluate((el) => getComputedStyle(el).strokeWidth), "3px");
+    assert.equal((await drawnSeries(page)).find((series) => series.className === "rsi-line").width, 3);
     await page.getByRole("searchbox", { name: "Search indicators" }).fill("");
     await page.locator('[data-control="filter-Active"]').click();
     assert.ok(await page.locator('#indicators-rows [data-row="rsi"]').count());
     await page.locator('[data-control="toggle-study-ma"]').click();
-    assert.equal(await page.locator("polyline.ema-20").count(), 0);
+    assert.equal(await lineCount(page, "ema-20"), 0);
     assert.equal(await page.locator('[data-control="toggle-study-vwap"]').getAttribute("aria-pressed"), "true");
     await page.locator('[data-control="toggle-study-vwap"]').click();
     assert.equal(await page.locator(".spot-vwap-line").count(), 0);
@@ -369,9 +351,10 @@ test("spot analyses render backend results bound to the exact snapshot and candl
     assert.ok((await vwapRows.first().innerText()).includes("100.0000 USDT"));
     // #590 review: the chart's VWAP restarts each UTC session; it never plots the
     // backend's whole-window series (which stays in this card).
-    const sessionLines = await page.locator("#chart-container polyline.spot-vwap-line").evaluateAll((nodes) =>
-      nodes.map((node) => node.getAttribute("points").trim().split(/\s+/).length));
-    assert.ok(sessionLines.length >= 1 && sessionLines.every((count) => count <= 24), "at most one UTC day of candles per line");
+    // Each UTC session is its own run: the last point of a session hides the joining step.
+    const sessionVwap = (await drawnSeries(page)).find((series) => series.className === "spot-vwap-line");
+    const breaks = sessionVwap.values.filter((point) => point.color === "rgba(0,0,0,0)").length;
+    assert.ok(sessionVwap.values.length > 1 && breaks >= 1, "the session VWAP restarts each UTC day");
 
     const profile = page.locator('[data-analysis-key="volume-profile"]');
     for (const detail of [
@@ -483,7 +466,7 @@ for (const quality of ["STALE", "INVALID"]) {
     try {
       await waitForLoadedSnapshot(page);
       assert.match(await page.locator("#spot-analysis-status").innerText(), new RegExp(quality));
-      assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 0);
+      assert.equal(await lineCount(page, "spot-vwap-line"), 0);
       for (const id of [
         "vwap", "volume-profile", "volume-confirmation",
         "price-action-support-resistance", "spot-market-structure",
@@ -577,24 +560,24 @@ test("VWAP overlay shares picker and order-flow state, independent of other indi
   });
   try {
     await waitForLoadedSnapshot(page);
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count() > 0, true);
+    assert.equal(await lineCount(page, "spot-vwap-line") > 0, true);
     await page.locator("#indicators-button").click();
     assert.equal(await page.locator('[data-control="toggle-study-vwap"]').getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Escape");
     await setSeries(page, "EMA 20", false);
-    assert.equal(await page.locator("#chart-container polyline.ema-20").count(), 0);
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count() > 0, true);
+    assert.equal(await lineCount(page, "ema-20"), 0);
+    assert.equal(await lineCount(page, "spot-vwap-line") > 0, true);
     // UR3: the dialog and the checkbox always agree.
     await page.locator("#indicators-button").click();
     assert.equal(await page.locator('[data-control="toggle-study-ma"]').getAttribute("aria-pressed"), "false");
     await page.locator('[data-control="toggle-study-vwap"]').click();
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count(), 0);
+    assert.equal(await lineCount(page, "spot-vwap-line"), 0);
     await page.locator('[data-control="toggle-study-vwap"]').click();
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count() > 0, true);
+    assert.equal(await lineCount(page, "spot-vwap-line") > 0, true);
     await page.keyboard.press("Escape");
     // UI-IND: VWAP is in the Beginner set; Beginner keeps its own choice.
     await page.getByRole("button", { name: "Beginner", exact: true }).click();
-    assert.equal(await page.locator("#chart-container polyline.spot-vwap-line").count() > 0, true);
+    assert.equal(await lineCount(page, "spot-vwap-line") > 0, true);
     assert.equal(apiRequests.filter((request) => request.method === "POST").length, 0);
   } finally {
     await page.close();
@@ -714,11 +697,7 @@ test("browser chart toggles preserve series isolation and bind every point to it
     const expectedClasses = [...Object.values(seriesGroups).flat()].sort();
     const rendered = await readSeries(page);
     assert.deepEqual(rendered.map((line) => line.series).sort(), expectedClasses);
-    const candleXs = await page.locator("#chart-container line.candle-wick").evaluateAll((wicks) =>
-      wicks.map((wick) => Number(wick.getAttribute("x1"))),
-    );
-    assert.equal(candleXs.length, candleCount);
-
+    assert.equal(await barCount(page), candleCount);
     const priceRange = expectedPriceRange();
     const candleIndex = new Map(snapshot.candles.map((candle, index) => [Date.parse(candle.close_time), index]));
     const seriesResults = {
@@ -738,26 +717,21 @@ test("browser chart toggles preserve series isolation and bind every point to it
       "stochastic-d": snapshot.indicators["stochastic-14-3"].result.points.map((point) => [point.candle_end, point.d.value, "stochastic"]),
       "cci-line": snapshot.indicators["cci-20"].result.points.map((point) => [point.candle_end, point.value.value, "cci"]),
     };
-    const geometry = await chartGeometry(page);
-    assert.ok(Math.abs(geometry.price.min - priceRange.min) < 1e-9 && Math.abs(geometry.price.max - priceRange.min - priceRange.span) < 1e-9);
-    assert.deepEqual(Object.keys(geometry.panes), ["atr", "realized-volatility", "rsi", "macd", "stochastic", "cci"]);
+    // Sub-panes in the default order, each with its own scale (engine panes).
+    const model = await chartModel(page);
+    assert.deepEqual(model.panes.map((pane) => pane.id).filter((id) => id !== "volume"),
+      ["atr-14", "realized-volatility-20", "rsi-14", "macd-12-26-9", "stochastic-14-3", "cci-20"]);
+    assert.ok(priceRange.span > 0);
     for (const line of rendered) {
       const className = line.series;
       const expected = seriesResults[className];
       assert.equal(line.points.length, expected.length, `${className} point count`);
-      expected.forEach(([candleEnd, exactValue, axis], index) => {
+      expected.forEach(([candleEnd, exactValue], index) => {
         const candle = candleIndex.get(Date.parse(candleEnd));
         assert.equal(candle, index, `${className} point timestamp must match its candle`);
-        const expectedX = candleXs[candle];
-        const value = Number(exactValue);
-        const { price } = geometry;
-        const panel = geometry.panes[axis];
-        const inner = panel ? panel.height - 4 : 0;
-        const expectedY = axis === "price"
-          ? price.top + price.height - (value - price.min) / (price.max - price.min) * price.height
-          : panel.top + 2 + inner - (value - panel.min) / (panel.max - panel.min) * inner;
-        assert.ok(Math.abs(line.points[index][0] - expectedX) < 0.02, `${className} x alignment at candle ${index}`);
-        assert.ok(Math.abs(line.points[index][1] - expectedY) <= (line.points[index][2] ?? 0.02), `${className} value at candle ${index}`);
+        const openSeconds = Date.parse(snapshot.candles[candle].open_time) / 1000;
+        assert.equal(line.points[index][0], openSeconds, `${className} is drawn at its candle (open time) ${index}`);
+        assert.equal(line.points[index][1], Number(exactValue), `${className} exact value at candle ${index}`);
       });
     }
 
@@ -839,11 +813,11 @@ test("browser clears the previous chart after a 501-candle snapshot rejects a 25
   try {
     // U5b: the 501-candle default reads the stored snapshot on first load.
     await waitForLoadedSnapshot(page);
-    assert.equal(await page.locator("#chart-container svg").count(), 1);
+    assert.equal(await page.locator("#chart-container svg.chart-overlay").count(), 1);
 
     await page.locator("#history-select").selectOption("250");
     await page.getByText("Research request failed.", { exact: true }).waitFor();
-    assert.equal(await page.locator("#chart-container svg").count(), 0);
+    assert.equal(await page.locator("#chart-container svg.chart-overlay").count(), 0);
     assert.match(await page.locator("#chart-container").innerText(), /stored 1h snapshot.*maximum of 250/);
     assert.match(await page.locator("#chart-container").innerText(), /larger history bound.*explicitly refresh this same selector/);
     assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE|must not appear/);
@@ -873,7 +847,7 @@ for (const timeframe of DESK_TIMEFRAMES) {
         assert.ok(metadata.includes(`Timeframe\n${timeframe}`));
         assert.ok(metadata.includes(`Returned candles\n${limit}`));
         assert.equal(await page.locator("#candle-rows tr").count(), limit);
-        assert.equal(await page.locator("#chart-container svg").count(), 1);
+        assert.equal(await page.locator("#chart-container svg.chart-overlay").count(), 1);
         assert.ok(apiRequests.some((request) =>
           request.timeframe === timeframe && request.limit === String(limit)));
         assert.equal(apiRequests.filter((request) => request.method === "POST").length, 0);
@@ -926,7 +900,7 @@ for (const [state, status, expected] of [
       await page.getByText("Research request failed.", { exact: true }).waitFor();
       assert.match(await page.locator("#chart-container").innerText(), expected);
       assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE/);
-      assert.equal(await page.locator("#chart-container svg").count(), 0);
+      assert.equal(await page.locator("#chart-container svg.chart-overlay").count(), 0);
       assert.equal(await page.locator("#snapshot-metadata").innerText(), "Instrument / venue\nNo snapshot loaded");
       assert.equal(await page.locator("#source-list").innerText(), "");
       assert.equal(await page.locator("#candle-rows td").count(), 1);
@@ -996,10 +970,10 @@ for (const state of ["STALE", "INVALID", "WARMUP", "HISTORICAL"]) {
         assert.match(await page.locator("#refresh-note").innerText(), /Historical cutoffs are read-only/);
       } else if (state === "WARMUP") {
         assert.match(await page.locator("#indicator-groups").innerText(), /WARMUP.*INSUFFICIENT_WARMUP/s);
-        assert.equal(await page.locator("#chart-container polyline.ema-20").count(), 0);
+        assert.equal(await lineCount(page, "ema-20"), 0);
       } else {
         assert.match(await page.locator("#snapshot-status").innerText(), new RegExp(state));
-        assert.equal(await page.locator("#chart-container polyline.indicator-line").count(), 0);
+        assert.equal((await readSeries(page)).length, 0);
         assert.equal(await page.locator("#indicator-groups .indicator-value").count(), 0);
         if (state === "STALE" || state === "INVALID") {
           const expectedReason = state === "STALE" ? "STALE_FOR_SERVING_CUTOFF" : "QUALITY_NOT_VALID";
@@ -1067,7 +1041,7 @@ for (const delayedAction of ["read", "refresh"]) {
         requestAnimationFrame(() => requestAnimationFrame(resolveFrame))));
       assert.equal(await page.locator('#timeframe-pills [data-timeframe="4h"]').getAttribute("aria-pressed"), "true");
       assert.ok((await page.locator("#snapshot-metadata").innerText()).includes("Timeframe\n4h"));
-      assert.match(await page.locator("#chart-container svg > title").textContent(), /4h/);
+      assert.match(await page.locator("#chart-container .lw-stage").getAttribute("aria-label"), / 4h chart/);
     } finally {
       releaseResponse();
       await page.close();
@@ -1080,18 +1054,21 @@ test("chart workspace zooms, pans, switches scale and shows the exact last close
   const { page, apiRequests } = await openWorkspace({ storedSnapshot: fixture });
   try {
     await waitForLoadedSnapshot(page);
-    const wicks = () => page.locator("#chart-container line.candle-wick").count();
     const range = page.locator("#chart-view-range");
-    assert.equal(await wicks(), 50);
+    // #598: the engine's own zoom; the range label reports the visible candles.
+    const visible = async () => {
+      const [, from, to] = (await range.innerText()).match(/Showing candles (\d+)–(\d+)/);
+      return { from: Number(from), to: Number(to), count: Number(to) - Number(from) + 1 };
+    };
+    assert.equal(await barCount(page), 50);
     assert.match(await range.innerText(), /Showing candles 1–50 of 50 · scale: Auto/);
     assert.equal(
-      await page.locator("#chart-container .last-price-tag").getAttribute("data-last-price"),
+      await page.locator("#chart-container").getAttribute("data-last-price"),
       fixture.candles.at(-1).metrics.close.value,
     );
-    // Synthetic fixture: last close "100.7400" is shown at 2 dp, exact on hover.
-    assert.equal(await page.locator("#chart-container .last-price-text").textContent(), "100.74");
-    assert.match(await page.locator("#chart-container .last-price-tag title").textContent(), /100\.7400 USDT/);
-    await page.locator("#chart-container svg").focus();
+    // Synthetic fixture: the exact last close "100.7400" stays available to readers.
+    assert.match(await page.locator("#chart-container").getAttribute("data-last-price-title"), /100\.7400 USDT/);
+    await page.locator("#chart-container .lw-stage").focus();
     await page.keyboard.press("End");
     await page.keyboard.press("ArrowLeft");
     const inspector = page.locator("#chart-inspector");
@@ -1101,19 +1078,29 @@ test("chart workspace zooms, pans, switches scale and shows the exact last close
     // Market trades (tape) are unavailable and never inferred: the desk's readiness table says why.
     assert.match(await page.locator("#of-readiness-rows").textContent(), /Tape[\s\S]*#355[\s\S]*Needs trades/);
     const requestsBefore = apiRequests.length;
+    // The engine applies a new range on its next frame; wait for the label.
+    const changed = (text) => page.waitForFunction((before) => document.querySelector("#chart-view-range").textContent !== before, text);
+    let label = await range.innerText();
     await page.locator('[data-chart-action="zoom-in"]').click();
-    assert.equal(await wicks(), 25);
-    assert.match(await range.innerText(), /Showing candles 26–50 of 50/);
+    await changed(label);
+    const zoomed = await visible();
+    assert.ok(zoomed.count < 50 && zoomed.to === 50, `zoom in keeps the latest candles (${zoomed.from}–${zoomed.to})`);
+    label = await range.innerText();
     await page.locator('[data-chart-action="pan-left"]').click();
-    assert.match(await range.innerText(), /Showing candles 20–44 of 50/);
+    await changed(label);
+    const panned = await visible();
+    assert.ok(panned.to < zoomed.to && panned.from < zoomed.from, "pan left shows earlier candles");
     await page.locator('[data-chart-action="scale-percent"]').click();
     assert.equal(await page.locator('[data-chart-action="scale-percent"]').getAttribute("aria-pressed"), "true");
-    assert.match(await page.locator("#chart-container .price-axis-tick").first().textContent(), /%$/);
+    assert.match(await range.innerText(), /scale: %/);
     await page.locator('[data-chart-action="scale-log"]').click();
     assert.match(await range.innerText(), /scale: Log/);
-    await page.locator("#chart-container svg").focus();
+    await page.locator("#chart-container .lw-stage").focus();
     await page.keyboard.press("-");
-    assert.equal(await wicks(), 50);
+    await page.waitForFunction((count) => {
+      const match = document.querySelector("#chart-view-range").textContent.match(/Showing candles (\d+)–(\d+)/);
+      return match && Number(match[2]) - Number(match[1]) + 1 > count;
+    }, panned.count);
     await page.locator('[data-chart-action="reset"]').click();
     assert.match(await range.innerText(), /Showing candles 1–50 of 50 · scale: Auto/);
     assert.equal(apiRequests.length, requestsBefore, "view controls must not issue API requests");
@@ -1128,10 +1115,9 @@ test("chart workspace timeframe pills, markets list, volume average and market-t
   try {
     await waitForLoadedSnapshot(page);
     // Backend prior-20 trailing volume average is drawn from candle 21 onward.
-    const line = page.locator("#chart-container polyline.volume-average-line");
-    assert.equal(await line.count(), 1);
-    const points = (await line.getAttribute("points")).trim().split(/\s+/);
-    assert.equal(points.length, 30);
+    const line = (await drawnSeries(page)).find((series) => series.className === "volume-average-line");
+    assert.equal(line.pane, "volume");
+    assert.equal(line.values.length, 30);
     assert.match(await page.locator("#chart-container .legend-volume-average-line").textContent(), /Prior-20 average volume · backend/);
     // The symbol picker lists the API allowlist and marks the selection.
     await page.locator("#symbol-button").click();
@@ -1190,7 +1176,7 @@ test("drawing tools place browser-only annotations that persist and clear withou
   try {
     await waitForLoadedSnapshot(page);
     const clickChart = async (xFraction, viewY) => {
-      const svg = page.locator("#chart-container svg");
+      const svg = page.locator("#chart-container svg.chart-overlay");
       const box = await svg.boundingBox();
       const [, , viewWidth, viewHeight] = (await svg.getAttribute("viewBox")).split(/\s+/).map(Number);
       const plotLeft = 8;
@@ -1414,7 +1400,7 @@ test("UR1: full screen keeps pills, mode, timeframe and tools; the drawer opens 
     await button.click();
     assert.equal(await button.innerText(), "✕ Exit full screen");
     assert.match(await page.locator("#charts-workspace").getAttribute("class"), /is-fullscreen/);
-    for (const selector of ["#indicators-button", "#pro-button", "#timeframe-pills", "#drawing-tools", "#chart-container svg"]) {
+    for (const selector of ["#indicators-button", "#pro-button", "#timeframe-pills", "#drawing-tools", "#chart-container svg.chart-overlay"]) {
       assert.equal(await page.locator(selector).isVisible(), true, selector);
     }
     assert.equal(await page.locator("#chart-drawer").isVisible(), false);

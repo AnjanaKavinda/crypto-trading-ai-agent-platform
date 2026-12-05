@@ -98,10 +98,11 @@ async function request(fetcher, path, options = {}, selector, policy = {}) {
     }
     if (!response.ok) {
       let code;
-      if (response.status === 422) {
+      if (response.status === 422 || response.status === 429) {
         try {
           const problem = await response.json();
-          if (["SPOT_CANDLE_LIMIT_EXCEEDED", "STRATEGY_NOT_REGISTERED"].includes(problem?.code)) code = problem.code;
+          // Allowlisted codes only (429: busy or rate-limited refresh, CE6 retries those).
+          if (["SPOT_CANDLE_LIMIT_EXCEEDED", "STRATEGY_NOT_REGISTERED", "REFRESH_ALREADY_RUNNING", "REFRESH_RATE_LIMITED"].includes(problem?.code)) code = problem.code;
         } catch {
           // Unreadable or unrecognized problems retain the generic safe message.
         }

@@ -7,7 +7,11 @@ import { createRequire } from "node:module";
 import { extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
+import { barCount, chartModel, drawnSeries, lineCount } from "./chart-model.mjs";
+// Live (not validated) bars are the translucent ones in the drawn model.
+const liveBars = async (page) => ((await chartModel(page))?.bars ?? []).filter((bar) => bar.color).length;
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { chromium } = require("playwright");
@@ -34,7 +38,7 @@ test.before(async () => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true });
+  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
 });
 test.after(async () => {
   await browser?.close();
@@ -74,7 +78,7 @@ async function openDesk({ preferences, mutate } = {}) {
     return json({ code: "FORWARD_STRATEGY_NOT_REGISTERED" }, 404);
   });
   await page.goto(`${origin}/#charts`);
-  await page.locator("#chart-container svg").waitFor();
+  await page.locator("#chart-container svg.chart-overlay").waitFor();
   return { page, requests };
 }
 
@@ -112,14 +116,14 @@ test("UI-IND: Indicators dialog — sets, categories, ADD/REMOVE, settings, lege
     await page.locator('[data-control="setting-donchian-period"]').dispatchEvent("change");
     await page.keyboard.press("Escape");
     // Computed from the 60 validated candles on screen: period 10 leaves 9 warm-up candles.
-    const points = (await page.locator("#chart-container polyline.donchian-upper").getAttribute("points")).trim().split(/\s+/);
-    assert.equal(points.length, 51);
+    const donchian = (await drawnSeries(page)).find((series) => series.className === "donchian-upper");
+    assert.equal(donchian.values.length, 51);
     assert.match(await page.locator("#chart-container .overlay-legend").textContent(), /DC10 upper/);
     // Active indicators appear only on the chart's legend line (name + ✕).
     assert.equal(await page.locator("#study-legend").count(), 0);
     assert.match(await page.locator('#chart-container .html-legend [data-study="donchian"]').innerText(), /Donchian channel[\s\S]*DC10 upper/);
     await page.getByRole("button", { name: "Remove Donchian channel" }).click();
-    assert.equal(await page.locator("#chart-container polyline.donchian-upper").count(), 0);
+    assert.equal(await lineCount(page, "donchian-upper"), 0);
 
     // Choices persist per set: Beginner keeps its own, Pro its own.
     await page.locator("#indicators-button").click();
@@ -127,7 +131,7 @@ test("UI-IND: Indicators dialog — sets, categories, ADD/REMOVE, settings, lege
     await page.locator('[data-control="toggle-study-macd"]').click();
     await page.keyboard.press("Escape");
     await page.reload();
-    await page.locator("#chart-container svg").waitFor();
+    await page.locator("#chart-container svg.chart-overlay").waitFor();
     assert.equal(await page.locator('.indicator-pane[data-pane="macd-12-26-9"]').count(), 1);
     await page.locator("#beginner-button").click();
     assert.equal(await page.locator('.indicator-pane[data-pane="macd-12-26-9"]').count(), 0);
@@ -258,22 +262,22 @@ test("#590 review: drawing icons, live main chart (forming candle, boundary) and
     await page.locator("#live-chip").click();
     await page.locator("#chart-container .live-boundary").waitFor();
     assert.match(await page.locator("#chart-container .live-boundary-label").textContent(), /LIVE — not validated/);
-    assert.equal(await page.locator("#chart-container rect.candle-live").count(), 2);
+    assert.equal(await liveBars(page), 2);
     await page.waitForFunction(() => document.querySelector("#live-chip").dataset.state === "SYNCING" || document.querySelector("#live-chip").dataset.state === "LIVE");
     // The kline stream marks the forming candle; then each trade moves it.
     send({ e: "kline", k: { t: T0 + H4, T: T0 + 2 * H4 - 1, o: "100.1", h: "100.6", l: "99.6", c: "100.3", v: "3", x: false } });
     send({ e: "aggTrade", p: "123.45", q: "1", T: T0 + H4 + 1000, m: false });
-    await page.waitForFunction(() => document.querySelector("#chart-container .last-price-tag")?.dataset.lastPrice === "123.45");
+    await page.waitForFunction(() => document.querySelector("#chart-container")?.dataset.lastPrice === "123.45");
     assert.equal(await page.locator('#of-status [data-key="price"]').getAttribute("data-state"), "live");
     assert.match(await page.locator('#of-status [data-key="price"]').innerText(), /123\.45/);
     send({ e: "kline", k: { t: T0 + 2 * H4, T: T0 + 3 * H4 - 1, o: "123", h: "124", l: "122", c: "123.5", v: "1", x: false } });
-    await page.waitForFunction(() => document.querySelectorAll("#chart-container rect.candle-live").length === 3);
+    await page.waitForFunction(() => (document.querySelector("#chart-container").chartModel?.bars ?? []).filter((bar) => bar.color).length === 3);
     assert.ok(binance.every((path) => /\/api\/v3\/(depth|klines)$/.test(path)));
     assert.ok(requests.every((request) => request.method === "GET"), "live candles are never sent to the backend");
 
-    // 3 panels: the same chart component, live 1m candles, synced window and crosshair.
+    // 3 panels (#598): the footprint is the main chart component on live 1m
+    // candles; the heatmap is the Bookmap-style chart; window and crosshair sync.
     await page.locator('#layout-switch [data-layout="panels"]').click();
-    await page.waitForFunction(() => document.querySelectorAll("#of-panels svg[data-chart-style]").length === 2);
     await page.waitForFunction(() => ["SYNCING", "LIVE"].includes(document.querySelector("#live-chip").dataset.state));
     send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.6", "4"]], a: [] });
     const minute = Math.floor(Date.now() / M) * M;
@@ -281,26 +285,27 @@ test("#590 review: drawing icons, live main chart (forming candle, boundary) and
     send({ e: "aggTrade", p: "103.2", q: "2", T: Date.now(), m: false });
     send({ e: "aggTrade", p: "102.9", q: "0.5", T: Date.now(), m: true });
     await page.locator("#panel-chart-footprint .footprint-cell").first().waitFor();
-    await page.locator("#panel-chart-heatmap canvas.heatmap-layer").waitFor();
-    assert.equal(await page.locator("#panel-chart-heatmap .since-connect").count(), 1);
+    await page.locator("#panel-chart-heatmap canvas.bookmap-heatmap").waitFor();
+    await page.locator("#panel-chart-heatmap .trade-bubble").first().waitFor();
+    assert.equal(await page.locator("#panel-chart-heatmap .since-connect-line").count(), 1);
     for (const id of ["heatmap", "footprint"]) {
-      assert.ok(await page.locator(`#panel-chart-${id} .price-axis-tick`).count() > 2, `${id} price axis`);
-      assert.ok(await page.locator(`#panel-chart-${id} .time-axis-tick`).count() >= 2, `${id} time axis`);
-      assert.equal(await page.locator(`#panel-chart-${id} .last-price-tag`).count(), 1);
-      assert.equal(await page.locator(`#panel-chart-${id} [data-chart-action="zoom-in"]`).count(), 1);
+      assert.ok(await barCount(page, `#panel-chart-${id}`) > 0, `${id} draws on the chart engine`);
+      assert.ok(await page.locator(`#panel-chart-${id}`).getAttribute("data-engine"), `${id} engine`);
     }
-    const range = () => page.locator("#panel-chart-footprint .chart-view-range").innerText();
-    const before = await range();
-    await page.locator('#panel-chart-heatmap [data-chart-action="zoom-in"]').click();
-    await page.waitForFunction((text) => document.querySelector("#panel-chart-footprint .chart-view-range").textContent !== text, before);
-    const box = await page.locator("#panel-chart-heatmap svg").boundingBox();
-    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
-    const inspected = await page.locator("#panel-chart-heatmap svg").getAttribute("data-inspected-index");
-    assert.equal(await page.locator("#panel-chart-footprint svg").getAttribute("data-inspected-index"), inspected, "crosshair is shared");
+    assert.equal(await page.locator('#panel-chart-footprint [data-chart-action="zoom-in"]').count(), 1);
+    // Zooming the footprint moves the heatmap's time range too.
+    // (The heatmap only has data since connect, so the engine may clamp the range it shows.)
+    await page.locator('#panel-chart-footprint [data-chart-action="zoom-out"]').click();
+    await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap").dataset.syncedFrom);
+    assert.equal(await page.locator("#panel-chart-heatmap").getAttribute("data-synced-from"), await page.locator("#panel-chart-footprint").getAttribute("data-visible-from"));
+    // The crosshair over the footprint shows on the heatmap at the same time.
+    const box = await page.locator("#panel-chart-footprint .lw-stage").boundingBox();
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3);
+    await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap").dataset.crosshairTime);
     assert.match(await page.locator('[data-panel="liquidation"]').innerText(), /Futures only/);
-    const small = (await page.locator("#panel-chart-footprint svg").boundingBox()).height;
+    const small = (await page.locator("#panel-chart-footprint .lw-stage").boundingBox()).height;
     await page.getByRole("button", { name: "Maximise Footprint" }).click();
-    await page.waitForFunction((height) => document.querySelector("#panel-chart-footprint svg").getBoundingClientRect().height > height + 50, small);
+    await page.waitForFunction((height) => document.querySelector("#panel-chart-footprint .lw-stage").getBoundingClientRect().height > height + 50, small);
     assert.equal(await page.locator('#panel-chart-footprint [data-chart-action="zoom-in"]').count(), 1, "maximised is the same functional chart");
     await page.locator("#live-chip").click();
   } finally {
@@ -327,14 +332,14 @@ test("#590 review 2: STALE snapshot + live view draws no indicators; a broken ca
       return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
     });
     await page.locator("#chart-stale-offer").waitFor();
-    assert.equal(await page.locator("#chart-container polyline.donchian-upper").count(), 0, "STALE: no indicator");
+    assert.equal(await lineCount(page, "donchian-upper"), 0, "STALE: no indicator");
     await page.locator("#live-chip").click();
     await page.locator("#chart-container .live-gap").waitFor();
     assert.equal(await page.locator("#chart-container .live-gap-label").textContent(),
       "GAP — 2 candles missing after the last validated candle; later live candles are not shown");
-    assert.equal(await page.locator("#chart-container rect.candle-live").count(), 0, "nothing is drawn as if continuous");
-    assert.equal(await page.locator("#chart-container polyline.donchian-upper").count(), 0, "still no indicator with the live view on");
-    assert.equal(await page.locator("#chart-container polyline.ema-20").count(), 0);
+    assert.equal(await liveBars(page), 0, "nothing is drawn as if continuous");
+    assert.equal(await lineCount(page, "donchian-upper"), 0, "still no indicator with the live view on");
+    assert.equal(await lineCount(page, "ema-20"), 0);
     assert.ok(requests.every((request) => request.method === "GET"));
     await page.locator("#live-chip").click();
   } finally {

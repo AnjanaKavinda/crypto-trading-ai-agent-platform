@@ -16,6 +16,7 @@ function svg(document, tag, attributes = {}, text) {
 }
 
 const short = (value) => {
+  if (value === 0) return "0";
   const number = Math.abs(value);
   return number >= 1000 ? `${(value / 1000).toFixed(1)}k` : number >= 10 ? value.toFixed(0) : number >= 1 ? value.toFixed(1) : value.toFixed(3);
 };
@@ -78,9 +79,10 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
         group.append(svg(document, "text", { x: x + width / 2, y: top + h / 2 + 3.5, class: "footprint-text", "text-anchor": "middle" }, `${short(row.bid)} × ${short(row.ask)}`));
       }
     }
-    const low = g.priceY(candle.values.low.numeric);
-    if (low !== null) {
-      const y = Math.min(g.priceTop + g.priceHeight - 16, low + 14);
+    // Delta and volume go under the lowest row (or the candle low).
+    const lowest = Math.max(...rows.map((row) => g.priceY(row.low) ?? -Infinity), g.priceY(candle.values.low.numeric) ?? -Infinity);
+    if (Number.isFinite(lowest)) {
+      const y = Math.min(g.priceTop + g.priceHeight - 16, lowest + 12);
       group.append(
         svg(document, "text", { x: center, y, class: `footprint-delta delta-${delta >= 0 ? "up" : "down"}`, "text-anchor": "middle" }, `Δ ${delta >= 0 ? "+" : "−"}${short(Math.abs(delta))}`),
         svg(document, "text", { x: center, y: y + 12, class: "footprint-volume", "text-anchor": "middle" }, `V ${short(volume)}`),

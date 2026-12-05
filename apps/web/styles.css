@@ -807,3 +807,9 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .trade-sell { fill: rgba(239,68,68,.55); stroke: #fca5a5; }
 .chart-container .trade-bubble-label { fill: #f8fafc; font: 700 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
 .bookmap-heatmap { position: absolute; left: 0; top: 0; }
+.auto-refresh-toggle { cursor: pointer; background: #1a212b; color: #c3ccd6; border-color: var(--border-strong); }
+.auto-refresh-toggle[aria-pressed="true"] { background: #10241a; color: #7ee2a0; }
+.auto-refresh-status { background: #1a212b; color: var(--muted); }
+.auto-refresh-status[data-state="failed"] { background: #2c1517; color: #ff9b9b; }
+.auto-refresh-status[data-state="running"], .auto-refresh-status[data-state="waiting"] { background: #2a2312; color: #e9c46a; }
+.toolbar-button { display: inline-flex; align-items: center; gap: .3rem; }
