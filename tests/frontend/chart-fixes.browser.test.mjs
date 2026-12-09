@@ -173,7 +173,8 @@ test("F7: 1m is a live-only chart timeframe; validated-only features are off wit
     await oneMinute.click();
     // The live view turns on; the chart draws the public 1m candles, labelled.
     await page.waitForFunction(() => document.querySelector("#chart-container")?.dataset.liveOnly === "true" && (document.querySelector("#chart-container").chartModel?.bars?.length ?? 0) >= 20);
-    assert.equal(await page.locator("#live-chip").getAttribute("aria-pressed"), "true");
+    // The chip updates on the live view's throttled redraw.
+    await page.waitForFunction(() => document.querySelector("#live-chip").getAttribute("aria-pressed") === "true");
     assert.ok(binance.some((path) => /\/api\/v3\/klines\?symbol=BTCUSDT&interval=1m&limit=300$/.test(path)), "REST history for 1m");
     assert.match(await page.locator("#chart-live-only").innerText(), /^Live view — not evidence · 1m candles from the public Binance stream/);
     assert.equal(await page.locator('[data-control="interval-menu-1m"], [data-timeframe="1m"]').first().getAttribute("aria-pressed"), "true");

@@ -2,7 +2,7 @@
 // input below is SYNTHETIC (labelled; not market data or real results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { footprintBars, footprintLayout, heatmapBuckets, volumeProfileGeometry, VP_OPACITY } from "../../apps/web/src/chart-series.mjs";
+import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_OUTSIDE_BUFFER, footprintBars, footprintGapLabel, footprintLayout, heatmapBuckets, volumeProfileGeometry, VP_OPACITY } from "../../apps/web/src/chart-series.mjs";
 import { markerDetailHeader } from "../../apps/web/src/strategy-markers.mjs";
 import { timeframeMismatch, verdictBanner } from "../../apps/web/src/strategy-studies.mjs";
 import { bookColumn, createLiveFeed, intervalOpen } from "../../apps/web/src/live-feed.mjs";
@@ -150,4 +150,26 @@ test("F7 short timeframes are live-only choices; 2h–1W stay crossed out", () =
   for (const id of ["2h", "6h", "8h", "12h", "3d", "1w", "1M"]) assert.equal(by[id].available, false, id);
   assert.equal(by["4h"].liveOnly, false);
   assert.deepEqual(["1m", "3m", "30m"].map(intervalSeconds), [60, 180, 1800]);
+});
+
+// #620 review: a footprint candle without cells says why (SYNTHETIC times).
+const MIN = 60_000;
+const CONNECT = Date.UTC(2026, 11, 9, 12, 0);
+const candleAt = (open) => ({ openTime: open, closeTime: open + MIN - 1 });
+
+test("#620 footprint label: candles before the connect time read 'no trades since connect'", () => {
+  const context = { connectedAt: CONNECT, oldestTrade: CONNECT + 45 * MIN };
+  assert.equal(footprintGapLabel(candleAt(CONNECT - 5 * MIN), context), FOOTPRINT_BEFORE_CONNECT);
+  assert.equal(FOOTPRINT_BEFORE_CONNECT, "no trades since connect");
+});
+
+test("#620 footprint label: candles after connect but older than the oldest buffered trade read 'outside the 30-min trade buffer'", () => {
+  // Connected 60 minutes ago; the 30-minute buffer now starts 45 minutes after connect.
+  const context = { connectedAt: CONNECT, oldestTrade: CONNECT + 45 * MIN };
+  assert.equal(footprintGapLabel(candleAt(CONNECT + 10 * MIN), context), FOOTPRINT_OUTSIDE_BUFFER);
+  assert.equal(FOOTPRINT_OUTSIDE_BUFFER, "outside the 30-min trade buffer");
+  // Not 'no trades since connect': trades were received there.
+  assert.notEqual(footprintGapLabel(candleAt(CONNECT + 10 * MIN), context), FOOTPRINT_BEFORE_CONNECT);
+  // Inside the buffer with no cells: no label is claimed.
+  assert.equal(footprintGapLabel(candleAt(CONNECT + 50 * MIN), context), null);
 });

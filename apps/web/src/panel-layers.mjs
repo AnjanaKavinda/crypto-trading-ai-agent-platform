@@ -4,7 +4,7 @@
 //   footprint   wick + body strip and bid × ask cells per candle since connect
 //   liquidation the MODEL ESTIMATE map (Futures) and observed forced orders
 import { bucketSize, liquidationModel, liquidationRows } from "./panel-models.mjs";
-import { footprintCandle, footprintLayout } from "./chart-series.mjs";
+import { footprintCandle, footprintGapLabel, footprintLayout, FOOTPRINT_OUTSIDE_BUFFER } from "./chart-series.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -61,12 +61,18 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
   const group = svg(document, "g", { class: "footprint-layer", "data-bucket": layout.rowStep, "data-numbers": layout.numbers });
   const traded = [...footprint.values()];
   const largest = Math.max(1e-12, ...traded.map((cells) => Math.max(0, ...[...cells.values()].map((cell) => cell.bid + cell.ask))));
-  let quiet = null;
+  // Candles without cells: the last x of each reason, labelled once below.
+  const quiet = new Map();
+  const context = { connectedAt: state?.connectedAt ?? null, oldestTrade: state?.trades?.[0]?.time ?? null };
   g.candles.forEach((candle, index) => {
     const center = g.xOf(index);
     if (!Number.isFinite(center)) return;
     const cells = footprint.get(Date.parse(candle.source.open_time));
-    if (!cells?.size) { quiet = center; return; }
+    if (!cells?.size) {
+      const label = footprintGapLabel({ openTime: Date.parse(candle.source.open_time), closeTime: Date.parse(candle.source.close_time) }, context);
+      if (label) quiet.set(label, center);
+      return;
+    }
     const left = center - g.spacing * 0.46;
     const { values } = candle;
     const up = values.close.numeric >= values.open.numeric;
@@ -109,11 +115,13 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
       );
     }
   });
-  // Candles before the first trade since connect: say so instead of a body.
-  if (quiet !== null) {
-    const x = Math.min(quiet, g.left + g.plotWidth - 4);
-    group.append(svg(document, "text", { x, y: g.priceTop + 18, class: "footprint-quiet", "text-anchor": "end" }, "no trades since connect ←"));
-  }
+  // Candles without cells say why instead of showing a body: before the
+  // connection, or older than the 30-minute trade buffer.
+  [...quiet].forEach(([label, center], row) => {
+    const x = Math.min(center, g.left + g.plotWidth - 4);
+    const reason = label === FOOTPRINT_OUTSIDE_BUFFER ? "outside-buffer" : "before-connect";
+    group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${reason}`, "data-reason": reason, "text-anchor": "end" }, `${label} ←`));
+  });
   g.svg.append(group);
 }
 

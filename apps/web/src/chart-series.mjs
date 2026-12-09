@@ -209,3 +209,15 @@ export function footprintBars(bars, candles, footprint) {
   const any = traded.some(Boolean);
   return bars.map((bar, index) => (any && !traded[index] ? { time: bar.time } : { ...bar, color: clear, wickColor: clear, borderColor: clear }));
 }
+
+// #620 review: why a footprint candle has no cells. Before the connection
+// there were no trades to see; after it, a candle older than the oldest
+// buffered trade lost its trades to the 30-minute buffer (e.g. after a
+// timeframe change rebuilt the footprint). Otherwise null (no label).
+export const FOOTPRINT_BEFORE_CONNECT = "no trades since connect";
+export const FOOTPRINT_OUTSIDE_BUFFER = "outside the 30-min trade buffer";
+export function footprintGapLabel({ openTime, closeTime }, { connectedAt = null, oldestTrade = null } = {}) {
+  if (Number.isFinite(connectedAt) && closeTime < connectedAt) return FOOTPRINT_BEFORE_CONNECT;
+  if (Number.isFinite(oldestTrade) && openTime < oldestTrade) return FOOTPRINT_OUTSIDE_BUFFER;
+  return null;
+}
