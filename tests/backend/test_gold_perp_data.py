@@ -17,6 +17,7 @@ from trading_platform_api.research.candles import CandleDataError
 from trading_platform_api.research.futures_data import (
     HOUR_MS,
     fetch_futures_data,
+    gold_listing,
 )
 
 LISTED = datetime(2026, 1, 5, 2, 30, tzinfo=UTC)  # SYNTHETIC listing time
@@ -162,3 +163,48 @@ def test_carry_study_symbols_are_unchanged() -> None:
     from trading_platform_api.research.futures_data import SYMBOLS
 
     assert "XAUUSDT" not in SYMBOLS
+
+
+def test_tradifi_listing_is_accepted_for_xauusdt_only() -> None:
+    """claude-correction:ex2-tradfi-fix: Binance lists XAUUSDT as a
+    TRADIFI_PERPETUAL (SYNTHETIC response); the 4h funding grid is accepted."""
+    with gold_client(contract="TRADIFI_PERPETUAL") as client:
+        documents = fetch(client)
+    assert "interval=4h" in documents["funding"].split("\n", 1)[0]
+
+    def listing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "symbols": [
+                    {
+                        "symbol": "BTCUSDT",
+                        "contractType": "TRADIFI_PERPETUAL",
+                        "quoteAsset": "USDT",
+                        "status": "TRADING",
+                        "onboardDate": 0,
+                    }
+                ]
+            },
+        )
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(listing)) as client,
+        pytest.raises(CandleDataError, match="TRADIFI_PERPETUAL"),
+    ):
+        gold_listing(client, "BTCUSDT")
+
+
+def test_listing_failure_keeps_its_specific_reason() -> None:
+    with (
+        gold_client(contract="CURRENT_QUARTER") as client,
+        pytest.raises(CandleDataError) as raised,
+    ):
+        fetch(client)
+    message = str(raised.value)
+    assert "listing check failed" not in message
+    assert "contractType 'CURRENT_QUARTER'" in message
+    findings: list[str] = []
+    with gold_client(contract="CURRENT_QUARTER") as client:
+        with pytest.raises(CandleDataError, match="CURRENT_QUARTER"):
+            fetch(client, scan=findings)

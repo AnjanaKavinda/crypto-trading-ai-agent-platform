@@ -21,6 +21,13 @@ SYMBOLS = ("BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT")
 # funding interval Binance reports (never assumed). Not a carry-study symbol.
 GOLD_SYMBOLS = ("XAUUSDT",)
 DATA_SYMBOLS = SYMBOLS + GOLD_SYMBOLS
+# Explicit per-symbol allowlist of accepted Binance ``contractType`` values
+# (claude-correction:ex2-tradfi-fix, #516). Binance lists XAUUSDT as a
+# ``TRADIFI_PERPETUAL``; every other symbol must be a plain ``PERPETUAL``.
+DEFAULT_CONTRACT_TYPES = ("PERPETUAL",)
+ACCEPTED_CONTRACT_TYPES: dict[str, tuple[str, ...]] = {
+    "XAUUSDT": ("PERPETUAL", "TRADIFI_PERPETUAL"),
+}
 BASE_URL = "https://fapi.binance.com"
 HOUR_MS = 3_600_000
 FUNDING_MS = 8 * HOUR_MS
@@ -347,7 +354,8 @@ def format_dataset(
 def gold_listing(http: httpx.Client, symbol: str) -> tuple[int, int | None]:
     """(onboard time in ms, funding interval hours or None) as Binance reports.
 
-    The listing must be a TRADING USDT-margined perpetual. The interval comes
+    The listing must be a TRADING USDT-margined perpetual whose contract type
+    is in ``ACCEPTED_CONTRACT_TYPES`` for the symbol. The interval comes
     from ``/fapi/v1/fundingInfo``; a symbol it does not list has no reported
     interval (None), which fails closed in the caller: 8h is never assumed.
     """
@@ -356,13 +364,22 @@ def gold_listing(http: httpx.Client, symbol: str) -> tuple[int, int | None]:
     listed = [
         s for s in response.json().get("symbols", []) if s.get("symbol") == symbol
     ]
+    if len(listed) != 1:
+        raise CandleDataError(
+            f"{symbol}: listed {len(listed)} times on Binance, need 1"
+        )
+    item = listed[0]
+    accepted = ACCEPTED_CONTRACT_TYPES.get(symbol, DEFAULT_CONTRACT_TYPES)
     if (
-        len(listed) != 1
-        or listed[0].get("contractType") != "PERPETUAL"
-        or listed[0].get("quoteAsset") != "USDT"
-        or listed[0].get("status") != "TRADING"
+        item.get("contractType") not in accepted
+        or item.get("quoteAsset") != "USDT"
+        or item.get("status") != "TRADING"
     ):
-        raise CandleDataError(f"{symbol}: not a trading USDT perpetual on Binance")
+        raise CandleDataError(
+            f"{symbol}: not a trading USDT perpetual on Binance (contractType "
+            f"{item.get('contractType')!r}, accepted {', '.join(accepted)}; "
+            f"quoteAsset {item.get('quoteAsset')!r}; status {item.get('status')!r})"
+        )
     onboard = int(listed[0]["onboardDate"])
     response = http.get(f"{BASE_URL}/fapi/v1/fundingInfo")
     response.raise_for_status()
@@ -416,10 +433,17 @@ def fetch_futures_data(
     if gold:
         try:
             onboard, reported = gold_listing(http, symbol)
+        except CandleDataError:
+            # The specific reason (e.g. the contract type) is kept, never masked.
+            if owned:
+                http.close()
+            raise
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             if owned:
                 http.close()
-            raise CandleDataError(f"{symbol}: listing check failed") from exc
+            raise CandleDataError(
+                f"{symbol}: listing check failed: {type(exc).__name__}: {exc}"
+            ) from exc
         if reported is None:
             if scan is None:
                 if owned:

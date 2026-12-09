@@ -34,7 +34,9 @@ from trading_platform_api.research.candles import (
 from trading_platform_api.research.carry import run_carry_study
 from trading_platform_api.research.fetch import (
     DEFAULT_BASE_URL,
+    EXCHANGE_SHORT_ALLOWED,
     fetch_klines,
+    scan_spot_document,
     write_dataset,
 )
 from trading_platform_api.research.futures_data import fetch_futures_data
@@ -90,7 +92,16 @@ def _parser() -> argparse.ArgumentParser:
     fetch.add_argument(
         "--scan-only",
         action="store_true",
-        help="Futures only: list every data anomaly for each symbol; write nothing.",
+        help="List every data anomaly for each symbol; write nothing.",
+    )
+    fetch.add_argument(
+        "--accept-exchange-short",
+        action="store_true",
+        help=(
+            "Gold Amendment 1 only (PAXGUSDT 4h/1h, with --research-only): accept "
+            "candles the exchange closed early, unchanged, if the next candle "
+            "opens on schedule."
+        ),
     )
     fetch.add_argument("--timeframe", default="4h")
     fetch.add_argument("--start", default="2019-01-01")
@@ -325,6 +336,12 @@ def main(argv: list[str] | None = None) -> int:
             if not chosen:
                 print("Futures research requires at least one symbol.", file=sys.stderr)
                 return 2
+            if args.accept_exchange_short:
+                print(
+                    "--accept-exchange-short is for Spot gold-study fetches only.",
+                    file=sys.stderr,
+                )
+                return 2
             if args.timeframe != "1h" or args.base_url != DEFAULT_BASE_URL:
                 print(
                     "Futures research requires --timeframe 1h and fixed public endpoints.",
@@ -384,13 +401,56 @@ def main(argv: list[str] | None = None) -> int:
                         path.write_text(document, encoding="utf-8", newline="\n")
                     print(f"wrote {path}")
             return 1 if failed else 0
-        if args.include_mark or args.scan_only:
+        if args.include_mark:
+            print("--include-mark requires --market um-futures.", file=sys.stderr)
+            return 2
+        short = args.accept_exchange_short
+        if short and not (
+            args.research_only
+            and chosen
+            and all((s, args.timeframe) in EXCHANGE_SHORT_ALLOWED for s in chosen)
+        ):
             print(
-                "--include-mark and --scan-only require --market um-futures.",
+                "--accept-exchange-short is only for the gold-study fetches: "
+                "--research-only --symbols PAXGUSDT --timeframe 4h or 1h.",
                 file=sys.stderr,
             )
             return 2
         failed = 0
+        if args.scan_only:
+            for symbol in chosen:
+                try:
+                    document = fetch_klines(
+                        symbol=symbol,
+                        timeframe=args.timeframe,
+                        start=start,
+                        base_url=args.base_url,
+                        research_only=args.research_only,
+                        validate=False,
+                    )
+                    findings = scan_spot_document(
+                        document,
+                        research_only=args.research_only,
+                        allow_exchange_short=short,
+                    )
+                except (
+                    CandleDataError,
+                    ValueError,
+                    TypeError,
+                    IndexError,
+                    httpx.HTTPError,
+                ) as exc:
+                    findings = [f"WOULD FAIL: download error: {exc}"]
+                blocked = [f for f in findings if f.startswith("WOULD FAIL")]
+                failed += bool(blocked)
+                for finding in findings:
+                    print(f"SCAN {finding}")
+                print(
+                    f"RESULT {symbol} {args.timeframe}: "
+                    + ("would FAIL closed" if blocked else "would be accepted")
+                    + f" ({len(findings)} finding(s)); nothing written"
+                )
+            return 1 if failed else 0
         for symbol in chosen:
             try:
                 document = fetch_klines(
@@ -399,6 +459,7 @@ def main(argv: list[str] | None = None) -> int:
                     start=start,
                     base_url=args.base_url,
                     research_only=args.research_only,
+                    allow_exchange_short=short,
                 )
             except (CandleDataError, ValueError) as exc:
                 failed += 1

@@ -137,9 +137,16 @@ def _at(value: str) -> datetime:
 
 
 def load_paxg(path: Path, protocol: GoldStudyProtocol) -> CandleSeries:
-    """The PAXGUSDT 4h file; any data failure raises (fail closed)."""
+    """The PAXGUSDT 4h file; any data failure raises (fail closed).
+
+    Gold Amendment 1: a candle the exchange closed early is accepted unchanged
+    if it opens on schedule and the next candle opens on the next boundary;
+    the report lists each one under ``exchange_events``.
+    """
     try:
-        series = parse_candle_csv(path.read_text("utf-8"), research_only=True)
+        series = parse_candle_csv(
+            path.read_text("utf-8"), research_only=True, allow_exchange_short=True
+        )
     except OSError as exc:
         raise StudyError(f"{path.name}: file not readable") from exc
     except CandleDataError as exc:
@@ -246,7 +253,9 @@ def gold_informational(
     try:
         perp = load_dataset(futures_root, p.gi_symbol, "klines")
         funding = load_dataset(futures_root, p.gi_symbol, "funding")
-        spot = parse_candle_csv(paxg_1h.read_text("utf-8"), research_only=True)
+        spot = parse_candle_csv(
+            paxg_1h.read_text("utf-8"), research_only=True, allow_exchange_short=True
+        )
     except (OSError, ValueError, KeyError, IndexError) as exc:
         return {"status": "UNAVAILABLE", "reason": f"{type(exc).__name__}: {exc}"}
     if spot.symbol != p.symbol or spot.timeframe != "1h":
@@ -283,6 +292,7 @@ def gold_informational(
         "basis_weekday": _stats([b for at, b in basis if not weekend(at)]),
         "abs_hourly_move_weekend": _stats([m for at, m in moves if weekend(at)]),
         "abs_hourly_move_weekday": _stats([m for at, m in moves if not weekend(at)]),
+        "exchange_events": exchange_events(spot),
         "files": {
             "perp_klines_sha256": perp.sha256,
             "funding_sha256": funding.sha256,
@@ -291,8 +301,20 @@ def gold_informational(
     }
 
 
+def exchange_events(series: CandleSeries) -> list[str]:
+    """Gold Amendment 1: every exchange-shortened candle, used as published."""
+    return [
+        f"{series.symbol} {series.timeframe} candle {at.isoformat()} closed early "
+        "(exchange-shortened); OHLCV used as published"
+        for at in series.short_candles
+    ]
+
+
 GOLD_LIMITATIONS = (
     *LIMITATIONS,
+    "Amendment 1: exchange-shortened PAXGUSDT candles (opening on schedule, "
+    "closing early, followed by an on-time candle) are accepted unchanged and "
+    "listed under exchange_events; any other data problem still fails closed.",
     "PAXGUSDT 2021-09-30 to 2026-11-26 (GD) was seen in the tournament; it is a "
     "sanity check only. Only GU (2020-08-28 to 2021-09-29) is unseen.",
     "GU is about 13 months of one instrument; a pass only qualifies a candidate "
@@ -375,6 +397,7 @@ def run_gold_study(
             "last_open": paxg.last_open,
             "candles": len(paxg.candles),
             "content_sha256": paxg.content_sha256,
+            "exchange_events": exchange_events(paxg),
             "GU": {"status": "UNAVAILABLE", "reason": gu_problem}
             if gu_problem
             else {"status": "AVAILABLE", "candles": len(gu_candles)},
@@ -454,6 +477,9 @@ def to_markdown_gold(report: dict[str, Any]) -> str:
             f"| {row['candidate_id']} | {row['strategy']['strategy_id']} | "
             f"**{row['verdict']['status']}** | {gu_a} | {gu_b} | {gu_c} | {gd_a} |"
         )
+    events = report["dataset"].get("exchange_events") or []
+    lines += ["", "## exchange_events (Amendment 1)", ""]
+    lines += [f"- {e}" for e in events] if events else ["- none"]
     lines += ["", "## Verdict reasons", ""]
     for row in report["candidates"]:
         lines.append(f"- {row['candidate_id']}: {'; '.join(row['verdict']['reasons'])}")
