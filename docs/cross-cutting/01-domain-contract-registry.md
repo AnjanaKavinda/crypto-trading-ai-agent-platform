@@ -1236,6 +1236,31 @@ imports a report (allowed Origin, JSON ≤ 4 MiB), GET `/verdicts` lists them, G
 status derived from the latest matching verdict and the persisted snapshots.
 CLI: `python -m trading_platform_api.research record-verdict <report.json>`.
 
+**C-109 schema 2 — `ProtocolStudyVerdictRecord` (RV1, #621):** the verdict of
+an owner-imported, pre-registered study that is not a protocol v2 walk-forward
+study (`claude-correction:rv1-study-verdict-import` on #516).
+
+- **Accepted reports:** `FUTURES_CARRY` (`funding-carry-8h` v1 under
+  `futures-carry-holdout` v1) and `GOLD_STUDY` (`gold-study` v1, candidates G1–G3).
+- **Stored fields:**
+  - the SHA-256 of the exact report bytes;
+  - the report kind and creation time (null for carry, which records none);
+  - the carry report's own `report_sha256`;
+  - protocol id, version and digest;
+  - one candidate verdict per candidate: strategy id, version and digest, status
+    and reasons;
+  - every bound data file: set, symbol, dataset and digest.
+- **Statuses:** each kind has its own closed set: carry `PASS` / `FAIL` /
+  `INCONCLUSIVE` / `UNAVAILABLE`; gold `GOLD_HIST_PASS` / `FAIL` / `INCONCLUSIVE`.
+- **Import checks:** the import fails closed unless every digest equals the
+  current frozen definition (carry also its self digest, gold every candidate
+  exactly once).
+- **Identity and storage:** identity is UUIDv5 of the report digest, under a
+  namespace separate from schema 1. Schema 2 is listed separately, so schema 1
+  consumers, including the forward stage, are unchanged. No migration: the
+  lineage allowlist already holds C-109.
+- **Authority:** qualification, approval and execution flags are fixed false.
+
 ## C-110 — Signal-engine record (SE1, #578)
 
 C-110 schema 1 `SignalRecord` is one signal-engine evaluation of one strategy

@@ -100,3 +100,35 @@ def test_snapshot_windows_list_persisted_snapshots(persisted_service):
     assert windows and windows[0][1] == 50
     assert windows == tuple(sorted(windows, reverse=True))
     assert windows[0][0].tzinfo is not None
+
+
+def test_carry_and_gold_verdicts_are_stored_and_listed(database_url, tmp_path):
+    """RV1 (#621): SYNTHETIC carry and gold reports import as C-109v2."""
+    from test_protocol_verdict import carry_report, gold_report
+
+    engine = create_async_engine(database_url, poolclass=NullPool)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    stamp = datetime.now(UTC)
+    service = ForwardService(sessions, clock=lambda: stamp)
+    # Unique synthetic bytes so reruns against a retained database differ.
+    carry = json.dumps(
+        carry_report(tmp_path, margin_retrieved_at=stamp), sort_keys=True
+    ).encode()
+    gold = dict(gold_report(), created_at=stamp.isoformat())
+    gold_body = json.dumps(gold, sort_keys=True).encode()
+
+    async def check():
+        first, again = await asyncio.gather(
+            service.import_report(carry), service.import_report(carry)
+        )
+        assert first == again and first.schema_version == "2"
+        assert first.report_sha256 == sha256(carry).hexdigest()
+        stored_gold = await service.import_report(gold_body)
+        listed = await service.protocol_verdicts()
+        assert first in listed and stored_gold in listed
+        assert first not in await service.verdicts()
+
+    try:
+        asyncio.run(check())
+    finally:
+        asyncio.run(engine.dispose())
