@@ -39,7 +39,10 @@ from trading_platform_api.research.fetch import (
     scan_spot_document,
     write_dataset,
 )
-from trading_platform_api.research.futures_data import fetch_futures_data
+from trading_platform_api.research.futures_data import (
+    FUTURES_INTERVALS,
+    fetch_futures_data,
+)
 from trading_platform_api.research.gold_study import (
     GoldStudyProtocol,
     gold_informational,
@@ -353,9 +356,13 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 2
-            if args.timeframe != "1h" or args.base_url != DEFAULT_BASE_URL:
+            if (
+                args.timeframe not in FUTURES_INTERVALS
+                or args.base_url != DEFAULT_BASE_URL
+            ):
                 print(
-                    "Futures research requires --timeframe 1h and fixed public endpoints.",
+                    "Futures research requires --timeframe in "
+                    f"{', '.join(FUTURES_INTERVALS)} and fixed public endpoints.",
                     file=sys.stderr,
                 )
                 return 2
@@ -371,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
                             now=now,
                             include_mark=args.include_mark,
                             scan=findings,
+                            interval=args.timeframe,
                         )
                     except (CandleDataError, ValueError, httpx.HTTPError) as exc:
                         findings.append(f"WOULD FAIL: download error: {exc}")
@@ -391,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
                         start=start,
                         now=now,
                         include_mark=args.include_mark,
+                        interval=args.timeframe,
                     )
                 except (CandleDataError, ValueError, httpx.HTTPError) as exc:
                     failed += 1

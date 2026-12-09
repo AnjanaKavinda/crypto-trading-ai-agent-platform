@@ -94,7 +94,7 @@ def test_endpoint_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             404,
             "FUTURES_DATA_NOT_FOUND",
         )
-        unknown = client.get("/api/research/futures/DOGEUSDT")
+        unknown = client.get("/api/research/futures/PEPEUSDT")
         assert unknown.json()["code"] == "FUTURES_SYMBOL_NOT_RESEARCH"
         write_set(tmp_path)
         ok = client.get(path, params={"limit": 5})

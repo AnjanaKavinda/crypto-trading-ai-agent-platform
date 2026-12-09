@@ -32,7 +32,9 @@ from trading_platform_api.research.candles import CandleDataError
 from trading_platform_api.research.carry_inputs import _futures_rows
 from trading_platform_api.research.futures_data import (
     DATA_SYMBOLS,
+    FUTURES_INTERVALS,
     HOUR_MS,
+    interval_ms,
     validate_rows,
 )
 from trading_platform_api.research.report import StudyError
@@ -85,10 +87,10 @@ def _header(path: Path) -> dict[str, str]:
     )
 
 
-def _path(root: Path, symbol: str, dataset: str) -> Path:
+def _path(root: Path, symbol: str, dataset: str, interval: str = "1h") -> Path:
     folder = root / "um-futures"
     if dataset != "funding":
-        return folder / f"{symbol}_{dataset}_1h.csv"
+        return folder / f"{symbol}_{dataset}_{interval}.csv"
     # EX2: the funding interval is the one Binance reported (e.g. 8h or 4h);
     # exactly one funding file per symbol, else fail closed.
     found = sorted(folder.glob(f"{symbol}_funding_*h.csv"))
@@ -99,24 +101,32 @@ def _path(root: Path, symbol: str, dataset: str) -> Path:
     return found[0]
 
 
-def load_dataset(root: Path, symbol: str, dataset: str) -> Dataset:
-    path = _path(root, symbol, dataset)
+def load_dataset(
+    root: Path, symbol: str, dataset: str, kline_interval: str = "1h"
+) -> Dataset:
+    path = _path(root, symbol, dataset, kline_interval)
     interval = path.stem.rsplit("_", 1)[1]
     stat = path.stat()  # FileNotFoundError -> 404 by the caller
     key = (str(path), stat.st_size, stat.st_mtime_ns)
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
-    rows, digest = _futures_rows(path, symbol, dataset, funding_interval=interval)
+    funding = interval if dataset == "funding" else "8h"
+    rows, digest = _futures_rows(
+        path, symbol, dataset, funding_interval=funding, kline_interval=kline_interval
+    )
     start_ms = int(rows[0][0])
-    end_ms = int(rows[-1][0]) + (1 if dataset == "funding" else HOUR_MS)
+    end_ms = int(rows[-1][0]) + (
+        1 if dataset == "funding" else interval_ms(kline_interval)
+    )
     events = validate_rows(
         rows,
         symbol=symbol,
         dataset=dataset,
         start_ms=start_ms,
         end_ms=end_ms,
-        funding_ms=int(interval.removesuffix("h")) * HOUR_MS,
+        funding_ms=int(funding.removesuffix("h")) * HOUR_MS,
+        interval=kline_interval,
     )
     header = _header(path)
     loaded = Dataset(
@@ -137,10 +147,10 @@ def load_dataset(root: Path, symbol: str, dataset: str) -> Dataset:
     return loaded
 
 
-def _candle(row: tuple[str, ...]) -> dict[str, str]:
+def _candle(row: tuple[str, ...], step_ms: int = HOUR_MS) -> dict[str, str]:
     return {
         "open_time": _iso(int(row[0])),
-        "close_time": _iso(int(row[0]) + HOUR_MS),
+        "close_time": _iso(int(row[0]) + step_ms),
         "open": row[1],
         "high": row[2],
         "low": row[3],
@@ -164,16 +174,19 @@ def _provenance(dataset: str, loaded: Dataset) -> dict[str, Any]:
     }
 
 
-def futures_view(root: Path, symbol: str, limit: int) -> dict[str, Any]:
-    loaded = {name: load_dataset(root, symbol, name) for name in REQUIRED}
+def futures_view(
+    root: Path, symbol: str, limit: int, interval: str = "1h"
+) -> dict[str, Any]:
+    step = interval_ms(interval)
+    loaded = {name: load_dataset(root, symbol, name, interval) for name in REQUIRED}
     try:
-        loaded["mark"] = load_dataset(root, symbol, "mark")
+        loaded["mark"] = load_dataset(root, symbol, "mark", interval)
         mark_reason = None
     except FileNotFoundError:
         mark_reason = "MARK_FILE_NOT_FETCHED (fetch with --include-mark)"
     perp = loaded["klines"].rows[-limit:]
     first_ms = int(perp[0][0])
-    end_ms = int(perp[-1][0]) + HOUR_MS
+    end_ms = int(perp[-1][0]) + step
     in_window = [
         row for row in loaded["premium"].rows if first_ms <= int(row[0]) < end_ms
     ]
@@ -188,9 +201,10 @@ def futures_view(root: Path, symbol: str, limit: int) -> dict[str, Any]:
         "market": "usdm",
         "research_only": True,
         "temporal_context": "RESEARCH_SNAPSHOT",
+        "interval": interval,
         "window": {"start": _iso(first_ms), "end": _iso(end_ms), "limit": limit},
-        "perp_candles": [_candle(row) for row in perp],
-        "premium_index": [_candle(row) for row in in_window],
+        "perp_candles": [_candle(row, step) for row in perp],
+        "premium_index": [_candle(row, step) for row in in_window],
         "funding": funding,
         "funding_interval_ms": int(loaded["funding"].interval.removesuffix("h"))
         * HOUR_MS,
@@ -198,7 +212,7 @@ def futures_view(root: Path, symbol: str, limit: int) -> dict[str, Any]:
             None
             if mark_reason
             else [
-                _candle(row)
+                _candle(row, step)
                 for row in loaded["mark"].rows
                 if first_ms <= int(row[0]) < end_ms
             ]
@@ -221,7 +235,12 @@ def create_futures_router() -> APIRouter:
     async def symbols(request: Request) -> JSONResponse:
         _local_only(request)
         return JSONResponse(
-            {"label": LABEL, "symbols": list(DATA_SYMBOLS), "research_only": True},
+            {
+                "label": LABEL,
+                "symbols": list(DATA_SYMBOLS),
+                "intervals": list(FUTURES_INTERVALS),
+                "research_only": True,
+            },
             headers={"Cache-Control": "no-store"},
         )
 
@@ -230,8 +249,15 @@ def create_futures_router() -> APIRouter:
         request: Request,
         symbol: str,
         limit: int = Query(default=DEFAULT_LIMIT, ge=2, le=MAX_LIMIT),
+        interval: str = Query(default="1h", max_length=4),
     ) -> JSONResponse:
         _local_only(request)
+        if interval not in FUTURES_INTERVALS:
+            raise error(
+                422,
+                "FUTURES_INTERVAL_UNSUPPORTED",
+                f"Supported intervals: {', '.join(FUTURES_INTERVALS)}.",
+            )
         if symbol not in DATA_SYMBOLS:
             raise error(
                 404,
@@ -246,7 +272,7 @@ def create_futures_router() -> APIRouter:
                 f"Set {ROOT_ENV} to the research data folder.",
             )
         try:
-            content = futures_view(Path(raw_root), symbol, limit)
+            content = futures_view(Path(raw_root), symbol, limit, interval)
         except FileNotFoundError as exc:
             raise error(
                 404,

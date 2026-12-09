@@ -14,13 +14,41 @@ import httpx
 
 from trading_platform_api.research.candles import CSV_HEADER, CandleDataError
 from trading_platform_api.research.fetch import fetch_klines
+from trading_platform_api.timeframes import (
+    SPOT_TIMEFRAME_SECONDS,
+    SPOT_TIMEFRAMES,
+    anchor_seconds,
+)
 
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT")
+# EX5 (#623, claude-correction:ex5-intraday): the eight research coins'
+# USD-M perpetuals. Research data only, fetched from their listing without a
+# Spot leg (their Spot candles come through the EX1 snapshot path). Not
+# carry-study symbols.
+RESEARCH_PERP_SYMBOLS = (
+    "DOGEUSDT",
+    "ADAUSDT",
+    "AVAXUSDT",
+    "LINKUSDT",
+    "LTCUSDT",
+    "DOTUSDT",
+    "TRXUSDT",
+    "BCHUSDT",
+)
 # EX2 (#609): the gold perpetual. Research data only; it has no Binance Spot
 # market, so it is fetched without a Spot leg, from its listing, with the
 # funding interval Binance reports (never assumed). Not a carry-study symbol.
 GOLD_SYMBOLS = ("XAUUSDT",)
-DATA_SYMBOLS = SYMBOLS + GOLD_SYMBOLS
+DATA_SYMBOLS = SYMBOLS + RESEARCH_PERP_SYMBOLS + GOLD_SYMBOLS
+# Symbols fetched from their Binance listing (first candle recorded, no Spot leg).
+LISTED_SYMBOLS = RESEARCH_PERP_SYMBOLS + GOLD_SYMBOLS
+# owner-answer:EX5-funding-default (#516): a research perpetual that
+# /fapi/v1/fundingInfo does not list is validated on Binance's documented
+# default 8h, and the file says so. The gold perpetual keeps the strict EX2
+# rule (fail closed when not reported).
+DEFAULT_FUNDING_SOURCE = "binance-default-unlisted"
+# EX5: every fixed TF1 kline interval, for perpetual, premium and mark candles.
+FUTURES_INTERVALS = SPOT_TIMEFRAMES
 # Explicit per-symbol allowlist of accepted Binance ``contractType`` values
 # (claude-correction:ex2-tradfi-fix, #516). Binance lists XAUUSDT as a
 # ``TRADIFI_PERPETUAL``; every other symbol must be a plain ``PERPETUAL``.
@@ -38,6 +66,24 @@ MAX_ROWS = 200_000
 FUNDING_SNAP_TOLERANCE_MS = 1_000
 # Amendment 3: the longest run of missing 1h candles accepted as a trading halt.
 MAX_HALT_HOURS = 3
+
+
+def interval_ms(interval: str) -> int:
+    if interval not in SPOT_TIMEFRAME_SECONDS:
+        raise CandleDataError(f"Unsupported Futures research interval {interval}.")
+    return SPOT_TIMEFRAME_SECONDS[interval] * 1000
+
+
+def first_open_ms(interval: str, at_ms: int) -> int:
+    """The first candle open at or after ``at_ms`` on Binance's grid."""
+    step = interval_ms(interval)
+    anchor = anchor_seconds(interval) * 1000
+    return at_ms + (anchor - at_ms) % step
+
+
+def max_halt_candles(interval: str) -> int:
+    """Amendment 3 accepts a halt of at most 3 hours, in candles of ``interval``."""
+    return MAX_HALT_HOURS * HOUR_MS // interval_ms(interval)
 
 
 def _stamp(milliseconds: int) -> str:
@@ -68,6 +114,7 @@ def validate_rows(
     start_ms: int,
     end_ms: int,
     funding_ms: int = FUNDING_MS,
+    interval: str = "1h",
 ) -> list[str]:
     """Require the entire requested half-open grid; never repair provider data.
 
@@ -77,8 +124,14 @@ def validate_rows(
     Amendment 3: a run of at most ``MAX_HALT_HOURS`` missing 1h candles is
     accepted as a trading halt (the cross-market rule is checked by callers).
     """
-    step = funding_ms if dataset == "funding" else HOUR_MS
-    expected = start_ms + (-start_ms) % step
+    candle_ms = interval_ms(interval)
+    halt_limit = max_halt_candles(interval)
+    step = funding_ms if dataset == "funding" else candle_ms
+    expected = (
+        start_ms + (-start_ms) % step
+        if dataset == "funding"
+        else first_open_ms(interval, start_ms)
+    )
     events: list[str] = []
     previous = -1
     last_short = False
@@ -108,11 +161,11 @@ def validate_rows(
             dataset != "funding"
             and previous >= 0  # a halt needs a candle before it
             and expected < at < end_ms
-            and (at - expected) % HOUR_MS == 0
-            and (at - expected) // HOUR_MS <= MAX_HALT_HOURS
+            and (at - expected) % candle_ms == 0
+            and (at - expected) // candle_ms <= halt_limit
         ):
             events.append(
-                f"{symbol} {dataset} trading halt: {(at - expected) // HOUR_MS}"
+                f"{symbol} {dataset} trading halt: {(at - expected) // candle_ms}"
                 f" missing candle(s) from {_stamp(expected)}"
             )
             expected = at
@@ -132,15 +185,15 @@ def validate_rows(
                 if len(row) != 7:
                     raise ValueError("invalid candle row")
                 close_ms = int(row[6])
-                last_short = at <= close_ms < at + HOUR_MS - 1
+                last_short = at <= close_ms < at + candle_ms - 1
                 if last_short:
                     events.append(
                         f"{symbol} {dataset} candle {_stamp(at)} closed early"
                         f" at {_stamp(close_ms)}"
                     )
-                elif close_ms != at + HOUR_MS - 1:
+                elif close_ms != at + candle_ms - 1:
                     raise ValueError("close_time mismatch")
-                if at + HOUR_MS > end_ms:
+                if at + candle_ms > end_ms:
                     raise ValueError("unclosed candle")
                 opening, high, low, close, volume = map(_number, row[1:6])
                 if (
@@ -233,6 +286,7 @@ def scan_rows(
     start_ms: int,
     end_ms: int,
     funding_ms: int = FUNDING_MS,
+    interval: str = "1h",
 ) -> list[str]:
     """List every anomaly (never raises); used by ``--scan-only``."""
     found: list[str] = []
@@ -252,7 +306,8 @@ def scan_rows(
             kind = "extra settlement on the hour" if at % HOUR_MS == 0 else "off-grid"
             found.append(f"{symbol} funding: {kind} {_stamp(at)}")
         return found
-    expected = start_ms + (-start_ms) % HOUR_MS
+    step = interval_ms(interval)
+    expected = first_open_ms(interval, start_ms)
     for row in rows:
         try:
             at, close = int(row[0]), int(row[6])
@@ -260,21 +315,21 @@ def scan_rows(
             found.append(f"{symbol} {dataset}: unreadable row {row[:1]!r}")
             continue
         if at > expected:
-            count = (at - expected) // HOUR_MS
+            count = (at - expected) // step
             found.append(
                 f"{symbol} {dataset}: gap of {count} candle(s) from {_stamp(expected)}"
             )
         elif at < expected:
             found.append(f"{symbol} {dataset}: duplicate or out-of-order {_stamp(at)}")
-        if close < at + HOUR_MS - 1:
+        if close < at + step - 1:
             found.append(
                 f"{symbol} {dataset}: candle {_stamp(at)} closed early at {_stamp(close)}"
             )
-        elif close > at + HOUR_MS - 1:
+        elif close > at + step - 1:
             found.append(f"{symbol} {dataset}: candle {_stamp(at)} close_time too late")
-        expected = max(expected, at + HOUR_MS)
+        expected = max(expected, at + step)
     if expected < end_ms:
-        count = (end_ms - expected) // HOUR_MS
+        count = (end_ms - expected) // step
         found.append(
             f"{symbol} {dataset}: {count} missing candle(s) at the end from {_stamp(expected)}"
         )
@@ -318,11 +373,12 @@ def format_dataset(
     snapped: tuple[int, int] | None = None,
     funding_hours: int = 8,
     extra: dict[str, str] | None = None,
+    interval: str = "1h",
 ) -> str:
     header = (
         "funding_time_ms,funding_rate" if dataset == "funding" else ",".join(CSV_HEADER)
     )
-    interval = f"{funding_hours}h" if dataset == "funding" else "1h"
+    interval = f"{funding_hours}h" if dataset == "funding" else interval
     source = {
         "funding": "fundingRate",
         "premium": "premiumIndexKlines",
@@ -402,10 +458,15 @@ def fetch_futures_data(
     pause_seconds: float = 0.7,
     include_mark: bool = False,
     scan: list[str] | None = None,
+    interval: str = "1h",
 ) -> dict[str, str]:
     """Validate Spot + all three Futures datasets before the caller writes any file.
 
-    Only full hours before fetch time are requested. The current candle is
+    ``interval`` (EX5) is the kline interval of the perpetual, premium-index and
+    mark candles; funding is always the settlement history. The Spot leg (and
+    the cross-market halt rule) belongs to the carry symbols at 1h only; at
+    other intervals, and for listed research symbols, the perpetual is fetched
+    alone. Only closed candles before fetch time are requested. The current candle is
     deliberately outside the request, rather than silently dropping bad rows.
     Premium-index OHLC can legitimately be negative or zero (it is a rate).
     With ``scan`` (a list), nothing fails: every anomaly and every validation
@@ -414,23 +475,32 @@ def fetch_futures_data(
     if start.tzinfo is None or (now is not None and now.tzinfo is None):
         raise CandleDataError("Research fetch requires timezone-aware timestamps.")
     fetched = (now or datetime.now(UTC)).astimezone(UTC)
-    end_ms = int(fetched.timestamp()) // 3600 * HOUR_MS
     start_ms = int(start.timestamp() * 1000)
+    if interval not in FUTURES_INTERVALS:
+        _fail(symbol, start_ms, f"unsupported Futures research interval {interval}")
+    candle_ms = interval_ms(interval)
+    # The open of the candle forming at fetch time: only earlier candles count.
+    now_ms = int(fetched.timestamp()) * 1000
+    end_ms = first_open_ms(interval, now_ms - candle_ms + 1)
     if (
         symbol not in DATA_SYMBOLS
         or start.microsecond
-        or start_ms % HOUR_MS
+        or first_open_ms(interval, start_ms) != start_ms
         or start_ms >= end_ms
     ):
-        _fail(symbol, start_ms, "unsupported symbol or invalid 1h research window")
+        _fail(
+            symbol,
+            start_ms,
+            f"unsupported symbol or invalid {interval} research window",
+        )
     owned = client is None
     http = client or httpx.Client(timeout=20.0)
     documents: dict[str, str] = {}
     all_rows: dict[str, list[list[str]]] = {}
-    gold = symbol in GOLD_SYMBOLS
+    listed = symbol in LISTED_SYMBOLS
     funding_hours = 8
     extra: dict[str, str] = {}
-    if gold:
+    if listed:
         try:
             onboard, reported = gold_listing(http, symbol)
         except CandleDataError:
@@ -444,6 +514,10 @@ def fetch_futures_data(
             raise CandleDataError(
                 f"{symbol}: listing check failed: {type(exc).__name__}: {exc}"
             ) from exc
+        source = "binance-fundingInfo"
+        if reported is None and symbol in RESEARCH_PERP_SYMBOLS:
+            # owner-answer:EX5-funding-default: Binance's documented default.
+            reported, source = 8, DEFAULT_FUNDING_SOURCE
         if reported is None:
             if scan is None:
                 if owned:
@@ -459,14 +533,14 @@ def fetch_futures_data(
             funding_hours = 8
         else:
             funding_hours = reported
-        # The first available candle is the first full hour after the listing.
-        start_ms = max(start_ms, onboard + (-onboard) % HOUR_MS)
+        # The first available candle is the first full candle after the listing.
+        start_ms = max(start_ms, first_open_ms(interval, onboard))
         if start_ms >= end_ms:
-            _fail(symbol, start_ms, "no closed hour since the listing")
+            _fail(symbol, start_ms, f"no closed {interval} candle since the listing")
         extra = {
             "listed_at": _stamp(onboard).replace("+00:00", "Z"),
             "first_candle": _stamp(start_ms).replace("+00:00", "Z"),
-            "funding_interval_source": "binance-fundingInfo",
+            "funding_interval_source": source,
         }
     funding_ms = funding_hours * HOUR_MS
 
@@ -479,6 +553,7 @@ def fetch_futures_data(
                 start_ms=start_ms,
                 end_ms=end_ms,
                 funding_ms=funding_ms,
+                interval=interval,
             )
             return
         scan.extend(
@@ -489,6 +564,7 @@ def fetch_futures_data(
                 start_ms=start_ms,
                 end_ms=end_ms,
                 funding_ms=funding_ms,
+                interval=interval,
             )
         )
         try:
@@ -499,6 +575,7 @@ def fetch_futures_data(
                 start_ms=start_ms,
                 end_ms=end_ms,
                 funding_ms=funding_ms,
+                interval=interval,
             )
         except CandleDataError as exc:
             scan.append(f"WOULD FAIL: {exc}")
@@ -512,7 +589,7 @@ def fetch_futures_data(
         for dataset, endpoint in endpoints:
             cursor = start_ms
             rows: list[list[str]] = []
-            step = funding_ms if dataset == "funding" else HOUR_MS
+            step = funding_ms if dataset == "funding" else candle_ms
             while cursor < end_ms:
                 params: dict[str, Any] = {
                     "symbol": symbol,
@@ -521,7 +598,7 @@ def fetch_futures_data(
                     "limit": 1000,
                 }
                 if dataset != "funding":
-                    params["interval"] = "1h"
+                    params["interval"] = interval
                 response = http.get(f"{BASE_URL}/fapi/v1/{endpoint}", params=params)
                 response.raise_for_status()
                 page = response.json()
@@ -567,9 +644,13 @@ def fetch_futures_data(
                 snapped=snapped,
                 funding_hours=funding_hours,
                 extra=extra,
+                interval=interval,
             )
-        if gold:
-            return documents  # no Spot market: no Spot leg, no common-halt rule
+        if listed or interval != "1h":
+            # No Spot leg here: listed research symbols get their Spot candles
+            # through the EX1 snapshot path (gold has no Spot market), and the
+            # carry Spot leg and common-halt rule are defined on 1h only.
+            return documents
         try:
             spot = fetch_klines(
                 symbol=symbol,
