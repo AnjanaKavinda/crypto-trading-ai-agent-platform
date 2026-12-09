@@ -7,8 +7,11 @@ values are written verbatim (no repair or interpolation).
 
 from __future__ import annotations
 
+import csv
+import io
 import time
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import httpx
@@ -17,6 +20,7 @@ from trading_platform_api.research.candles import (
     APPROVED_SPOT_SYMBOLS,
     RESEARCH_ONLY_SPOT_SYMBOLS,
     TIMEFRAME_SECONDS,
+    CandleDataError,
     format_candle_csv,
     parse_candle_csv,
 )
@@ -24,6 +28,10 @@ from trading_platform_api.research.candles import (
 DEFAULT_BASE_URL = "https://data-api.binance.vision"
 SOURCE_ID = "binance-spot-rest-v3-klines"
 _PAGE = 1000
+# Gold Amendment 1 (#516 owner-answer:gold-amendment-1): exchange-shortened
+# Spot candles are accepted only in the gold-study fetches, i.e. only for
+# these symbols and timeframes. Everything else still fails closed.
+EXCHANGE_SHORT_ALLOWED = {("PAXGUSDT", "4h"), ("PAXGUSDT", "1h")}
 
 
 def fetch_klines(
@@ -99,6 +107,74 @@ def fetch_klines(
             max_gap_steps=max_gap_steps,
         )
     return document
+
+
+def _stamp(milliseconds: int) -> str:
+    return datetime.fromtimestamp(milliseconds / 1000, UTC).isoformat()
+
+
+def scan_spot_document(
+    document: str,
+    *,
+    research_only: bool = False,
+    allow_exchange_short: bool = False,
+) -> list[str]:
+    """List every anomaly in an unvalidated fetch document (never raises).
+
+    Gold Amendment 1: the Spot ``--scan-only``. Gaps, duplicates,
+    out-of-order or misaligned rows, early or late close times and bad
+    OHLC/price values are each listed; the full validation that a real fetch
+    would apply is then run and its failure, if any, is listed as
+    ``WOULD FAIL``. The first candle is listed as Binance returned it.
+    """
+    lines = document.splitlines()
+    header = lines[0].split() if lines else []
+    meta = dict(part.split("=", 1) for part in header[1:] if "=" in part)
+    symbol, timeframe = meta.get("symbol", "?"), meta.get("timeframe", "?")
+    tag = f"{symbol} {timeframe}"
+    step = TIMEFRAME_SECONDS.get(timeframe, 0) * 1000
+    found: list[str] = []
+    rows = list(csv.reader(io.StringIO("\n".join(lines[2:]))))
+    if not rows or not step:
+        found.append(f"{tag}: no candles returned")
+    expected: int | None = None
+    for row in rows:
+        try:
+            at, close = int(row[0]), int(row[6])
+        except (ValueError, IndexError):
+            found.append(f"{tag}: unreadable row {row[:1]!r}")
+            continue
+        if expected is None:
+            found.append(f"{tag}: first candle {_stamp(at)} (as Binance returned it)")
+        elif at > expected:
+            count = (at - expected) // step
+            found.append(f"{tag}: gap of {count} candle(s) from {_stamp(expected)}")
+        elif at < expected:
+            found.append(f"{tag}: duplicate or out-of-order {_stamp(at)}")
+        if at % step:
+            found.append(f"{tag}: candle {_stamp(at)} not aligned to {timeframe}")
+        if close < at + step - 1:
+            found.append(f"{tag}: candle {_stamp(at)} closed early at {_stamp(close)}")
+        elif close > at + step - 1:
+            found.append(f"{tag}: candle {_stamp(at)} close_time too late")
+        try:
+            opening, high, low, last, volume = (Decimal(v) for v in row[1:6])
+            if min(opening, high, low, last) <= 0 or volume < 0:
+                found.append(f"{tag}: candle {_stamp(at)} non-positive price")
+            elif low > min(opening, last) or high < max(opening, last):
+                found.append(f"{tag}: candle {_stamp(at)} inconsistent OHLC")
+        except (InvalidOperation, ValueError):
+            found.append(f"{tag}: candle {_stamp(at)} unreadable OHLCV")
+        expected = at + step if expected is None else max(expected, at + step)
+    try:
+        parse_candle_csv(
+            document,
+            research_only=research_only,
+            allow_exchange_short=allow_exchange_short,
+        )
+    except CandleDataError as exc:
+        found.append(f"WOULD FAIL: {tag}: {exc}")
+    return found
 
 
 def write_dataset(document: str, directory: Path, symbol: str, timeframe: str) -> Path:

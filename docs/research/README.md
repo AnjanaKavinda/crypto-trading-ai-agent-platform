@@ -602,18 +602,34 @@ $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
 Pre-registered in `claude-question:EX3` on #516 and approved in
 `owner-answer:EX3`. Built exactly; run **once** by the operator. Research only.
 
-1. Fetch the data (public Binance; fail closed):
+1. Scan first (Amendment 1; writes nothing, lists every anomaly in one pass):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --research-only --scan-only `
+  --accept-exchange-short --symbols PAXGUSDT --timeframe 4h --start 2020-08-28
+.venv\Scripts\python -m trading_platform_api.research fetch --research-only --scan-only `
+  --accept-exchange-short --symbols PAXGUSDT --timeframe 1h --start 2026-01-01
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --scan-only `
+  --symbols XAUUSDT --timeframe 1h --start 2026-01-01 --include-mark
+```
+
+   If any `RESULT` line says "would FAIL closed" inside GU, stop and report it:
+   any further acceptance needs a separate amendment, and no date moves.
+
+2. Fetch the data (public Binance; fail closed):
 
 ```powershell
 .venv\Scripts\python -m trading_platform_api.research fetch --research-only `
-  --symbols PAXGUSDT --timeframe 4h --start 2020-08-28 --data research-data/gold
+  --accept-exchange-short --symbols PAXGUSDT --timeframe 4h --start 2020-08-28 `
+  --data research-data/gold
 .venv\Scripts\python -m trading_platform_api.research fetch --research-only `
-  --symbols PAXGUSDT --timeframe 1h --start 2026-01-01 --data research-data/gold
+  --accept-exchange-short --symbols PAXGUSDT --timeframe 1h --start 2026-01-01 `
+  --data research-data/gold
 .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
   --symbols XAUUSDT --timeframe 1h --start 2026-01-01 --include-mark --data research-data/gold
 ```
 
-2. Run the study once:
+3. Run the study once:
 
 ```powershell
 .venv\Scripts\python -m trading_platform_api.research gold-study --protocol gold-study-v1
@@ -639,6 +655,14 @@ It writes `research-output/gold/gold-study-v1-4h-<stamp>.{json,md}`.
 - **Hurdles on GD:** expectancy > 0 and max DD ≤ 20%.
 - **Verdicts:** `GOLD_HIST_PASS`, `INCONCLUSIVE` (fewer than 20 GU trades) or `FAIL`. Every candidate is reported, with a weekend/weekday entry split.
 - **GI (informational, never judged):** XAUUSDT funding statistics at the interval Binance reports, basis vs the PAXGUSDT 1h close, and weekend vs weekday behaviour. Missing GI files make GI UNAVAILABLE without affecting any verdict.
+- **Amendment 1 (`owner-answer:gold-amendment-1`, data acceptance only):**
+  - Spot `--scan-only` lists every anomaly per symbol and timeframe and writes nothing.
+  - `--accept-exchange-short` (only `--research-only` PAXGUSDT 4h/1h) accepts a
+    candle the exchange closed early when it opens on schedule, closes at or
+    after its open, and the next candle opens on the next boundary. Its OHLCV is
+    used as published; the report lists it under `exchange_events` and in Limitations.
+  - Missing candles, duplicates, out-of-order rows and bad OHLC still fail closed.
+    Candidates, sets, costs, hurdles and verdicts are unchanged.
 - **Forward tracking:** passing candidates and R1 (C2 `ema-cross-1d`) go to forward paper tracking on PAXGUSDT and XAUUSDT. That forward-stage item follows this run.
 
 ### Gold perpetual data (EX2)
@@ -652,6 +676,10 @@ Futures fetch and the OF2 API. It is **not** a `funding-carry-8h` symbol.
 ```
 
 - **Listing check first:** `exchangeInfo` must show a TRADING USDT perpetual.
+  The accepted `contractType` is an explicit per-symbol list
+  (`ACCEPTED_CONTRACT_TYPES`): Binance lists XAUUSDT as `TRADIFI_PERPETUAL`,
+  which is accepted for XAUUSDT only; every other symbol must be `PERPETUAL`.
+  A failed check names the exact reason (it is never masked).
   Data starts at the first full hour after its `onboardDate` (any earlier
   `--start` is moved there). The files record `listed_at` and `first_candle`.
 - **Funding interval as Binance reports it:** taken from
