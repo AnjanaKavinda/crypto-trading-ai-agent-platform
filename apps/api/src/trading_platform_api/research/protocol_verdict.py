@@ -228,6 +228,7 @@ def _gold(
         GOLD_CANDIDATES,
         GoldStudyProtocol,
     )
+    from trading_platform_api.research.report import _jsonable
 
     protocol = GoldStudyProtocol()
     described = report.get("protocol")
@@ -246,18 +247,23 @@ def _gold(
     for row in rows:
         cid = row["candidate_id"]
         strategy = expected.get(cid)
-        described_strategy = row["strategy"]
-        if (
-            strategy is None
-            or described_strategy.get("strategy_id") != strategy.strategy_id
-            or described_strategy.get("content_sha256") != strategy.content_sha256
-        ):
+        if strategy is None:
+            raise ValueError(f"Gold candidate {cid!r} is not the pre-registered rule.")
+        # The full description must equal the frozen rule, not only its digest.
+        frozen = _jsonable(
+            {
+                **strategy.describe(),
+                "timeframe": protocol.timeframe,
+                "content_sha256": strategy.content_sha256,
+            }
+        )
+        if row["strategy"] != frozen:
             raise ValueError(f"Gold candidate {cid!r} is not the pre-registered rule.")
         candidates.append(
             CandidateVerdict(
                 candidate_id=cid,
                 strategy_id=strategy.strategy_id,
-                strategy_version=str(described_strategy.get("version", 1)),
+                strategy_version=str(frozen["version"]),
                 strategy_sha256=strategy.content_sha256,
                 status=str(row["verdict"]["status"]),
                 reasons=_reasons(row["verdict"]["reasons"]),

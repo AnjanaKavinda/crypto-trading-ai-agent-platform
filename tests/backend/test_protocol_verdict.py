@@ -179,6 +179,14 @@ def test_gold_report_becomes_a_c109_v2_record() -> None:
             lambda r: r["candidates"][0]["strategy"].update(content_sha256="0" * 64),
             "not the pre-registered rule",
         ),
+        (
+            lambda r: r["candidates"][2]["strategy"].update(lookback=90),
+            "not the pre-registered rule",
+        ),
+        (
+            lambda r: r["candidates"][0]["strategy"].update(version=2),
+            "not the pre-registered rule",
+        ),
         (lambda r: r["candidates"].pop(), "exactly once"),
         (
             lambda r: r["candidates"][1]["verdict"].update(status="PASS"),
