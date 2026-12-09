@@ -150,7 +150,9 @@ test("UI-TF: favourites plus More ▾ with every Binance interval; unserved inte
     await page.locator("#timeframe-menu > summary").click();
     const intervals = page.locator("#timeframe-menu .interval-grid .interval-button");
     assert.equal(await intervals.count(), 15);
-    assert.deepEqual(await page.locator("#timeframe-menu .interval-grid .interval-button:not(:disabled)").allInnerTexts(), ["1h", "4h", "1D"]);
+    // #613 F7: 1m–30m are live-only choices (live view — not evidence); 2h–1W wait for TF1.
+    assert.deepEqual(await page.locator("#timeframe-menu .interval-grid .interval-button:not(:disabled)").allInnerTexts(), ["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1D"]);
+    assert.deepEqual(await page.locator('#timeframe-menu .interval-grid .interval-button[data-live="true"]').allInnerTexts(), ["1m", "3m", "5m", "15m", "30m"]);
     const threeDay = page.locator('[data-control="interval-menu-3d"]');
     assert.equal(await threeDay.isDisabled(), true);
     assert.equal(await threeDay.getAttribute("aria-label"), "3 days: data not available yet (TF1)");
@@ -212,7 +214,8 @@ test("LV1: live view connects to mocked public streams, shows LIVE, GAP with re-
     assert.match(await chip.innerText(), /^○ Live view: DISCONNECTED · retry in \ds$/);
     await page.locator('[data-panel="footprint"] .live-label', { hasText: /DISCONNECTED \(connection closed\) · reconnecting in \ds/ }).waitFor();
     await page.waitForFunction(() => document.querySelector("#live-chip").dataset.state === "SYNCING", null, { timeout: 5000 });
-    assert.equal(sockets.length, 2, "reconnects after the backoff");
+    // (#613 F3: klines have their own socket; the trade and book stream reconnects.)
+    assert.equal(sockets.filter((ws) => /@aggTrade/.test(ws.url())).length, 2, "reconnects after the backoff");
     await chip.click();
     await page.waitForFunction(() => document.querySelector("#live-chip").getAttribute("aria-pressed") === "false");
     assert.equal(await chip.innerText(), "○ Live view: DISCONNECTED");

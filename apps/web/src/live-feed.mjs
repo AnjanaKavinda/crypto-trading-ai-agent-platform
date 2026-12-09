@@ -11,36 +11,39 @@ export const LIVE_STATUS = Object.freeze({
 });
 export const LIVE_LABEL = "Live view — not evidence";
 
-// Spot serves every stream on one socket. USDⓈ-M now splits them: the
-// /market path carries trades, klines, mark price and forced orders, and the
-// /public path carries the order book.
+// Spot serves trades and the book on one socket. USDⓈ-M splits them: the
+// /market path carries trades, mark price and forced orders, and the /public
+// path carries the order book. Klines (#613 F3) have their own socket, so a
+// timeframe or layout change swaps only that socket: the trade and book
+// streams, and everything drawn since connect, keep running.
 const ENDPOINTS = Object.freeze({
   spot: Object.freeze({
-    sockets: (symbol, kline) => [{ base: "wss://stream.binance.com:9443/stream?streams=",
-      streams: [`${symbol}@aggTrade`, `${symbol}@depth@100ms`, ...(kline ? [`${symbol}@kline_${kline}`] : [])] }],
+    sockets: (symbol) => [{ base: "wss://stream.binance.com:9443/stream?streams=", streams: [`${symbol}@aggTrade`, `${symbol}@depth@100ms`] }],
+    kline: "wss://stream.binance.com:9443/stream?streams=",
     rest: "https://api.binance.com/api/v3",
   }),
   futures: Object.freeze({
-    sockets: (symbol, kline) => [
-      { base: "wss://fstream.binance.com/market/stream?streams=",
-        streams: [`${symbol}@aggTrade`, `${symbol}@markPrice@1s`, `${symbol}@forceOrder`, ...(kline ? [`${symbol}@kline_${kline}`] : [])] },
+    sockets: (symbol) => [
+      { base: "wss://fstream.binance.com/market/stream?streams=", streams: [`${symbol}@aggTrade`, `${symbol}@markPrice@1s`, `${symbol}@forceOrder`] },
       { base: "wss://fstream.binance.com/public/stream?streams=", streams: [`${symbol}@depth@100ms`] },
     ],
+    kline: "wss://fstream.binance.com/market/stream?streams=",
     rest: "https://fapi.binance.com/fapi/v1",
   }),
 });
 export const KLINE_INTERVALS = Object.freeze(["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M"]);
 
-// interval (optional) adds the kline stream and the REST kline history.
+// interval (optional) adds the kline socket and the REST kline history.
 export function liveEndpoints(market, symbol, interval = null) {
   const venue = ENDPOINTS[market === "futures" ? "futures" : "spot"];
   const name = String(symbol ?? "").toLowerCase();
   if (!/^[a-z0-9]{2,20}$/.test(name)) throw new Error("Live view needs a plain exchange symbol.");
   const kline = KLINE_INTERVALS.includes(interval) ? interval : null;
-  const sockets = venue.sockets(name, kline).map((item) => `${item.base}${item.streams.join("/")}`);
+  const sockets = venue.sockets(name).map((item) => `${item.base}${item.streams.join("/")}`);
   return {
     stream: sockets[0],
     sockets,
+    klineSocket: kline ? `${venue.kline}${name}@kline_${kline}` : null,
     depth: `${venue.rest}/depth?symbol=${name.toUpperCase()}&limit=1000`,
     klines: kline ? (since) => `${venue.rest}/klines?symbol=${name.toUpperCase()}&interval=${kline}${Number.isFinite(since) ? `&startTime=${since}` : ""}&limit=${Number.isFinite(since) ? 1000 : 300}` : null,
   };
@@ -51,11 +54,24 @@ export function backoffDelay(attempt) {
   return Math.min(30_000, 1000 * 2 ** Math.max(0, attempt));
 }
 
-const KEEP_TRADES = 4000;
-const KEEP_SECONDS = 600;
+// Binance kline open time for a trade time (UTC grid; weeks start Monday).
+const UNIT_MS = Object.freeze({ m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 });
+export function intervalOpen(time, interval) {
+  const match = /^(\d+)([mhdw])$/.exec(String(interval ?? ""));
+  if (!match) return null;
+  const size = Number(match[1]) * UNIT_MS[match[2]];
+  const offset = match[2] === "w" ? 4 * UNIT_MS.d : 0; // 1970-01-05 was a Monday
+  return Math.floor((time - offset) / size) * size + offset;
+}
+
+// #613 F4: 30 minutes of trades and book columns.
+export const KEEP_MS = 30 * 60_000;
+const KEEP_TRADES = 200_000;
 const KEEP_LIQUIDATIONS = 50;
 const KEEP_COLUMNS = 1800;
 const KEEP_CANDLES = 1000;
+// Book columns keep every level within this distance of the mid price.
+export const COLUMN_RANGE = 0.02;
 
 // A display candle from a Binance kline (REST array or stream object).
 export function klineCandle(raw) {
@@ -66,9 +82,28 @@ export function klineCandle(raw) {
   return { openTime: k.t, closeTime: k.T, open, high, low, close, volume, exact: { open: String(k.o), high: String(k.h), low: String(k.l), close: String(k.c), volume: String(k.v) }, closed: Boolean(k.x) };
 }
 
+// A heatmap column: every resting level within COLUMN_RANGE of the mid price
+// (not only the best few), as flat [price, quantity, …] arrays.
+export function bookColumn(book, second) {
+  const { bids, asks } = topLevels(book, 1);
+  const mid = bids[0] && asks[0] ? (bids[0].price + asks[0].price) / 2 : bids[0]?.price ?? asks[0]?.price;
+  if (!Number.isFinite(mid)) return null;
+  const low = mid * (1 - COLUMN_RANGE);
+  const high = mid * (1 + COLUMN_RANGE);
+  const side = (map) => {
+    const out = [];
+    for (const [price, quantity] of map) {
+      const value = Number(price);
+      if (value >= low && value <= high) out.push(value, Number(quantity));
+    }
+    return Float64Array.from(out);
+  };
+  return { second, bids: side(book.bids), asks: side(book.asks) };
+}
+
 export function createLiveFeed({ market, symbol, interval = null, since = null, WebSocket: Socket = globalThis.WebSocket, fetch: fetcher = globalThis.fetch,
   setTimeout: later = globalThis.setTimeout, clearTimeout: cancel = globalThis.clearTimeout, now = () => Date.now(), onChange = () => {} }) {
-  const endpoints = liveEndpoints(market, symbol, interval);
+  let endpoints = liveEndpoints(market, symbol, interval);
   const state = {
     market: market === "futures" ? "futures" : "spot",
     symbol: String(symbol).toUpperCase(),
@@ -88,14 +123,17 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     heatmap: [],
     gaps: 0,
     interval: endpoints.klines ? interval : null,
+    since,
     candles: new Map(),
     candleVersion: 0,
     footprint: new Map(),
     klineError: null,
   };
   let sockets = [];
+  let klineSocket = null;
   let retryTimer = null;
   let snapshotRequest = 0;
+  let klineRequest = 0;
   let stopped = true;
 
   const emit = () => onChange(state);
@@ -104,6 +142,7 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     state.reason = reason;
     emit();
   };
+  const connected = () => [LIVE_STATUS.SYNCING, LIVE_STATUS.LIVE, LIVE_STATUS.GAP].includes(state.status);
 
   const requestSnapshot = async () => {
     const request = ++snapshotRequest;
@@ -124,11 +163,13 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
   // Kline history (display only): from the last validated close, or recent.
   const requestKlines = async () => {
     if (!endpoints.klines) return;
+    const request = ++klineRequest;
+    const wanted = state.interval;
     try {
-      const response = await fetcher(endpoints.klines(Number.isFinite(since) ? since : undefined), { method: "GET", credentials: "omit", cache: "no-store" });
+      const response = await fetcher(endpoints.klines(Number.isFinite(state.since) ? state.since : undefined), { method: "GET", credentials: "omit", cache: "no-store" });
       if (!response.ok) throw new Error(`klines HTTP ${response.status}`);
       const rows = await response.json();
-      if (stopped || !Array.isArray(rows)) return;
+      if (stopped || request !== klineRequest || wanted !== state.interval || !Array.isArray(rows)) return;
       for (const row of rows) {
         const candle = klineCandle(row);
         if (!candle) continue;
@@ -139,6 +180,7 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
       trimCandles();
       state.klineError = null;
     } catch (error) {
+      if (request !== klineRequest) return;
       state.klineError = error.message;
     }
     state.candleVersion += 1;
@@ -164,13 +206,36 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     if (status !== state.status) setStatus(status);
   };
 
-  // A heatmap column: the resting size at the best levels, once a second.
+  // A heatmap column once a second (F4: every level near the price).
   const sampleBook = (time) => {
     if (state.book.status !== BOOK_STATUS.LIVE) return;
     const second = Math.floor(time / 1000);
     if (state.heatmap.at(-1)?.second === second) return;
-    state.heatmap.push({ second, ...topLevels(state.book, 40) });
-    if (state.heatmap.length > KEEP_COLUMNS) state.heatmap.shift();
+    const column = bookColumn(state.book, second);
+    if (!column) return;
+    state.heatmap.push(column);
+    while (state.heatmap.length > KEEP_COLUMNS || (state.heatmap.length && state.heatmap[0].second < second - KEEP_MS / 1000)) state.heatmap.shift();
+  };
+
+  // The footprint candle a trade belongs to: the kline grid of the interval.
+  const footprintOpen = (time) => {
+    const open = intervalOpen(time, state.interval);
+    if (open !== null) return open;
+    return [...state.candles.values()].find((candle) => candle.openTime <= time && time <= candle.closeTime)?.openTime ?? null;
+  };
+  const addToFootprint = (trade, exactPrice) => {
+    const open = footprintOpen(trade.time);
+    if (open === null) return;
+    const cells = state.footprint.get(open) ?? new Map();
+    const cell = cells.get(exactPrice) ?? { bid: 0, ask: 0 };
+    if (trade.side === "buy") cell.ask += trade.quantity; else cell.bid += trade.quantity;
+    cells.set(exactPrice, cell);
+    state.footprint.set(open, cells);
+  };
+  // After a timeframe change the footprint is rebuilt from the kept trades.
+  const rebuildFootprint = () => {
+    state.footprint = new Map();
+    for (const trade of state.trades) addToFootprint(trade, trade.exact);
   };
 
   const onTrade = (data) => {
@@ -180,33 +245,28 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     const time = Number(data.T) || now();
     const side = data.m ? "sell" : "buy"; // buyer is maker → the aggressor sold
     const signed = side === "buy" ? quantity : -quantity;
-    state.trades.push({ time, price, quantity, side });
-    if (state.trades.length > KEEP_TRADES) state.trades.shift();
+    const trade = { time, price, quantity, side, exact: String(data.p) };
+    state.trades.push(trade);
+    while (state.trades.length > KEEP_TRADES || state.trades[0].time < time - KEEP_MS) state.trades.shift();
     state.cvd += signed;
     state.cvdPoints.push({ time, value: state.cvd });
-    if (state.cvdPoints.length > KEEP_TRADES) state.cvdPoints.shift();
+    while (state.cvdPoints.length > KEEP_TRADES || state.cvdPoints[0].time < time - KEEP_MS) state.cvdPoints.shift();
     // Footprint since connect: bid (sell aggressor) and ask (buy aggressor) volume per exact price.
+    addToFootprint(trade, trade.exact);
+    // Tick-by-tick: the forming candle follows each trade until the next kline message.
     const forming = [...state.candles.values()].findLast?.((candle) => candle.openTime <= time && time <= candle.closeTime)
       ?? [...state.candles.values()].reverse().find((candle) => candle.openTime <= time && time <= candle.closeTime);
-    if (forming) {
-      const cells = state.footprint.get(forming.openTime) ?? new Map();
-      const cell = cells.get(data.p) ?? { bid: 0, ask: 0 };
-      if (side === "buy") cell.ask += quantity; else cell.bid += quantity;
-      cells.set(data.p, cell);
-      state.footprint.set(forming.openTime, cells);
-      // Tick-by-tick: the forming candle follows each trade until the next kline message.
-      if (!forming.closed) {
-        forming.close = price;
-        forming.exact.close = String(data.p);
-        forming.high = Math.max(forming.high, price);
-        forming.low = Math.min(forming.low, price);
-        state.candleVersion += 1;
-      }
+    if (forming && !forming.closed) {
+      forming.close = price;
+      forming.exact.close = String(data.p);
+      forming.high = Math.max(forming.high, price);
+      forming.low = Math.min(forming.low, price);
+      state.candleVersion += 1;
     }
     const second = Math.floor(time / 1000);
     state.deltaSeconds.set(second, (state.deltaSeconds.get(second) ?? 0) + signed);
     for (const key of state.deltaSeconds.keys()) {
-      if (key < second - KEEP_SECONDS) state.deltaSeconds.delete(key); else break;
+      if (key < second - KEEP_MS / 1000) state.deltaSeconds.delete(key); else break;
     }
   };
 
@@ -225,6 +285,8 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     } else if (data?.e === "aggTrade") {
       onTrade(data);
     } else if (data?.e === "kline" && data.k) {
+      // Only the interval on screen (a late message from a swapped socket is dropped).
+      if (data.k.i && data.k.i !== state.interval) return;
       const candle = klineCandle(data.k);
       if (candle) {
         state.candles.set(candle.openTime, candle);
@@ -241,13 +303,35 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     emit();
   };
 
-  function disconnect(reason) {
-    for (const old of sockets) {
-      old.onopen = old.onmessage = old.onclose = old.onerror = null;
-      try { old.close(); } catch { /* already closed */ }
+  const closeSocket = (socket) => {
+    if (!socket) return;
+    socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+    try { socket.close(); } catch { /* already closed */ }
+  };
+  // The kline socket for the interval on screen (opened once the feed is up).
+  const openKlines = () => {
+    closeSocket(klineSocket);
+    klineSocket = null;
+    if (stopped || !endpoints.klineSocket) return;
+    try {
+      klineSocket = new Socket(endpoints.klineSocket);
+    } catch (error) {
+      disconnect(error.message);
+      return;
     }
+    klineSocket.onmessage = (event) => onMessage(event.data);
+    klineSocket.onerror = () => {};
+    klineSocket.onclose = () => disconnect("connection closed");
+    void requestKlines();
+  };
+
+  function disconnect(reason) {
+    for (const old of sockets) closeSocket(old);
     sockets = [];
+    closeSocket(klineSocket);
+    klineSocket = null;
     snapshotRequest += 1;
+    klineRequest += 1;
     if (stopped) return;
     const delay = backoffDelay(state.attempt);
     state.attempt += 1;
@@ -284,7 +368,7 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
         state.connectedAt = now();
         setStatus(LIVE_STATUS.SYNCING);
         void requestSnapshot();
-        void requestKlines();
+        openKlines();
       };
       socket.onmessage = (event) => onMessage(event.data);
       socket.onerror = () => {};
@@ -294,12 +378,30 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
 
   return {
     state,
-    endpoints,
+    get endpoints() { return endpoints; },
     start() {
       if (!stopped) return;
       stopped = false;
       state.attempt = 0;
       connect();
+    },
+    // #613 F3: a new candle interval (layout or timeframe change) keeps the
+    // connection, the book, the trades and "since connect"; only the kline
+    // socket and the candles change, and the footprint is re-bucketed from
+    // the trades already received (nothing before connect is drawn).
+    setInterval(next = null, nextSince = null) {
+      const kline = KLINE_INTERVALS.includes(next) ? next : null;
+      if (kline === state.interval && nextSince === state.since) return;
+      const intervalChanged = kline !== state.interval;
+      endpoints = liveEndpoints(market, symbol, kline);
+      state.interval = kline;
+      state.since = nextSince;
+      state.candles = new Map();
+      state.klineError = null;
+      state.candleVersion += 1;
+      if (intervalChanged) rebuildFootprint();
+      if (connected()) openKlines(); else klineRequest += 1;
+      emit();
     },
     stop() {
       stopped = true;

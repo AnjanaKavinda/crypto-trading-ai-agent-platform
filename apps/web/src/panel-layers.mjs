@@ -1,10 +1,10 @@
 // Layers for the 3-panel desk, drawn into the same chart component as the
 // main chart (geometry from renderChart). Live view only: never evidence.
 //   heatmap     resting book since connect, on a canvas behind the candles
-//   footprint   bid × ask cells per price for candles since connect
+//   footprint   wick + body strip and bid × ask cells per candle since connect
 //   liquidation the MODEL ESTIMATE map (Futures) and observed forced orders
 import { bucketSize, liquidationModel, liquidationRows } from "./panel-models.mjs";
-import { footprintCandle } from "./chart-series.mjs";
+import { footprintCandle, footprintGapLabel, footprintLayout, FOOTPRINT_OUTSIDE_BUFFER } from "./chart-series.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -47,47 +47,80 @@ export function footprintStep(choice, g) {
   return bucketSize(Math.max(1e-9, g.priceMax - g.priceMin), Math.max(6, Math.floor(g.priceHeight / 14)));
 }
 
+// #613 F5: each candle with trades since connect is a thin wick and a narrow
+// body strip at the left edge of its slot; the bid × ask cells fill the rest.
+// Rows follow the tick step (never shorter than a readable minimum; numbers
+// hide on short rows, colours stay). Candles without trades are not drawn as
+// bodies: they are marked "no trades since connect".
 export function drawFootprint(document, g, state, { step: choice = "auto" } = {}) {
   connectLine(document, g, state);
-  const footprint = state?.footprint;
-  if (!footprint?.size) return;
+  const footprint = state?.footprint ?? new Map();
   const step = footprintStep(choice, g);
-  const width = Math.max(6, g.spacing * 0.86);
-  const group = svg(document, "g", { class: "footprint-layer", "data-bucket": step });
-  const largest = Math.max(1e-12, ...[...footprint.values()].map((cells) => Math.max(0, ...[...cells.values()].map((cell) => cell.bid + cell.ask))));
+  const pxPerPrice = g.priceHeight / Math.max(1e-12, g.priceMax - g.priceMin);
+  const layout = footprintLayout({ slot: Math.max(4, g.spacing * 0.92), pxPerPrice, step });
+  const group = svg(document, "g", { class: "footprint-layer", "data-bucket": layout.rowStep, "data-numbers": layout.numbers });
+  const traded = [...footprint.values()];
+  const largest = Math.max(1e-12, ...traded.map((cells) => Math.max(0, ...[...cells.values()].map((cell) => cell.bid + cell.ask))));
+  // Candles without cells: the last x of each reason, labelled once below.
+  const quiet = new Map();
+  const context = { connectedAt: state?.connectedAt ?? null, oldestTrade: state?.trades?.[0]?.time ?? null };
   g.candles.forEach((candle, index) => {
-    if (!candle.source.live) return;
-    const cells = footprint.get(Date.parse(candle.source.open_time));
-    if (!cells?.size) return;
     const center = g.xOf(index);
     if (!Number.isFinite(center)) return;
-    const x = center - width / 2;
-    const { rows, delta, volume } = footprintCandle(cells, step);
+    const cells = footprint.get(Date.parse(candle.source.open_time));
+    if (!cells?.size) {
+      const label = footprintGapLabel({ openTime: Date.parse(candle.source.open_time), closeTime: Date.parse(candle.source.close_time) }, context);
+      if (label) quiet.set(label, center);
+      return;
+    }
+    const left = center - g.spacing * 0.46;
+    const { values } = candle;
+    const up = values.close.numeric >= values.open.numeric;
+    // Wick and body strip at the left edge.
+    const wickTop = g.priceY(values.high.numeric);
+    const wickBottom = g.priceY(values.low.numeric);
+    const bodyTop = g.priceY(Math.max(values.open.numeric, values.close.numeric));
+    const bodyBottom = g.priceY(Math.min(values.open.numeric, values.close.numeric));
+    if (wickTop !== null && wickBottom !== null) {
+      group.append(svg(document, "line", { x1: left + layout.wickX, x2: left + layout.wickX, y1: wickTop, y2: wickBottom, class: `footprint-wick ${up ? "up" : "down"}` }));
+    }
+    if (bodyTop !== null && bodyBottom !== null) {
+      group.append(svg(document, "rect", { x: left, y: bodyTop, width: layout.strip, height: Math.max(1, bodyBottom - bodyTop), class: `footprint-body ${up ? "up" : "down"}` }));
+    }
+    const x = left + layout.cellsX;
+    const { rows, delta, volume } = footprintCandle(cells, layout.rowStep);
     for (const row of rows) {
       const top = g.priceY(row.high);
       const bottom = g.priceY(row.low);
       if (top === null || bottom === null) continue;
-      const h = Math.max(1, bottom - top - 0.5);
-      const shade = (0.12 + 0.55 * Math.sqrt((row.bid + row.ask) / largest)).toFixed(3);
-      const cell = svg(document, "rect", {
-        x, y: top, width, height: h, style: `fill: rgba(59,130,246,${shade})`,
+      const h = Math.max(1, bottom - top - (layout.rowHeight >= 6 ? 1 : 0));
+      const shade = (0.14 + 0.55 * Math.sqrt((row.bid + row.ask) / largest)).toFixed(3);
+      group.append(svg(document, "rect", {
+        x, y: top, width: layout.cellsWidth, height: h, style: `fill: rgba(59,130,246,${shade})`,
         class: `footprint-cell${row.imbalance ? ` imbalance-${row.imbalance}` : ""}${row.poc ? " footprint-poc" : ""}`,
         "data-bid": row.bid, "data-ask": row.ask, "data-low": row.low,
-      });
-      group.append(cell);
-      if (width >= 56 && h >= 10) {
-        group.append(svg(document, "text", { x: x + width / 2, y: top + h / 2 + 3.5, class: "footprint-text", "text-anchor": "middle" }, `${short(row.bid)} × ${short(row.ask)}`));
+      }));
+      if (layout.numbers) {
+        group.append(svg(document, "text", { x: x + layout.cellsWidth / 2, y: top + h / 2 + 3.5, class: "footprint-text", "text-anchor": "middle" }, `${short(row.bid)} × ${short(row.ask)}`));
       }
     }
-    // Delta and volume go under the lowest row (or the candle low).
-    const lowest = Math.max(...rows.map((row) => g.priceY(row.low) ?? -Infinity), g.priceY(candle.values.low.numeric) ?? -Infinity);
-    if (Number.isFinite(lowest)) {
+    // Delta and volume under the lowest row (or the candle low).
+    const lowest = Math.max(...rows.map((row) => g.priceY(row.low) ?? -Infinity), wickBottom ?? -Infinity);
+    if (Number.isFinite(lowest) && layout.cellsWidth >= 24) {
       const y = Math.min(g.priceTop + g.priceHeight - 16, lowest + 12);
+      const middle = x + layout.cellsWidth / 2;
       group.append(
-        svg(document, "text", { x: center, y, class: `footprint-delta delta-${delta >= 0 ? "up" : "down"}`, "text-anchor": "middle" }, `Δ ${delta >= 0 ? "+" : "−"}${short(Math.abs(delta))}`),
-        svg(document, "text", { x: center, y: y + 12, class: "footprint-volume", "text-anchor": "middle" }, `V ${short(volume)}`),
+        svg(document, "text", { x: middle, y, class: `footprint-delta delta-${delta >= 0 ? "up" : "down"}`, "text-anchor": "middle" }, `Δ ${delta >= 0 ? "+" : "−"}${short(Math.abs(delta))}`),
+        svg(document, "text", { x: middle, y: y + 12, class: "footprint-volume", "text-anchor": "middle" }, `V ${short(volume)}`),
       );
     }
+  });
+  // Candles without cells say why instead of showing a body: before the
+  // connection, or older than the 30-minute trade buffer.
+  [...quiet].forEach(([label, center], row) => {
+    const x = Math.min(center, g.left + g.plotWidth - 4);
+    const reason = label === FOOTPRINT_OUTSIDE_BUFFER ? "outside-buffer" : "before-connect";
+    group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${reason}`, "data-reason": reason, "text-anchor": "end" }, `${label} ←`));
   });
   g.svg.append(group);
 }

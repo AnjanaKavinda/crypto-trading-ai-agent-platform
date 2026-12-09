@@ -245,7 +245,15 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
     // close (ms) so live candles start after it. Gold has no live view.
     sync({ market, symbol, interval = null, since = null }) {
       if (market === target.market && symbol === target.symbol && interval === target.interval && since === target.since) return;
+      const sameStream = market === target.market && symbol === target.symbol;
       target = { market, symbol, interval, since };
+      // #613 F3: a layout or timeframe change keeps the running connection and
+      // what it has drawn; only a symbol or market change reconnects.
+      if (enabled && sameStream && feed?.setInterval) {
+        feed.setInterval(interval, since);
+        schedule();
+        return;
+      }
       if (enabled) restart();
     },
     target: () => ({ ...target }),

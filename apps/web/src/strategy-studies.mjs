@@ -19,12 +19,14 @@ const study = (fields) => Object.freeze({
 });
 
 // `timeframe` is the pre-registered timeframe the markers API enforces
-// (null = the API replays it on any timeframe).
+// (null = the API replays it on any timeframe); `studiedOn` is the timeframe
+// the recorded study used when the API does not enforce one (#613 F8).
 export const STRATEGY_STUDIES = Object.freeze([
   study({
     strategy: "ema-trend-atr-stop",
     version: "1",
     timeframe: null,
+    studiedOn: "4h",
     protocol: "spot-trend-holdout v1",
     verdict: "FAIL",
     recordedOn: "2026-11-26",
@@ -104,12 +106,29 @@ export function verdictBanner(strategy, version, studies = STRATEGY_STUDIES) {
     };
   }
   const failed = !PASSING_VERDICTS.has(item.verdict);
+  // #613 F8: one plain verdict line — the result, where and when it was recorded.
+  const issue = /#\d+/.exec(item.source ?? "")?.[0];
   return {
     tone: failed ? "fail" : "pass",
-    title: `${item.strategy} v${item.version} — ${failed ? "FAILED" : item.verdict} verdict (${item.recordedOn}). Illustration only, not a trade signal.`,
+    verdict: `Verdict: ${item.verdict} (recorded on ${issue ?? item.source ?? "the study issue"}, ${item.recordedOn})`,
+    title: `${item.strategy} v${item.version} — Verdict: ${item.verdict} (recorded on ${issue ?? item.source ?? "the study issue"}, ${item.recordedOn}). Illustration only, not a trade signal.`,
     summary: item.summary,
     reasons: item.reasons.map(reasonText),
   };
+}
+
+// #613 F8: the timeframe the strategy was studied on, when the replay on
+// screen uses another one (the markers are then not the studied configuration).
+export function studiedTimeframe(strategy, version, studies = STRATEGY_STUDIES) {
+  const item = findStudy(strategy, version, studies);
+  return item?.timeframe ?? item?.studiedOn ?? null;
+}
+
+export function timeframeMismatch(strategy, version, timeframe, studies = STRATEGY_STUDIES) {
+  const studied = studiedTimeframe(strategy, version, studies);
+  if (!studied || !timeframe || studied === timeframe) return null;
+  const label = (id) => (id === "1d" ? "1D" : id);
+  return { studied, text: `Studied on ${label(studied)} — this ${label(timeframe)} replay is not the studied configuration` };
 }
 
 // Strategies the SIGNALS pill can replay on the given timeframe. A strategy

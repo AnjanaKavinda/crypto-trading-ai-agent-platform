@@ -60,7 +60,20 @@ export function createDeskChart(target, { document = globalThis.document, compac
   // Range sync follows the user (wheel, drag, keys, toolbar), never a data
   // update such as a new live second or candle.
   let userInput = 0;
-  const touched = () => { userInput = Date.now(); };
+  // #613 F2: a fresh chart fits its data once it has its real size (the
+  // container can still be 0 px wide when it is built), until the user moves it.
+  // A resize keeps fitting (autoFit) until the user zooms or pans; live
+  // bars arriving later never re-fit, so they cannot stretch the range.
+  let pendingFit = false;
+  let autoFit = false;
+  const touched = () => { userInput = Date.now(); pendingFit = false; autoFit = false; };
+  const applyFit = ({ all = false } = {}) => {
+    if (!chart || !model?.bars?.length || root.clientWidth <= 0) return;
+    const count = model.bars.length;
+    // padLeft: a fixed window (e.g. 10 minutes) even before that much data exists.
+    const from = model.initialBars && !all ? (model.padLeft ? count - model.initialBars : Math.max(0, count - model.initialBars)) : 0;
+    chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: count - 0.5 + 3 });
+  };
   for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) stage.addEventListener(type, touched, { passive: true, capture: true });
   stage.addEventListener("pointermove", (event) => { if (event.buttons) touched(); }, { passive: true, capture: true });
 
@@ -131,7 +144,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     if (event.target.closest?.(".html-legend, .pane-headers")) return;
     host.reset();
   });
-  if (typeof ResizeObserver === "function") new ResizeObserver(() => { redrawOverlay(); host.layoutPanes(); }).observe(stage);
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => { if (autoFit) applyFit(); redrawOverlay(); host.layoutPanes(); }).observe(stage);
 
   const host = {
     stage, overlay, under, over, legend,
@@ -182,10 +195,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       subHeights.forEach((height, index) => panesApi[index + 1]?.setStretchFactor(height));
       if (rebuilt) {
         if (next.keepRange && previous) chart.timeScale().setVisibleLogicalRange(previous);
-        else if (next.initialBars) {
-          const count = next.bars.length;
-          chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, count - next.initialBars) - 0.5, to: count - 0.5 + 3 });
-        } else chart.timeScale().fitContent();
+        else { pendingFit = true; autoFit = true; applyFit(); }
       }
       // A test- and assistive-tech-readable summary of what is drawn.
       target.chartModel = {
@@ -198,7 +208,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       };
       target.dataset.chartStyle = next.style;
       target.dataset.engine = `${ENGINE.name} ${ENGINE.version}`;
-      requestAnimationFrame?.(() => { redrawOverlay(); host.layoutPanes(); onLayout(); });
+      requestAnimationFrame?.(() => { if (pendingFit && root.clientWidth > 0) { pendingFit = false; applyFit(); } redrawOverlay(); host.layoutPanes(); onLayout(); });
       redrawOverlay();
       return rebuilt;
     },
@@ -295,7 +305,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     reset() {
       if (!chart) return;
       touched();
-      chart.timeScale().fitContent();
+      applyFit({ all: true });
       for (const pane of chart.panes()) for (const item of pane.getSeries()) item.priceScale().applyOptions({ autoScale: true });
     },
     visibleText() {

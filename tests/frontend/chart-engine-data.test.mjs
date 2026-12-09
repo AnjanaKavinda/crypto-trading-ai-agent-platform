@@ -61,7 +61,9 @@ test("Bookmap heatmap: resting size bucketed by time and price, averaged over th
   const cells = heatmapBuckets(columns, { priceStep: 0.5, timeStep: 2 });
   const bid = cells.find((cell) => cell.price === 99.5);
   assert.deepEqual([bid.time, bid.bid, bid.ask], [100, 3, 0], "(2 + 4) / 2 seconds");
-  assert.equal(cells.find((cell) => cell.price === 100).ask, 4);
+  // #613 F4: columns hold every level near the price, so a second without an
+  // ask level in a bucket counts as zero resting size: 4 / 2 sampled seconds.
+  assert.equal(cells.find((cell) => cell.price === 100).ask, 2);
   assert.deepEqual(heatColor(0), [8, 20, 60]);
   assert.deepEqual(heatColor(1), [220, 38, 38]);
 });

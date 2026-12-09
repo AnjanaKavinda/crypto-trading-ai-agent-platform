@@ -8,6 +8,8 @@ import { bucketSize } from "./panel-models.mjs";
 import { heatmapBuckets, tradeBubbles, tradeSeconds } from "./chart-series.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+// #613 F4: the panel opens on a 10-minute window and follows the latest second.
+export const BOOKMAP_WINDOW_SECONDS = 600;
 // Heat ramp (low → high resting size): deep blue, cyan, yellow, orange, red.
 const RAMP = [[8, 20, 60], [22, 78, 160], [56, 189, 248], [250, 204, 21], [249, 115, 22], [220, 38, 38]];
 
@@ -20,16 +22,20 @@ export function heatColor(level) {
 }
 
 // Per-second last trade price from the first trade to the latest second: the
-// price stays at the last trade until the next one (no interpolation).
+// price stays at the last trade until the next one (no interpolation). At
+// most the kept window (30 minutes) before the latest second is drawn.
+export const BOOKMAP_KEEP_SECONDS = 1800;
 export function lastPriceSeconds(trades, untilSecond) {
   const rows = tradeSeconds(trades);
   if (!rows.length) return [];
   const out = [];
+  const end = Math.max(rows.at(-1).time, untilSecond ?? 0);
+  const start = Math.max(rows[0].time, end - BOOKMAP_KEEP_SECONDS);
+  // The window starts on the last trade at or before it (rows[0].time <= start).
   let index = 0;
   let last = rows[0].last;
-  const end = Math.max(rows.at(-1).time, untilSecond ?? 0);
-  for (let time = rows[0].time; time <= end; time += 1) {
-    while (index < rows.length && rows[index].time === time) { last = rows[index].last; index += 1; }
+  for (let time = start; time <= end; time += 1) {
+    while (index < rows.length && rows[index].time <= time) { last = rows[index].last; index += 1; }
     out.push({ time, value: last });
   }
   return out;
@@ -49,9 +55,33 @@ export function renderBookmap(ctx, state, { document = globalThis.document, heig
     ctx.host = createDeskChart(target, {
       compact: true,
       onCrosshair: ({ time, user }) => { if (user && time) ctx.onInspectSecond?.(time); },
-      onRange: (range) => { if (range) ctx.onRange?.(range); },
+      onRange: (range, logical) => {
+        if (!range) return;
+        // The user moved the view: follow only while the latest second is in it.
+        ctx.follow = Boolean(logical && logical.to >= (ctx.barCount ?? 0) - 1.5);
+        ctx.updateLive?.();
+        ctx.onRange?.(range);
+      },
     });
     target.replaceChildren(ctx.host.stage);
+    ctx.follow = true;
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "bookmap-live";
+    jump.dataset.control = "bookmap-live";
+    jump.textContent = "Live ▸";
+    jump.title = "Jump back to the latest second and follow it";
+    jump.setAttribute("aria-label", "Jump to live: show the latest 10 minutes and follow them");
+    jump.addEventListener("click", () => {
+      ctx.follow = true;
+      ctx.followLatest?.({ reset: true });
+      ctx.updateLive?.();
+    });
+    ctx.host.stage.append(jump);
+    ctx.updateLive = () => {
+      jump.hidden = ctx.follow;
+      target.dataset.follow = String(ctx.follow);
+    };
     ctx.host.stage.setAttribute("aria-label", "Bookmap-style live view: resting book heatmap, last trade price line, trade bubbles and volume. Live view — not evidence.");
   }
   const host = ctx.host;
@@ -63,9 +93,20 @@ export function renderBookmap(ctx, state, { document = globalThis.document, heig
   host.render({
     structure: "bookmap", style: "line", scaleMode: "auto", bars, overlays: [],
     panes: [{ id: "bookmap-volume", title: "Volume since connect", collapsed: false, series: [{ key: "bookmap-volume", className: "bookmap-volume", label: "Vol", type: "histogram", volume: true, color: "#64748b", data: volume }] }],
-    priceLines: [], height, transparent: true, secondsVisible: true, keepRange: !first, initialBars: first ? 300 : undefined,
+    priceLines: [], height, transparent: true, secondsVisible: true, keepRange: !first, initialBars: BOOKMAP_WINDOW_SECONDS, padLeft: true,
   });
   ctx.rendered = true;
+  ctx.barCount = bars.length;
+  // Auto-follow: the window keeps its width and ends at the latest second.
+  ctx.followLatest = ({ reset = false } = {}) => {
+    const time = host.chart?.timeScale();
+    const range = time?.getVisibleLogicalRange();
+    if (!time || !range) return;
+    const span = reset ? BOOKMAP_WINDOW_SECONDS + 3 : range.to - range.from;
+    time.setVisibleLogicalRange({ from: bars.length - 1 + 3 - span, to: bars.length - 1 + 3 });
+  };
+  if (ctx.follow && !first) ctx.followLatest();
+  ctx.updateLive?.();
   const bubbles = tradeBubbles(state.trades);
   host.setOverlay((g) => {
     const time = g.chart.timeScale();
@@ -86,7 +127,11 @@ export function renderBookmap(ctx, state, { document = globalThis.document, heig
     if (context && Number.isFinite(priceMax) && Number.isFinite(priceMin) && state.heatmap?.length) {
       const priceStep = bucketSize(Math.max(1e-9, priceMax - priceMin), Math.max(20, Math.floor(bottom / 6)));
       const timeStep = Math.max(1, Math.ceil(2 / Math.max(0.01, g.spacing)));
-      const cells = heatmapBuckets(state.heatmap, { priceStep, timeStep });
+      // Every stored level inside the visible seconds and price range.
+      const visible = time.getVisibleRange();
+      const cells = heatmapBuckets(state.heatmap, { priceStep, timeStep,
+        from: (visible?.from ?? -Infinity) - timeStep, to: (visible?.to ?? Infinity) + timeStep,
+        low: Math.min(priceMin, priceMax) - priceStep, high: Math.max(priceMin, priceMax) + priceStep });
       const largest = Math.max(1e-12, ...cells.map((cell) => cell.bid + cell.ask));
       context.save();
       context.beginPath();

@@ -107,3 +107,13 @@ export function markerFieldDisplay(key, value, priceDecimals = 2) {
   if (TWO_DP_KEYS.test(name)) return { text: fixed(2), exact };
   return { text: fixed(Math.max(0, Math.min(8, priceDecimals))), exact };
 }
+
+// #613 F8: which marker the evidence panel describes, e.g.
+// "Details for ▲ BUY · fill 2026-11-17 15:00 UTC (1 of 12)".
+export function markerDetailHeader(marker, index, count) {
+  const side = marker?.side === "BUY" ? "▲ BUY" : marker?.side === "SELL" ? "▼ SELL" : "Marker";
+  const filled = marker?.status === "FILLED" && marker?.fill_time?.value;
+  const when = filled ? marker.fill_time.value : marker?.time?.value;
+  const time = when ? markerFieldDisplay("time", when).text : "time unavailable";
+  return `Details for ${side} · ${filled ? "fill" : "signal"} ${time}${filled ? "" : " · pending fill"} (${index + 1} of ${count})`;
+}

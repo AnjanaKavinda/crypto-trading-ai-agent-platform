@@ -69,14 +69,17 @@ test("feed: connect → snapshot → LIVE; a sequence gap shows GAP and re-syncs
   assert.deepEqual(liveEndpoints("spot", "BTCUSDT"), {
     stream: "wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth@100ms",
     sockets: ["wss://stream.binance.com:9443/stream?streams=btcusdt@aggTrade/btcusdt@depth@100ms"],
+    klineSocket: null,
     depth: "https://api.binance.com/api/v3/depth?symbol=BTCUSDT&limit=1000",
     klines: null,
   });
-  // USDⓈ-M: trades, klines, mark price and forced orders on /market; the book on /public.
+  // USDⓈ-M: trades, mark price and forced orders on /market; the book on /public;
+  // klines on their own /market socket (#613 F3: swapped without reconnecting).
   assert.deepEqual(liveEndpoints("futures", "BTCUSDT", "1m").sockets, [
-    "wss://fstream.binance.com/market/stream?streams=btcusdt@aggTrade/btcusdt@markPrice@1s/btcusdt@forceOrder/btcusdt@kline_1m",
+    "wss://fstream.binance.com/market/stream?streams=btcusdt@aggTrade/btcusdt@markPrice@1s/btcusdt@forceOrder",
     "wss://fstream.binance.com/public/stream?streams=btcusdt@depth@100ms",
   ]);
+  assert.equal(liveEndpoints("futures", "BTCUSDT", "1m").klineSocket, "wss://fstream.binance.com/market/stream?streams=btcusdt@kline_1m");
   feed.start();
   assert.equal(feed.state.status, LIVE_STATUS.CONNECTING);
   sockets[0].onopen();
@@ -141,7 +144,7 @@ test("live candles: REST history after the last validated close, the kline strea
     [T0, "100", "110", "95", "105", "10", T0 + H - 1], [T0 + H, "105", "108", "104", "106", "4", T0 + 2 * H - 1]] : { lastUpdateId: 1, bids: [["99", "1"]], asks: [["101", "1"]] } }; };
   const feed = createLiveFeed({ market: "spot", symbol: "BTCUSDT", interval: "1h", since: T0, WebSocket: FakeSocket, fetch: fetcher,
     now: () => T0 + H + 60_000, setTimeout: () => 0, clearTimeout: () => {} });
-  assert.match(feed.endpoints.stream, /btcusdt@kline_1h$/);
+  assert.match(feed.endpoints.klineSocket, /btcusdt@kline_1h$/);
   feed.start();
   sockets[0].onopen();
   await new Promise((resolve) => setImmediate(resolve));

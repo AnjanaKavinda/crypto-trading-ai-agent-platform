@@ -2,7 +2,7 @@
 import { CHART_STYLES } from "./chart-display.mjs";
 import { TF_PENDING, timeframeOptions } from "./timeframes.mjs";
 
-export function mountChartToolbar({ document, state, update, select, signals, served }) {
+export function mountChartToolbar({ document, state, update, select, signals, served, live = () => [] }) {
   const $ = (id) => document.getElementById(id);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -74,11 +74,12 @@ export function mountChartToolbar({ document, state, update, select, signals, se
   return () => {
     const { preferences, selected, symbols } = state();
     const focused = document.activeElement?.dataset.control;
-    const options = timeframeOptions({ served: served(), favorites: preferences.favoriteTimeframes, selected: selected.timeframe });
+    const current = state().chartTimeframe ?? selected.timeframe;
+    const options = timeframeOptions({ served: served(), live: live(), favorites: preferences.favoriteTimeframes, selected: current });
     const chosen = options.find((option) => option.selected);
     timeframe.summary.textContent = chosen && !chosen.favorite ? chosen.label : "More";
     timeframe.summary.setAttribute("aria-label", `More timeframes${chosen ? `, current ${chosen.name}` : ""}`);
-    timeframe.panel.replaceChildren(node("p", "Binance intervals · validated Spot snapshots only", "menu-section"));
+    timeframe.panel.replaceChildren(node("p", "Binance intervals · validated Spot snapshots; short ones as live view", "menu-section"));
     timeframeShortcuts.replaceChildren();
     const intervalButton = (option, short) => {
       const el = button(short ? option.label : option.label, option.available ? option.name : `${option.name}: ${TF_PENDING}`,
@@ -90,6 +91,11 @@ export function mountChartToolbar({ document, state, update, select, signals, se
         el.disabled = true;
         el.classList.add("interval-unavailable");
         el.title = `${option.name}: ${TF_PENDING}`;
+      }
+      if (option.liveOnly) {
+        el.classList.add("interval-live");
+        el.dataset.live = "true";
+        el.title = `${option.name}: drawn from the public live stream; validated-only features are off`;
       }
       return el;
     };
@@ -106,7 +112,7 @@ export function mountChartToolbar({ document, state, update, select, signals, se
       grid.append(cell);
       if (option.favorite) timeframeShortcuts.append(intervalButton(option, true));
     }
-    timeframe.panel.append(node("p", `Crossed out: ${TF_PENDING}. Candles are never resampled in the browser.`, "card-note"));
+    timeframe.panel.append(node("p", `Cyan: live view — not evidence (public stream; indicators, plain reading, markers and decisions stay off). Crossed out: ${TF_PENDING}. Candles are never resampled in the browser.`, "card-note"));
     styles.summary.textContent = CHART_STYLES.find((style) => style.id === preferences.chartStyle).label;
     styles.panel.replaceChildren();
     styleShortcuts.replaceChildren();
