@@ -13,9 +13,13 @@ import httpx
 import pytest
 from test_gold_study import SHORT, paxg_csv
 from trading_platform_api.research import __main__ as cli
-from trading_platform_api.research.candles import CandleDataError
+from trading_platform_api.research.candles import CandleDataError, parse_candle_csv
 from trading_platform_api.research.fetch import fetch_klines, scan_spot_document
-from trading_platform_api.research.gold_study import load_paxg, run_gold_study
+from trading_platform_api.research.gold_study import (
+    load_paxg,
+    run_gold_study,
+    to_markdown_gold,
+)
 
 FOUR_H = 4 * 3_600_000
 FIRST = int(datetime(2020, 12, 21, tzinfo=UTC).timestamp() * 1000)
@@ -157,3 +161,26 @@ def test_gold_report_lists_exchange_events(tmp_path: Path) -> None:
     assert report["dataset"]["GU"]["status"] == "AVAILABLE"
     assert any("Amendment 1" in item for item in report["limitations"])
     assert report["protocol"]["content_sha256"] == SHORT.content_sha256
+
+
+def test_markdown_lists_gi_exchange_events() -> None:
+    """SYNTHETIC GI summary: its 1h exchange_events reach the Markdown too."""
+    first = datetime(2020, 8, 28, 12, tzinfo=UTC)
+    path_text = paxg_csv(first, datetime(2021, 3, 31, 20, tzinfo=UTC))
+    event = "PAXGUSDT 1h candle 2026-01-03T05:00:00+00:00 closed early"
+    informational = {
+        "status": "INFORMATIONAL_NEVER_JUDGED",
+        "first_candle": "2026-01-01T00:00:00+00:00",
+        "funding_interval": "4h",
+        "funding_rate": None,
+        "funding_share_positive": None,
+        "funding_mean_annualised": None,
+        "basis_vs_paxg_close": None,
+        "exchange_events": [event],
+    }
+    report = run_gold_study(
+        parse_candle_csv(path_text, research_only=True),
+        informational=informational,
+        protocol=SHORT,
+    )
+    assert event in to_markdown_gold(report)

@@ -500,6 +500,12 @@ def to_markdown_gold(report: dict[str, Any]) -> str:
             f"- Basis vs PAXG close: mean {_pct(basis.get('mean'))}, min "
             f"{_pct(basis.get('min'))}, max {_pct(basis.get('max'))}.",
         ]
+        gi_events = gi.get("exchange_events") or []
+        lines.append(
+            "- PAXGUSDT 1h exchange_events (Amendment 1): "
+            + ("; ".join(gi_events) if gi_events else "none")
+            + "."
+        )
     lines += ["", "## Summary", "", report["summary"]["conclusion"], ""]
     lines += ["## Limitations", ""] + [f"- {x}" for x in report["limitations"]]
     return "\n".join(lines) + "\n"
