@@ -3,7 +3,9 @@
 - ``POST /api/research/forward/verdicts`` imports one owner study report as a
   C-109v1 verdict (digests checked, append-only, identical re-import returns
   the stored record).
-- ``GET /api/research/forward/verdicts`` lists the imported verdicts.
+- ``GET /api/research/forward/verdicts`` lists the imported verdicts: protocol
+  v2 study verdicts (C-109v1) under ``items`` and carry / gold study verdicts
+  (C-109v2, RV1 #621) under ``protocol_verdicts``.
 - ``GET /api/research/forward/{strategy_id}?version=1`` replays the frozen
   candidate over the persisted Spot snapshots from the prospective start and
   returns its SIMULATED signals, forward stats and stage status.
@@ -41,6 +43,11 @@ from trading_platform_api.research.forward_history import (
     covering_snapshots,
     merge_windows,
 )
+from trading_platform_api.research.protocol_verdict import (
+    ProtocolStudyVerdictRecord,
+    protocol_verdict_from_report,
+    report_kind,
+)
 from trading_platform_api.research.report import _jsonable
 from trading_platform_api.research.study_verdict import (
     StudyVerdictRecord,
@@ -66,7 +73,7 @@ def error(status: int, code: str, detail: str | None = None) -> StrategySignalAp
     )
 
 
-def view(record: StudyVerdictRecord) -> dict[str, Any]:
+def view(record: StudyVerdictRecord | ProtocolStudyVerdictRecord) -> dict[str, Any]:
     return json.loads(canonical_json_dumps(record))
 
 
@@ -89,12 +96,23 @@ class ForwardService:
             raise LineageError("Not a study verdict.")
         return record
 
-    async def _ids(self, session: AsyncSession) -> list[str]:
+    async def _read_v2(
+        self, store: SqlAlchemyLineageStore, record_id: str
+    ) -> ProtocolStudyVerdictRecord:
+        key = LineageKey("C-109", record_id, "2")
+        record = (await store.resolve((key,)))[key]
+        if type(record) is not ProtocolStudyVerdictRecord:
+            raise LineageError("Not a protocol study verdict.")
+        return record
+
+    async def _ids(self, session: AsyncSession, version: str = "1") -> list[str]:
         ids: list[str] = list(
             (
                 await session.execute(
                     select(records.c.record_id)
-                    .where(records.c.contract_id == "C-109", records.c.version == "1")
+                    .where(
+                        records.c.contract_id == "C-109", records.c.version == version
+                    )
                     .order_by(records.c.occurred_at, records.c.record_id)
                     .limit(MAX_VERDICTS + 1)
                 )
@@ -106,7 +124,9 @@ class ForwardService:
             raise ValueError("Too many study verdicts.")
         return ids
 
-    async def import_report(self, body: bytes) -> StudyVerdictRecord:
+    async def import_report(
+        self, body: bytes
+    ) -> StudyVerdictRecord | ProtocolStudyVerdictRecord:
         report_sha256 = sha256(body).hexdigest()
         try:
             report = json.loads(body)
@@ -114,6 +134,15 @@ class ForwardService:
             raise error(422, "FORWARD_REPORT_NOT_JSON") from exc
         if type(report) is not dict:
             raise error(422, "FORWARD_REPORT_NOT_JSON")
+        if report_kind(report) is not None:
+            return await self._import_protocol_report(report, report_sha256)
+        if report.get("report_type") != "LEAN_SPOT_WALK_FORWARD_STUDY":
+            raise error(
+                422,
+                "FORWARD_REPORT_UNKNOWN_TYPE",
+                "Not a recognised study report: accepted are protocol v2 "
+                "walk-forward studies, funding-carry-8h v1 and gold-study v1.",
+            )
         try:
             record = verdict_record_from_report(
                 report, report_sha256=report_sha256, recorded_at=self.clock()
@@ -141,6 +170,45 @@ class ForwardService:
                 if await self._read(store, str(record.verdict_id)) != record:
                     raise LineageError("Study verdict transaction readback failed.")
             return record
+
+    async def _import_protocol_report(
+        self, report: dict[str, Any], report_sha256: str
+    ) -> ProtocolStudyVerdictRecord:
+        try:
+            record = protocol_verdict_from_report(
+                report, report_sha256=report_sha256, recorded_at=self.clock()
+            )
+        except ValueError as exc:
+            raise error(422, "FORWARD_REPORT_REJECTED", str(exc)) from exc
+        async with self.sessions() as session:
+            async with session.begin():
+                await session.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            func.hashtextextended(
+                                "C-109:" + PROFILE + ":" + report_sha256, 0
+                            )
+                        )
+                    )
+                )
+                store = SqlAlchemyLineageStore(session)
+                if str(record.verdict_id) in await self._ids(session, "2"):
+                    saved = await self._read_v2(store, str(record.verdict_id))
+                    if saved.report_sha256 != report_sha256:
+                        raise LineageError("Corrupt study verdict identity.")
+                    return saved
+                await store.append(record)
+                if await self._read_v2(store, str(record.verdict_id)) != record:
+                    raise LineageError("Study verdict transaction readback failed.")
+            return record
+
+    async def protocol_verdicts(self) -> list[ProtocolStudyVerdictRecord]:
+        async with self.sessions() as session:
+            store = SqlAlchemyLineageStore(session)
+            return [
+                await self._read_v2(store, value)
+                for value in await self._ids(session, "2")
+            ]
 
     async def verdicts(self) -> list[StudyVerdictRecord]:
         async with self.sessions() as session:
@@ -292,7 +360,12 @@ def create_forward_router() -> APIRouter:
         forward = service(request)
 
         async def run() -> dict[str, Any]:
-            return {"items": [view(item) for item in await forward.verdicts()]}
+            return {
+                "items": [view(item) for item in await forward.verdicts()],
+                "protocol_verdicts": [
+                    view(item) for item in await forward.protocol_verdicts()
+                ],
+            }
 
         return await respond(run())
 

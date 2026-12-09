@@ -172,7 +172,10 @@ def _parser() -> argparse.ArgumentParser:
 
     verdict = commands.add_parser(
         "record-verdict",
-        help="Import one protocol v2 study report into the local API (append-only).",
+        help=(
+            "Import one study report (protocol v2, funding-carry-8h v1 or "
+            "gold-study v1) into the local API (append-only)."
+        ),
     )
     verdict.add_argument("report", type=Path)
     verdict.add_argument("--base-url", default=daily_check.DEFAULT_BASE_URL)
@@ -213,6 +216,14 @@ def record_verdict(
         detail = result.get("detail") or result.get("code") if result else None
         print(f"Verdict not recorded: HTTP {status} {detail or ''}", file=sys.stderr)
         return 1
+    if result.get("schema_version") == "2":
+        for item in result.get("candidates") or ():
+            print(
+                f"Recorded {result.get('protocol_id')} v{result.get('protocol_version')}"
+                f" {item.get('candidate_id')} {item.get('strategy_id')}: "
+                f"{item.get('status')} (report sha256 {result.get('report_sha256')})"
+            )
+        return 0
     print(
         f"Recorded {result.get('strategy_id')} v{result.get('strategy_version')}: "
         f"{result.get('verdict_status')} (report sha256 {result.get('report_sha256')})"

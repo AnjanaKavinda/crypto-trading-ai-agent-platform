@@ -195,6 +195,29 @@ record). `GET /api/research/forward/trend-daily-regime` (or
 `range-reversion-4h`) then returns the SIMULATED forward signals, stats and
 stage.
 
+**Carry and gold verdicts (RV1, #621).** The same command imports the
+`funding-carry-8h` v1 report and the `gold-study` v1 report:
+
+```powershell
+python -m trading_platform_api.research record-verdict research-output\carry\futures-carry-v1.json
+python -m trading_platform_api.research record-verdict research-output\gold\gold-study-v1-4h-<stamp>.json
+```
+
+- **Storage:** C-109 schema 2 (append-only; an identical re-import returns the
+  same record). Each record keeps:
+  - the report bytes digest and the report date (carry reports have none);
+  - protocol id, version and digest;
+  - each candidate's strategy digest, verdict and reasons;
+  - every bound data file digest.
+- **Checks:** each report is checked against its own frozen definitions:
+  - **carry:** strategy and protocol digests, plus the report's own `report_sha256`;
+  - **gold:** protocol digest, plus G1–G3 strategy digests, exactly once each.
+- **Refused:** anything else gets 422 with the specific reason. `intraday-futures-v1`
+  has no report format yet; its import comes with the IF1 runner.
+- **Listing:** `GET /api/research/forward/verdicts` lists these under
+  `protocol_verdicts`; `items` still holds the protocol v2 verdicts.
+- **Forward stage:** unchanged. These verdicts never feed a protocol v2 forward stage.
+
 **Forward history (E2f2 part 3).** Every forward replay starts at a fixed
 warm-up candle: the prospective start minus the strategy's warm-up bars
 (A: 2026-05-10 on 1d; B: 2026-11-21 12:00 UTC on 4h), so it is identical each

@@ -78,6 +78,9 @@ from trading_platform_api.market_data.history_contracts import (
     ObservationRevision,
     ReconstructionManifest,
 )
+from trading_platform_api.research.protocol_verdict import (
+    ProtocolStudyVerdictRecord,
+)
 from trading_platform_api.research.signal_record import SignalRecord
 from trading_platform_api.research.study_verdict import StudyVerdictRecord
 from trading_platform_api.strategy.contracts import (
@@ -137,6 +140,7 @@ def _reference_content_sha256(record: object) -> str:
         or type(record) is SnapshotDecisionJournalEntry
         or type(record) is OwnerTradeOutcome
         or type(record) is StudyVerdictRecord
+        or type(record) is ProtocolStudyVerdictRecord
         or type(record) is SignalRecord
     ):
         return record.content_sha256
@@ -214,6 +218,7 @@ def references(record: object) -> tuple[Reference, ...]:
         or type(record) is SnapshotDecisionJournalEntry
         or type(record) is OwnerTradeOutcome
         or type(record) is StudyVerdictRecord
+        or type(record) is ProtocolStudyVerdictRecord
         or type(record) is SignalRecord
     ):
         return _typed_contract_references(record)
