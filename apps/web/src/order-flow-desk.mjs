@@ -5,7 +5,7 @@
 // decision) and the status bar. Real API data only; no order path anywhere.
 import { badgeFor, READINESS, READINESS_STATUSES, readinessFor } from "./readiness.mjs";
 import { filterRows, GOLD_PENDING, PERP_PENDING, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
-import { loadLayout, PANELS, panelState, saveLayout } from "./desk-layout.mjs";
+import { loadLayout, loadPanelSizes, MIN_PANEL_SHARE, panelColumns, PANELS, panelState, resizePanels, saveLayout, savePanelSizes, toggleMinimised } from "./desk-layout.mjs";
 import { statusItems } from "./status-bar.mjs";
 import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.mjs";
 import { flowPanelRows } from "./flow-panels.mjs";
@@ -244,17 +244,91 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       redraw();
     });
   }
+  // #613 F6: draggable dividers and per-pane minimise, saved per browser.
+  let sizes = loadPanelSizes(storage);
+  const setSizes = (next, { save = true } = {}) => {
+    sizes = next;
+    if (save) savePanelSizes(storage, sizes);
+    const container = $("#of-panels");
+    const shown = PANELS.filter((panel) => !layout.maximised || layout.maximised === panel.id).map((panel) => panel.id);
+    if (layout.maximised) container.style.removeProperty("--panel-columns"); else container.style.setProperty("--panel-columns", panelColumns(sizes, shown));
+    for (const divider of container.querySelectorAll(".of-divider")) {
+      const { left, right } = divider.dataset;
+      divider.setAttribute("aria-valuenow", String(Math.round((100 * sizes.sizes[left]) / (sizes.sizes[left] + sizes.sizes[right]))));
+    }
+  };
+  const divider = (left, right) => {
+    const el = node("div", undefined, "of-divider");
+    el.dataset.left = left.id;
+    el.dataset.right = right.id;
+    el.tabIndex = 0;
+    el.setAttribute("role", "separator");
+    el.setAttribute("aria-orientation", "vertical");
+    el.setAttribute("aria-valuemin", String(Math.round(MIN_PANEL_SHARE * 100)));
+    el.setAttribute("aria-valuemax", String(Math.round((1 - MIN_PANEL_SHARE) * 100)));
+    el.setAttribute("aria-label", `Resize ${left.title} and ${right.title} (left and right arrows)`);
+    el.title = "Drag to resize (or focus and use ← →)";
+    el.addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      setSizes(resizePanels(sizes, left.id, right.id, event.key === "ArrowLeft" ? -0.05 : 0.05));
+      redraw();
+    });
+    el.addEventListener("pointerdown", (event) => {
+      const a = $(`#of-panels [data-panel="${left.id}"]`);
+      const b = $(`#of-panels [data-panel="${right.id}"]`);
+      if (!a || !b) return;
+      event.preventDefault();
+      el.setPointerCapture?.(event.pointerId);
+      const width = a.getBoundingClientRect().width + b.getBoundingClientRect().width;
+      const start = { x: event.clientX, sizes };
+      el.classList.add("dragging");
+      const move = (e) => setSizes(resizePanels(start.sizes, left.id, right.id, (e.clientX - start.x) / Math.max(1, width)), { save: false });
+      const up = () => {
+        el.classList.remove("dragging");
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("pointerup", up);
+        el.removeEventListener("pointercancel", up);
+        setSizes(sizes);
+        redraw();
+      };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", up);
+      el.addEventListener("pointercancel", up);
+    });
+    return el;
+  };
   const renderPanels = () => {
     const container = $("#of-panels");
     container.dataset.maximised = layout.maximised ?? "";
-    container.replaceChildren(...PANELS.map((panel) => {
+    const cards = PANELS.map((panel) => {
       const info = panelState(panel, view() === "futures" ? "futures" : "spot");
-      const card = node("section", undefined, "of-panel card");
+      const minimised = !layout.maximised && sizes.minimised.includes(panel.id);
+      const card = node("section", undefined, `of-panel card${minimised ? " is-minimised" : ""}`);
       card.dataset.panel = panel.id;
       card.hidden = Boolean(layout.maximised) && layout.maximised !== panel.id;
       card.setAttribute("aria-label", panel.title);
       const head = node("div", undefined, "of-panel-head");
+      if (!layout.maximised) {
+        const mini = node("button", minimised ? "▸" : "–", "ghost-button of-minimise");
+        mini.type = "button";
+        mini.dataset.minimise = panel.id;
+        mini.setAttribute("aria-pressed", String(minimised));
+        mini.setAttribute("aria-label", `${minimised ? "Expand" : "Minimise"} ${panel.title}`);
+        mini.title = `${minimised ? "Expand" : "Minimise"} ${panel.title}`;
+        mini.addEventListener("click", () => {
+          setSizes(toggleMinimised(sizes, panel.id));
+          renderPanels();
+          redraw();
+          $(`[data-minimise="${panel.id}"]`)?.focus();
+        });
+        head.append(mini);
+      }
       head.append(node("h3", panel.title));
+      if (minimised) {
+        card.append(head);
+        return card;
+      }
       if (info.status) head.append(badge(info.status, info.badge)); else head.append(node("span", info.badge, "readiness-badge"));
       const max = node("button", layout.maximised === panel.id ? "Restore" : "Maximise", "ghost-button");
       max.type = "button";
@@ -280,7 +354,14 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       if (info.message && !liveHere) card.append(node("p", info.message, "empty-state"));
       if (liveHere) card.append(body);
       return card;
-    }));
+    });
+    const children = [];
+    cards.forEach((card, index) => {
+      children.push(card);
+      if (!layout.maximised && index < cards.length - 1) children.push(divider(PANELS[index], PANELS[index + 1]));
+    });
+    container.replaceChildren(...children);
+    setSizes(sizes, { save: false });
   };
 
   // ---- Research panel tabs ----
@@ -407,7 +488,8 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     const lastClose = lastCandle ? lastOpen + Math.ceil((Date.parse(lastCandle.close_time) - lastOpen) / 1000) * 1000 : NaN;
     // Single view: the chart's timeframe after the last validated close.
     // 3 panels: the panel interval (live candles; validated ones only at the chart's timeframe).
-    const interval = layout.layout === "panels" ? state().panelInterval ?? selected.timeframe : selected.timeframe;
+    // #613 F7: a live-only chart timeframe (1m–30m) is the single view's interval.
+    const interval = layout.layout === "panels" ? state().panelInterval ?? selected.timeframe : state().chartTimeframe ?? selected.timeframe;
     live?.sync({ market: current, symbol: current === "futures" ? perpSymbol ?? symbol : current === "gold" ? null : symbol,
       interval, since: Number.isFinite(lastClose) && interval === selected.timeframe ? lastClose : null });
     $("#symbol-button").textContent = `${symbolButtonLabel(current, current === "futures" ? perpSymbol ?? symbol : symbol)} ▾`;
@@ -417,7 +499,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       : `PAXG/USDT is research only. ${GOLD_PENDING}.`;
     const replayState = replay.state();
     $("#replay-button").setAttribute("aria-pressed", String(replayState.active));
-    $("#replay-button").disabled = current !== "spot" || !snapshot;
+    $("#replay-button").disabled = current !== "spot" || !snapshot || Boolean(state().chartTimeframe);
     $("#replay-bar").hidden = !replayState.active;
     if (replayState.active) {
       $("#replay-label").textContent = `Replay · candle ${replayState.index + 1} of ${replayState.count} · closed candles only`;

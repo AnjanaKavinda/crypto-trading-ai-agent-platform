@@ -1131,9 +1131,9 @@ test("chart workspace timeframe pills, markets list, volume average and market-t
     await page.keyboard.press("Escape");
     // Market trades are unavailable, never inferred.
     assert.match(await page.locator("#of-readiness-rows").textContent(), /Tape[\s\S]*#355[\s\S]*Needs trades/);
-    // UI-TF favourites: 15m, 1h, 4h, 1D; 15m waits for validated data (TF1).
+    // UI-TF favourites: 15m, 1h, 4h, 1D; 15m is a live-only view (#613 F7) until TF1 validates it.
     assert.deepEqual(await page.locator("#timeframe-pills .toolbar-shortcuts button").allInnerTexts(), ["15m", "1h", "4h", "1D"]);
-    assert.equal(await page.locator('#timeframe-pills [data-timeframe="15m"]').isDisabled(), true);
+    assert.equal(await page.locator('#timeframe-pills [data-timeframe="15m"]').getAttribute("data-live"), "true");
     assert.equal(await page.locator('#timeframe-pills [data-timeframe="4h"]').getAttribute("aria-pressed"), "false");
     const before = apiRequests.length;
     await page.locator('#timeframe-pills [data-timeframe="4h"]').click();
@@ -1282,9 +1282,11 @@ test("strategy markers draw on the chart and the evidence panel shows labelled v
     assert.equal(markerUrls[0].searchParams.get("strategy"), "ema-trend-atr-stop");
     assert.equal(markerUrls[0].searchParams.get("version"), "1");
     assert.equal(await page.locator("#marker-strategy").inputValue(), "ema-trend-atr-stop@1");
-    assert.equal(await page.locator("#chart-signal-banner").innerText(),
-      "ema-trend-atr-stop v1 — FAILED verdict (2026-11-26). Illustration only, not a trade signal.");
-    assert.match(await page.locator("#markers-banner").innerText(), /FAILED verdict \(2026-11-26\)[\s\S]*did not beat simply holding cash/);
+    assert.equal(await page.locator("#chart-signal-banner .chart-banner-title").innerText(),
+      "ema-trend-atr-stop v1 — Verdict: FAIL (recorded on #516, 2026-11-26). Illustration only, not a trade signal.");
+    // #613 F8: the study used 4h; this SYNTHETIC 1h replay is flagged.
+    assert.match(await page.locator("#chart-signal-banner .timeframe-mismatch").innerText(), /Studied on 4h — this 1h replay is not the studied configuration/);
+    assert.match(await page.locator("#markers-banner").innerText(), /Verdict: FAIL \(recorded on #516, 2026-11-26\)[\s\S]*did not beat simply holding cash/);
     assert.equal(await page.locator("#chart-container polygon.strategy-marker-sell").count(), 1);
     const body = page.locator("#markers-body");
     assert.match(await body.innerText(), /2 markers · position FLAT/);

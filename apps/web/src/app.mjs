@@ -4,7 +4,7 @@
 // decision, snapshot provenance). Every value comes from the local research
 // API; the browser only draws and formats it.
 import { mountJournal, snapshotDecisionEligibility } from "./decision-journal.mjs";
-import { markerAnchors, markerFieldDisplay, markersBindingError, MARKER_LABELS, sizingInputs, tradeDetails } from "./strategy-markers.mjs";
+import { markerAnchors, markerDetailHeader, markerFieldDisplay, markersBindingError, MARKER_LABELS, sizingInputs, tradeDetails } from "./strategy-markers.mjs";
 import { mountIndicatorDialog } from "./indicator-dialog.mjs";
 import { BROWSER_STUDY_IDS, rowActive, rowsForSet } from "./indicator-catalog.mjs";
 import { browserStudy } from "./study-series.mjs";
@@ -15,10 +15,9 @@ import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
-import { barData, histogramData, lineData, seconds, volumeData } from "./chart-series.mjs";
+import { barData, footprintBars, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { renderBookmap } from "./bookmap-panel.mjs";
-import { TICK_STEPS } from "./chart-series.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
 import { mountSignalsPanel } from "./signals-panel.mjs";
@@ -77,8 +76,9 @@ import {
   validateSnapshot,
 } from "./workspace-state.mjs";
 import { DESK_TIMEFRAMES, timeframeLabel } from "./desk-state.mjs";
+import { intervalSeconds, LIVE_ONLY_REASON, LIVE_ONLY_TIMEFRAMES } from "./timeframes.mjs";
 import { change24h } from "./today-state.mjs";
-import { markerStrategyOptions, parseStrategyKey, verdictBanner } from "./strategy-studies.mjs";
+import { markerStrategyOptions, parseStrategyKey, timeframeMismatch, verdictBanner } from "./strategy-studies.mjs";
 import { movePane, niceTicks, orderedPanes, PANE_DEFINITIONS, paneRange } from "./chart-panes.mjs";
 import { plainReading } from "./plain-reading.mjs";
 
@@ -803,11 +803,19 @@ function markerVerdictBanner(choice) {
       reasons: Array.isArray(verdict.reasons) ? verdict.reasons : [],
     };
   }
+  // #613 F8: the recorded verdict and the import state, both kept, in one line.
   const recorded = verdictBanner(choice.strategy, choice.version);
-  return { ...recorded, summary: `Separately recorded study on #516; not an imported verdict. ${recorded.summary ?? ""} Imported status: ${verdict?.status ?? "awaiting marker response"}${verdict?.reason ? ` — ${verdict.reason}` : ""}.` };
+  if (!recorded.verdict) return recorded;
+  const notImported = verdict?.status === "NO_RESULT_RECORDED";
+  const tail = notImported ? " · study report not imported into the platform" : "";
+  return {
+    ...recorded,
+    title: `${choice.strategy} v${choice.version} — ${recorded.verdict}${tail}. Illustration only, not a trade signal.`,
+    summary: `${recorded.summary ?? ""} Platform import: ${verdict?.status ?? "awaiting marker response"}${verdict?.reason ? ` — ${verdict.reason}` : ""}`.trim(),
+  };
 }
 
-function renderMarkerControls(snapshot, preferences, timeframe, { onSignals, onStrategy }) {
+function renderMarkerControls(snapshot, preferences, timeframe, { onSignals, onStrategy, onTimeframe }) {
   const controls = $("#markers-controls");
   const banner = $("#markers-banner");
   const chartBanner = $("#chart-signal-banner");
@@ -857,10 +865,28 @@ function renderMarkerControls(snapshot, preferences, timeframe, { onSignals, onS
     box.append(reasons);
   }
   banner.append(box);
+  // #613 F8: markers replayed on another timeframe than the study are flagged.
+  const mismatch = timeframeMismatch(choice.strategy, choice.version, snapshot?.timeframe ?? timeframe);
+  const mismatchNote = () => {
+    if (!mismatch) return null;
+    const note = element("p", undefined, "timeframe-mismatch");
+    note.dataset.studied = mismatch.studied;
+    note.append(element("span", `⚠ ${mismatch.text}`));
+    if (onTimeframe) {
+      const switchButton = element("button", `Switch to ${timeframeLabel(mismatch.studied)}`, "ghost-button");
+      switchButton.type = "button";
+      switchButton.dataset.control = "switch-studied-timeframe";
+      switchButton.addEventListener("click", () => onTimeframe(mismatch.studied));
+      note.append(" ", switchButton);
+    }
+    return note;
+  };
+  if (mismatch) banner.prepend(mismatchNote());
   if (chartBanner) {
     chartBanner.hidden = false;
     chartBanner.dataset.tone = info.tone;
-    chartBanner.textContent = info.title;
+    chartBanner.replaceChildren(element("span", info.title, "chart-banner-title"));
+    if (mismatch) chartBanner.append(mismatchNote());
   }
 }
 
@@ -915,9 +941,35 @@ function renderMarkersPanel(snapshot, preferences) {
     list.append(button);
   });
   body.append(list);
-  const marker = response.markers[Math.min(markerState.selected, response.markers.length - 1)];
+  const selectedIndex = Math.min(markerState.selected, response.markers.length - 1);
+  const marker = response.markers[selectedIndex];
+  // #613 F8: the selected marker stays in view in the list.
+  const chosen = list.querySelector(`[data-marker-index="${selectedIndex}"]`);
+  if (chosen) {
+    const top = chosen.offsetTop - list.offsetTop;
+    if (top < list.scrollTop || top + chosen.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = Math.max(0, top - list.clientHeight / 2 + chosen.offsetHeight / 2);
+  }
   const detail = element("div", undefined, "marker-detail");
   detail.id = "marker-detail";
+  // #613 F8: the details name their marker, with previous/next.
+  const head = element("div", undefined, "marker-detail-head");
+  const title = element("p", markerDetailHeader(marker, selectedIndex, response.markers.length), "marker-detail-title");
+  title.id = "marker-detail-title";
+  detail.setAttribute("aria-labelledby", title.id);
+  const step = (delta, text, label) => {
+    const button = element("button", text, "ghost-button marker-step");
+    button.type = "button";
+    button.dataset.control = delta < 0 ? "marker-previous" : "marker-next";
+    button.setAttribute("aria-label", label);
+    button.disabled = selectedIndex + delta < 0 || selectedIndex + delta >= response.markers.length;
+    button.addEventListener("click", () => {
+      markerState.onSelect?.(selectedIndex + delta);
+      document.querySelector(`[data-control="${button.dataset.control}"]:not(:disabled)`)?.focus({ preventScroll: true });
+    });
+    return button;
+  };
+  head.append(title, step(-1, "◀ Previous", "Previous marker"), step(1, "Next ▶", "Next marker"));
+  detail.append(head);
   const section = (title, open) => {
     const node = element("details", undefined, "marker-section");
     node.open = open;
@@ -1135,6 +1187,12 @@ function volumeProfileOverlay(snapshot) {
 function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const target = ctx.target();
   if (!target) return;
+  // F7: on a live-only timeframe the main chart draws the public stream only.
+  const override = ctx.liveOverride?.();
+  if (override) snapshot = override;
+  if (!snapshot) return;
+  const liveOnly = snapshot.data_quality?.status === "LIVE";
+  target.dataset.liveOnly = String(liveOnly);
   const chartView = ctx.view;
   const main = ctx === MAIN_CHART;
   const uid = main ? "" : `-${ctx.id}`;
@@ -1153,10 +1211,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     : [];
   // No hidden time gaps: live candles are shown only while they continue the
   // last validated candle (or each other) without a missing interval.
-  const { live, gap: liveGap } = contiguousLive(validated, liveCandidates, (TIMEFRAME_SECONDS[snapshot.timeframe] ?? 0) * 1000, ctx.liveError?.());
+  const { live, gap: liveGap } = contiguousLive(validated, liveCandidates, (intervalSeconds(snapshot.timeframe) ?? 0) * 1000, ctx.liveError?.());
   const allCandles = [...validated, ...live];
   const liveStart = validated.length;
-  if (!allCandles.length) return empty(ctx.emptyText ?? "No candle observations were returned.");
+  if (!allCandles.length) return empty((liveOnly && ctx.liveEmptyText?.()) || ctx.emptyText || "No candle observations were returned.");
   if (liveGap) target.dataset.liveGap = liveGap; else delete target.dataset.liveGap;
   // The last close (exact, live or validated) for the price line and readers.
   const lastCandle = allCandles.at(-1);
@@ -1262,10 +1320,13 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const priceHeight = layoutState.fullscreen && main
     ? Math.max(280, window.innerHeight - 230 - panesHeight)
     : Math.max(ctx.compact ? 220 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
-  const bars = barData(allCandles, { liveStart, style });
+  const bars = ctx.barsFor ? ctx.barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
+  // F1: the volume profile's POC, VAH and VAL are labelled lines on the axis.
+  const profile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? volumeProfileOverlay(snapshot) : null;
+  const profileLines = profile ? volumeProfileGeometry(profile, { plotWidth: 0, priceY: () => null }).lines : [];
   host.render({
     structure, style, scaleMode: chartView.scale, bars,
-    overlays: overlayModels, panes: paneModels, priceLines,
+    overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines],
     height: priceHeight + panesHeight + 30,
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
     keepRange: sameSnapshot, initialBars: ctx.initialBars,
@@ -1273,9 +1334,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
 
   // Overlay SVG (above the candles): clip, live boundary, gap, SMC shapes,
   // volume profile, drawings and strategy markers; then the panel layer.
-  const profile = enabled.includes("volume-profile") && qualityValid ? volumeProfileOverlay(snapshot) : null;
   const closeIndex = new Map(allCandles.map(({ source }, index) => [Date.parse(source.close_time), index]));
-  const timeframeMs = (TIMEFRAME_SECONDS[snapshot.timeframe] ?? 3600) * 1000;
+  const timeframeMs = (intervalSeconds(snapshot.timeframe) ?? 3600) * 1000;
   host.setOverlay((g) => {
     const svg = host.overlay;
     const width = g.plotWidth;
@@ -1337,21 +1397,14 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       svg.append(group);
     }
     if (profile) {
+      // Semi-transparent bars, right-aligned (candles stay visible through them).
       const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": clipUrl, "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
-      const widest = Math.max(...profile.bins.map((bin) => bin.volume), 0);
-      for (const bin of profile.bins) {
-        const y1 = g.priceY(bin.upper);
-        const y2 = g.priceY(bin.lower);
-        if (y1 === null || y2 === null || widest <= 0) continue;
-        const barWidth = (bin.volume / widest) * width * 0.2;
-        group.append(svgNode("rect", { x: width - barWidth, y: Math.min(y1, y2), width: barWidth, height: Math.max(1, Math.abs(y2 - y1) - 1),
-          class: `vp-bin${bin.inValueArea ? " vp-value-area" : ""}${bin.poc ? " vp-poc" : ""}` }));
+      group.append(svgNode("title", {}));
+      group.firstChild.textContent = "Volume profile (candle proxy): each candle's volume at its typical price";
+      for (const bar of volumeProfileGeometry(profile, { plotWidth: width, priceY: g.priceY }).bars) {
+        group.append(svgNode("rect", { x: bar.x, y: bar.y, width: bar.width, height: bar.height, class: bar.className, "fill-opacity": bar.opacity }));
       }
-      for (const [key, value] of [["poc", profile.pocLine], ["vah", profile.vah], ["val", profile.val]]) {
-        const y = g.priceY(Number(value));
-        if (y !== null) group.append(svgNode("line", { x1: 0, x2: width, y1: y, y2: y, class: `vp-line vp-line-${key}` }));
-      }
-      svg.append(group);
+      svg.insertBefore(group, svg.firstChild?.nextSibling ?? null);
     }
     if (main) {
       const drawingKey = drawingsKey(snapshot.instrument_id, snapshot.timeframe);
@@ -1546,6 +1599,13 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
 
   // Notes and the view toolbar.
   ctx.notes.replaceChildren();
+  if (main && liveOnly) {
+    const note = element("p", undefined, "live-only-note");
+    note.id = "chart-live-only";
+    note.append(element("strong", "Live view — not evidence"),
+      ` · ${timeframeLabel(snapshot.timeframe)} candles from the public Binance stream (REST history + kline stream). Indicators, plain reading, strategy markers and Record my decision need a validated snapshot (1h, 4h, 1D) and are off here.`);
+    ctx.notes.append(note);
+  }
   if (main && ctx.offerLive && !live.length && snapshot.data_quality?.status === "STALE") {
     const offer = element("p", `Snapshot is STALE: the last validated candle closed ${isoText(response.candles.at(-1).source.close_time)}. `, "stale-offer");
     offer.id = "chart-stale-offer";
@@ -1780,7 +1840,19 @@ export async function mountCharts({ desk }) {
     if (!state || !symbol || state.market !== market || state.symbol !== symbol || state.interval !== interval) return [];
     return [...state.candles.values()].map((candle) => displayLive(candle, symbol));
   };
-  MAIN_CHART.liveCandles = () => liveDisplayCandles("spot", snapshot?.symbol);
+  // #613 F7: a live-only short timeframe (1m–30m) on the single chart. The
+  // shared selection (other tabs) keeps its validated timeframe; only the
+  // chart shows the public stream, labelled "Live view — not evidence".
+  let liveTimeframe = null;
+  const chartTimeframe = () => liveTimeframe ?? selected.timeframe;
+  const selectedSymbol = () => symbols.find((item) => item.instrument_id === selected.instrumentId)?.symbol ?? null;
+  const liveMainSource = () => {
+    const symbol = selectedSymbol();
+    return symbol ? { snapshot_id: `live-${liveTimeframe}`, instrument_id: selected.instrumentId, symbol, timeframe: liveTimeframe, venue_id: "BINANCE-SPOT",
+      data_quality: { status: "LIVE" }, indicators: {}, spot_analysis: {}, candles: [] } : null;
+  };
+  MAIN_CHART.liveOverride = () => (liveTimeframe ? liveMainSource() : null);
+  MAIN_CHART.liveCandles = () => liveDisplayCandles("spot", liveTimeframe ? selectedSymbol() : snapshot?.symbol, chartTimeframe());
   MAIN_CHART.offerLive = () => live.setEnabled(true);
   MAIN_CHART.liveError = () => live.state()?.klineError ?? null;
 
@@ -1827,8 +1899,8 @@ export async function mountCharts({ desk }) {
   const PANEL_INTERVAL_KEY = "spot-research.panel-interval.v1";
   let panelChoice = "1m";
   try { panelChoice = ["1m", "5m", "15m", "chart"].includes(localStorage.getItem(PANEL_INTERVAL_KEY)) ? localStorage.getItem(PANEL_INTERVAL_KEY) : "1m"; } catch { panelChoice = "1m"; }
-  const panelInterval = () => (panelChoice === "chart" ? selected.timeframe : panelChoice);
-  const panelsUseSnapshot = () => panelMarket() === "spot" && panelInterval() === selected.timeframe;
+  const panelInterval = () => (panelChoice === "chart" ? chartTimeframe() : panelChoice);
+  const panelsUseSnapshot = () => panelMarket() === "spot" && !liveTimeframe && panelInterval() === selected.timeframe;
   $("#panel-interval").value = panelChoice;
   $("#panel-interval").addEventListener("change", (event) => {
     panelChoice = event.target.value;
@@ -1849,6 +1921,7 @@ export async function mountCharts({ desk }) {
   };
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
     id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? 10 : 24,
+    barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
     target: () => panelHosts[id]?.chart,
     liveCandles: () => liveDisplayCandles(panelMarket(), panelMarket() === "futures" ? live.target().symbol : snapshot?.symbol, panelInterval()),
     layer: (geometry) => {
@@ -1867,7 +1940,14 @@ export async function mountCharts({ desk }) {
       }
     },
     onInspectSecond: (second) => { for (const other of PANEL_IDS) if (other !== id) panelCtx[other].host?.showTime(second); },
-    onRange: (range) => { for (const other of PANEL_IDS) if (other !== id) panelCtx[other].host?.setVisibleRange(range); },
+    onRange: (range) => {
+      for (const other of PANEL_IDS) {
+        if (other === id) continue;
+        // The Bookmap follows the latest second only while the shared range reaches it.
+        if (other === "heatmap") { panelCtx.heatmap.follow = range.to >= Math.floor(Date.now() / 1000) - (id === "heatmap" ? 2 : (intervalSeconds(panelInterval()) ?? 60) + 2); panelCtx.heatmap.updateLive?.(); }
+        panelCtx[other].host?.setVisibleRange(range);
+      }
+    },
   }]));
   const renderPanelCharts = () => {
     if (workspace.dataset.layout !== "panels") return;
@@ -1891,7 +1971,8 @@ export async function mountCharts({ desk }) {
         ? "Load a snapshot first."
         : `${market === "futures" ? "Futures candles here are live only (validated perpetual candles wait for OF2)" : `${panelInterval()} candles here are live only, not validated`}: turn on the live view.`;
       if (!source) { host.chart.replaceChildren(element("p", ctx.emptyText, "empty-state")); continue; }
-      renderChart(source, preferences, ctx);
+      // F5: the footprint panel shows no indicator overlays, panes or legend.
+      renderChart(source, id === "footprint" ? { ...preferences, visible: [], beginnerVisible: [], volume: false, beginnerVolume: false, chartStyle: "candles" } : preferences, ctx);
     }
   };
   const panelBody = (id, market) => {
@@ -1906,7 +1987,7 @@ export async function mountCharts({ desk }) {
   onLiveFrame = () => {
     const state = live.state();
     const version = state?.candleVersion ?? -1;
-    if (snapshot && workspace.dataset.layout === "single" && version !== liveCandleVersion) renderChart(snapshot, preferences);
+    if ((snapshot || liveTimeframe) && workspace.dataset.layout === "single" && version !== liveCandleVersion) renderChart(snapshot, preferences);
     liveCandleVersion = version;
     // Panels redraw at most every 450 ms, always including the latest state.
     const wait = 450 - (Date.now() - lastPanelDraw);
@@ -1957,9 +2038,72 @@ export async function mountCharts({ desk }) {
       ? { key, strategy: parsed.strategy, version: parsed.version, usable: option.usable, reason: option.reason }
       : null;
   };
+  // F7: on a live-only timeframe the validated-only features say why they are off.
+  const applyLiveOnlyGates = () => {
+    const reason = liveTimeframe ? `Off on ${timeframeLabel(liveTimeframe)}: ${LIVE_ONLY_REASON}. Choose 1h, 4h or 1D for validated research.` : null;
+    workspace.dataset.liveOnly = String(Boolean(liveTimeframe));
+    const signalsButton = $("#pro-signals");
+    if (signalsButton) {
+      signalsButton.disabled = Boolean(reason);
+      signalsButton.title = reason ?? "";
+    }
+    if (!reason) return;
+    const gate = (selector, text) => {
+      const target = $(selector);
+      if (!target) return;
+      target.hidden = false;
+      const note = element("p", text, "empty-state live-only-gate");
+      note.dataset.gate = "live-only";
+      target.replaceChildren(note);
+    };
+    gate("#plain-reading", `Plain reading — ${reason}`);
+    gate("#markers-controls", `Strategy markers — ${reason}`);
+    $("#markers-banner")?.replaceChildren();
+    $("#markers-body")?.replaceChildren();
+    const chartBanner = $("#chart-signal-banner");
+    if (chartBanner) chartBanner.hidden = true;
+    $("#decision-body")?.replaceChildren();
+    const decisionNote = $("#decision-note");
+    if (decisionNote) {
+      decisionNote.textContent = `Record my decision — ${reason}`;
+      decisionNote.dataset.state = "warning";
+    }
+  };
+  const applyLiveTimeframe = () => {
+    syncSelectionLists();
+    if (liveTimeframe) {
+      applyLiveOnlyGates();
+    } else if (snapshot) {
+      renderLoaded(snapshot);
+      renderMarkerArea(snapshot);
+    }
+    applyLiveOnlyGates();
+    if (snapshot || liveTimeframe) renderChart(snapshot, preferences);
+  };
+  // Toolbar timeframes: validated ones go through the shared selection; the
+  // live-only ones stay on this chart (and turn the live view on).
+  const chooseTimeframe = (choice) => {
+    const id = choice?.timeframe;
+    if (LIVE_ONLY_TIMEFRAMES.includes(id) && !TIMEFRAMES.includes(id)) {
+      if (liveTimeframe === id) return;
+      liveTimeframe = id;
+      if (!live.enabled()) live.setEnabled(true);
+      applyLiveTimeframe();
+      return;
+    }
+    if (liveTimeframe) {
+      liveTimeframe = null;
+      applyLiveTimeframe();
+    }
+    desk.select(choice);
+  };
+  MAIN_CHART.liveEmptyText = () => (live.enabled()
+    ? `${timeframeLabel(liveTimeframe)} is a live view (not evidence): waiting for candles from the public stream…`
+    : `${timeframeLabel(liveTimeframe)} is drawn from the public live stream only: turn on the live view (toolbar chip).`);
   const renderMarkerArea = (loaded) => {
-    renderMarkerControls(loaded, preferences, selected.timeframe, { onSignals: setSignals, onStrategy: setStrategy });
+    renderMarkerControls(loaded, preferences, selected.timeframe, { onSignals: setSignals, onStrategy: setStrategy, onTimeframe: (timeframe) => chooseTimeframe({ timeframe }) });
     renderMarkersPanel(loaded, preferences);
+    if (liveTimeframe) applyLiveOnlyGates();
   };
   const renderPreferences = (redraw = true) => {
     $("#beginner-button").setAttribute("aria-pressed", String(preferences.mode === "beginner"));
@@ -1980,7 +2124,7 @@ export async function mountCharts({ desk }) {
     // Other tabs (the Signal Center) follow the Beginner|Pro choice.
     document.dispatchEvent(new CustomEvent("desk:preferences"));
   };
-  const redrawChart = () => { if (snapshot) renderChart(snapshot, preferences); renderPanelCharts(); };
+  const redrawChart = () => { if (snapshot || liveTimeframe) renderChart(snapshot, preferences); renderPanelCharts(); };
   const clearDrawings = () => {
     if (snapshot) saveDrawings(localStorage, drawingsKey(snapshot.instrument_id, snapshot.timeframe), []);
   };
@@ -2091,6 +2235,7 @@ export async function mountCharts({ desk }) {
     renderIndicators(loaded, preferences);
     renderOrderFlow(loaded);
     renderSpotAnalyses(loaded);
+    if (liveTimeframe) applyLiveOnlyGates();
   };
 
   const showFailure = (error, sequence) => {
@@ -2192,7 +2337,7 @@ export async function mountCharts({ desk }) {
 
   const syncSelectionLists = () => {
     for (const button of document.querySelectorAll("#timeframe-pills [data-timeframe]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.timeframe === selected.timeframe));
+      button.setAttribute("aria-pressed", String(button.dataset.timeframe === chartTimeframe()));
     }
     const symbol = symbols.find((item) => item.instrument_id === selected.instrumentId)?.symbol;
     $("#chart-heading").textContent = symbol ? pairLabel(symbol) : "Chart";
@@ -2308,7 +2453,7 @@ export async function mountCharts({ desk }) {
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => {
       const width = Math.round($("#chart-container").clientWidth);
-      if (snapshot && width > 0 && Math.abs(width - chartView.width) > 2) renderChart(snapshot, preferences);
+      if ((snapshot || liveTimeframe) && width > 0 && Math.abs(width - chartView.width) > 2) renderChart(snapshot, preferences);
     }).observe($("#chart-container"));
   }
 
@@ -2321,9 +2466,9 @@ export async function mountCharts({ desk }) {
     section.querySelector(".nested-details").open = true;
   });
   const refreshTimeframesAndStyles = mountChartToolbar({ document,
-    state: () => ({ snapshot, preferences, selected, symbols }),
-    update: setPreferences, select: (choice) => desk.select(choice), signals: setSignals,
-    served: () => TIMEFRAMES,
+    state: () => ({ snapshot, preferences, selected, symbols, chartTimeframe: liveTimeframe }),
+    update: setPreferences, select: chooseTimeframe, signals: setSignals,
+    served: () => TIMEFRAMES, live: () => LIVE_ONLY_TIMEFRAMES,
   });
   indicatorDialog = mountIndicatorDialog({ document,
     state: () => ({ snapshot, preferences }),
@@ -2333,7 +2478,7 @@ export async function mountCharts({ desk }) {
   });
   const refreshToolbar = () => { refreshTimeframesAndStyles(); indicatorDialog.refresh(); };
   const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody,
-    state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval() }),
+    state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval(), chartTimeframe: liveTimeframe }),
     select: (choice) => desk.select(choice),
     redraw: redrawChart,
     replay: {

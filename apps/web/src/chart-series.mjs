@@ -74,23 +74,33 @@ export function currentLevels(levels) {
 // ---- CE3 Bookmap-style panel ----
 
 // Resting size by (time bucket, price bucket) from book columns since connect.
-export function heatmapBuckets(columns, { priceStep, timeStep = 1 }) {
+// A column side is [{ price, quantity }] or a flat [price, quantity, …] array
+// (#613 F4: every level near the price). Optional bounds limit the work to
+// the visible seconds [from, to] and prices [low, high].
+export function heatmapBuckets(columns, { priceStep, timeStep = 1, from = -Infinity, to = Infinity, low = -Infinity, high = Infinity }) {
   const cells = new Map();
+  const sampled = new Map();
   for (const column of columns) {
+    if (column.second < from || column.second > to) continue;
     const time = Math.floor(column.second / timeStep) * timeStep;
+    sampled.set(time, (sampled.get(time) ?? 0) + 1);
     for (const [side, levels] of [["bid", column.bids], ["ask", column.asks]]) {
-      for (const level of levels) {
-        const price = Math.floor(level.price / priceStep) * priceStep;
+      const flat = ArrayBuffer.isView(levels);
+      const count = flat ? levels.length / 2 : levels.length;
+      for (let index = 0; index < count; index += 1) {
+        const levelPrice = flat ? levels[index * 2] : levels[index].price;
+        const quantity = flat ? levels[index * 2 + 1] : levels[index].quantity;
+        if (levelPrice < low || levelPrice > high) continue;
+        const price = Math.floor(levelPrice / priceStep) * priceStep;
         const key = `${time}|${price.toFixed(10)}`;
-        const cell = cells.get(key) ?? { time, price, bid: 0, ask: 0, samples: new Set() };
-        cell[side] += level.quantity;
-        cell.samples.add(column.second);
+        const cell = cells.get(key) ?? { time, price, bid: 0, ask: 0 };
+        cell[side] += quantity;
         cells.set(key, cell);
       }
     }
   }
-  // Average over the seconds sampled in the bucket (no interpolation).
-  return [...cells.values()].map(({ samples, ...cell }) => ({ ...cell, bid: cell.bid / samples.size, ask: cell.ask / samples.size }));
+  // Average over the seconds sampled in the time bucket (no interpolation).
+  return [...cells.values()].map((cell) => ({ ...cell, bid: cell.bid / sampled.get(cell.time), ask: cell.ask / sampled.get(cell.time) }));
 }
 
 // Trades → per-second last price (a line) and buy/sell volume (a strip).
@@ -139,3 +149,63 @@ export function footprintCandle(cells, step) {
 }
 
 export const TICK_STEPS = Object.freeze(["auto", "0.1", "0.5", "1", "5", "10", "25", "50", "100"]);
+
+// ---- #613 F1 volume profile (candle proxy) ----
+
+// Bars right-aligned inside the price pane, at most maxFraction of its width
+// and semi-transparent (never a solid block over the latest candles), plus
+// the POC, VAH and VAL as labelled price lines on the axis.
+export const VP_OPACITY = Object.freeze({ bin: 0.22, valueArea: 0.34, poc: 0.5 });
+export function volumeProfileGeometry(profile, { plotWidth, priceY, maxFraction = 0.2 }) {
+  const widest = Math.max(0, ...profile.bins.map((bin) => bin.volume));
+  const bars = [];
+  if (widest > 0 && plotWidth > 0) {
+    for (const bin of profile.bins) {
+      const top = priceY(bin.upper);
+      const bottom = priceY(bin.lower);
+      if (top === null || bottom === null || bin.volume <= 0) continue;
+      const width = (bin.volume / widest) * plotWidth * maxFraction;
+      bars.push({
+        x: plotWidth - width, y: Math.min(top, bottom), width, height: Math.max(1, Math.abs(bottom - top) - 1),
+        opacity: bin.poc ? VP_OPACITY.poc : bin.inValueArea ? VP_OPACITY.valueArea : VP_OPACITY.bin,
+        className: `vp-bin${bin.inValueArea ? " vp-value-area" : ""}${bin.poc ? " vp-poc" : ""}`,
+      });
+    }
+  }
+  const lines = [
+    { title: "POC", price: Number(profile.pocLine), color: "#f59e0b" },
+    { title: "VAH", price: Number(profile.vah), color: "#60a5fa" },
+    { title: "VAL", price: Number(profile.val), color: "#60a5fa" },
+  ].filter((line) => Number.isFinite(line.price));
+  return { bars, lines };
+}
+
+// ---- #613 F5 footprint layout ----
+
+// The candle's wick and a narrow body strip sit at the left edge of its slot;
+// the rest of the slot holds the bid × ask cells. Rows follow the tick step,
+// never shorter than minRow px (a coarser step is used instead), and numbers
+// show only where a row is tall and wide enough to read.
+export function footprintLayout({ slot, pxPerPrice, step, minRow = 3, textRow = 11, textWidth = 44 }) {
+  const strip = Math.max(2, Math.min(8, Math.round(slot * 0.16)));
+  const gap = slot >= 24 ? 2 : 1;
+  const cellsX = strip + gap;
+  const cellsWidth = Math.max(0, slot - cellsX - 1);
+  let rowStep = step;
+  // Rows shorter than minRow merge into multiples of the step (still aligned to it).
+  if (pxPerPrice > 0 && rowStep * pxPerPrice < minRow) rowStep = step * Math.ceil(minRow / (step * pxPerPrice));
+  const rowHeight = rowStep * pxPerPrice;
+  return { strip, wickX: strip / 2, cellsX, cellsWidth, rowStep, rowHeight, numbers: rowHeight >= textRow && cellsWidth >= textWidth };
+}
+
+// F5: the footprint panel's own candles. Bars stay (transparent: they set the
+// time slots and the price scale; the overlay draws wick, strip and cells),
+// and candles without trades since connect become whitespace so the price
+// axis auto-scales to the footprint candles' range. With no trades yet, all
+// bars stay transparent (the scale follows the candles, nothing is drawn).
+export function footprintBars(bars, candles, footprint) {
+  const clear = "rgba(0,0,0,0)";
+  const traded = candles.map(({ source }) => Boolean(footprint?.get(Date.parse(source.open_time))?.size));
+  const any = traded.some(Boolean);
+  return bars.map((bar, index) => (any && !traded[index] ? { time: bar.time } : { ...bar, color: clear, wickColor: clear, borderColor: clear }));
+}

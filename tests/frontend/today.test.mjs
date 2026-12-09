@@ -88,7 +88,7 @@ test("24h change uses only two returned closes exactly 24h apart; price keeps th
 test("U5b: SIGNALS banner names the FAILED verdict, date and reasons; strategies follow their timeframe", () => {
   const banner = verdictBanner("range-reversion-4h", "1");
   assert.equal(banner.tone, "fail");
-  assert.equal(banner.title, "range-reversion-4h v1 — FAILED verdict (2026-11-27). Illustration only, not a trade signal.");
+  assert.equal(banner.title, "range-reversion-4h v1 — Verdict: FAIL (recorded on #516, 2026-11-27). Illustration only, not a trade signal.");
   assert.ok(banner.reasons.length >= 3);
   assert.match(verdictBanner("unknown", "9").title, /no study verdict recorded\. Illustration only, not a trade signal/);
 
