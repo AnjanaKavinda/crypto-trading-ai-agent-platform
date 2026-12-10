@@ -46,3 +46,23 @@ test("C4: Beginner defaults to at most two overlays plus Volume; Pro keeps its s
   const pro = normalisePreferences({ mode: "pro", visible: ["ema-20", "ema-50", "bollinger-bands-20", "vwap", "rsi-14"] });
   assert.deepEqual(shownIndicators(pro), ["ema-20", "ema-50", "bollinger-bands-20", "vwap", "rsi-14"], "Pro keeps the owner's selection");
 });
+
+test("C7: footprint Δ/V labels round half away from zero to the shown precision (synthetic values)", async () => {
+  const { roundHalfAway } = await import("../../apps/web/src/chart-readability.mjs");
+  const { footprintShort } = await import("../../apps/web/src/panel-layers.mjs");
+  // The owner's examples (12:00–12:02 UTC): these were shown truncated.
+  assert.equal(footprintShort(5.89), "5.9");
+  assert.equal(footprintShort(2.49), "2.5");
+  assert.equal(footprintShort(6.38), "6.4");
+  // Halves go away from zero, including binary halves that toFixed gets wrong.
+  assert.equal(footprintShort(5.85), "5.9");
+  assert.equal(footprintShort(1.15), "1.2");
+  assert.equal(footprintShort(0.0005), "0.001");
+  assert.equal(footprintShort(12.5), "13");
+  assert.equal(footprintShort(1234.56), "1.2k");
+  assert.equal(footprintShort(1250), "1.3k");
+  assert.equal(footprintShort(0), "0");
+  assert.equal(roundHalfAway(-2.45, 1), "-2.5");
+  assert.equal(roundHalfAway(-0.04, 1), "0.0", "no negative zero");
+  assert.equal(roundHalfAway(15.43, 2), "15.43");
+});
