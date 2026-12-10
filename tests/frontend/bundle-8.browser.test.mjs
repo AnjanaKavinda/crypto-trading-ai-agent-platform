@@ -188,3 +188,31 @@ test("K2: wheel zooms time; Shift+wheel zooms price; dragging the price axis sca
     await page.close();
   }
 });
+
+test("K3: by default the price axis fits the visible trades and book with a margin; scaling turns Auto off; Reset turns it back on", async () => {
+  const { page, sockets } = await openDesk({ layout: "panels" });
+  try {
+    await liveBookmap(page, sockets);
+    const fit = async () => ({ top: Number(await data(page, "priceTop")), bottom: Number(await data(page, "priceBottom")), step: Number(await data(page, "step")), auto: await data(page, "auto") });
+    const first = await fit();
+    assert.equal(first.auto, "true");
+    // SYNTHETIC trades lie within 99.97–100.03 and the best bid / ask at 99.98 / 100.02.
+    assert.ok(first.bottom < 99.97 && first.top > 100.03, JSON.stringify(first));
+    const margin = Math.max(100 * 0.0015, 10 * first.step);
+    assert.ok(first.top - first.bottom <= 0.06 + 2 * margin + 4 * first.step + 1e-9, `fitted, not the old ${90 * first.step} wide default: ${JSON.stringify(first)}`);
+    const box = await page.locator(`${BM} canvas`).boundingBox();
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4);
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, 400);
+    await page.keyboard.up("Control");
+    await until(page, (selector) => document.querySelector(selector).dataset.auto === "false", BM);
+    assert.equal(await page.locator('[data-control="bookmap-auto"]').getAttribute("aria-pressed"), "false");
+    assert.ok((await fit()).top - (await fit()).bottom > first.top - first.bottom, "Ctrl+wheel widened the price range");
+    await page.locator('[data-control="bookmap-reset"]').click();
+    await until(page, ([selector, span]) => document.querySelector(selector).dataset.auto === "true" && Number(document.querySelector(selector).dataset.priceSpan) <= span, [BM, 0.06 + 2 * margin + 4 * first.step + 1e-9]);
+    const again = await fit();
+    assert.ok(again.bottom < 99.97 && again.top > 100.03, `refitted to the trades: ${JSON.stringify(again)}`);
+  } finally {
+    await page.close();
+  }
+});

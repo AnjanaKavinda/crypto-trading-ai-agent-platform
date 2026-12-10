@@ -2,7 +2,7 @@
 // input below is SYNTHETIC (labelled; not market data or real results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { axisLabel, MAX_WINDOW_MS, MIN_WINDOW_MS, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "../../apps/web/src/bookmap-view.mjs";
+import { autoPriceRange, axisLabel, MAX_WINDOW_MS, needsRefit, MIN_WINDOW_MS, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "../../apps/web/src/bookmap-view.mjs";
 
 test("K1 time zoom and pan: clamped to 10 s – 60 min; panning back to now follows live", () => {
   assert.equal(zoomTime(60_000, 0.8), 48_000);
@@ -39,4 +39,24 @@ test("K2 mouse maths: wheel zooms time (Shift/Ctrl+wheel price); price-axis drag
   assert.ok(scaleSpanByDrag(span, 100, 400) > span, "drag down widens");
   assert.ok(scaleSpanByDrag(span, -100, 400) < span, "drag up narrows");
   assert.ok(Math.abs(scaleSpanByDrag(scaleSpanByDrag(span, 80, 400), -80, 400) - span) < 1e-9, "dragging back restores");
+});
+
+test("K3 Auto price range: fits the visible trades and last price with a margin of at least 0.15% or 10 rows; refits with hysteresis", () => {
+  // SYNTHETIC: a quiet BTC-like minute, trades within $20 around 90,000; step 1.
+  const prices = [89_990, 89_995, 90_004, 90_010];
+  const fitted = autoPriceRange({ prices, last: 90_000, step: 1 });
+  assert.equal(fitted.low, 89_990 - 135, "0.15% of 90,000 = 135 below the lowest trade");
+  assert.equal(fitted.high, 90_010 + 135);
+  assert.equal(fitted.span, 290, "about ±0.16% instead of the old ±0.4%");
+  assert.equal(fitted.center, 90_000);
+  // A coarse grouping: 10 rows is the larger margin.
+  const coarse = autoPriceRange({ prices: [99.9, 100.1], last: 100, step: 0.1 });
+  assert.ok(Math.abs(coarse.low - 98.9) < 1e-9 && Math.abs(coarse.high - 101.1) < 1e-9, JSON.stringify(coarse));
+  assert.equal(autoPriceRange({ prices: [], last: Number.NaN, step: 1 }), null);
+  // Hysteresis: a trade inside the current range keeps it; one outside, or a much narrower fit, refits.
+  const current = { low: fitted.low, high: fitted.high };
+  assert.equal(needsRefit(current, autoPriceRange({ prices: [...prices, 90_012], last: 90_001, step: 1 })), false);
+  assert.equal(needsRefit(current, autoPriceRange({ prices: [90_200], last: 90_200, step: 1 })), true);
+  assert.equal(needsRefit({ low: 89_000, high: 91_000 }, fitted), true, "a much wider view refits");
+  assert.equal(needsRefit(null, fitted), true);
 });

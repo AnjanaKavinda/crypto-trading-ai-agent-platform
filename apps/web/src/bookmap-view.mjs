@@ -67,3 +67,37 @@ export function scaleSpanByDrag(span, dy, height) {
   if (!Number.isFinite(span) || !Number.isFinite(dy) || !(height > 0)) return span;
   return span * Math.exp((dy * 2) / height);
 }
+
+// K3 Auto price range: fit the visible trades, the last price and the best
+// bid / ask, plus a margin each side of at least 0.15% of the last price or
+// 10 grouped rows (whichever is larger; 10% of the fitted range if wider).
+// Edges snap to the grouping step. Returns { center, span, low, high } or null.
+export const AUTO_MIN_FRACTION = 0.0015;
+export const AUTO_MIN_ROWS = 10;
+export function autoPriceRange({ prices = [], last, step }) {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const value of [...prices, last]) {
+    if (!(Number.isFinite(value) && value > 0)) continue;
+    if (value < low) low = value;
+    if (value > high) high = value;
+  }
+  if (low === Infinity || !(step > 0)) return null;
+  const reference = Number.isFinite(last) && last > 0 ? last : (low + high) / 2;
+  const margin = Math.max((high - low) * 0.1, reference * AUTO_MIN_FRACTION, AUTO_MIN_ROWS * step);
+  const data = { low, high };
+  low = Math.floor((low - margin) / step) * step;
+  high = Math.ceil((high + margin) / step) * step;
+  return { low, high, center: (low + high) / 2, span: high - low, data, margin };
+}
+
+// Refit only when the data come within half a margin of an edge or the
+// current range is much wider than the fit (hysteresis: the heatmap is not
+// repainted on every trade).
+export function needsRefit(current, fitted) {
+  if (!fitted) return false;
+  if (!current || !Number.isFinite(current.low) || !Number.isFinite(current.high)) return true;
+  const inner = fitted.margin / 2;
+  return fitted.data.low < current.low + inner || fitted.data.high > current.high - inner
+    || current.high - current.low > fitted.span * 1.5;
+}

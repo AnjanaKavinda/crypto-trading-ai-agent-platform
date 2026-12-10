@@ -9,7 +9,7 @@
 // view — not evidence: nothing is stored or sent.
 import { bookLevels } from "./live-feed.mjs";
 import { GROUPINGS, groupStep, ladderRows, shortSize } from "./bookmap-data.mjs";
-import { axisLabel, MIN_WINDOW_MS, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
+import { autoPriceRange, axisLabel, MIN_WINDOW_MS, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
 
 export const PRESETS = Object.freeze([
   Object.freeze({ id: "scalp", label: "Scalp", minutes: 2 }),
@@ -322,11 +322,24 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     const right = view.follow ? nowMs : view.rightTime ?? nowMs;
     const pxPerMs = L.nowX / windowMs;
     const step = groupStep(columns.step, settings.grouping);
-    // Price: centred on the last trade (with hysteresis) unless the user moved it.
     const latest = columns.latest();
     const lastPrice = tape?.count ? tape.prices[tape.at(tape.count - 1)] : (columns.bidTop[latest] + columns.askTop[latest]) / 2;
+    // #644 K3 Auto: fit the visible trades, last price and best bid / ask
+    // (with a margin and hysteresis) until the user moves or scales price.
+    if (view.auto) {
+      const prices = [columns.bidTop[latest], columns.askTop[latest]];
+      if (tape?.count) {
+        for (let i = tape.from(right - windowMs); i < tape.count; i += 1) {
+          const index = tape.at(i);
+          if (tape.times[index] > right) break;
+          prices.push(tape.prices[index]);
+        }
+      }
+      const fitted = autoPriceRange({ prices, last: lastPrice, step });
+      const current = view.span === null || view.center === null ? null : { low: view.center - view.span / 2, high: view.center + view.span / 2 };
+      if (needsRefit(current, fitted)) { view.center = fitted.center; view.span = fitted.span; }
+    }
     view.span ??= step * 90;
-    if (view.auto && (view.center === null || Math.abs(lastPrice - view.center) > view.span * 0.3)) view.center = lastPrice;
     view.center ??= lastPrice;
     const projection = priceProjection({ center: view.center, span: view.span, height: L.heatH, mode: view.scale });
     const { top, priceToY, yToPrice } = projection;
