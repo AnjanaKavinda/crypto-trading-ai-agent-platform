@@ -7,6 +7,7 @@
 // evidence: never stored, never sent to the backend.
 import { bookLevels } from "./live-feed.mjs";
 import { aggressivePower, bookTick, ladderRows, nearBookPower, shortSize } from "./bookmap-data.mjs";
+import { ladderLabelRows } from "./chart-readability.mjs";
 
 export const LADDER_STRIP = 96;
 export const LADDER_KEY = "spot-research.dom-ladder.v1";
@@ -21,7 +22,11 @@ export function saveLadderOn(storage, on) {
 
 // Bars drawn on a 2D context in the strip [x, x + width): each row spans
 // exactly the price group's [y(low + step), y(low)] on the chart's scale.
-export function drawLadderRows(context, rows, { x, width, height }) {
+// #635 C8: a size label is skipped when it would overlap a neighbour's (the
+// larger size keeps its label) or the last-price tag at lastY; bars stay.
+// Returns the number of labels drawn.
+export function drawLadderRows(context, rows, { x, width, height, lastY = null }) {
+  const labelled = ladderLabelRows(rows, { lastY });
   context.save();
   context.beginPath();
   context.rect(x, 0, width, height);
@@ -34,13 +39,14 @@ export function drawLadderRows(context, rows, { x, width, height }) {
     const h = Math.max(1, row.height - (row.height > 4 ? 1 : 0));
     context.fillStyle = row.side === "ask" ? "rgba(239,68,68,0.72)" : "rgba(34,197,94,0.72)";
     context.fillRect(x + width - row.length, row.y, row.length, h);
-    if (row.height >= 11) {
+    if (labelled.has(row)) {
       context.fillStyle = "#f8fafc";
       context.textAlign = "left";
       context.fillText(shortSize(row.size), x + 3, row.y + row.height / 2);
     }
   }
   context.restore();
+  return labelled.size;
 }
 
 // The power box: two bars with totals and %, the N inputs and a T&S button.
@@ -182,11 +188,17 @@ export function attachDomLadder(host, { document, onTape }) {
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       const context = canvas.getContext?.("2d");
-      const rows = ladderRows({ ...bookLevels(state.book), step, priceToY: g.priceY, width: width - 4, top: 0, bottom: height });
+      const levels = bookLevels(state.book);
+      const rows = ladderRows({ ...levels, step, priceToY: g.priceY, width: width - 4, top: 0, bottom: height });
       ladder.rows = rows;
       canvas.ladder = ladder;
       canvas.dataset.rows = String(rows.length);
-      if (context) drawLadderRows(context, rows, { x: 0, width, height });
+      // The last trade's price (else the book mid): where the last-price tag sits.
+      const tape = state.tape;
+      const lastPrice = tape?.count ? tape.prices[tape.at(tape.count - 1)]
+        : levels.bids.length && levels.asks.length ? (Math.max(...levels.bids.map(([price]) => price)) + Math.min(...levels.asks.map(([price]) => price))) / 2 : null;
+      const lastY = Number.isFinite(lastPrice) ? g.priceY(lastPrice) : null;
+      if (context) canvas.dataset.labels = String(drawLadderRows(context, rows, { x: 0, width, height, lastY }));
       power.update({ book: state.book, tape: state.tape });
     },
     destroy() { canvas.remove(); power.root.remove(); },

@@ -66,3 +66,26 @@ test("C7: footprint Δ/V labels round half away from zero to the shown precision
   assert.equal(roundHalfAway(-0.04, 1), "0.0", "no negative zero");
   assert.equal(roundHalfAway(15.43, 2), "15.43");
 });
+
+test("C8: a ladder size label is skipped when it would overlap its neighbour or the last-price tag; bars stay (synthetic book)", async () => {
+  const { ladderLabelRows } = await import("../../apps/web/src/chart-readability.mjs");
+  const { drawLadderRows } = await import("../../apps/web/src/dom-ladder.mjs");
+  // Two rows at the spread on the same pixels ("2.0" over "1.6"), one near the last price, two clear.
+  const rows = [
+    { side: "ask", size: 2.0, y: 100, height: 12, length: 40 },
+    { side: "bid", size: 1.6, y: 100, height: 12, length: 30 },
+    { side: "ask", size: 5.0, y: 60, height: 12, length: 90 },
+    { side: "bid", size: 3.0, y: 140, height: 12, length: 60 },
+    { side: "bid", size: 4.0, y: 194, height: 12, length: 70 },
+  ];
+  const labelled = ladderLabelRows(rows, { lastY: 200 });
+  assert.deepEqual([...labelled].map((row) => row.size).sort(), [2.0, 3.0, 5.0], "the larger spread row keeps its label; the one at the last price is skipped");
+  assert.equal(ladderLabelRows(rows).size, 4, "without a last price only the overlapping pair loses one label");
+  assert.equal(ladderLabelRows([{ size: 1, y: 0, height: 6 }]).size, 0, "rows too thin for text stay unlabelled");
+  // Drawing: every bar is drawn, only the chosen labels are written.
+  const calls = { rect: 0, text: [] };
+  const context = { save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, fillRect() { calls.rect += 1; }, fillText(text) { calls.text.push(text); } };
+  assert.equal(drawLadderRows(context, rows, { x: 0, width: 96, height: 300, lastY: 200 }), 3);
+  assert.equal(calls.rect, 1 + rows.length, "background plus every bar");
+  assert.deepEqual(calls.text.sort(), ["2.0", "3.0", "5.0"]);
+});

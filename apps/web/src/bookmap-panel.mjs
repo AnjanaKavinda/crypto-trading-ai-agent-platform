@@ -524,7 +524,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       const scaleKey = `${top}|${perPx}|${step}|${L.ladderW}`;
       if (!ladderCache || ladderCache.key !== scaleKey || nowMs - ladderCache.at > 100) ladderCache = { key: scaleKey, at: nowMs, rows: ladderRows({ ...bookLevels(state.book), step, priceToY, width: L.ladderW - 4, top: 0, bottom: L.heatH }) };
       ladder = ladderCache.rows;
-      extras.ladder?.drawRows?.(context, ladder, { x: L.plotRight, width: L.ladderW, height: L.heatH });
+      root.dataset.ladderLabels = String(extras.ladder?.drawRows?.(context, ladder, { x: L.plotRight, width: L.ladderW, height: L.heatH, lastY: Number.isFinite(lastPrice) ? priceToY(lastPrice) : null }) ?? 0);
     }
     // Crosshair readout at the pointer.
     if (view.pointer && view.pointer.x < L.plotRight && view.pointer.y < L.heatH) {
