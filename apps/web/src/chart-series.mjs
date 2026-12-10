@@ -134,26 +134,35 @@ export function footprintLayout({ slot, pxPerPrice, step, minRow = 3, textRow = 
   return { strip, wickX: strip / 2, cellsX, cellsWidth, rowStep, rowHeight, numbers: rowHeight >= textRow && cellsWidth >= textWidth };
 }
 
-// F5: the footprint panel's own candles. Bars stay (transparent: they set the
-// time slots and the price scale; the overlay draws wick, strip and cells),
-// and candles without trades since connect become whitespace so the price
-// axis auto-scales to the footprint candles' range. With no trades yet, all
-// bars stay transparent (the scale follows the candles, nothing is drawn).
+// The footprint panel's own candles. Candles with cells are transparent bars
+// (they set the slots and the scale; the overlay draws wick, strip and
+// cells). #614 B5: candles without cells are drawn as normal candles, dimmed,
+// with their reason beneath (footprintCoverage), instead of blank space.
+export const FOOTPRINT_DIM = Object.freeze({ up: "rgba(34,197,94,0.28)", down: "rgba(239,68,68,0.28)", wick: "rgba(148,163,184,0.45)" });
 export function footprintBars(bars, candles, footprint) {
   const clear = "rgba(0,0,0,0)";
-  const traded = candles.map(({ source }) => Boolean(footprint?.get(Date.parse(source.open_time))?.size));
-  const any = traded.some(Boolean);
-  return bars.map((bar, index) => (any && !traded[index] ? { time: bar.time } : { ...bar, color: clear, wickColor: clear, borderColor: clear }));
+  return bars.map((bar, index) => {
+    const traded = Boolean(footprint?.get(Date.parse(candles[index].source.open_time))?.size);
+    if (traded) return { ...bar, color: clear, wickColor: clear, borderColor: clear };
+    const tone = bar.close >= bar.open ? FOOTPRINT_DIM.up : FOOTPRINT_DIM.down;
+    return { ...bar, color: tone, borderColor: tone, wickColor: FOOTPRINT_DIM.wick };
+  });
 }
 
-// #620 review: why a footprint candle has no cells. Before the connection
-// there were no trades to see; after it, a candle older than the oldest
-// buffered trade lost its trades to the 30-minute buffer (e.g. after a
-// timeframe change rebuilt the footprint). Otherwise null (no label).
+// #614 B5: how much of a candle the footprint covers, and the label beneath it.
+//   before-connect  closed before the live view connected: no trades seen
+//   partial         straddles the connection: cells only since connect
+//   outside-buffer  after connect but older than the kept trades (24 h)
+//   full            null label
 export const FOOTPRINT_BEFORE_CONNECT = "no trades since connect";
-export const FOOTPRINT_OUTSIDE_BUFFER = "outside the 30-min trade buffer";
-export function footprintGapLabel({ openTime, closeTime }, { connectedAt = null, oldestTrade = null } = {}) {
-  if (Number.isFinite(connectedAt) && closeTime < connectedAt) return FOOTPRINT_BEFORE_CONNECT;
-  if (Number.isFinite(oldestTrade) && openTime < oldestTrade) return FOOTPRINT_OUTSIDE_BUFFER;
-  return null;
+export const FOOTPRINT_OUTSIDE_BUFFER = "outside the 24 h trade buffer";
+export const FOOTPRINT_PARTIAL = "partial: trades since connect";
+export function footprintCoverage({ openTime, closeTime }, { connectedAt = null, keptFrom = null } = {}) {
+  if (Number.isFinite(connectedAt) && closeTime < connectedAt) return { kind: "before-connect", label: FOOTPRINT_BEFORE_CONNECT };
+  if (Number.isFinite(connectedAt) && openTime < connectedAt) return { kind: "partial", label: FOOTPRINT_PARTIAL };
+  if (Number.isFinite(keptFrom) && openTime < keptFrom) return { kind: "outside-buffer", label: FOOTPRINT_OUTSIDE_BUFFER };
+  return { kind: "full", label: null };
 }
+
+// #614 B5: the footprint opens zoomed to the latest ~6 candles (numbers readable).
+export const FOOTPRINT_INITIAL_BARS = 6;

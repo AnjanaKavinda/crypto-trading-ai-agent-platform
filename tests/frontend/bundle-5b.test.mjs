@@ -7,6 +7,8 @@ import { nextRefreshAt } from "../../apps/web/src/auto-refresh.mjs";
 import { COLUMN_MS, createColumnBuffer, createTradeBuffer, defaultPriceStep, groupStep, niceStep } from "../../apps/web/src/bookmap-data.mjs";
 import { bookmapWindow } from "../../apps/web/src/bookmap-panel.mjs";
 import { tapeRows } from "../../apps/web/src/time-and-sales.mjs";
+import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_DIM, FOOTPRINT_INITIAL_BARS, FOOTPRINT_OUTSIDE_BUFFER, FOOTPRINT_PARTIAL, footprintBars, footprintCoverage } from "../../apps/web/src/chart-series.mjs";
+import { rebucketMinuteCells } from "../../apps/web/src/live-feed.mjs";
 import { aggressivePower, ladderRows, nearBookPower, powerPercent } from "../../apps/web/src/bookmap-data.mjs";
 
 test("B0b served-timeframe mapping: every served interval is validated; live-only only where unserved", () => {
@@ -124,4 +126,38 @@ test("B3 DOM bar y-alignment: a level's bar spans exactly y(P + step)…y(P) of 
   // Grouped by the price grouping (5 ticks): the two bids share one bar.
   const grouped = ladderRows({ bids: [[99.98, 2], [99.97, 1]], asks: [], step: 0.05, priceToY, width: 80 });
   assert.deepEqual(grouped.map((row) => [row.low, row.size]), [[99.95, 3]]);
+});
+
+test("B5 footprint zoom and labels: ~6 candles; dimmed earlier candles with their reason, including the straddling candle", () => {
+  assert.equal(FOOTPRINT_INITIAL_BARS, 6);
+  const MIN = 60_000;
+  const CONNECT = Date.UTC(2026, 11, 10, 6, 2, 30); // SYNTHETIC: connected mid-candle
+  const candle = (open) => ({ openTime: open, closeTime: open + 5 * MIN - 1 });
+  const context = { connectedAt: CONNECT, keptFrom: Date.UTC(2026, 11, 10, 6, 10) };
+  assert.deepEqual(footprintCoverage(candle(Date.UTC(2026, 11, 10, 5, 55)), context), { kind: "before-connect", label: FOOTPRINT_BEFORE_CONNECT });
+  // Straddles the connection (06:00–06:05, connected 06:02:30): partial, never "outside the buffer".
+  assert.deepEqual(footprintCoverage(candle(Date.UTC(2026, 11, 10, 6, 0)), context), { kind: "partial", label: FOOTPRINT_PARTIAL });
+  assert.deepEqual(footprintCoverage(candle(Date.UTC(2026, 11, 10, 6, 5)), context), { kind: "outside-buffer", label: FOOTPRINT_OUTSIDE_BUFFER });
+  assert.deepEqual(footprintCoverage(candle(Date.UTC(2026, 11, 10, 6, 10)), context), { kind: "full", label: null });
+  // Candles without cells are dimmed normal candles (not blank); traded ones are drawn by the overlay.
+  const bars = [{ time: 0, open: 1, high: 9, low: 0, close: 2 }, { time: 300, open: 3, high: 4, low: 1, close: 2 }];
+  const candles = [{ source: { open_time: new Date(0).toISOString() } }, { source: { open_time: new Date(300_000).toISOString() } }];
+  const drawn = footprintBars(bars, candles, new Map([[300_000, new Map([["2", { bid: 1, ask: 1 }]])]]));
+  assert.deepEqual([drawn[0].color, drawn[0].wickColor, drawn[0].high], [FOOTPRINT_DIM.up, FOOTPRINT_DIM.wick, 9]);
+  assert.equal(drawn[1].color, "rgba(0,0,0,0)");
+});
+
+test("B5 footprint cells are kept across re-bucketing (minute cells since connect)", () => {
+  const minute = (m) => Date.UTC(2026, 11, 10, 6, m);
+  const minuteCells = new Map([
+    [minute(0), new Map([["100", { bid: 1, ask: 2 }]])],
+    [minute(3), new Map([["100", { bid: 0.5, ask: 0 }], ["101", { bid: 0, ask: 4 }]])],
+    [minute(7), new Map([["102", { bid: 3, ask: 1 }]])],
+  ]);
+  const five = rebucketMinuteCells(minuteCells, "5m");
+  assert.deepEqual([...five.keys()], [minute(0), minute(5)]);
+  assert.deepEqual(Object.fromEntries(five.get(minute(0))), { 100: { bid: 1.5, ask: 2 }, 101: { bid: 0, ask: 4 } });
+  // Back to 1m: nothing was lost by the 5m view.
+  assert.deepEqual([...rebucketMinuteCells(minuteCells, "1m").keys()], [minute(0), minute(3), minute(7)]);
+  assert.deepEqual([...rebucketMinuteCells(minuteCells, "1h").keys()], [Date.UTC(2026, 11, 10, 6)]);
 });

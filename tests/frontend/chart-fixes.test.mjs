@@ -2,7 +2,7 @@
 // input below is SYNTHETIC (labelled; not market data or real results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_OUTSIDE_BUFFER, footprintBars, footprintGapLabel, footprintLayout, volumeProfileGeometry, VP_OPACITY } from "../../apps/web/src/chart-series.mjs";
+import { footprintLayout, volumeProfileGeometry, VP_OPACITY } from "../../apps/web/src/chart-series.mjs";
 import { markerDetailHeader } from "../../apps/web/src/strategy-markers.mjs";
 import { timeframeMismatch, verdictBanner } from "../../apps/web/src/strategy-studies.mjs";
 import { bookLevels, createLiveFeed, intervalOpen } from "../../apps/web/src/live-feed.mjs";
@@ -49,16 +49,7 @@ test("F5 footprint layout: wick and body strip at the left, cells in the rest; r
   assert.equal(footprintLayout({ slot: 30, pxPerPrice: 2, step: 10 }).numbers, false);
 });
 
-test("F5 footprint bars: candles without trades since connect become whitespace (the axis scales to the footprint candles)", () => {
-  const candle = (open) => ({ source: { open_time: new Date(open).toISOString() } });
-  const bars = [{ time: 0, open: 1, high: 9, low: 0, close: 2 }, { time: 60, open: 2, high: 3, low: 1, close: 2.5 }];
-  const candles = [candle(0), candle(60_000)];
-  const traded = footprintBars(bars, candles, new Map([[60_000, new Map([["2.5", { bid: 1, ask: 2 }]])]]));
-  assert.deepEqual(traded[0], { time: 0 }, "no fat body for a candle without trades");
-  assert.equal(traded[1].color, "rgba(0,0,0,0)", "the traded candle's body is drawn by the overlay strip");
-  const none = footprintBars(bars, candles, new Map());
-  assert.ok(none.every((bar) => bar.color === "rgba(0,0,0,0)" && "high" in bar), "no trades yet: transparent, scale unchanged");
-});
+// (#614 B5 replaced the F5 blank-space bars and the #620 labels: see bundle-5b.test.mjs.)
 
 test("F8 marker detail header names the marker, its fill time and its position", () => {
   const fact = (value) => ({ label: "VERIFIED_FACT", value });
@@ -148,26 +139,4 @@ test("F7 short timeframes are live-only choices; 2h–1W stay crossed out", () =
   for (const id of ["2h", "6h", "8h", "12h", "3d", "1w", "1M"]) assert.equal(by[id].available, false, id);
   assert.equal(by["4h"].liveOnly, false);
   assert.deepEqual(["1m", "3m", "30m"].map(intervalSeconds), [60, 180, 1800]);
-});
-
-// #620 review: a footprint candle without cells says why (SYNTHETIC times).
-const MIN = 60_000;
-const CONNECT = Date.UTC(2026, 11, 9, 12, 0);
-const candleAt = (open) => ({ openTime: open, closeTime: open + MIN - 1 });
-
-test("#620 footprint label: candles before the connect time read 'no trades since connect'", () => {
-  const context = { connectedAt: CONNECT, oldestTrade: CONNECT + 45 * MIN };
-  assert.equal(footprintGapLabel(candleAt(CONNECT - 5 * MIN), context), FOOTPRINT_BEFORE_CONNECT);
-  assert.equal(FOOTPRINT_BEFORE_CONNECT, "no trades since connect");
-});
-
-test("#620 footprint label: candles after connect but older than the oldest buffered trade read 'outside the 30-min trade buffer'", () => {
-  // Connected 60 minutes ago; the 30-minute buffer now starts 45 minutes after connect.
-  const context = { connectedAt: CONNECT, oldestTrade: CONNECT + 45 * MIN };
-  assert.equal(footprintGapLabel(candleAt(CONNECT + 10 * MIN), context), FOOTPRINT_OUTSIDE_BUFFER);
-  assert.equal(FOOTPRINT_OUTSIDE_BUFFER, "outside the 30-min trade buffer");
-  // Not 'no trades since connect': trades were received there.
-  assert.notEqual(footprintGapLabel(candleAt(CONNECT + 10 * MIN), context), FOOTPRINT_BEFORE_CONNECT);
-  // Inside the buffer with no cells: no label is claimed.
-  assert.equal(footprintGapLabel(candleAt(CONNECT + 50 * MIN), context), null);
 });

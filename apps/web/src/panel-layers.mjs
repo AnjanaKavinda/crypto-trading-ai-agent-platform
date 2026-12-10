@@ -4,7 +4,9 @@
 //   footprint   wick + body strip and bid × ask cells per candle since connect
 //   liquidation the MODEL ESTIMATE map (Futures) and observed forced orders
 import { bucketSize, liquidationModel, liquidationRows } from "./panel-models.mjs";
-import { footprintCandle, footprintGapLabel, footprintLayout, FOOTPRINT_OUTSIDE_BUFFER } from "./chart-series.mjs";
+import { footprintCandle, footprintCoverage, footprintLayout } from "./chart-series.mjs";
+
+const SHORT_REASON = Object.freeze({ "before-connect": "before connect", partial: "partial", "outside-buffer": "outside buffer" });
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -61,17 +63,33 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
   const group = svg(document, "g", { class: "footprint-layer", "data-bucket": layout.rowStep, "data-numbers": layout.numbers });
   const traded = [...footprint.values()];
   const largest = Math.max(1e-12, ...traded.map((cells) => Math.max(0, ...[...cells.values()].map((cell) => cell.bid + cell.ask))));
-  // Candles without cells: the last x of each reason, labelled once below.
+  // #614 B5: each candle's coverage; candles without cells are dimmed normal
+  // candles (footprintBars) with their reason beneath (or once per reason
+  // when the slots are too narrow for a label each).
   const quiet = new Map();
-  const context = { connectedAt: state?.connectedAt ?? null, oldestTrade: state?.trades?.[0]?.time ?? null };
+  const context = { connectedAt: state?.connectedAt ?? null, keptFrom: state?.minuteCells?.keys?.().next?.().value ?? null };
+  const wide = g.spacing >= 44;
+  const beneath = (candle, center, coverage) => {
+    const low = g.priceY(candle.values.low.numeric);
+    if (low === null) return;
+    const label = svg(document, "text", { x: center, y: Math.min(g.priceTop + g.priceHeight - 4, low + 13), class: `footprint-quiet ${coverage.kind}`, "data-reason": coverage.kind, "text-anchor": "middle" }, SHORT_REASON[coverage.kind]);
+    label.prepend(svg(document, "title", {}, coverage.label));
+    group.append(label);
+  };
   g.candles.forEach((candle, index) => {
     const center = g.xOf(index);
     if (!Number.isFinite(center)) return;
     const cells = footprint.get(Date.parse(candle.source.open_time));
+    const coverage = footprintCoverage({ openTime: Date.parse(candle.source.open_time), closeTime: Date.parse(candle.source.close_time) }, context);
     if (!cells?.size) {
-      const label = footprintGapLabel({ openTime: Date.parse(candle.source.open_time), closeTime: Date.parse(candle.source.close_time) }, context);
-      if (label) quiet.set(label, center);
+      if (coverage.label && wide) beneath(candle, center, coverage);
+      else if (coverage.label) quiet.set(coverage.kind, { center, label: coverage.label });
       return;
+    }
+    // A candle that started before connect: its cells only cover the time since.
+    if (coverage.kind === "partial") {
+      if (wide) beneath(candle, center, coverage);
+      else quiet.set(coverage.kind, { center, label: coverage.label });
     }
     const left = center - g.spacing * 0.46;
     const { values } = candle;
@@ -115,12 +133,10 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
       );
     }
   });
-  // Candles without cells say why instead of showing a body: before the
-  // connection, or older than the 30-minute trade buffer.
-  [...quiet].forEach(([label, center], row) => {
+  // Narrow slots: one label per reason, at the last such candle.
+  [...quiet].forEach(([kind, { center, label }], row) => {
     const x = Math.min(center, g.left + g.plotWidth - 4);
-    const reason = label === FOOTPRINT_OUTSIDE_BUFFER ? "outside-buffer" : "before-connect";
-    group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${reason}`, "data-reason": reason, "text-anchor": "end" }, `${label} ←`));
+    group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${kind}`, "data-reason": kind, "text-anchor": "end" }, `${label} ←`));
   });
   g.svg.append(group);
 }

@@ -15,7 +15,7 @@ import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
-import { barData, footprintBars, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry } from "./chart-series.mjs";
+import { barData, footprintBars, FOOTPRINT_INITIAL_BARS, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
@@ -1977,7 +1977,7 @@ export async function mountCharts({ desk }) {
   };
   const PANEL_NOTES = {
     heatmap: "Bookmap v2: resting book every 250 ms (blue → red, larger is hotter), the current book projected right of now, last-trade line, trade bubbles (green buy, red sell) and volume, since connect. Drag to pan, wheel to zoom price.",
-    footprint: "ATAS-style footprint for candles since connect: bid × ask per price row, 3:1 imbalances (green/red), the POC boxed, delta (Δ) and volume (V) under each bar. Earlier candles: footprint needs trade history.",
+    footprint: "ATAS-style footprint for candles since connect: bid × ask per price row, 3:1 imbalances (green/red), the POC boxed, delta (Δ) and volume (V) under each bar. Candles without trades since connect are dimmed, with the reason beneath.",
     liquidation: `${MODEL_LABEL}. Dots are forced orders observed since connect.`,
   };
   // #614 B2: Time & Sales — one under the DOM ladder card, one beside the Bookmap.
@@ -1996,7 +1996,7 @@ export async function mountCharts({ desk }) {
   };
   const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn }, tabs: bookmapTabs });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
-    id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? 10 : 24,
+    id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? FOOTPRINT_INITIAL_BARS : 24,
     barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
     ladderBook: id === "heatmap" ? undefined : ladderBook(panelMarket),
     onTape: openTape,
