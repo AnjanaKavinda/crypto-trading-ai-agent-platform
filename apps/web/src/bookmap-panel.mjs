@@ -212,7 +212,8 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   if (extras.tape?.root) body.append(extras.tape.root);
   // #614 B3: the DOM ladder follows the tool-rail toggle; its power box sits over the plot.
   const ladderOn = () => extras.ladder?.on?.() ?? settings.ladder;
-  if (extras.ladder?.power) { extras.ladder.power.root.classList.add("bm-power"); stage.append(extras.ladder.power.root); }
+  // #631 R0.1: the power strip sits in the toolbar row, never over the heatmap.
+  if (extras.ladder?.power) { extras.ladder.power.root.classList.add("bm-power"); toolbar.append(extras.ladder.power.root); }
   let lastPower = 0;
   let ladderCache = null;
 
@@ -560,7 +561,6 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     const power = extras.ladder?.power;
     if (power) {
       power.root.hidden = !L.ladderW;
-      power.root.style.right = `${AXIS_W + L.ladderW + 6}px`;
       if (L.ladderW && nowMs - lastPower > 100) { lastPower = nowMs; power.update({ book: state.book, tape }); }
     }
     if (nowMs - lastSummary > 1000) {

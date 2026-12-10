@@ -16,6 +16,7 @@
         <button type="button" role="tab" id="tab-today" aria-controls="panel-today" aria-selected="true">Today</button>
         <button type="button" role="tab" id="tab-charts" aria-controls="panel-charts" aria-selected="false" tabindex="-1">Charts</button>
         <button type="button" role="tab" id="tab-strategy-lab" aria-controls="panel-strategy-lab" aria-selected="false" tabindex="-1">Strategy lab</button>
+        <button type="button" role="tab" id="tab-research-results" aria-controls="panel-research-results" aria-selected="false" tabindex="-1">Research results</button>
         <button type="button" role="tab" id="tab-my-results" aria-controls="panel-my-results" aria-selected="false" tabindex="-1">My results</button>
       </div>
       <div class="desk-status" role="group" aria-label="Desk status">
@@ -456,6 +457,13 @@
       </section>
 
       <!-- MY RESULTS -->
+      <section id="panel-research-results" class="desk-panel research-panel" role="tabpanel" aria-labelledby="tab-research-results" hidden>
+        <header class="research-intro">
+          <h2 class="card-title">Research results</h2>
+          <p class="card-note">Research evidence only: imported study verdicts, paper forward tracking and stored research signals, read from the local research API. Nothing here is an order or a recommendation. Your own decisions and results are a separate track under <a href="#my-results">My results</a>.</p>
+        </header>
+        <div id="research-results" class="research-results"></div>
+      </section>
       <section id="panel-my-results" class="desk-panel results-panel" role="tabpanel" aria-labelledby="tab-my-results" hidden>
         <section class="card futures-view" aria-labelledby="futures-results-heading">
           <h2 id="futures-results-heading" class="card-title">Futures results</h2>

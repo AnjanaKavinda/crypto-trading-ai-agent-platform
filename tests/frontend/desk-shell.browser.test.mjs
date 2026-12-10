@@ -49,7 +49,7 @@ test("desk: one page, tabs route by hash without iframes, API failures fail clos
     });
     await page.goto(`${origin}/`);
     const tabs = page.getByRole("tab");
-    assert.deepEqual(await tabs.allTextContents(), ["Today", "Charts", "Strategy lab", "My results"]);
+    assert.deepEqual(await tabs.allTextContents(), ["Today", "Charts", "Strategy lab", "Research results", "My results"]);
     assert.equal(await page.getByRole("tab", { name: "Today" }).getAttribute("aria-selected"), "true");
     assert.equal(await page.locator("iframe").count(), 0);
     assert.match(await page.locator("#desk-live").textContent(), /Live trading: OFF/);

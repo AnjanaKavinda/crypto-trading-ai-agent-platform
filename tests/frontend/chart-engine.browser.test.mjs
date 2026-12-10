@@ -203,15 +203,17 @@ test("CE6: a candle close triggers exactly one validated refresh and updates the
     },
   });
   try {
-    await page.waitForFunction(() => /Data: STALE/.test(document.querySelector("#desk-freshness").textContent));
+    // #631 R0.3: opening the STALE snapshot runs one refresh at once…
+    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h$/.test(document.querySelector("#desk-freshness").textContent));
     await page.waitForFunction(() => /^Auto-refresh on · next 12:00:05 UTC$/.test(document.querySelector("#auto-refresh-status").textContent));
-    assert.equal(refreshes.length, 0);
+    assert.equal(refreshes.length, 1, "one refresh on opening the stale snapshot");
+    // …then the close schedule: exactly one refresh for the 12:00 close.
     await page.clock.runFor(30_000);
     await page.waitForFunction(() => /^Auto-refresh on · next 16:00:05 UTC$/.test(document.querySelector("#auto-refresh-status").textContent));
-    assert.deepEqual(refreshes, [{ method: "POST", path: "/api/research/spot/BTC-USDT-SPOT/refresh" }], "exactly one refresh");
+    assert.deepEqual(refreshes, Array(2).fill({ method: "POST", path: "/api/research/spot/BTC-USDT-SPOT/refresh" }), "exactly one refresh for the close");
     await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h$/.test(document.querySelector("#desk-freshness").textContent));
     await page.clock.runFor(60_000);
-    assert.equal(refreshes.length, 1, "no second refresh for the same close");
+    assert.equal(refreshes.length, 2, "no second refresh for the same close");
     // The toggle turns it off (remembered).
     await page.locator("#auto-refresh-toggle").click();
     assert.equal(await page.locator("#auto-refresh-toggle").getAttribute("aria-pressed"), "false");
