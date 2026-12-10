@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
+import { syntheticPage, syntheticSignal } from "./signals-fixture.mjs";
 import { chartModel } from "./chart-model.mjs";
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
@@ -196,6 +197,110 @@ test("R0.5: the data chip shows 'loading <tf>…' while a timeframe switch loads
     assert.equal(await page.locator("#desk-freshness").getAttribute("data-state"), "loading");
     release();
     await page.waitForFunction(() => /^Data: VALID · fresh · BTC 1h$/.test(document.querySelector("#desk-freshness").textContent));
+  } finally {
+    await page.close();
+  }
+});
+
+// ---- R1–R4 Research results (SYNTHETIC records shaped like the read APIs) ----
+const SHA = (digit) => digit.repeat(64);
+const VERDICT_PAGE = {
+  items: [{
+    verdict_id: "v1", protocol_id: "spot-walk-forward-prospective", protocol_version: "2", strategy_id: "trend-daily-regime", strategy_version: "1",
+    profile: "PERSONAL_SPOT_RESEARCH", datasets: [{ symbol: "BTCUSDT", timeframe: "1d", content_sha256: SHA("1") }], verdict_status: "FAIL",
+    verdict_reasons: ["SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: SYNTHETIC 41.26%"], development_max_drawdown: "0.25", report_sha256: SHA("a"), recorded_at: "2026-11-27T08:59:54Z",
+  }],
+  protocol_verdicts: [{
+    verdict_id: "g1", protocol_id: "gold-study", protocol_version: "1", profile: "PERSONAL_SPOT_RESEARCH", files: [{ symbol: "PAXGUSDT", dataset: "spot_4h" }],
+    report_sha256: SHA("b"), recorded_at: "2026-12-10T05:01:51Z",
+    candidates: [{ candidate_id: "G2", strategy_id: "donchian-4h-120-60", strategy_version: "1", status: "INCONCLUSIVE", reasons: ["INSUFFICIENT_SAMPLE: SYNTHETIC 5 < 20"] }],
+  }],
+};
+const FORWARD_RECORD = {
+  label: "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER", strategy: { strategy_id: "trend-daily-regime", version: 1 }, stage: "FAIL", reason: "HISTORICAL_FAIL",
+  signals: { BTCUSDT: [], ETHUSDT: [] }, protocol: { prospective_start: "2026-11-25T00:00:00Z" },
+  forward: { closed_trades: 3, expectancy: "-0.0123", max_drawdown: "0.084", review_point: { trades: 20, date: "2027-05-25T00:00:00Z", reached: false } },
+  authority: { qualification_authorized: false, approval_authorized: false, execution_authorized: false },
+};
+const researchApi = ({ verdicts = true, signals = true } = {}) => (url, json) => {
+  if (url.pathname === "/api/research/forward/verdicts") return verdicts ? json(VERDICT_PAGE) : json({ code: "FORWARD_STORAGE_UNAVAILABLE" }, 503);
+  if (url.pathname === "/api/research/forward/trend-daily-regime") return json(FORWARD_RECORD);
+  if (url.pathname === "/api/research/forward/range-reversion-4h") return json({ code: "FORWARD_SNAPSHOT_NOT_VALID" }, 422);
+  if (url.pathname === "/api/signals") {
+    return signals ? json(syntheticPage([
+      syntheticSignal({ strategy_id: "range-reversion-4h", validation_stage: "FAIL", symbol: "BNBUSDT", reason_codes: ["STRATEGY_FAILED_VALIDATION"] }),
+      syntheticSignal({ strategy_id: "synthetic-pass", validation_stage: "FORWARD_PASS", side: "BUY", symbol: "ETHUSDT" }),
+    ])) : json({ code: "SIGNALS_UNAVAILABLE" }, 503);
+  }
+  return null;
+};
+
+test("R4 + R1: 'Research results' in the main nav; study verdicts newest first, FAIL/INCONCLUSIVE plain, filters, copyable sha", async () => {
+  const { page, requests } = await openDesk({ hash: "#research-results", research: researchApi() });
+  try {
+    assert.deepEqual(await page.locator("#desk-tabs [role=tab]").allTextContents(), ["Today", "Charts", "Strategy lab", "Research results", "My results"]);
+    assert.equal(await page.locator("#tab-research-results").getAttribute("aria-selected"), "true");
+    const rows = page.locator("#research-verdicts tbody tr");
+    await rows.first().waitFor();
+    assert.deepEqual(await rows.evaluateAll((list) => list.map((row) => row.dataset.verdict)), ["INCONCLUSIVE", "FAIL"], "newest first, shown as reported");
+    assert.match(await rows.nth(0).innerText(), /gold-study v1[\s\S]*G2 · donchian-4h-120-60 v1[\s\S]*Spot · PAXGUSDT[\s\S]*4h[\s\S]*INCONCLUSIVE[\s\S]*INSUFFICIENT_SAMPLE/);
+    assert.match(await rows.nth(1).innerText(), /Development max drawdown 25\.00%[\s\S]*aaaaaaaaaaaa…[\s\S]*2026-11-27 08:59 UTC/);
+    assert.equal(await rows.nth(1).locator(".sha-copy").getAttribute("title"), SHA("a"), "the full sha on hover and copy");
+    await page.locator('[data-control="research-filter-verdict"]').selectOption("FAIL");
+    assert.equal(await rows.count(), 1);
+    await page.locator('[data-control="research-filter-market"]').selectOption("Futures");
+    assert.match(await page.locator("#research-verdicts").innerText(), /No verdict matches these filters/);
+    assert.match(await page.locator("#panel-research-results .research-intro").innerText(), /separate track under My results/);
+    assert.ok(requests.every((request) => request.method === "GET"), "read-only");
+  } finally {
+    await page.close();
+  }
+});
+
+test("R2: one forward card per strategy; served figures, 'Unavailable: needs <API>' for the rest, failures plainly, C2 not served", async () => {
+  const { page } = await openDesk({ hash: "#research-results", research: researchApi() });
+  try {
+    const card = page.locator('#research-forward .forward-card[data-strategy="trend-daily-regime"]');
+    await card.waitFor({ timeout: 20000 });
+    const text = await card.innerText();
+    assert.match(text, /SIMULATED research evidence — not an order/);
+    assert.match(text, /Stage\s+FAIL — failed its historical study/);
+    assert.match(text, /Trades\s+3 of 20 required/);
+    assert.match(text, /Expectancy\s+-1\.23% per closed trade, after modelled costs/);
+    assert.match(text, /Max drawdown\s+8\.40%/);
+    for (const label of ["Months", "Net result after costs", "Last evaluated close", "Time to review \\(estimate\\)"]) {
+      assert.match(text, new RegExp(`${label}\\s+Unavailable: needs .+ in GET /api/research/forward/trend-daily-regime`), label);
+    }
+    assert.match(await page.locator('#research-forward .forward-card[data-strategy="range-reversion-4h"]').innerText(), /FORWARD_SNAPSHOT_NOT_VALID/);
+    assert.match(await page.locator('#research-forward .forward-card[data-strategy="ema-cross-1d"]').innerText(), /Unavailable: needs GET \/api\/research\/forward\/ema-cross-1d/);
+  } finally {
+    await page.close();
+  }
+});
+
+test("R3: research signals labelled 'research — not proven'; actionable ones shown apart", async () => {
+  const { page } = await openDesk({ hash: "#research-results", research: researchApi() });
+  try {
+    await page.locator("#research-signals .signal-row").first().waitFor();
+    const research = page.locator("#research-signals .signal-row.research");
+    assert.equal(await research.count(), 1);
+    assert.match(await research.first().innerText(), /range-reversion-4h v1[\s\S]*BNBUSDT · 4h[\s\S]*FAIL[\s\S]*STRATEGY_FAILED_VALIDATION[\s\S]*research — not proven/);
+    const actionable = page.locator("#research-signals .signal-actionable .signal-row.actionable");
+    assert.equal(await actionable.count(), 1, "a distinct actionable table");
+    assert.match(await actionable.innerText(), /synthetic-pass v1[\s\S]*BUY[\s\S]*ACTIONABLE — simulated, not an order/);
+  } finally {
+    await page.close();
+  }
+});
+
+test("R1/R3 Unavailable state: a failed read says what it needs, nothing is computed in its place", async () => {
+  const { page } = await openDesk({ hash: "#research-results", research: researchApi({ verdicts: false, signals: false }) });
+  try {
+    await page.locator("#research-verdicts .unavailable-note").waitFor();
+    assert.match(await page.locator("#research-verdicts").innerText(), /Unavailable: needs GET \/api\/research\/forward\/verdicts — .*FORWARD_STORAGE_UNAVAILABLE/);
+    assert.equal(await page.locator("#research-verdicts table").count(), 0);
+    await page.locator("#research-signals .unavailable-note").waitFor();
+    assert.match(await page.locator("#research-signals").innerText(), /Unavailable: needs GET \/api\/signals/);
   } finally {
     await page.close();
   }

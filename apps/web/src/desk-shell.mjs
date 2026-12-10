@@ -32,6 +32,10 @@ async function mountTab(id, desk, initialTab, search) {
       mountStrategyLab({ document, fetcher: globalThis.fetch, renderRecorded: renderVerdictCards }),
       bootstrapEvidence({ document, search: DEEP_LINK_TABS.has(id) ? linked : "" }),
     ]);
+  } else if (id === "research-results") {
+    // #631: study verdicts, forward tracking and research signals (read-only).
+    const { mountResearchResults } = await import("./research-results.mjs");
+    await mountResearchResults({ document, desk, fetcher: globalThis.fetch });
   } else if (id === "my-results") {
     const [{ bootstrapBoard }, { bootstrapResults }] = await Promise.all([
       import("./signal-board.mjs"), import("./owner-results.mjs"),

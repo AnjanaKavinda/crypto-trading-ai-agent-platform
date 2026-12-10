@@ -912,3 +912,37 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .power-tape { min-height: 1.2rem; padding: 0 .4rem; font-size: .66rem; }
 /* #631 R0.2: the main chart's ladder is hidden on wide price ranges. */
 .chart-notes .ladder-zoom-note { margin: 0 0 .3rem; font-size: .74rem; color: #67e8f9; }
+/* #631 Research results view. */
+.research-panel { display: grid; gap: 1rem; }
+.research-intro h2 { margin: 0 0 .2rem; }
+.research-results { display: grid; gap: 1rem; }
+.research-section { display: grid; gap: .5rem; min-width: 0; }
+.research-filters { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.research-filter { display: inline-flex; gap: .35rem; align-items: center; color: var(--muted); font-size: .85rem; }
+.research-table-wrap { overflow-x: auto; }
+.research-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.research-table th, .research-table td { text-align: left; vertical-align: top; padding: .4rem .5rem; border-bottom: 1px solid var(--border); }
+.research-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.hurdle-list { margin: 0; padding-left: 1rem; }
+.verdict-chip { display: inline-block; padding: .05rem .45rem; border-radius: 999px; font-weight: 700; font-size: .75rem; border: 1px solid currentColor; }
+.verdict-chip.verdict-pass { color: #86efac; }
+.verdict-chip.verdict-fail { color: #fca5a5; }
+.verdict-chip.verdict-inconclusive { color: #fde68a; }
+.verdict-chip.verdict-unavailable { color: var(--muted); }
+.sha-copy { font-family: var(--mono); font-size: .76rem; padding: .1rem .35rem; min-height: 0; border: 1px solid var(--border-strong); border-radius: .25rem; background: #111823; color: #c3ccd6; cursor: pointer; }
+.forward-cards { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.forward-card { display: grid; gap: .3rem; align-content: start; padding: .7rem; border: 1px solid var(--border); border-radius: .5rem; background: #0d131b; }
+.forward-card h3 { margin: 0; font-size: .95rem; }
+.forward-card[data-stage="FAIL"] { border-color: #7f1d1d; }
+.forward-tag { margin: 0; color: #fde68a; font-size: .72rem; }
+.forward-field { display: grid; grid-template-columns: 11rem 1fr; gap: .4rem; font-size: .82rem; }
+.forward-label { color: var(--muted); }
+.forward-failed { margin: 0; color: #fca5a5; }
+.unavailable-note { color: #fbbf24; font-weight: 500; }
+.research-subtitle { margin: .4rem 0 .2rem; font-size: .9rem; }
+.signal-actionable { border: 2px solid #22c55e; }
+.signal-row.actionable td { background: #0f2a1b; }
+.label-research { color: #fde68a; font-weight: 600; white-space: nowrap; }
+.label-actionable { color: #86efac; font-weight: 700; white-space: nowrap; }
+.no-trade-headline { color: #fbbf24; font-weight: 700; margin: 0; }
+@media (max-width: 640px) { .forward-field { grid-template-columns: 1fr; } }

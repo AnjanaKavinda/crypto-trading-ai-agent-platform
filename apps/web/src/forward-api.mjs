@@ -64,3 +64,12 @@ export async function readForwardStage(fetcher, strategy, version) {
   }
   return get(fetcher, `/${encodeURIComponent(strategy)}?${new URLSearchParams({ version: String(version) })}`);
 }
+
+// #631 R1: both kinds of imported study verdicts — protocol v2 study verdicts
+// (C-109v1, `items`) and carry / gold study verdicts (C-109v2,
+// `protocol_verdicts`), exactly as served.
+export async function readStudyVerdicts(fetcher = globalThis.fetch) {
+  const page = await get(fetcher, "/verdicts");
+  if (!page || !Array.isArray(page.items)) throw new Error("The verdicts response is not in the expected form.");
+  return { items: page.items, protocolVerdicts: Array.isArray(page.protocol_verdicts) ? page.protocol_verdicts : null };
+}

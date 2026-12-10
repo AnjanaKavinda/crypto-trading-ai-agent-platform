@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { drawFootprint } from "../../apps/web/src/panel-layers.mjs";
+import { dateText, filterVerdicts, forwardCard, shortSha, unavailable, verdictRows, verdictWord } from "../../apps/web/src/research-results-state.mjs";
 
 // A minimal SVG-ish document: enough for drawFootprint's nodes.
 function fakeDocument() {
@@ -43,4 +44,59 @@ test("R0.4 footprint labels: 'partial' sits above its candle (clear of Δ/V); 'b
   assert.ok(Number(partial.attributes.y) < priceY(106), "above the candle's high");
   const deltaV = texts.filter((node) => /footprint-(delta|volume)/.test(node.attributes.class) && Math.abs(Number(node.attributes.x) - Number(partial.attributes.x)) < 40);
   assert.ok(deltaV.length >= 2 && deltaV.every((node) => Number(node.attributes.y) > Number(partial.attributes.y) + 10), "clear of the Δ / V line under the candle");
+});
+
+// SYNTHETIC verdict records shaped like GET /api/research/forward/verdicts.
+const SHA = (digit) => digit.repeat(64);
+const studyPage = {
+  items: [{
+    verdict_id: "v1", protocol_id: "spot-walk-forward-prospective", protocol_version: "2", strategy_id: "trend-daily-regime", strategy_version: "1",
+    profile: "PERSONAL_SPOT_RESEARCH", datasets: [{ symbol: "BTCUSDT", timeframe: "1d" }, { symbol: "ETHUSDT", timeframe: "1d" }],
+    verdict_status: "FAIL", verdict_reasons: ["SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: BNBUSDT 41.26%"], development_max_drawdown: "0.2968527",
+    report_sha256: SHA("a"), recorded_at: "2026-11-27T08:59:54Z",
+  }],
+  protocolVerdicts: [{
+    verdict_id: "g1", protocol_id: "gold-study", protocol_version: "1", profile: "PERSONAL_SPOT_RESEARCH", files: [{ symbol: "PAXGUSDT", dataset: "spot_4h" }],
+    report_sha256: SHA("b"), recorded_at: "2026-12-10T05:01:51Z",
+    candidates: [
+      { candidate_id: "G2", strategy_id: "donchian-4h-120-60", strategy_version: "1", status: "INCONCLUSIVE", reasons: ["INSUFFICIENT_SAMPLE: 5 GU trades < 20"] },
+      { candidate_id: "G9", strategy_id: "odd", strategy_version: "1", status: "SOMETHING_ELSE", reasons: [] },
+    ],
+  }],
+};
+
+test("R1 verdict mapping: both verdict kinds, newest first, verdicts as served (unknown → UNAVAILABLE), hurdles as reported", () => {
+  const rows = verdictRows(studyPage);
+  assert.deepEqual(rows.map((row) => [row.study, row.candidate, row.verdict]), [
+    ["gold-study v1", "G2 · donchian-4h-120-60 v1", "INCONCLUSIVE"],
+    ["gold-study v1", "G9 · odd v1", "UNAVAILABLE"],
+    ["spot-walk-forward-prospective v2", "trend-daily-regime v1", "FAIL"],
+  ]);
+  assert.deepEqual([rows[0].market, rows[0].instruments, rows[0].timeframe], ["Spot", "PAXGUSDT", "4h"]);
+  assert.deepEqual([rows[2].market, rows[2].instruments, rows[2].timeframe], ["Spot", "BTCUSDT, ETHUSDT", "1d"]);
+  assert.deepEqual(rows[2].hurdles, ["SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: BNBUSDT 41.26%", "Development max drawdown 29.69%"]);
+  assert.equal(verdictWord("HISTORICAL_PASS"), "PASS");
+  assert.equal(shortSha(SHA("a")), "aaaaaaaaaaaa…");
+  assert.equal(shortSha(null), "Unavailable");
+  assert.equal(dateText("2026-11-27T08:59:54Z"), "2026-11-27 08:59 UTC");
+  assert.deepEqual(filterVerdicts(rows, { verdict: "FAIL" }).map((row) => row.candidate), ["trend-daily-regime v1"]);
+  assert.equal(filterVerdicts(rows, { market: "Futures" }).length, 0);
+});
+
+test("R2 forward card: served fields only; the rest says 'Unavailable: needs <API>'; failures shown plainly", () => {
+  const candidate = { strategy: "trend-daily-regime", version: "1", timeframe: "1d" };
+  const record = {
+    stage: "FAIL", reason: "HISTORICAL_FAIL", signals: { BTCUSDT: [], ETHUSDT: [] },
+    protocol: { prospective_start: "2026-11-25T00:00:00Z" },
+    forward: { closed_trades: 3, expectancy: "-0.0123", max_drawdown: "0.084", review_point: { trades: 20, date: "2027-05-25T00:00:00Z", reached: false } },
+  };
+  const card = forwardCard({ candidate, record });
+  assert.equal(card.trades, "3 of 20 required");
+  assert.equal(card.expectancy, "-1.23% per closed trade, after modelled costs");
+  assert.equal(card.drawdown, "8.40%");
+  assert.equal(card.window, "2026-11-25 00:00 UTC → review 2027-05-25 00:00 UTC");
+  assert.equal(card.net, unavailable("the forward net result after costs in GET /api/research/forward/trend-daily-regime"));
+  for (const key of ["months", "lastClose", "estimate"]) assert.match(card[key], /^Unavailable: needs .+ in GET \/api\/research\/forward\/trend-daily-regime$/);
+  const failed = forwardCard({ candidate, error: "The API could not build this forward record from the stored snapshots. [FORWARD_SNAPSHOT_NOT_VALID]" });
+  assert.match(failed.failed, /FORWARD_SNAPSHOT_NOT_VALID/);
 });
