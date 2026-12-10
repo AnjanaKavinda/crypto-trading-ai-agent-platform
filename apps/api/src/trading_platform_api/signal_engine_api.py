@@ -1,8 +1,8 @@
 """Local-only signal-engine run (SE2, #580; registry SE2c, #592).
 
 ``POST /api/research/signal-engine/run`` evaluates every entry of the engine
-registry (``research/engine_registry.py``: the protocol v2 forward candidates
-and the tournament v1 shadow candidates) on its approved Spot pairs at
+registry (``research/engine_registry.py``: the protocol v2 forward candidates,
+the tournament v1 shadow candidates and C2 on PAXGUSDT) on its pairs at
 the latest closed candle of its persisted snapshot and appends one C-110
 signal record per (strategy, version, market, symbol, timeframe, candle).
 The daily check and ``python -m trading_platform_api.research signal-engine``
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -32,22 +33,33 @@ from trading_platform_api.forward_api import (
 from trading_platform_api.lineage.codec import LineageError
 from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
 from trading_platform_api.research.backtest import CostAssumptions
-from trading_platform_api.research.candles import TIMEFRAME_SECONDS, Candle
+from trading_platform_api.research.candles import (
+    TIMEFRAME_SECONDS,
+    Candle,
+    CandleSeries,
+)
 from trading_platform_api.research.engine_registry import (
     ENGINE_REGISTRY,
+    PAXG_FORWARD_E2V,
+    PAXG_FORWARD_EVIDENCE,
+    PAXG_INSTRUMENT,
     TOURNAMENT_V1_EVIDENCE,
     TOURNAMENT_V1_REASON,
     TOURNAMENT_V1_SHADOW,
     TOURNAMENT_V1_VERDICT,
+    EngineEntry,
 )
 from trading_platform_api.research.evaluation import WalkForwardProtocol
+from trading_platform_api.research.fetch import SOURCE_ID
 from trading_platform_api.research.forward import (
     FORWARD_STRATEGIES,
+    PAXG_HISTORY_START,
     ForwardStrategy,
     _day,
     forward_record,
     forward_stage,
     history_start,
+    paxg_forward_record,
 )
 from trading_platform_api.research.signal_engine import (
     FRESHNESS_RULE,
@@ -111,6 +123,76 @@ async def strategy_stage(
     return str(record["stage"]), str(record["reason"])
 
 
+def _candles_sha256(candles: tuple[Candle, ...]) -> str:
+    """SHA-256 of the stitched persisted candles, one CSV line per candle."""
+    text = "\n".join(
+        f"{c.open_time.isoformat()},{c.open},{c.high},{c.low},{c.close},{c.volume}"
+        for c in candles
+    )
+    return sha256(text.encode("utf-8")).hexdigest()
+
+
+async def paxg_stage(
+    spot: Any, *, now: datetime, correlation_id: str | None
+) -> tuple[str, str]:
+    """C2/PAXG stage from the E2v forward tracker on persisted 1d snapshots (SE-G1).
+
+    Fails closed to NOT_VALIDATED when the history from the fixed warm-up
+    through the latest closed day cannot be read or verified.
+    """
+    try:
+        symbol, candles = await stitched_history(
+            spot,
+            PAXG_INSTRUMENT,
+            "1d",
+            start=PAXG_HISTORY_START,
+            step=timedelta(days=1),
+            correlation_id=correlation_id,
+        )
+        record = paxg_forward_record(
+            CandleSeries(
+                source=SOURCE_ID,
+                venue="BINANCE-SPOT",
+                symbol=symbol,
+                timeframe="1d",
+                fetched_at=now.astimezone(UTC),
+                candles=candles,
+                content_sha256=_candles_sha256(candles),
+            )
+        )
+    except (StrategySignalApiError, ValueError):
+        return "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
+    return str(record["stage"]), str(record["reason"])
+
+
+async def entry_stage(
+    entry: EngineEntry,
+    spot: Any,
+    forward: ForwardService | None,
+    *,
+    now: datetime,
+    correlation_id: str | None,
+) -> tuple[str, str]:
+    """(stage, reason) for one registry entry from its stage source.
+
+    Fails closed to NOT_VALIDATED when the service it needs is missing.
+    """
+    if entry.stage_source == TOURNAMENT_V1_SHADOW:
+        return TOURNAMENT_V1_VERDICT, TOURNAMENT_V1_REASON
+    if spot is None or (entry.stage_source != PAXG_FORWARD_E2V and forward is None):
+        return "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
+    if entry.stage_source == PAXG_FORWARD_E2V:
+        return await paxg_stage(spot, now=now, correlation_id=correlation_id)
+    assert forward is not None
+    return await strategy_stage(
+        spot,
+        forward,
+        FORWARD_STRATEGIES[entry.strategy.strategy_id],
+        now=now,
+        correlation_id=correlation_id,
+    )
+
+
 async def run_signal_engine(
     spot: Any,
     forward: ForwardService,
@@ -140,16 +222,9 @@ async def run_signal_engine(
         ]
         if not instruments:
             continue
-        if entry.stage_source == TOURNAMENT_V1_SHADOW:
-            stage, stage_reason = TOURNAMENT_V1_VERDICT, TOURNAMENT_V1_REASON
-        else:
-            stage, stage_reason = await strategy_stage(
-                spot,
-                forward,
-                FORWARD_STRATEGIES[strategy_id],
-                now=now,
-                correlation_id=correlation_id,
-            )
+        stage, stage_reason = await entry_stage(
+            entry, spot, forward, now=now, correlation_id=correlation_id
+        )
         for instrument in instruments:
             item: dict[str, Any] = {
                 "strategy_id": strategy_id,
@@ -287,21 +362,19 @@ def create_signal_engine_router(
         for entry in ENGINE_REGISTRY:
             described = entry.describe()
             if entry.stage_source == TOURNAMENT_V1_SHADOW:
-                stage, reason = TOURNAMENT_V1_VERDICT, TOURNAMENT_V1_REASON
                 described["stage_evidence"] = TOURNAMENT_V1_EVIDENCE
-            elif forward is None or spot is None:
+            elif entry.stage_source == PAXG_FORWARD_E2V:
+                described["stage_evidence"] = PAXG_FORWARD_EVIDENCE
+            try:
+                stage, reason = await entry_stage(
+                    entry,
+                    spot,
+                    forward,
+                    now=clock(),
+                    correlation_id=request.state.correlation_id,
+                )
+            except Exception:  # noqa: BLE001 - fail closed, never guess
                 stage, reason = "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
-            else:
-                try:
-                    stage, reason = await strategy_stage(
-                        spot,
-                        forward,
-                        FORWARD_STRATEGIES[entry.strategy.strategy_id],
-                        now=clock(),
-                        correlation_id=request.state.correlation_id,
-                    )
-                except Exception:  # noqa: BLE001 - fail closed, never guess
-                    stage, reason = "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
             described.update(
                 validation_stage=stage,
                 stage_reason=reason,

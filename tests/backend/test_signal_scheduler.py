@@ -14,6 +14,7 @@ from typing import Any
 from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
 from trading_platform_api.signal_scheduler import (
     CLOSE_DELAY,
+    SLEEP_CHUNK_SECONDS,
     CandleCloseScheduler,
     closes_between,
     engine_timeframes,
@@ -23,6 +24,8 @@ from trading_platform_api.signal_scheduler import (
 from trading_platform_api.spot_research import SpotResearchError
 
 PAIRS = sorted(PERSONAL_SPOT_INSTRUMENTS)
+# SE-G1: C2 on PAXGUSDT is evaluated (and so refreshed) at 1d only.
+PAIRS_1D = sorted({*PERSONAL_SPOT_INSTRUMENTS, "PAXG-USDT-SPOT"})
 
 
 @dataclass
@@ -122,6 +125,8 @@ def test_daily_close_runs_both_timeframes_once() -> None:
     asyncio.run(sched.tick(close - timedelta(minutes=1)))
     assert len(engine.calls) == 1
     assert {tf for tf, _ in engine.calls[0]["targets"]} == {"4h", "1d"}
+    assert ("1d", "PAXG-USDT-SPOT") in engine.calls[0]["targets"]
+    assert ("4h", "PAXG-USDT-SPOT") not in engine.calls[0]["targets"]
     assert sched.status()["last_run"]["timeframes"] == ["4h", "1d"]
 
 
@@ -163,13 +168,81 @@ def test_late_wake_records_missed_closes_and_never_back_fills() -> None:
     spot, engine = FakeSpot(), FakeEngine()
     sched = scheduler(clock, spot, engine)
     asyncio.run(sched.tick(cursor))
-    assert spot.calls == [] and engine.calls == []
+    assert engine.calls == []  # no late signal
     missed = [g for g in sched.status()["gaps"] if g["reason"] == "MISSED_CLOSE"]
     assert sorted(g["candle_close_time"] for g in missed) == [
         "2026-12-04T04:00:00Z",
         "2026-12-04T08:00:00Z",
         "2026-12-04T12:00:00Z",
     ]
+    # One catch-up refresh of the latest closed candle per engine timeframe.
+    assert [(c[0], c[1], c[2]) for c in spot.calls] == [
+        (pair, "4h", datetime(2026, 12, 4, 12, tzinfo=UTC)) for pair in PAIRS
+    ] + [(pair, "1d", datetime(2026, 12, 4, tzinfo=UTC)) for pair in PAIRS_1D]
+    run = sched.status()["last_run"]
+    assert run["kind"] == "CATCH_UP_REFRESH" and run["engine"] is None
+    assert run["status"] == "OK" and run["refreshed"] == 11
+    assert run["candle_close_times"] == {
+        "4h": "2026-12-04T12:00:00Z",
+        "1d": "2026-12-04T00:00:00Z",
+    }
+
+
+class Suspended(Exception):
+    """Stops the SYNTHETIC run_forever loop in the test."""
+
+
+def test_run_forever_fires_after_a_suspend_jump_with_one_catch_up() -> None:
+    """SCH1: the wall clock jumps 3 days while one sleep chunk "returns"."""
+    start = datetime(2026, 12, 6, 17, 15, tzinfo=UTC)
+    clock = Clock(start)
+    spot, engine = FakeSpot(), FakeEngine()
+    slept: list[float] = []
+    resume = datetime(2026, 12, 9, 15, 59, 50, tzinfo=UTC)
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        if len(slept) == 1:
+            clock.now = resume  # host suspended; the monotonic sleep returned
+            return
+        clock.now += timedelta(seconds=seconds)
+        if clock.now > datetime(2026, 12, 9, 16, 5, tzinfo=UTC):
+            raise Suspended
+
+    sched = CandleCloseScheduler(
+        spot, object(), object(), clock=clock, sleep=sleep, engine=engine
+    )
+    try:
+        asyncio.run(sched.run_forever())
+    except Suspended:
+        pass
+    assert max(slept[:-1]) <= SLEEP_CHUNK_SECONDS  # never one long sleep
+    gaps = sched.status()["gaps"]
+    missed = {g["candle_close_time"] for g in gaps if g["reason"] == "MISSED_CLOSE"}
+    assert "2026-12-06T20:00:00Z" in missed and "2026-12-09T12:00:00Z" in missed
+    assert "2026-12-09T00:00:00Z" in missed  # 1d close
+    kinds = [run["kind"] for run in reversed(sched.status()["runs"])]
+    # The wake records gaps and refreshes once; the 16:00 close then runs on time.
+    assert kinds == ["CATCH_UP_REFRESH", "CLOSE"]
+    assert len(engine.calls) == 1
+    assert engine.calls[0]["targets"] == frozenset(("4h", pair) for pair in PAIRS)
+    status = sched.status()
+    assert status["last_run"]["candle_close_time"] == "2026-12-09T16:00:00Z"
+    assert status["status"] == "RUNNING" and status["last_wake_check_at"]
+
+
+def test_status_reports_stalled_when_next_due_close_is_overdue() -> None:
+    clock = Clock(datetime(2026, 12, 9, 15, 15, tzinfo=UTC))
+    sched = scheduler(clock, FakeSpot(), FakeEngine())
+    assert sched.status()["status"] == "NOT_STARTED"
+    sched.started_at = datetime(2026, 12, 5, tzinfo=UTC)
+    sched.next_due_close = datetime(2026, 12, 9, 12, tzinfo=UTC)
+    status = sched.status()
+    assert status["status"] == "STALLED"
+    assert "2026-12-09T12:00:00Z" in status["status_reason"]
+    sched.next_due_close = datetime(2026, 12, 9, 16, tzinfo=UTC)
+    assert sched.status()["status"] == "RUNNING"
+    assert sched.status()["status_reason"] is None
 
 
 def test_engine_failure_is_a_gap_and_failed_run() -> None:

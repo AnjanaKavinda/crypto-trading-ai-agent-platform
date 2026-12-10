@@ -6,8 +6,9 @@ the day. This local scheduler runs inside the API service and, at each close
 of every timeframe the registered strategies use (plus a fixed delay for the
 exchange to publish the candle):
 
-1. refreshes each approved Spot pair's snapshot for that timeframe through the
-   existing validated refresh path (``SpotResearchService.refresh``), with
+1. refreshes the snapshot of each instrument the registry entries of that
+   timeframe use (the approved Spot pairs, plus PAXGUSDT at 1d since SE-G1)
+   through the existing validated refresh path (``SpotResearchService.refresh``), with
    retries and backoff;
 2. runs the signal engine (SE2) for exactly the (timeframe, pair) targets that
    refreshed; a pair whose refresh still failed is recorded as a gap and is not
@@ -16,7 +17,16 @@ exchange to publish the candle):
 A close that the scheduler wakes up for later than ``LATE_TOLERANCE`` (for
 example after the computer slept) is recorded as a ``MISSED_CLOSE`` gap and is
 never run late or back-filled as if it had run on time. Closes before the
-scheduler started are not gaps. The engine's append-only store is idempotent
+scheduler started are not gaps. After such a wake the scheduler refreshes the
+latest closed candle of each engine timeframe once (``CATCH_UP_REFRESH`` in the
+run log) so stored data is current again; that refresh creates no signal.
+
+SCH1 (``claude-correction:sch1-scheduler-sleep``): the event loop's monotonic
+clock does not advance while the host sleeps, so one long sleep until the next
+close could wait for days. The scheduler sleeps in chunks of at most
+``SLEEP_CHUNK_SECONDS`` and re-checks the wall clock each time; the status
+reports ``STALLED`` when the next due close is overdue by more than the late
+tolerance. The engine's append-only store is idempotent
 per candle, so a scheduler run and the daily check never duplicate a record.
 
 The run log and gap report are kept in memory (bounded, newest first) and are
@@ -36,7 +46,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
 from trading_platform_api.research.candles import TIMEFRAME_SECONDS
 from trading_platform_api.research.engine_registry import ENGINE_REGISTRY
 from trading_platform_api.signal_engine_api import LABEL, run_signal_engine
@@ -48,6 +57,8 @@ LOGGER = logging.getLogger(__name__)
 ENABLE_ENV = "TRADING_PLATFORM_SIGNAL_SCHEDULER"
 CLOSE_DELAY = timedelta(seconds=30)
 LATE_TOLERANCE = timedelta(minutes=15)
+# Longest single sleep; the wall clock is re-checked after each one (SCH1).
+SLEEP_CHUNK_SECONDS = 30.0
 # Waits before the 2nd and 3rd refresh attempt of one pair.
 RETRY_DELAYS_SECONDS = (30.0, 120.0)
 # The refresh path refuses refreshes started less than one second apart.
@@ -70,6 +81,14 @@ def engine_timeframes() -> tuple[str, ...]:
             key=TIMEFRAME_SECONDS.__getitem__,
         )
     )
+
+
+def engine_instruments() -> dict[str, tuple[str, ...]]:
+    """Per timeframe, every instrument a registry entry of it evaluates."""
+    result: dict[str, set[str]] = {}
+    for entry in ENGINE_REGISTRY:
+        result.setdefault(entry.timeframe, set()).update(entry.instruments)
+    return {timeframe: tuple(sorted(items)) for timeframe, items in result.items()}
 
 
 def _iso(moment: datetime) -> str:
@@ -97,6 +116,14 @@ def next_close(timeframes: Collection[str], after: datetime) -> datetime:
             for tf in timeframes
         ),
         UTC,
+    )
+
+
+def latest_close(timeframe: str, at: datetime) -> datetime:
+    """The latest close of ``timeframe`` at or before ``at``."""
+    seconds = TIMEFRAME_SECONDS[timeframe]
+    return datetime.fromtimestamp(
+        int(at.astimezone(UTC).timestamp()) // seconds * seconds, UTC
     )
 
 
@@ -137,8 +164,11 @@ class CandleCloseScheduler:
         self.sleep = sleep
         self.engine = engine
         self.timeframes = timeframes or engine_timeframes()
+        self.instruments = engine_instruments()
         self.started_at: datetime | None = None
         self.next_due_close: datetime | None = None
+        self.last_wake_check_at: datetime | None = None
+        self.in_tick = False
         self.runs: deque[dict[str, Any]] = deque(maxlen=RUN_LOG_SIZE)
         self.gaps: deque[dict[str, Any]] = deque(maxlen=GAP_LOG_SIZE)
 
@@ -192,13 +222,15 @@ class CandleCloseScheduler:
                 await self.sleep(REFRESH_PAUSE_SECONDS)
         return False, attempts, code
 
-    async def run_close(self, close: datetime, timeframes: Collection[str]) -> None:
-        """Refresh, then evaluate, every pair of ``timeframes`` at ``close``."""
-        started = self.clock()
+    async def _refresh_all(
+        self, closes: dict[str, datetime]
+    ) -> tuple[set[tuple[str, str]], list[dict[str, Any]]]:
+        """Refresh every pair for each timeframe up to its close."""
         targets: set[tuple[str, str]] = set()
         failed: list[dict[str, Any]] = []
-        for timeframe in sorted(timeframes, key=TIMEFRAME_SECONDS.__getitem__):
-            for instrument in sorted(PERSONAL_SPOT_INSTRUMENTS):
+        for timeframe in sorted(closes, key=TIMEFRAME_SECONDS.__getitem__):
+            close = closes[timeframe]
+            for instrument in self.instruments.get(timeframe, ()):
                 ok, attempts, code = await self._refresh(instrument, timeframe, close)
                 if ok:
                     targets.add((timeframe, instrument))
@@ -218,7 +250,46 @@ class CandleCloseScheduler:
                     instrument_id=instrument,
                     detail=f"{code} after {attempts} attempt(s)",
                 )
+        return targets, failed
+
+    async def catch_up_refresh(self, closes: dict[str, datetime]) -> None:
+        """After a late wake, refresh the latest closed candles once (SCH1).
+
+        Data only: the engine is not run, so no late signal is created.
+        """
+        started = self.clock()
+        targets, failed = await self._refresh_all(closes)
+        if not targets:
+            status = "FAILED"
+        elif failed:
+            status = "PARTIAL"
+        else:
+            status = "OK"
+        self.runs.appendleft(
+            {
+                "kind": "CATCH_UP_REFRESH",
+                "candle_close_times": {
+                    tf: _iso(close)
+                    for tf, close in sorted(
+                        closes.items(), key=lambda item: TIMEFRAME_SECONDS[item[0]]
+                    )
+                },
+                "timeframes": sorted(closes, key=TIMEFRAME_SECONDS.__getitem__),
+                "started_at": _iso(started),
+                "refreshed": len(targets),
+                "refresh_failed": failed,
+                "engine": None,
+                "status": status,
+                "finished_at": _iso(self.clock()),
+            }
+        )
+
+    async def run_close(self, close: datetime, timeframes: Collection[str]) -> None:
+        """Refresh, then evaluate, every pair of ``timeframes`` at ``close``."""
+        started = self.clock()
+        targets, failed = await self._refresh_all({tf: close for tf in timeframes})
         run: dict[str, Any] = {
+            "kind": "CLOSE",
             "candle_close_time": _iso(close),
             "timeframes": sorted(timeframes, key=TIMEFRAME_SECONDS.__getitem__),
             "started_at": _iso(started),
@@ -264,13 +335,17 @@ class CandleCloseScheduler:
         """Handle every close in ``(cursor, now - delay]``; return the new cursor.
 
         On-time closes run in order; late ones become ``MISSED_CLOSE`` gaps.
+        If any close was missed, the latest closed candle of every engine
+        timeframe not run on time is then refreshed once (no signal).
         """
         now = self.clock()
         horizon = now - CLOSE_DELAY
         due: dict[datetime, list[str]] = {}
+        missed = False
         for timeframe in self.timeframes:
             for close in closes_between(timeframe, cursor, horizon):
                 if now - (close + CLOSE_DELAY) > LATE_TOLERANCE:
+                    missed = True
                     self._gap(
                         close,
                         timeframe,
@@ -281,6 +356,15 @@ class CandleCloseScheduler:
                     due.setdefault(close, []).append(timeframe)
         for close in sorted(due):
             await self.run_close(close, due[close])
+        if missed:
+            ran = {timeframe for timeframes in due.values() for timeframe in timeframes}
+            stale = {
+                timeframe: latest_close(timeframe, horizon)
+                for timeframe in self.timeframes
+                if timeframe not in ran
+            }
+            if stale:
+                await self.catch_up_refresh(stale)
         return max(cursor, horizon)
 
     async def run_forever(self) -> None:
@@ -289,22 +373,46 @@ class CandleCloseScheduler:
         while True:
             try:
                 self.next_due_close = next_close(self.timeframes, cursor)
-                wait = (
-                    self.next_due_close + CLOSE_DELAY - self.clock()
-                ).total_seconds()
+                now = self.clock()
+                self.last_wake_check_at = now
+                wait = (self.next_due_close + CLOSE_DELAY - now).total_seconds()
                 if wait > 0:
-                    await self.sleep(wait)
-                cursor = await self.tick(cursor)
+                    # Short chunks, so a host suspend (which pauses the loop's
+                    # monotonic clock) delays the run by at most one chunk.
+                    await self.sleep(min(wait, SLEEP_CHUNK_SECONDS))
+                    continue
+                self.in_tick = True
+                try:
+                    cursor = await self.tick(cursor)
+                finally:
+                    self.in_tick = False
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - keep the scheduler alive
                 LOGGER.exception("signal_scheduler_iteration_failed")
                 await self.sleep(60)
 
+    def health(self) -> tuple[str, str | None]:
+        """(status, reason): STALLED when the next due close is long overdue."""
+        if self.started_at is None or self.next_due_close is None:
+            return "NOT_STARTED", None
+        overdue = self.clock() - (self.next_due_close + CLOSE_DELAY)
+        if overdue > LATE_TOLERANCE and not self.in_tick:
+            return "STALLED", (
+                f"next due close {_iso(self.next_due_close)} is overdue by "
+                f"{int(overdue.total_seconds())}s (more than the late tolerance); "
+                "the scheduler loop has not checked the clock since"
+            )
+        return "RUNNING", None
+
     def status(self) -> dict[str, Any]:
+        health, reason = self.health()
         return {
             "label": LABEL,
             "enabled": True,
+            "status": health,
+            "status_reason": reason,
+            "sleep_chunk_seconds": int(SLEEP_CHUNK_SECONDS),
             "timeframes": list(self.timeframes),
             "close_delay_seconds": int(CLOSE_DELAY.total_seconds()),
             "late_tolerance_seconds": int(LATE_TOLERANCE.total_seconds()),
@@ -313,6 +421,9 @@ class CandleCloseScheduler:
             "next_due_close": None
             if self.next_due_close is None
             else _iso(self.next_due_close),
+            "last_wake_check_at": None
+            if self.last_wake_check_at is None
+            else _iso(self.last_wake_check_at),
             "last_run": self.runs[0] if self.runs else None,
             "runs": list(self.runs),
             "gaps": list(self.gaps),

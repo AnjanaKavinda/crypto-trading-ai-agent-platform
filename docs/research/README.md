@@ -488,8 +488,13 @@ version, sha256, market, pairs, timeframe and current stage:
   comment 7213649154), so these records carry `STRATEGY_FAILED_VALIDATION`
   and `TOURNAMENT_V1_RECORDED_FAIL` and are never actionable. C9 is
   `trend-daily-regime` v1 and is evaluated once, under its protocol v2 entry.
-- C2 `ema-cross-1d` on PAXGUSDT joins after EX1 makes PAXG a research symbol
-  with validated snapshots.
+- **`PAXG_FORWARD_E2V`** (SE-G1): C2 `ema-cross-1d` v1 on PAXGUSDT (1d,
+  Spot). Stage from the E2v forward tracker run on the persisted PAXG 1d
+  snapshots: `FORWARD_TESTING` until its pre-registered review point (6 months
+  and 10 closed trades), so its records are research and never actionable
+  before `FORWARD_PASS`. If that history cannot be verified through the latest
+  closed day, the stage is `NOT_VALIDATED`. The scheduler refreshes PAXGUSDT
+  at each 1d close; the daily check's PAXG tracker is unchanged.
 
 Each snapshot is read once per run and shared by the entries that use it.
 
@@ -508,8 +513,8 @@ passes it to the api service. Refresh also needs
 
 While the API runs, at each close of every timeframe the registered strategies
 use (from the registry; today 4h and 1d) plus a 30-second delay for the exchange to publish the
-candle, the scheduler refreshes each approved Spot pair for that timeframe
-through the same validated refresh path as the browser (501-candle window
+candle, the scheduler refreshes each pair the registry evaluates at that
+timeframe (the approved Spot pairs; PAXGUSDT too at 1d) through the same validated refresh path as the browser (501-candle window
 ending at the close), then runs the signal engine for exactly the pairs that
 refreshed. Public candle data only; SIMULATED research records; no order path.
 
@@ -521,11 +526,19 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
   (for example after the computer slept) is a `MISSED_CLOSE` gap. It is never
   run late or back-filled as if it had run on time. Closes before the API
   started are not gaps; the daily check still covers them.
+- **Sleep and wake (SCH1):** the scheduler sleeps in chunks of at most 30 s
+  and re-checks the wall clock each time, so a PC or Docker VM suspend delays
+  a run by at most one chunk instead of stalling it for days. After a wake
+  that missed closes, it refreshes the latest closed candle of each engine
+  timeframe once (`CATCH_UP_REFRESH` in the run log). That refresh only makes
+  stored data current; it runs no engine and creates no late signal.
 - **Idempotent with the daily check:** the signal store keeps one record per
   strategy, version, market, symbol, timeframe and candle close.
 - **Status for the desk:** `GET /api/research/signal-engine/schedule` returns
-  `enabled` (or the reason it is off), timeframes, `next_due_close`,
-  `last_run` (status `OK` / `PARTIAL` / `FAILED`), the last 50 runs and the
+  `enabled` (or the reason it is off), `status` (`RUNNING`, or `STALLED` with
+  a `status_reason` when `next_due_close` is overdue by more than 15 minutes),
+  timeframes, `next_due_close`, `last_wake_check_at`, `last_run` (`kind`
+  `CLOSE` or `CATCH_UP_REFRESH`; status `OK` / `PARTIAL` / `FAILED`), the last 50 runs and the
   last 200 gaps, newest first. The log is in memory and resets when the API
   restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
 
