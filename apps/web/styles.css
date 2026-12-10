@@ -950,3 +950,32 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .desk-panel.research-panel { grid-template-columns: minmax(0, 1fr); }
 .research-panel > *, .research-results > * { min-width: 0; }
 .hurdle-list li { overflow-wrap: anywhere; }
+/* #635 C5: the verdict table keeps the page width; long hurdles wrap in their cell. */
+.verdict-table { table-layout: fixed; }
+.verdict-table th { white-space: normal; overflow-wrap: anywhere; }
+.verdict-table td { white-space: normal; overflow-wrap: anywhere; }
+.verdict-table .col-study { width: 12%; }
+.verdict-table .col-candidate { width: 12%; }
+.verdict-table .col-market { width: 14%; }
+.verdict-table .col-timeframe { width: 7%; }
+.verdict-table .col-verdict { width: 10%; }
+.verdict-table .col-hurdles { width: 27%; }
+.verdict-table .col-sha { width: 10%; }
+.verdict-table .col-recorded { width: 8%; }
+.verdict-table .hurdle-list li { overflow-wrap: anywhere; white-space: normal; }
+.verdict-table .sha-copy { max-width: 100%; overflow-wrap: anywhere; }
+/* #635 C6: per-card progress while the server builds a forward record. */
+.forward-card.forward-building { border-style: dashed; }
+.forward-progress { margin: 0; font: 600 .9rem var(--mono); color: #93c5fd; }
+/* #635 C9: a long moving average on limited history. */
+.html-legend .legend-warmup { font: 600 11px var(--mono); color: #fde68a; }
+/* Whole words in the narrow columns: the header and the verdict chip never split. */
+.verdict-table th { overflow-wrap: normal; }
+.verdict-table .verdict-chip { white-space: nowrap; }
+@media (max-width: 1100px) { .verdict-table .verdict-chip { font-size: .66rem; padding: .05rem .3rem; } }
+/* #635 C1: the expanded legend never takes clicks meant for the chart (drawing,
+   crosshair); only its buttons (settings, remove, toggle) are clickable. */
+.html-legend .legend-study { pointer-events: none; }
+.html-legend .legend-study button { pointer-events: auto; }
+/* #635 C5 at narrow widths: long headers may wrap anywhere rather than overflow. */
+@media (max-width: 1100px) { .verdict-table th { overflow-wrap: anywhere; } .verdict-table .verdict-chip { white-space: normal; overflow-wrap: anywhere; } }

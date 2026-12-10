@@ -19,6 +19,7 @@ import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, hi
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
+import { afterWarmup, axisTitle, BOLLINGER_STYLE, legendPoint, loadLegendOpen, maPeriod, maWarmup, saveLegendOpen } from "./chart-readability.mjs";
 import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
 import { bookLevels } from "./live-feed.mjs";
 // The visible price range of a chart host (top and bottom of its price pane).
@@ -192,10 +193,12 @@ const OVERLAY_SERIES = Object.freeze({
   "ema-20": [{ className: "ema-20", field: "value", label: "EMA20", color: "#38bdf8" }],
   "ema-50": [{ className: "ema-50", field: "value", label: "EMA50", color: "#e2e8f0" }],
   "ema-500": [{ className: "ema-500", field: "value", label: "EMA500", color: "#facc15" }],
+  // #635 C3: one neutral hue for both bands (thin, dashed) and a dotted mid,
+  // so neither band reads as bullish or bearish.
   "bollinger-bands-20": [
-    { className: "bollinger-upper", field: "upper", label: "BB upper", color: "#fb923c" },
-    { className: "bollinger-middle", field: "middle", label: "BB mid", color: "#94a3b8" },
-    { className: "bollinger-lower", field: "lower", label: "BB lower", color: "#4ade80" },
+    { className: "bollinger-upper", field: "upper", label: "BB upper", ...BOLLINGER_STYLE["bollinger-upper"] },
+    { className: "bollinger-middle", field: "middle", label: "BB mid", ...BOLLINGER_STYLE["bollinger-middle"] },
+    { className: "bollinger-lower", field: "lower", label: "BB lower", ...BOLLINGER_STYLE["bollinger-lower"] },
   ],
 });
 const VWAP_COLOR = "#f472b6";
@@ -1253,6 +1256,15 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ? enabled.filter((id) => BROWSER_STUDY_IDS.includes(id)).map((id) => ({ id, ...browserStudy(id, allCandles, preferences.studySettings?.[id], TIMEFRAME_SECONDS[snapshot.timeframe]) }))
     : [];
   for (const study of studies) overlays.push(...study.overlays);
+  // #635 C9: a moving average longer than about a third of the loaded candles
+  // is still warming up: labelled so, its first 3 × period points not drawn.
+  const closeTimes = allCandles.map((candle) => candle.source.close_time);
+  for (const overlay of overlays) {
+    const warmup = maWarmup(maPeriod(overlay.id, studySettings(overlay.id, preferences.studySettings?.[overlay.id])), allCandles.length);
+    if (!warmup.warming) continue;
+    overlay.points = afterWarmup(overlay.points, closeTimes, warmup.from);
+    overlay.note = warmup.label;
+  }
   const studyShapes = studies.flatMap((study) => study.shapes);
   const priceLines = studies.flatMap((study) => study.levels ?? []);
   const browserPanes = new Map(studies.filter((study) => study.pane).map((study) => [study.id, study.pane]));
@@ -1294,8 +1306,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   ];
   const overlayModels = overlays.map((overlay) => ({
     key: overlay.className, className: overlay.className, label: overlay.label, color: overlay.color,
-    width: preferences.studyWidths?.[overlay.id] ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step),
+    width: preferences.studyWidths?.[overlay.id] ?? (OVERLAY_SERIES[overlay.id] ? overlay.width : undefined) ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step), lineStyle: overlay.lineStyle ?? null,
     data: lineData(allCandles, overlay.points, { split: overlay.split }), id: overlay.id,
+    axisTitle: axisTitle(overlay), note: overlay.note ?? null,
   }));
 
   // The chart host persists per target; it is rebuilt only when what is drawn changes.
@@ -1476,7 +1489,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     host.redraw();
   };
 
-  // Legend: one compact line that collapses ("N indicators ▸").
+  // Legend: one line that collapses ("N indicators ▸"). #635 C1: it opens
+  // expanded (the owner's collapse choice is remembered) and shows each
+  // series' latest value, or the hovered candle's value while hovering.
   const valueAt = new Map();
   const seriesKeys = [];
   const legendLine = host.legend;
@@ -1484,7 +1499,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const rowsActive = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
   const toggle = element("button", "", "legend-toggle");
   toggle.type = "button";
-  ctx.legendOpen ??= !ctx.compact && rowsActive.length <= 3;
+  ctx.legendOpen ??= loadLegendOpen(globalThis.localStorage);
   const body = element("span", undefined, "legend-body");
   const setOpen = (open) => {
     ctx.legendOpen = open;
@@ -1492,7 +1507,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     toggle.textContent = `${rowsActive.length} indicator${rowsActive.length === 1 ? "" : "s"} ${open ? "▾" : "▸"}`;
     toggle.setAttribute("aria-expanded", String(open));
   };
-  toggle.addEventListener("click", () => setOpen(!ctx.legendOpen));
+  toggle.addEventListener("click", () => { setOpen(!ctx.legendOpen); saveLegendOpen(globalThis.localStorage, ctx.legendOpen); });
   const valueSpan = (key, color, decimals) => {
     const span = element("span", "—", "legend-value");
     span.dataset.series = key;
@@ -1513,6 +1528,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const label = element("span", `${overlay.label} `, `legend-label legend-${overlay.className}`);
       label.style.color = overlay.color;
       group.append(label, valueSpan(overlay.className, overlay.color, priceDecimals));
+      if (overlay.note) {
+        const note = element("span", overlay.note, "legend-warmup");
+        note.dataset.series = overlay.className;
+        note.title = `${overlay.label}: the period is longer than about a third of the ${allCandles.length} loaded candles, so its first values are not comparable with a full-history chart. Points before 3 × period candles are not drawn.`;
+        group.append(note);
+      }
       valueAt.set(overlay.className, overlay.data);
     }
     if (row.id === "volume-profile" && profile) {
@@ -1576,13 +1597,15 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   host.layoutPanes();
 
   // Crosshair: the readout (OHLC + values) follows it; other panels follow too.
-  const inspect = (index) => {
+  const inspect = (index, hovering = false) => {
     const candle = allCandles[Math.max(0, Math.min(allCandles.length - 1, index))];
     const time = seconds(candle.source.open_time);
     const exactReadouts = [];
+    ctx.hovering = hovering;
+    target.dataset.legendMode = hovering ? "hover" : "latest";
     for (const node of host.stage.querySelectorAll(".legend-value[data-series]")) {
       const data = valueAt.get(node.dataset.series);
-      const point = data?.find((item) => item.time === time && "value" in item);
+      const point = legendPoint(data, hovering ? time : null);
       const decimals = seriesKeys.find((item) => item.key === node.dataset.series)?.decimals ?? 2;
       node.textContent = point ? formatDisplayNumber(String(point.value), decimals) : "—";
       if (point) exactReadouts.push(`${node.dataset.series}: ${point.value}`);
@@ -1606,15 +1629,15 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     return candle;
   };
   ctx.crosshair = ({ index, user, keyboard, leave }) => {
-    if (leave) { inspect(ctx.pinned ?? allCandles.length - 1); return; }
+    if (leave) { inspect(ctx.pinned ?? allCandles.length - 1, ctx.pinned != null); return; }
     if (keyboard) ctx.pinned = index;
-    const candle = inspect(index);
+    const candle = inspect(index, true);
     if (user) ctx.onInspect?.(candle.source.close_time);
   };
   ctx.inspectAt = (closeTime) => {
     const index = closeIndex.get(Date.parse(closeTime));
     if (index === undefined) return;
-    inspect(index);
+    inspect(index, true);
     host.showTime(seconds(allCandles[index].source.open_time));
   };
   if (!ctx.inspected || ctx.inspectedSnapshot !== ctx.lastSnapshot) {
@@ -1622,7 +1645,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ctx.pinned = null;
     inspect(allCandles.length - 1);
   } else {
-    inspect(Number(target.dataset.inspectedIndex ?? allCandles.length - 1));
+    inspect(Number(target.dataset.inspectedIndex ?? allCandles.length - 1), Boolean(ctx.hovering));
   }
   ctx.inspected = true;
 

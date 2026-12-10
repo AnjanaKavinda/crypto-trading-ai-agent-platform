@@ -706,7 +706,8 @@ test("browser chart toggles preserve series isolation and bind every point to it
     const seriesResults = {
       "ema-20": snapshot.indicators["ema-20"].result.points.map((point) => [point.candle_end, point.value, "price"]),
       "ema-50": snapshot.indicators["ema-50"].result.points.map((point) => [point.candle_end, point.value, "price"]),
-      "ema-500": snapshot.indicators["ema-500"].result.points.map((point) => [point.candle_end, point.value, "price"]),
+      // #635 C9: EMA 500 on 501 candles is still warming up (no points before 3 × 500 candles).
+      "ema-500": [],
       "bollinger-upper": snapshot.indicators["bollinger-bands-20"].result.points.map((point) => [point.candle_end, point.upper, "price"]),
       "bollinger-middle": snapshot.indicators["bollinger-bands-20"].result.points.map((point) => [point.candle_end, point.middle, "price"]),
       "bollinger-lower": snapshot.indicators["bollinger-bands-20"].result.points.map((point) => [point.candle_end, point.lower, "price"]),

@@ -5,6 +5,7 @@
 //   liquidation the MODEL ESTIMATE map (Futures) and observed forced orders
 import { bucketSize, liquidationModel, liquidationRows } from "./panel-models.mjs";
 import { footprintCandle, footprintCoverage, footprintLayout } from "./chart-series.mjs";
+import { roundHalfAway } from "./chart-readability.mjs";
 
 const SHORT_REASON = Object.freeze({ "before-connect": "before connect", partial: "partial", "outside-buffer": "outside buffer" });
 
@@ -17,11 +18,14 @@ function svg(document, tag, attributes = {}, text) {
   return node;
 }
 
-const short = (value) => {
+// #635 C7: footprint numbers round half away from zero to the shown
+// precision (toFixed alone mis-rounds binary halves such as 5.85 → "5.8").
+export const footprintShort = (value) => {
   if (value === 0) return "0";
   const number = Math.abs(value);
-  return number >= 1000 ? `${(value / 1000).toFixed(1)}k` : number >= 10 ? value.toFixed(0) : number >= 1 ? value.toFixed(1) : value.toFixed(3);
+  return number >= 1000 ? `${roundHalfAway(value / 1000, 1)}k` : number >= 10 ? roundHalfAway(value, 0) : number >= 1 ? roundHalfAway(value, 1) : roundHalfAway(value, 3);
 };
+const short = footprintShort;
 const utc = (ms) => new Date(ms).toISOString().slice(11, 19);
 // The forming candle spans half a candle past the last centre (the plot edge).
 const rightEdge = (g) => g.left + g.plotWidth + g.spacing / 2;

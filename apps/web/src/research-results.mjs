@@ -60,6 +60,17 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     const done = (text) => { button.textContent = text; setTimeout(() => { button.textContent = shortSha(sha); }, 1500); };
     globalThis.navigator?.clipboard?.writeText?.(sha).then(() => done("copied"), () => done("select to copy")) ?? done("select to copy");
   };
+  // The full hurdle text, with a line-break opportunity after each "_" (a
+  // <wbr>, so copying gives the text exactly as reported).
+  const hurdleItem = (text) => {
+    const item = node("li");
+    const parts = String(text).split("_");
+    parts.forEach((part, index) => {
+      item.append(index < parts.length - 1 ? `${part}_` : part);
+      if (index < parts.length - 1) item.append(document.createElement("wbr"));
+    });
+    return item;
+  };
   function drawVerdicts() {
     if (!rows) return;
     const shown = filterVerdicts(rows, filters);
@@ -67,6 +78,9 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     const table = node("table", undefined, "research-table verdict-table");
     table.setAttribute("aria-label", "Study verdicts, newest first");
     const head = node("tr");
+    // #635 C5: fixed column widths, so long hurdles wrap inside their cell.
+    const columns = node("colgroup");
+    for (const name of ["study", "candidate", "market", "timeframe", "verdict", "hurdles", "sha", "recorded"]) columns.append(node("col", undefined, `col-${name}`));
     for (const title of ["Study / protocol", "Candidate", "Market · instrument", "Timeframe", "Verdict", "Key hurdles (as reported)", "Report sha256", "Recorded"]) head.append(node("th", title));
     const thead = node("thead");
     thead.append(head);
@@ -76,9 +90,11 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
       tr.dataset.verdict = row.verdict;
       const verdictCell = node("td");
       verdictCell.append(node("span", row.verdict, `verdict-chip verdict-${row.verdict.toLowerCase()}`));
-      const hurdles = node("td");
+      const hurdles = node("td", undefined, "hurdle-cell");
       const list = node("ul", undefined, "hurdle-list");
-      for (const hurdle of row.hurdles.length ? row.hurdles : [unavailable(`hurdle values in ${VERDICTS_API}`)]) list.append(node("li", hurdle));
+      const hurdleTexts = row.hurdles.length ? row.hurdles : [unavailable(`hurdle values in ${VERDICTS_API}`)];
+      for (const hurdle of hurdleTexts) list.append(hurdleItem(hurdle));
+      hurdles.title = hurdleTexts.join("\n");
       hurdles.append(list);
       const sha = node("td");
       if (row.reportSha) {
@@ -93,7 +109,7 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
       tr.append(node("td", row.study), node("td", row.candidate), node("td", `${row.market} · ${row.instruments}`), node("td", row.timeframe), verdictCell, hurdles, sha, node("td", dateText(row.recorded)));
       tbody.append(tr);
     }
-    table.append(thead, tbody);
+    table.append(columns, thead, tbody);
     wrap.append(table);
     verdicts.body.replaceChildren(filterBar, wrap, node("p", `${shown.length} of ${rows.length} verdicts shown.`, "card-note"));
     if (!shown.length) verdicts.body.append(node("p", "No verdict matches these filters.", "empty-state"));
@@ -141,7 +157,25 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     );
     return box;
   };
+  // #635 C6: a card per strategy shows its own progress while the server
+  // builds its forward record ("building… 12 s"), then the record.
+  const buildingCard = (candidate) => {
+    const box = node("article", undefined, "forward-card forward-building");
+    box.dataset.strategy = candidate.strategy;
+    box.dataset.state = "building";
+    box.setAttribute("aria-busy", "true");
+    const started = Date.now();
+    const progress = node("p", "building… 0 s", "forward-progress");
+    progress.dataset.control = `research-forward-progress-${candidate.strategy}`;
+    box.append(node("h3", `${candidate.strategy} v${candidate.version}`), node("p", "SIMULATED research evidence — not an order", "forward-tag"),
+      progress, node("p", "The server builds each forward record from the stored candles (about 30 s per strategy).", "card-note"));
+    const tick = () => { progress.textContent = `building… ${Math.round((Date.now() - started) / 1000)} s`; };
+    const timer = setInterval(tick, 1000);
+    return { box, stop: () => clearInterval(timer) };
+  };
+  let forwardRun = 0;
   const loadForward = async (again = false) => {
+    const run = ++forwardRun;
     const cards = node("div", undefined, "forward-cards");
     // C2 on PAXGUSDT is tracked by the signal engine; the forward API does not serve it.
     const c2 = drawCard({ strategy: `${C2_PAXG.strategy} v${C2_PAXG.version}`, failed: `${unavailable(`GET /api/research/forward/${C2_PAXG.strategy}`)} — C2 on ${C2_PAXG.instruments} is tracked by the signal engine; the forward API does not serve it yet.` }, { strategy: C2_PAXG.strategy, label: C2_PAXG.instruments });
@@ -149,15 +183,21 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     reload.type = "button";
     reload.dataset.control = "research-forward-reload";
     reload.addEventListener("click", () => { void loadForward(true); });
-    forward.body.replaceChildren(node("p", "Reading forward records (about 30 s per strategy)…", "card-note"), cards);
+    reload.disabled = true;
+    forward.body.replaceChildren(cards, reload);
     cards.append(c2);
-    const stages = await (again ? desk.reloadForwardStages() : desk.forwardStages());
-    for (const entry of stages) {
+    if (again) void desk.reloadForwardStages();
+    await Promise.all(desk.forwardCandidates().map(async (candidate) => {
+      const building = buildingCard(candidate);
+      cards.append(building.box);
+      const entry = await desk.forwardStage(candidate);
+      building.stop();
+      if (run !== forwardRun) return;
       const invalid = entry.record ? forwardRecordError(entry.record, entry.candidate) : null;
       const card = forwardCard({ candidate: entry.candidate, record: invalid ? null : entry.record, error: entry.error ?? invalid });
-      cards.append(drawCard(card, entry.candidate));
-    }
-    forward.body.replaceChildren(cards, reload);
+      building.box.replaceWith(drawCard(card, entry.candidate));
+    }));
+    if (run === forwardRun) reload.disabled = false;
   };
 
   // ---- R3 research signals ----
