@@ -35,6 +35,8 @@ function mainSeriesFor(chart, style) {
 }
 
 // host.render(model) draws; host.helpers() gives coordinates; host.destroy().
+const LINE_STYLES = Object.freeze({ dashed: LineStyle.Dashed, dotted: LineStyle.Dotted, solid: LineStyle.Solid });
+
 export function createDeskChart(target, { document = globalThis.document, compact = false, onCrosshair = () => {}, onRange = () => {}, onLayout = () => {} } = {}) {
   const stage = element(document, "div", "chart-stage lw-stage");
   const under = element(document, "div", "chart-layer chart-under");
@@ -185,7 +187,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
           // #635 C2: each price-pane overlay names itself on the price axis.
           const options = { color: item.color, lineWidth: item.width ?? 2, priceLineVisible: false, lastValueVisible: item.pane > 0 || Boolean(item.axisTitle), crosshairMarkerVisible: item.pane > 0, title: item.axisTitle ?? "" };
           if (item.type === "histogram") api = chart.addSeries(HistogramSeries, { color: item.color, priceLineVisible: false, lastValueVisible: false, ...(item.volume ? { priceFormat: { type: "volume" } } : {}) }, item.pane);
-          else api = chart.addSeries(LineSeries, { ...options, lineType: item.step ? LineType.WithSteps : LineType.Simple, lineStyle: item.dashed ? LineStyle.Dashed : LineStyle.Solid }, item.pane);
+          else api = chart.addSeries(LineSeries, { ...options, lineType: item.step ? LineType.WithSteps : LineType.Simple, lineStyle: LINE_STYLES[item.lineStyle] ?? (item.dashed ? LineStyle.Dashed : LineStyle.Solid) }, item.pane);
           for (const price of item.references ?? []) api.createPriceLine({ price, color: "#3a4656", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
           series.set(item.key, api);
         } else {

@@ -161,3 +161,15 @@ test("C2: every price-pane overlay carries its short name for the axis label", a
     await page.close();
   }
 });
+
+test("C3: the drawn Bollinger Bands share one hue (dashed bands, dotted mid); a saved width still applies", async () => {
+  const { page } = await openDesk({ preferences: { mode: "pro", visible: ["bollinger-bands-20"], signals: false, studyWidths: { "bollinger-bands-20": 3 } }, count: 120 });
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container").chartModel?.overlays.length === 3);
+    const model = await chartModel(page);
+    const style = Object.fromEntries(model.overlays.map((item) => [item.className, [item.color, item.lineStyle, item.width]]));
+    assert.deepEqual(style, { "bollinger-upper": ["#a5b4fc", "dashed", 3], "bollinger-middle": ["#a5b4fc", "dotted", 3], "bollinger-lower": ["#a5b4fc", "dashed", 3] });
+  } finally {
+    await page.close();
+  }
+});

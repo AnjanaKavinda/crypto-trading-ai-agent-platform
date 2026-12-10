@@ -2,7 +2,7 @@
 // below is SYNTHETIC (labelled; not market data).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { axisTitle, legendPoint, loadLegendOpen, saveLegendOpen } from "../../apps/web/src/chart-readability.mjs";
+import { axisTitle, BOLLINGER_HUE, BOLLINGER_STYLE, legendPoint, loadLegendOpen, saveLegendOpen } from "../../apps/web/src/chart-readability.mjs";
 
 const memory = () => { const map = new Map(); return { getItem: (key) => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) }; };
 
@@ -26,4 +26,11 @@ test("C2: each overlay series gets a short axis name (synthetic labels)", () => 
   ];
   for (const [className, title] of cases) assert.equal(axisTitle({ className, label: "ignored" }), title, className);
   assert.equal(axisTitle({ className: "donchian-upper", label: "DC20 upper " }), "DC20 upper", "others keep their legend label");
+});
+
+test("C3: Bollinger Bands use one neutral hue, thin dashed bands and a dotted mid", () => {
+  assert.deepEqual(BOLLINGER_STYLE["bollinger-upper"], { color: BOLLINGER_HUE, width: 1, lineStyle: "dashed" });
+  assert.deepEqual(BOLLINGER_STYLE["bollinger-lower"], { color: BOLLINGER_HUE, width: 1, lineStyle: "dashed" });
+  assert.deepEqual(BOLLINGER_STYLE["bollinger-middle"], { color: BOLLINGER_HUE, width: 1, lineStyle: "dotted" });
+  assert.ok(!["#4ade80", "#22c55e", "#f87171", "#ef4444", "#fb923c"].includes(BOLLINGER_HUE), "not a bullish/bearish colour");
 });

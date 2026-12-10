@@ -19,7 +19,7 @@ import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, hi
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
-import { axisTitle, legendPoint, loadLegendOpen, saveLegendOpen } from "./chart-readability.mjs";
+import { axisTitle, BOLLINGER_STYLE, legendPoint, loadLegendOpen, saveLegendOpen } from "./chart-readability.mjs";
 import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
 import { bookLevels } from "./live-feed.mjs";
 // The visible price range of a chart host (top and bottom of its price pane).
@@ -193,10 +193,12 @@ const OVERLAY_SERIES = Object.freeze({
   "ema-20": [{ className: "ema-20", field: "value", label: "EMA20", color: "#38bdf8" }],
   "ema-50": [{ className: "ema-50", field: "value", label: "EMA50", color: "#e2e8f0" }],
   "ema-500": [{ className: "ema-500", field: "value", label: "EMA500", color: "#facc15" }],
+  // #635 C3: one neutral hue for both bands (thin, dashed) and a dotted mid,
+  // so neither band reads as bullish or bearish.
   "bollinger-bands-20": [
-    { className: "bollinger-upper", field: "upper", label: "BB upper", color: "#fb923c" },
-    { className: "bollinger-middle", field: "middle", label: "BB mid", color: "#94a3b8" },
-    { className: "bollinger-lower", field: "lower", label: "BB lower", color: "#4ade80" },
+    { className: "bollinger-upper", field: "upper", label: "BB upper", ...BOLLINGER_STYLE["bollinger-upper"] },
+    { className: "bollinger-middle", field: "middle", label: "BB mid", ...BOLLINGER_STYLE["bollinger-middle"] },
+    { className: "bollinger-lower", field: "lower", label: "BB lower", ...BOLLINGER_STYLE["bollinger-lower"] },
   ],
 });
 const VWAP_COLOR = "#f472b6";
@@ -1295,7 +1297,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   ];
   const overlayModels = overlays.map((overlay) => ({
     key: overlay.className, className: overlay.className, label: overlay.label, color: overlay.color,
-    width: preferences.studyWidths?.[overlay.id] ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step),
+    width: preferences.studyWidths?.[overlay.id] ?? (OVERLAY_SERIES[overlay.id] ? overlay.width : undefined) ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step), lineStyle: overlay.lineStyle ?? null,
     data: lineData(allCandles, overlay.points, { split: overlay.split }), id: overlay.id,
     axisTitle: axisTitle(overlay),
   }));
