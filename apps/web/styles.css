@@ -984,6 +984,7 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .verdict-chip.verdict-provisional-pass { color: #a7f3d0; border-style: dashed; }
 .verdict-chip.verdict-gold-pass { color: #fcd34d; }
 .verdict-chip.verdict-gold-fail { color: #fca5a5; border-style: dashed; }
-.verdict-table .verdict-chip.verdict-provisional-pass, .verdict-table .verdict-chip.verdict-gold-pass, .verdict-table .verdict-chip.verdict-gold-fail { white-space: normal; overflow-wrap: normal; }
+.verdict-chip.verdict-gold-inconclusive { color: #fde68a; border-style: dashed; }
+.verdict-table .verdict-chip.verdict-provisional-pass, .verdict-table .verdict-chip.verdict-gold-pass, .verdict-table .verdict-chip.verdict-gold-fail, .verdict-table .verdict-chip.verdict-gold-inconclusive { white-space: normal; overflow-wrap: normal; }
 .verdict-note { display: block; margin-top: .2rem; font-size: .7rem; color: var(--muted); line-height: 1.25; }
 .verdict-table td[data-sets] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }

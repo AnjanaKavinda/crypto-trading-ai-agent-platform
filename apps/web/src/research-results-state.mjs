@@ -8,7 +8,7 @@
 export const VERDICTS_API = "GET /api/research/forward/verdicts";
 export const FORWARD_API = "GET /api/research/forward/{strategy_id}";
 export const SIGNALS_API = "GET /api/signals";
-export const VERDICTS = Object.freeze(["PASS", "PROVISIONAL PASS", "GOLD PASS", "GOLD FAIL", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"]);
+export const VERDICTS = Object.freeze(["PASS", "PROVISIONAL PASS", "GOLD PASS", "GOLD FAIL", "GOLD INCONCLUSIVE", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"]);
 export const RESEARCH_LABEL = "research — not proven";
 
 export const unavailable = (api) => `Unavailable: needs ${api}`;
@@ -21,7 +21,7 @@ const unique = (values) => [...new Set(values.filter(Boolean))];
 // UNAVAILABLE (never guessed).
 const STATUS_WORDS = Object.freeze({
   PASS: "PASS", HISTORICAL_PASS: "PASS", GOLD_HIST_PASS: "PASS", TOURNAMENT_PASS: "PASS",
-  PROVISIONAL_PASS: "PROVISIONAL PASS", GOLD_PASS: "GOLD PASS", GOLD_FAIL: "GOLD FAIL",
+  PROVISIONAL_PASS: "PROVISIONAL PASS", GOLD_PASS: "GOLD PASS", GOLD_FAIL: "GOLD FAIL", GOLD_INCONCLUSIVE: "GOLD INCONCLUSIVE",
   FAIL: "FAIL", INCONCLUSIVE: "INCONCLUSIVE",
 });
 export function verdictWord(status) {

@@ -81,13 +81,14 @@ test("K4 bubbles: percentile sizing within the window (6–28 px, scaled, never 
 });
 
 // SYNTHETIC tournament and carry verdicts shaped like GET /api/research/forward/verdicts (#640).
-const { verdictRows, verdictSlug, verdictWord, VERDICT_NOTES } = await import("../../apps/web/src/research-results-state.mjs");
+const { filterVerdicts, VERDICTS, verdictRows, verdictSlug, verdictWord, VERDICT_NOTES } = await import("../../apps/web/src/research-results-state.mjs");
 test("K5 (#642 T1): tournament statuses map to their badges; any other served status is verbatim, never Unavailable", () => {
   assert.equal(verdictWord("TOURNAMENT_PASS"), "PASS");
   assert.equal(verdictWord("PROVISIONAL_PASS"), "PROVISIONAL PASS");
   assert.equal(VERDICT_NOTES["PROVISIONAL PASS"], "passed development and holdout, not yet forward-tested");
   assert.equal(verdictWord("GOLD_PASS"), "GOLD PASS");
   assert.equal(verdictWord("GOLD_FAIL"), "GOLD FAIL");
+  assert.equal(verdictWord("GOLD_INCONCLUSIVE"), "GOLD INCONCLUSIVE");
   assert.equal(verdictWord("NEW_STATUS"), "NEW_STATUS");
   assert.equal(verdictWord(undefined), "UNAVAILABLE");
   assert.equal(verdictSlug("PROVISIONAL PASS"), "provisional-pass");
@@ -100,9 +101,15 @@ test("K5 (#642 T1): tournament statuses map to their badges; any other served st
       { candidate_id: "C2", strategy_id: "b", strategy_version: "1", status: "PROVISIONAL_PASS", reasons: [] },
       { candidate_id: "C2-S5", strategy_id: "b", strategy_version: "1", status: "GOLD_PASS", reasons: [] },
       { candidate_id: "C3-S5", strategy_id: "c", strategy_version: "1", status: "GOLD_FAIL", reasons: [] },
+      { candidate_id: "C4-S5", strategy_id: "d", strategy_version: "1", status: "GOLD_INCONCLUSIVE", reasons: [] },
     ],
   }] });
-  assert.deepEqual(rows.map((row) => row.verdict), ["PASS", "PROVISIONAL PASS", "GOLD PASS", "GOLD FAIL"]);
+  assert.deepEqual(rows.map((row) => row.verdict), ["PASS", "PROVISIONAL PASS", "GOLD PASS", "GOLD FAIL", "GOLD INCONCLUSIVE"]);
+  // Every tournament badge is a filter option (review on #646).
+  for (const word of ["PROVISIONAL PASS", "GOLD PASS", "GOLD FAIL", "GOLD INCONCLUSIVE"]) {
+    assert.ok(VERDICTS.includes(word), word);
+    assert.equal(filterVerdicts(rows, { verdict: word }).length, 1, word);
+  }
   assert.ok(rows.every((row) => row.verdict !== "UNAVAILABLE"));
 });
 
