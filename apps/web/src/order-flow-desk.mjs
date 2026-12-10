@@ -11,7 +11,7 @@ import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.
 import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 
-export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, storage = globalThis.localStorage }) {
+export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -463,7 +463,8 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       const tag = node("span", "Live view", "readiness-badge");
       tag.dataset.tone = "live-view";
       head.append(tag);
-      slot.replaceChildren(head, node("p", `Validated history: ${badgeFor(tool.status)}.`, "card-note"), live.ladderBody());
+      // #614 B2: Time & Sales under the ladder (the depth ladder itself is on the chart, B3).
+      slot.replaceChildren(head, node("p", `Validated history: ${badgeFor(tool.status)}.`, "card-note"), live.ladderBody(), ...(slotExtra ? [slotExtra()] : []));
       return;
     }
     slot.replaceChildren(head, node("p", `Not available yet. Needs: ${tool.needs}. No bid/ask sizes are shown until that data exists.`, "card-note"));

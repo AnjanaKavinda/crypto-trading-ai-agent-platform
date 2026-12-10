@@ -6,6 +6,7 @@ import { liveOnlyTimeframes, servedTimeframes, timeframeMode } from "../../apps/
 import { nextRefreshAt } from "../../apps/web/src/auto-refresh.mjs";
 import { COLUMN_MS, createColumnBuffer, createTradeBuffer, defaultPriceStep, groupStep, niceStep } from "../../apps/web/src/bookmap-data.mjs";
 import { bookmapWindow } from "../../apps/web/src/bookmap-panel.mjs";
+import { tapeRows } from "../../apps/web/src/time-and-sales.mjs";
 
 test("B0b served-timeframe mapping: every served interval is validated; live-only only where unserved", () => {
   const readiness = { served_intervals: { spot: ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w"], futures: ["1h"] } };
@@ -79,4 +80,17 @@ test("B1 trade buffer keeps 60 minutes; the window grows from connect to the pre
   assert.equal(bookmapWindow({ now: T + 40_000, connectedAt: T, presetMs: 900_000 }), 40_000, "40 s after connect: 40 s window");
   assert.equal(bookmapWindow({ now: T + 3_000, connectedAt: T, presetMs: 900_000 }), 10_000, "a 10 s minimum");
   assert.equal(bookmapWindow({ now: T + 3_600_000, connectedAt: T, presetMs: 900_000 }), 900_000, "grows to the preset");
+});
+
+test("B2 Time & Sales: newest first, minimum-size filter, large prints highlighted", () => {
+  const tape = createTradeBuffer(50);
+  const T = 2_000_000_000;
+  for (let i = 0; i < 10; i += 1) tape.push(T + i, 100 + i, 1, i % 2 ? "sell" : "buy");
+  tape.push(T + 20, 120, 9, "buy");
+  const rows = tapeRows(tape);
+  assert.equal(rows[0].price, 120, "newest first");
+  assert.equal(rows[0].large, true, "9 ≥ 5 × the median size 1");
+  assert.equal(rows[1].large, false);
+  assert.deepEqual(tapeRows(tape, { minSize: 2 }).map((row) => row.size), [9]);
+  assert.deepEqual(tapeRows(null), []);
 });

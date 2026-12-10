@@ -867,3 +867,18 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .bm-stage { position: relative; min-width: 0; }
 .bm-canvas { display: block; width: 100%; border: 1px solid var(--border); border-radius: .4rem; background: #0b0f14; touch-action: none; cursor: crosshair; }
 .bm-note { margin: 0; font-size: .76rem; }
+/* #614 B2 Time & Sales. */
+.tape-panel { display: grid; gap: .3rem; align-content: start; width: 230px; max-height: 520px; padding: .45rem; border: 1px solid var(--border); border-radius: .4rem; background: #0d131b; font-size: .76rem; min-width: 0; }
+.tape-panel[hidden] { display: none; }
+.tape-head { display: flex; flex-wrap: wrap; gap: .3rem; align-items: baseline; }
+.tape-tag { color: #67e8f9; font-size: .7rem; }
+.tape-filter { display: flex; gap: .3rem; align-items: center; color: var(--muted); }
+.tape-filter input { width: 6rem; font-size: .76rem; }
+.tape-state { color: #e9c46a; min-height: 1em; }
+.tape-list { list-style: none; margin: 0; padding: 0; overflow: auto; max-height: 420px; font-family: var(--mono); }
+.tape-row { display: grid; grid-template-columns: 7.2em 1fr auto; gap: .4rem; padding: .05rem .2rem; border-radius: .2rem; }
+.tape-buy { color: #86efac; }
+.tape-sell { color: #fca5a5; }
+.tape-large { font-weight: 700; background: #1f2937; outline: 1px solid currentColor; }
+.tape-empty { color: var(--muted); }
+#ladder-slot .tape-panel { width: auto; margin-top: .5rem; }

@@ -514,6 +514,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     root.dataset.visibleTo = String(Math.floor(right / 1000));
     groupLabel.textContent = `${shortSize(step)} USDT`;
     view.geometry = { L, top, perPx, right, pxPerMs, priceToY, step };
+    extras.tape?.update?.();
     if (nowMs - lastSummary > 1000) {
       lastSummary = nowMs;
       summary.textContent = `Live view — not evidence. Last ${Number.isFinite(lastPrice) ? lastPrice : "—"}; window ${Math.round(windowMs / 1000)} s; grouping ${step} USDT.`;

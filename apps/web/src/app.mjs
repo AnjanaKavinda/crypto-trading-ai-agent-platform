@@ -18,6 +18,7 @@ import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs
 import { barData, footprintBars, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
+import { createTimeAndSales } from "./time-and-sales.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
 import { mountSignalsPanel } from "./signals-panel.mjs";
@@ -1920,8 +1921,11 @@ export async function mountCharts({ desk }) {
     footprint: "ATAS-style footprint for candles since connect: bid × ask per price row, 3:1 imbalances (green/red), the POC boxed, delta (Δ) and volume (V) under each bar. Earlier candles: footprint needs trade history.",
     liquidation: `${MODEL_LABEL}. Dots are forced orders observed since connect.`,
   };
+  // #614 B2: Time & Sales — one under the DOM ladder card, one beside the Bookmap.
+  const singleTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: true });
+  const bookmapTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: false });
   // Bookmap add-ons (Time & Sales, DOM side ladder): #614 B2 and B3.
-  const bookmapExtras = () => ({});
+  const bookmapExtras = () => ({ tape: bookmapTape });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
     id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? 10 : 24,
     barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
@@ -1995,6 +1999,7 @@ export async function mountCharts({ desk }) {
   let lastPanelDraw = 0;
   let panelTimer = null;
   onLiveFrame = () => {
+    singleTape.update();
     const state = live.state();
     const version = state?.candleVersion ?? -1;
     if ((snapshot || liveTimeframe) && workspace.dataset.layout === "single" && version !== liveCandleVersion) renderChart(snapshot, preferences);
@@ -2488,7 +2493,7 @@ export async function mountCharts({ desk }) {
       : INDICATOR_IDS.includes(id) ? indicatorAvailability(snapshot, id) : null,
   });
   const refreshToolbar = () => { refreshTimeframesAndStyles(); indicatorDialog.refresh(); };
-  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody,
+  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody, slotExtra: () => singleTape.root,
     state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval(), chartTimeframe: liveTimeframe }),
     select: (choice) => desk.select(choice),
     redraw: redrawChart,
