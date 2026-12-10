@@ -109,3 +109,15 @@ test("R0.2 ladder fit: only the book within ±2% of the mid counts; far-away dif
   assert.equal(ladderFitsRange({ top: 47960, bottom: 47840 }, levels), true, "1m chart zoomed in: shown");
   assert.equal(ladderFitsRange({ top: 70000, bottom: 38000 }, { bids: [], asks: [] }), true, "no book yet: nothing to decide");
 });
+
+test("R1 review: a gold pass reads PASS and a carry verdict reads Futures (synthetic)", () => {
+  assert.equal(verdictWord("GOLD_HIST_PASS"), "PASS");
+  const rows = verdictRows({ protocolVerdicts: [{
+    verdict_id: "synthetic-carry", report_kind: "FUTURES_CARRY", profile: "PERSONAL_SPOT_RESEARCH",
+    protocol_id: "futures-carry-holdout", protocol_version: "1", recorded_at: "2026-11-27T08:59:54Z",
+    files: [{ symbol: "BTCUSDT", dataset: "funding" }, { symbol: "BTCUSDT", dataset: "spot" }],
+    candidates: [{ candidate_id: "K1", strategy_id: "funding-carry-8h", strategy_version: "1", status: "PASS", reasons: [] }],
+  }] });
+  assert.equal(rows[0].market, "Futures");
+  assert.equal(filterVerdicts(rows, { market: "Futures" }).length, 1);
+});

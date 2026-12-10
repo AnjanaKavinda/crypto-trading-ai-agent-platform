@@ -18,7 +18,7 @@ const unique = (values) => [...new Set(values.filter(Boolean))];
 
 // The verdict word as served; anything else is UNAVAILABLE (never guessed).
 export function verdictWord(status) {
-  if (status === "HISTORICAL_PASS") return "PASS";
+  if (status === "HISTORICAL_PASS" || status === "GOLD_HIST_PASS") return "PASS";
   return VERDICTS.includes(status) ? status : "UNAVAILABLE";
 }
 
@@ -61,7 +61,7 @@ export function verdictRows({ items = [], protocolVerdicts = [] } = {}) {
         id: `${verdict.verdict_id}:${candidate.candidate_id}`,
         study: `${verdict.protocol_id ?? "protocol unavailable"} v${verdict.protocol_version ?? "?"}`,
         candidate: `${candidate.candidate_id ? `${candidate.candidate_id} · ` : ""}${candidate.strategy_id ?? "strategy unavailable"} v${candidate.strategy_version ?? "?"}`,
-        market: unique(parts.map((part) => part.market))[0] ?? profileMarket(verdict.profile) ?? "Unavailable",
+        market: verdict.report_kind === "FUTURES_CARRY" ? "Futures" : unique(parts.map((part) => part.market))[0] ?? profileMarket(verdict.profile) ?? "Unavailable",
         instruments: unique(files.map((file) => file?.symbol)).join(", ") || "Unavailable",
         timeframe: unique(parts.map((part) => part.timeframe)).join(", ") || "Unavailable",
         verdict: verdictWord(candidate.status),
