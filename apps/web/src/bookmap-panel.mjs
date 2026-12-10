@@ -159,7 +159,8 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   let frameMs = 0;
   let frames = 0;
   let lastSummary = 0;
-  const invalidate = () => { last = null; };
+  let dirty = true;
+  const invalidate = () => { last = null; dirty = true; };
 
   // Controls.
   const presetButtons = PRESETS.map((item) => button(`${item.label} ${item.minutes}m`, `${item.label} window: ${item.minutes} minutes`, () => {
@@ -216,6 +217,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   let ladderCache = null;
 
   function syncControls() {
+    dirty = true;
     for (const [index, item] of PRESETS.entries()) presetButtons[index].setAttribute("aria-pressed", String(item.id === settings.preset));
     for (const [index, multiple] of GROUPINGS.entries()) groupButtons[index].setAttribute("aria-pressed", String(multiple === settings.grouping));
     live.setAttribute("aria-pressed", String(view.follow));
@@ -567,8 +569,34 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     }
   };
 
+  // A frame is drawn only when something changed: new book or trade data, a
+  // view change, a resize, or "now" moving at least a pixel while following.
+  let lastSignature = "";
+  let lastDrawAt = 0;
+  let ticks = 0;
+  let resized = 0;
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => { resized += 1; }).observe(stage);
+  const changed = () => {
+    const state = getState();
+    const signature = `${state?.status}|${state?.bookVersion}|${state?.tape?.count}|${state?.tape?.head}|${state?.columns?.count}|${resized}|${typeof height === "function" ? height() : height}|${dirty}`;
+    const moved = view.follow && view.geometry && (now() - lastDrawAt) * view.geometry.pxPerMs >= 1;
+    if (signature === lastSignature && !moved && !dirty) return false;
+    lastSignature = signature;
+    return true;
+  };
   const loop = () => {
     if (!root.isConnected) { running = false; return; }
+    ticks += 1;
+    root.dataset.ticks = String(ticks);
+    if (!changed()) {
+      // Idle without a live book: stop until the next update() (no frame loop at all).
+      const state = getState();
+      if (!state || state.status === "OFF") { running = false; return; }
+      requestFrame(loop);
+      return;
+    }
+    dirty = false;
+    lastDrawAt = now();
     const started = globalThis.performance?.now?.() ?? Date.now();
     draw();
     const spent = (globalThis.performance?.now?.() ?? Date.now()) - started;
@@ -595,6 +623,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   canvas.addEventListener("pointermove", (event) => {
     const rect = canvas.getBoundingClientRect();
     view.pointer = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    dirty = true;
     const geometry = view.geometry;
     if (geometry && view.pointer.x < geometry.L.nowX) onCrosshair(Math.floor((geometry.right - (geometry.L.nowX - view.pointer.x) / geometry.pxPerMs) / 1000));
     if (!drag || !geometry) return;
@@ -618,10 +647,11 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   const endDrag = () => { drag = null; };
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
-  canvas.addEventListener("pointerleave", () => { view.pointer = null; });
+  canvas.addEventListener("pointerleave", () => { view.pointer = null; dirty = true; });
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
     if (view.span) view.span *= event.deltaY > 0 ? 1.15 : 1 / 1.15;
+    dirty = true;
   }, { passive: false });
   canvas.addEventListener("dblclick", () => { view.follow = true; view.autoCenter = true; view.center = null; syncControls(); });
   canvas.addEventListener("keydown", (event) => {
@@ -660,6 +690,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     },
     showTime(second) {
       view.syncedTime = second * 1000;
+      dirty = true;
       root.dataset.crosshairTime = String(second);
     },
     geometry: () => view.geometry,
