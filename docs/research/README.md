@@ -740,8 +740,16 @@ candles come through the EX1/TF1 snapshot path.
 ```powershell
 .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
   --symbols DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT,DOTUSDT,TRXUSDT,BCHUSDT `
-  --timeframe 15m --start 2019-01-01 --include-mark
+  --timeframe 1h --start 2019-01-01 --include-mark
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
+  --symbols DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT,DOTUSDT,TRXUSDT,BCHUSDT `
+  --timeframe 15m --start 2023-01-01 --include-mark
 ```
+
+- **Row cap:** one fetch holds at most 200,000 rows per dataset and fails
+  closed (nothing written) above that. That is about 22 years at 1h, 5.7 years
+  at 15m and 139 days at 1m, so choose `--start` to fit: the 15m example above
+  starts at 2023-01-01; at 1h every listing since 2019 fits.
 
 - **Every TF1 interval:** `--timeframe` takes any of the 14 fixed intervals
   (1m … 1w), for every Futures data symbol. The perpetual, premium-index and
@@ -751,8 +759,11 @@ candles come through the EX1/TF1 snapshot path.
   requested. A trading halt is accepted only up to 3 hours, counted in candles
   of the interval (12 at 15m; none at 4h and longer).
 - **Listing check and first candle:** as for XAUUSDT. Data starts at the first
-  full candle after `onboardDate`, and the files record `listed_at` and
-  `first_candle` as Binance reports them; no date is assumed.
+  full candle after `onboardDate` (an earlier `--start` is moved there). The
+  files record `listed_at` (Binance's `onboardDate`) and `first_candle` (the
+  first candle in the file: the later of `--start` and the listing); no date
+  is assumed. For the true first available candle, fetch from a `--start`
+  before the listing (at 1h this fits within the row cap).
 - **Funding interval** (`owner-answer:EX5-funding-default` on #516): taken from
   `/fapi/v1/fundingInfo` when Binance lists the symbol there. Binance lists
   only perpetuals whose interval was changed from the default, so an unlisted
