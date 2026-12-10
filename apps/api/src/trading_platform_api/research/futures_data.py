@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import time
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -114,40 +115,47 @@ def _number(value: str) -> Decimal:
     return number
 
 
-def validate_rows(
-    rows: list[list[str]],
-    *,
-    symbol: str,
-    dataset: str,
-    start_ms: int,
-    end_ms: int,
-    funding_ms: int = FUNDING_MS,
-    interval: str = "1h",
-) -> list[str]:
-    """Require the entire requested half-open grid; never repair provider data.
+class RowValidator:
+    """``validate_rows`` one row at a time, so a long range is never held whole.
 
-    E11b Amendment 2: an exchange-shortened 1h candle followed by a later
-    candle, and an extra funding settlement on an exact hour strictly between
-    two regular settlements, are accepted unchanged and returned as events.
-    Amendment 3: a run of at most ``MAX_HALT_HOURS`` missing 1h candles is
-    accepted as a trading halt (the cross-market rule is checked by callers).
-    XAUUSDT funding-gap rule: a missing regular settlement followed by a later
-    one on the grid is an event (no funding at that time), within the limits
-    above. A settlement missing at the end of the range still fails closed.
+    Feeding the rows of a range in order (``add``) and then calling ``finish``
+    gives exactly the result of ``validate_rows`` on the same rows; the IF1
+    chunked fetch relies on this so chunk edges need no separate rule.
     """
-    candle_ms = interval_ms(interval)
-    halt_limit = max_halt_candles(interval)
-    step = funding_ms if dataset == "funding" else candle_ms
-    expected = (
-        start_ms + (-start_ms) % step
-        if dataset == "funding"
-        else first_open_ms(interval, start_ms)
-    )
-    events: list[str] = []
-    previous = -1
-    last_short = False
-    missing = 0
-    for row in rows:
+
+    def __init__(
+        self,
+        *,
+        symbol: str,
+        dataset: str,
+        start_ms: int,
+        end_ms: int,
+        funding_ms: int = FUNDING_MS,
+        interval: str = "1h",
+    ) -> None:
+        self.symbol = symbol
+        self.dataset = dataset
+        self.end_ms = end_ms
+        self.funding_ms = funding_ms
+        self.candle_ms = interval_ms(interval)
+        self.halt_limit = max_halt_candles(interval)
+        self.step = funding_ms if dataset == "funding" else self.candle_ms
+        self.expected = (
+            start_ms + (-start_ms) % self.step
+            if dataset == "funding"
+            else first_open_ms(interval, start_ms)
+        )
+        self.events: list[str] = []
+        self.previous = -1
+        self.last_short = False
+        self.missing = 0
+        self.count = 0
+
+    def add(self, row: list[str]) -> None:
+        symbol, dataset, end_ms = self.symbol, self.dataset, self.end_ms
+        funding_ms, candle_ms = self.funding_ms, self.candle_ms
+        expected = self.expected
+        self.count += 1
         try:
             at = int(row[0])
         except (ValueError, IndexError) as exc:
@@ -158,7 +166,7 @@ def validate_rows(
             dataset == "funding"
             and at != expected
             and at % HOUR_MS == 0
-            and max(previous, expected - funding_ms) < at < min(expected, end_ms)
+            and max(self.previous, expected - funding_ms) < at < min(expected, end_ms)
         ):
             try:
                 if len(row) != 2:
@@ -166,9 +174,9 @@ def validate_rows(
                 _number(row[1])
             except (ValueError, InvalidOperation) as exc:
                 _fail(symbol, at, str(exc))
-            events.append(f"{symbol} extra funding settlement {_stamp(at)}")
-            previous = at
-            continue
+            self.events.append(f"{symbol} extra funding settlement {_stamp(at)}")
+            self.previous = at
+            return
         if (
             dataset == "funding"
             and symbol in MISSING_SETTLEMENT_SYMBOLS
@@ -182,15 +190,15 @@ def validate_rows(
                     expected,
                     f"{run} regular funding settlements missing in a row",
                 )
-            missing += run
-            if missing > MAX_MISSING_SETTLEMENTS:
+            self.missing += run
+            if self.missing > MAX_MISSING_SETTLEMENTS:
                 _fail(
                     symbol,
                     expected,
                     f"more than {MAX_MISSING_SETTLEMENTS} regular funding"
                     " settlements missing",
                 )
-            events += [
+            self.events += [
                 f"{symbol} missing funding settlement"
                 f" {_stamp(expected + k * funding_ms)}: none published by Binance;"
                 " no funding paid or received"
@@ -199,12 +207,12 @@ def validate_rows(
             expected = at
         if (
             dataset != "funding"
-            and previous >= 0  # a halt needs a candle before it
+            and self.previous >= 0  # a halt needs a candle before it
             and expected < at < end_ms
             and (at - expected) % candle_ms == 0
-            and (at - expected) // candle_ms <= halt_limit
+            and (at - expected) // candle_ms <= self.halt_limit
         ):
-            events.append(
+            self.events.append(
                 f"{symbol} {dataset} trading halt: {(at - expected) // candle_ms}"
                 f" missing candle(s) from {_stamp(expected)}"
             )
@@ -225,9 +233,9 @@ def validate_rows(
                 if len(row) != 7:
                     raise ValueError("invalid candle row")
                 close_ms = int(row[6])
-                last_short = at <= close_ms < at + candle_ms - 1
-                if last_short:
-                    events.append(
+                self.last_short = at <= close_ms < at + candle_ms - 1
+                if self.last_short:
+                    self.events.append(
                         f"{symbol} {dataset} candle {_stamp(at)} closed early"
                         f" at {_stamp(close_ms)}"
                     )
@@ -248,21 +256,76 @@ def validate_rows(
                     raise ValueError("invalid price or volume")
         except (ValueError, InvalidOperation) as exc:
             _fail(symbol, at, str(exc))
-        previous = at
-        expected += step
-    if last_short:
-        _fail(symbol, previous, "early-closed final candle has no on-time successor")
-    if expected < end_ms or not rows:
-        # Funding only needs settlements strictly before the closed-hour boundary.
-        _fail(symbol, expected, "missing observation")
-    return events
+        self.previous = at
+        self.expected = expected + self.step
+
+    def finish(self) -> list[str]:
+        if self.last_short:
+            _fail(
+                self.symbol,
+                self.previous,
+                "early-closed final candle has no on-time successor",
+            )
+        if self.expected < self.end_ms or not self.count:
+            # Funding only needs settlements strictly before the closed-hour boundary.
+            _fail(self.symbol, self.expected, "missing observation")
+        return self.events
 
 
-def missing_hours(rows: list[list[str]], start_ms: int, end_ms: int) -> set[int]:
-    """Open times (ms) on the 1h grid in [start, end) with no candle row."""
-    present = {int(row[0]) for row in rows}
+def validate_rows(
+    rows: Iterable[list[str]],
+    *,
+    symbol: str,
+    dataset: str,
+    start_ms: int,
+    end_ms: int,
+    funding_ms: int = FUNDING_MS,
+    interval: str = "1h",
+) -> list[str]:
+    """Require the entire requested half-open grid; never repair provider data.
+
+    E11b Amendment 2: an exchange-shortened 1h candle followed by a later
+    candle, and an extra funding settlement on an exact hour strictly between
+    two regular settlements, are accepted unchanged and returned as events.
+    Amendment 3: a run of at most ``MAX_HALT_HOURS`` missing 1h candles is
+    accepted as a trading halt (the cross-market rule is checked by callers).
+    XAUUSDT funding-gap rule: a missing regular settlement followed by a later
+    one on the grid is an event (no funding at that time), within the limits
+    above. A settlement missing at the end of the range still fails closed.
+    """
+    validator = RowValidator(
+        symbol=symbol,
+        dataset=dataset,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        funding_ms=funding_ms,
+        interval=interval,
+    )
+    for row in rows:
+        validator.add(row)
+    return validator.finish()
+
+
+def missing_hours(
+    rows: Iterable[list[str]] | set[int], start_ms: int, end_ms: int
+) -> set[int]:
+    """Open times (ms) on the 1h grid in [start, end) with no candle row.
+
+    ``rows`` may also be the set of open times already read.
+    """
+    present = rows if isinstance(rows, set) else {int(row[0]) for row in rows}
     first = start_ms + (-start_ms) % HOUR_MS
     return {at for at in range(first, end_ms, HOUR_MS) if at not in present}
+
+
+def _times(rows: Iterable[list[str]]) -> set[int]:
+    found = set()
+    for row in rows:
+        try:
+            found.add(int(row[0]))
+        except (ValueError, IndexError):
+            continue  # unreadable rows already fail in validate_rows
+    return found
 
 
 def check_common_halts(
@@ -275,8 +338,17 @@ def check_common_halts(
     premium candles may not be missing where both traded, and no funding
     settlement may fall inside a halt. Returns one event per skipped hour.
     """
-    spot = missing_hours(rows["spot"], start_ms, end_ms)
-    perp = missing_hours(rows["klines"], start_ms, end_ms)
+    return check_common_halt_times(
+        symbol, {name: _times(value) for name, value in rows.items()}, start_ms, end_ms
+    )
+
+
+def check_common_halt_times(
+    symbol: str, times: dict[str, set[int]], start_ms: int, end_ms: int
+) -> list[str]:
+    """``check_common_halts`` on each dataset's set of open (settlement) times."""
+    spot = missing_hours(times["spot"], start_ms, end_ms)
+    perp = missing_hours(times["klines"], start_ms, end_ms)
     halted = spot | perp
     previous, run_start, length = -1, -1, 0
     for at in sorted(halted):
@@ -288,20 +360,15 @@ def check_common_halts(
             _fail(symbol, run_start, "combined Spot/perpetual halt longer than 3 hours")
         previous = at
     for dataset in ("premium", "mark"):
-        if dataset in rows:
-            gaps = missing_hours(rows[dataset], start_ms, end_ms) - halted
+        if dataset in times:
+            gaps = missing_hours(times[dataset], start_ms, end_ms) - halted
             if gaps:
                 _fail(
                     symbol,
                     min(gaps),
                     f"{dataset} candle missing where Spot and perpetual traded",
                 )
-    settled = set()
-    for row in rows.get("funding", []):
-        try:
-            settled.add(int(row[0]))
-        except (ValueError, IndexError):
-            continue  # unreadable rows already fail in validate_rows
+    settled = times.get("funding", set())
     if settled & halted:
         # The simulator settles funding only on an hour where both legs traded.
         _fail(symbol, min(settled & halted), "funding settlement inside a trading halt")
@@ -318,8 +385,90 @@ def check_common_halts(
     ]
 
 
+class RowScanner:
+    """``scan_rows`` one row at a time (``add`` in order, then ``finish``)."""
+
+    def __init__(
+        self,
+        *,
+        symbol: str,
+        dataset: str,
+        start_ms: int,
+        end_ms: int,
+        funding_ms: int = FUNDING_MS,
+        interval: str = "1h",
+    ) -> None:
+        self.symbol = symbol
+        self.dataset = dataset
+        self.start_ms = start_ms
+        self.end_ms = end_ms
+        self.funding_ms = funding_ms
+        self.found: list[str] = []
+        self.times: list[int] = []
+        if dataset != "funding":
+            self.step = interval_ms(interval)
+            self.expected = first_open_ms(interval, start_ms)
+
+    def add(self, row: list[str]) -> None:
+        symbol, dataset, found = self.symbol, self.dataset, self.found
+        if dataset == "funding":
+            try:
+                self.times.append(int(row[0]))
+            except (ValueError, IndexError):
+                found.append(f"{symbol} funding: unreadable row {row!r}")
+            return
+        step = self.step
+        try:
+            at, close = int(row[0]), int(row[6])
+        except (ValueError, IndexError):
+            found.append(f"{symbol} {dataset}: unreadable row {row[:1]!r}")
+            return
+        if at > self.expected:
+            count = (at - self.expected) // step
+            found.append(
+                f"{symbol} {dataset}: gap of {count} candle(s) from"
+                f" {_stamp(self.expected)}"
+            )
+        elif at < self.expected:
+            found.append(f"{symbol} {dataset}: duplicate or out-of-order {_stamp(at)}")
+        if close < at + step - 1:
+            found.append(
+                f"{symbol} {dataset}: candle {_stamp(at)} closed early at {_stamp(close)}"
+            )
+        elif close > at + step - 1:
+            found.append(f"{symbol} {dataset}: candle {_stamp(at)} close_time too late")
+        self.expected = max(self.expected, at + step)
+
+    def finish(self) -> list[str]:
+        symbol, found = self.symbol, self.found
+        if self.dataset == "funding":
+            funding_ms = self.funding_ms
+            first = self.start_ms + (-self.start_ms) % funding_ms
+            for at in sorted(
+                set(range(first, self.end_ms, funding_ms)) - set(self.times)
+            ):
+                found.append(
+                    f"{symbol} funding: missing regular settlement {_stamp(at)}"
+                )
+            for at in self.times:
+                if at % funding_ms == 0:
+                    continue
+                kind = (
+                    "extra settlement on the hour" if at % HOUR_MS == 0 else "off-grid"
+                )
+                found.append(f"{symbol} funding: {kind} {_stamp(at)}")
+            return found
+        if self.expected < self.end_ms:
+            count = (self.end_ms - self.expected) // self.step
+            found.append(
+                f"{symbol} {self.dataset}: {count} missing candle(s) at the end"
+                f" from {_stamp(self.expected)}"
+            )
+        return found
+
+
 def scan_rows(
-    rows: list[list[str]],
+    rows: Iterable[list[str]],
     *,
     symbol: str,
     dataset: str,
@@ -329,51 +478,37 @@ def scan_rows(
     interval: str = "1h",
 ) -> list[str]:
     """List every anomaly (never raises); used by ``--scan-only``."""
-    found: list[str] = []
-    if dataset == "funding":
-        times = []
-        for row in rows:
-            try:
-                times.append(int(row[0]))
-            except (ValueError, IndexError):
-                found.append(f"{symbol} funding: unreadable row {row!r}")
-        first = start_ms + (-start_ms) % funding_ms
-        for at in sorted(set(range(first, end_ms, funding_ms)) - set(times)):
-            found.append(f"{symbol} funding: missing regular settlement {_stamp(at)}")
-        for at in times:
-            if at % funding_ms == 0:
-                continue
-            kind = "extra settlement on the hour" if at % HOUR_MS == 0 else "off-grid"
-            found.append(f"{symbol} funding: {kind} {_stamp(at)}")
-        return found
-    step = interval_ms(interval)
-    expected = first_open_ms(interval, start_ms)
+    scanner = RowScanner(
+        symbol=symbol,
+        dataset=dataset,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        funding_ms=funding_ms,
+        interval=interval,
+    )
     for row in rows:
-        try:
-            at, close = int(row[0]), int(row[6])
-        except (ValueError, IndexError):
-            found.append(f"{symbol} {dataset}: unreadable row {row[:1]!r}")
-            continue
-        if at > expected:
-            count = (at - expected) // step
-            found.append(
-                f"{symbol} {dataset}: gap of {count} candle(s) from {_stamp(expected)}"
-            )
-        elif at < expected:
-            found.append(f"{symbol} {dataset}: duplicate or out-of-order {_stamp(at)}")
-        if close < at + step - 1:
-            found.append(
-                f"{symbol} {dataset}: candle {_stamp(at)} closed early at {_stamp(close)}"
-            )
-        elif close > at + step - 1:
-            found.append(f"{symbol} {dataset}: candle {_stamp(at)} close_time too late")
-        expected = max(expected, at + step)
-    if expected < end_ms:
-        count = (end_ms - expected) // step
-        found.append(
-            f"{symbol} {dataset}: {count} missing candle(s) at the end from {_stamp(expected)}"
-        )
-    return found
+        scanner.add(row)
+    return scanner.finish()
+
+
+def snap_row(row: list[str]) -> tuple[list[str], int]:
+    """One settlement placed on its 8h (else 1h) boundary within the tolerance.
+
+    Returns the row and the offset moved (0 when unchanged). Rows further off,
+    or with an unreadable time, are left for validation to reject.
+    """
+    try:
+        at = int(row[0])
+    except (ValueError, IndexError):
+        return row, 0
+    boundary = (at + FUNDING_MS // 2) // FUNDING_MS * FUNDING_MS
+    if abs(at - boundary) > FUNDING_SNAP_TOLERANCE_MS:
+        # Amendment 2: an extra settlement may sit on an exact hour.
+        boundary = (at + HOUR_MS // 2) // HOUR_MS * HOUR_MS
+    offset = abs(at - boundary)
+    if 0 < offset <= FUNDING_SNAP_TOLERANCE_MS:
+        return [str(boundary), *row[1:]], offset
+    return row, 0
 
 
 def snap_funding(rows: list[list[str]]) -> tuple[list[list[str]], int, int]:
@@ -385,22 +520,11 @@ def snap_funding(rows: list[list[str]]) -> tuple[list[list[str]], int, int]:
     snapped: list[list[str]] = []
     moved = worst = 0
     for row in rows:
-        try:
-            at = int(row[0])
-        except (ValueError, IndexError):
-            snapped.append(row)
-            continue
-        boundary = (at + FUNDING_MS // 2) // FUNDING_MS * FUNDING_MS
-        if abs(at - boundary) > FUNDING_SNAP_TOLERANCE_MS:
-            # Amendment 2: an extra settlement may sit on an exact hour.
-            boundary = (at + HOUR_MS // 2) // HOUR_MS * HOUR_MS
-        offset = abs(at - boundary)
-        if 0 < offset <= FUNDING_SNAP_TOLERANCE_MS:
-            snapped.append([str(boundary), *row[1:]])
+        placed, offset = snap_row(row)
+        snapped.append(placed)
+        if offset:
             moved += 1
             worst = max(worst, offset)
-        else:
-            snapped.append(row)
     return snapped, moved, worst
 
 
@@ -415,6 +539,30 @@ def format_dataset(
     extra: dict[str, str] | None = None,
     interval: str = "1h",
 ) -> str:
+    return dataset_document(
+        "".join(",".join(row) + "\n" for row in rows),
+        symbol=symbol,
+        dataset=dataset,
+        fetched_at=fetched_at,
+        snapped=snapped,
+        funding_hours=funding_hours,
+        extra=extra,
+        interval=interval,
+    )
+
+
+def dataset_document(
+    body: str,
+    *,
+    symbol: str,
+    dataset: str,
+    fetched_at: datetime,
+    snapped: tuple[int, int] | None = None,
+    funding_hours: int = 8,
+    extra: dict[str, str] | None = None,
+    interval: str = "1h",
+) -> str:
+    """The file text for ``body`` (CSV data lines), hashed without extra copies."""
     header = (
         "funding_time_ms,funding_rate" if dataset == "funding" else ",".join(CSV_HEADER)
     )
@@ -425,7 +573,7 @@ def format_dataset(
         "klines": "klines",
         "mark": "markPriceKlines",
     }[dataset]
-    document = (
+    provenance = (
         f"# source=binance-usdm-rest-{source} venue=BINANCE-USDM symbol={symbol} "
         f"dataset={dataset} interval={interval} fetched_at={fetched_at.isoformat()}"
         + (
@@ -434,17 +582,10 @@ def format_dataset(
             else f" grid_snapped_rows={snapped[0]} grid_snap_max_offset_ms={snapped[1]}"
         )
         + "".join(f" {key}={value}" for key, value in (extra or {}).items())
-        + "\n"
-        + header
-        + "\n"
-        + "".join(",".join(row) + "\n" for row in rows)
     )
-    digest = sha256(document.encode("utf-8")).hexdigest()
-    return (
-        document.split("\n", 1)[0]
-        + f" content_sha256={digest}\n"
-        + document.split("\n", 1)[1]
-    )
+    digest = sha256((provenance + "\n" + header + "\n").encode("utf-8"))
+    digest.update(body.encode("utf-8"))
+    return f"{provenance} content_sha256={digest.hexdigest()}\n{header}\n{body}"
 
 
 def gold_listing(http: httpx.Client, symbol: str) -> tuple[int, int | None]:
@@ -489,6 +630,31 @@ def gold_listing(http: httpx.Client, symbol: str) -> tuple[int, int | None]:
     if len(hours) > 1 or (hours and hours[0] not in (1, 2, 4, 8)):
         raise CandleDataError(f"{symbol}: unexpected funding interval report")
     return onboard, (hours[0] if hours else None)
+
+
+def fetch_chunks(start_ms: int, end_ms: int, candle_ms: int) -> list[tuple[int, int]]:
+    """Consecutive [start, end) windows of at most ``MAX_ROWS`` candles each.
+
+    IF1 (claude-correction:futures-fetch-memory): the row cap applies per
+    chunk, so a long 15m range (about 208k candles from 2021) is fetched in
+    validated pieces that meet exactly at their edges.
+    """
+    span = MAX_ROWS * candle_ms
+    return [(at, min(at + span, end_ms)) for at in range(start_ms, end_ms, span)]
+
+
+def document_lines(text: str, *, skip: int = 0) -> Iterator[str]:
+    """The lines of ``text`` one at a time, after the first ``skip`` lines."""
+    position = 0
+    index = 0
+    size = len(text)
+    while position < size:
+        newline = text.find("\n", position)
+        stop = size if newline < 0 else newline
+        if index >= skip:
+            yield text[position:stop]
+        index += 1
+        position = stop + 1
 
 
 def fetch_futures_data(
@@ -538,7 +704,6 @@ def fetch_futures_data(
     owned = client is None
     http = client or httpx.Client(timeout=20.0)
     documents: dict[str, str] = {}
-    all_rows: dict[str, list[list[str]]] = {}
     listed = symbol in LISTED_SYMBOLS
     funding_hours = 8
     extra: dict[str, str] = {}
@@ -586,21 +751,23 @@ def fetch_futures_data(
         }
     funding_ms = funding_hours * HOUR_MS
 
-    def check(dataset: str, rows: list[list[str]]) -> None:
-        if scan is None:
-            validate_rows(
-                rows,
-                symbol=symbol,
-                dataset=dataset,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                funding_ms=funding_ms,
-                interval=interval,
-            )
-            return
-        scan.extend(
-            scan_rows(
-                rows,
+    carry_leg = not listed and interval == "1h"
+    # Open (settlement) times per dataset, kept only for the 1h cross-market rule.
+    times: dict[str, set[int]] = {}
+
+    def stream(dataset: str) -> tuple[RowValidator, RowScanner | None]:
+        validator = RowValidator(
+            symbol=symbol,
+            dataset=dataset,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            funding_ms=funding_ms,
+            interval=interval,
+        )
+        scanner = (
+            None
+            if scan is None
+            else RowScanner(
                 symbol=symbol,
                 dataset=dataset,
                 start_ms=start_ms,
@@ -609,18 +776,25 @@ def fetch_futures_data(
                 interval=interval,
             )
         )
-        try:
-            validate_rows(
-                rows,
-                symbol=symbol,
-                dataset=dataset,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                funding_ms=funding_ms,
-                interval=interval,
-            )
-        except CandleDataError as exc:
-            scan.append(f"WOULD FAIL: {exc}")
+        return validator, scanner
+
+    def finish(
+        dataset: str,
+        validator: RowValidator,
+        scanner: RowScanner | None,
+        failure: CandleDataError | None,
+    ) -> None:
+        if scan is None or scanner is None:
+            validator.finish()
+            return
+        scan.extend(scanner.finish())
+        if failure is None:
+            try:
+                validator.finish()
+            except CandleDataError as exc:
+                failure = exc
+        if failure is not None:
+            scan.append(f"WOULD FAIL: {failure}")
 
     try:
         endpoints = (
@@ -629,66 +803,98 @@ def fetch_futures_data(
             ("funding", "fundingRate"),
         ) + ((("mark", "markPriceKlines"),) if include_mark else ())
         for dataset, endpoint in endpoints:
-            cursor = start_ms
-            rows: list[list[str]] = []
+            validator, scanner = stream(dataset)
+            failure: CandleDataError | None = None
+            body = io.StringIO()
+            seen: set[int] = set()
+            moved = worst = 0
             step = funding_ms if dataset == "funding" else candle_ms
-            while cursor < end_ms:
-                params: dict[str, Any] = {
-                    "symbol": symbol,
-                    "startTime": cursor,
-                    "endTime": end_ms - 1,
-                    "limit": 1000,
-                }
-                if dataset != "funding":
-                    params["interval"] = interval
-                response = http.get(f"{BASE_URL}/fapi/v1/{endpoint}", params=params)
-                response.raise_for_status()
-                page = response.json()
-                if not isinstance(page, list) or len(page) > 1000:
-                    _fail(symbol, cursor, "unexpected provider response")
-                if not page:
-                    break
-                for item in page:
-                    try:
+            for chunk_start, chunk_end in fetch_chunks(start_ms, end_ms, candle_ms):
+                # Each chunk is requested and capped on its own; the one validator
+                # sees every row of the range in order, so a gap or overlap at a
+                # chunk edge fails exactly as it would inside a chunk.
+                cursor = chunk_start
+                chunk_rows = 0
+                while cursor < chunk_end:
+                    params: dict[str, Any] = {
+                        "symbol": symbol,
+                        "startTime": cursor,
+                        "endTime": chunk_end - 1,
+                        "limit": 1000,
+                    }
+                    if dataset != "funding":
+                        params["interval"] = interval
+                    response = http.get(f"{BASE_URL}/fapi/v1/{endpoint}", params=params)
+                    response.raise_for_status()
+                    page = response.json()
+                    if not isinstance(page, list) or len(page) > 1000:
+                        _fail(symbol, cursor, "unexpected provider response")
+                    if not page:
+                        break
+                    last = cursor
+                    for item in page:
+                        try:
+                            if dataset == "funding":
+                                if item["symbol"] != symbol:
+                                    raise ValueError("funding symbol mismatch")
+                                row = [
+                                    str(item["fundingTime"]),
+                                    str(item["fundingRate"]),
+                                ]
+                            else:
+                                row = [str(item[i]) for i in (0, 1, 2, 3, 4, 5, 6)]
+                            at = int(row[0])
+                        except (TypeError, KeyError, IndexError, ValueError) as exc:
+                            raise CandleDataError(
+                                f"{symbol} {_stamp(cursor)}: malformed provider row"
+                            ) from exc
+                        if at < cursor or at >= chunk_end:
+                            _fail(
+                                symbol, cursor, "out-of-window or unclosed observation"
+                            )
+                        chunk_rows += 1
+                        if chunk_rows > MAX_ROWS:
+                            _fail(symbol, at, "research dataset exceeds supported size")
+                        last = at
                         if dataset == "funding":
-                            if item["symbol"] != symbol:
-                                raise ValueError("funding symbol mismatch")
-                            row = [str(item["fundingTime"]), str(item["fundingRate"])]
-                        else:
-                            row = [str(item[i]) for i in (0, 1, 2, 3, 4, 5, 6)]
-                        at = int(row[0])
-                    except (TypeError, KeyError, IndexError, ValueError) as exc:
-                        raise CandleDataError(
-                            f"{symbol} {_stamp(cursor)}: malformed provider row"
-                        ) from exc
-                    if at < cursor or at >= end_ms:
-                        _fail(symbol, cursor, "out-of-window or unclosed observation")
-                    rows.append(row)
-                    if len(rows) > MAX_ROWS:
-                        _fail(symbol, at, "research dataset exceeds supported size")
-                next_cursor = int(rows[-1][0]) + (1 if dataset == "funding" else step)
-                if next_cursor <= cursor:
-                    _fail(symbol, cursor, "pagination did not advance")
-                cursor = next_cursor
-                if cursor < end_ms:
-                    time.sleep(pause_seconds)
-            snapped = None
-            if dataset == "funding":
-                rows, moved, worst = snap_funding(rows)
-                snapped = (moved, worst)
-            check(dataset, rows)
-            all_rows[dataset] = rows
-            documents[dataset] = format_dataset(
-                rows,
+                            row, offset = snap_row(row)
+                            if offset:
+                                moved += 1
+                                worst = max(worst, offset)
+                        if scanner is not None:
+                            scanner.add(row)
+                        if failure is None:
+                            try:
+                                validator.add(row)
+                            except CandleDataError as exc:
+                                if scan is None:
+                                    raise
+                                failure = exc
+                        if carry_leg:
+                            seen.add(int(row[0]))
+                        body.write(",".join(row))
+                        body.write("\n")
+                    next_cursor = last + (1 if dataset == "funding" else step)
+                    if next_cursor <= cursor:
+                        _fail(symbol, cursor, "pagination did not advance")
+                    cursor = next_cursor
+                    if cursor < end_ms:
+                        time.sleep(pause_seconds)
+            finish(dataset, validator, scanner, failure)
+            if carry_leg:
+                times[dataset] = seen
+            documents[dataset] = dataset_document(
+                body.getvalue(),
                 symbol=symbol,
                 dataset=dataset,
                 fetched_at=fetched,
-                snapped=snapped,
+                snapped=(moved, worst) if dataset == "funding" else None,
                 funding_hours=funding_hours,
                 extra=extra,
                 interval=interval,
             )
-        if listed or interval != "1h":
+            body.close()
+        if not carry_leg:
             # No Spot leg here: listed research symbols get their Spot candles
             # through the EX1 snapshot path (gold has no Spot market), and the
             # carry Spot leg and common-halt rule are defined on 1h only.
@@ -709,11 +915,29 @@ def fetch_futures_data(
             raise CandleDataError(
                 f"{symbol} {_stamp(start_ms)}: malformed Spot provider response"
             ) from exc
-        spot_rows = list(csv.reader(io.StringIO("\n".join(spot.splitlines()[2:]))))
-        check("spot", spot_rows)
-        all_rows["spot"] = spot_rows
+        # Stream-parse the Spot document (futures-fetch-memory, #516): no
+        # split/join copies of the whole text.
+        validator, scanner = stream("spot")
+        failure = None
+        seen = set()
+        for row in csv.reader(document_lines(spot, skip=2)):
+            if scanner is not None:
+                scanner.add(row)
+            if failure is None:
+                try:
+                    validator.add(row)
+                except CandleDataError as exc:
+                    if scan is None:
+                        raise
+                    failure = exc
+            try:
+                seen.add(int(row[0]))
+            except (ValueError, IndexError):
+                pass  # the validator has already failed on it
+        finish("spot", validator, scanner, failure)
+        times["spot"] = seen
         try:
-            skipped = check_common_halts(symbol, all_rows, start_ms, end_ms)
+            skipped = check_common_halt_times(symbol, times, start_ms, end_ms)
             if scan is not None:
                 scan.extend(skipped)
         except CandleDataError as exc:
