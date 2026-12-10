@@ -123,7 +123,7 @@ test("R0.1: the DOM power strip never covers a chart (single chart and Bookmap)"
   try {
     await page.locator("#chart-container[data-engine] .lw-root canvas").first().waitFor();
     // SYNTHETIC book deep enough for the main chart to keep its ladder.
-    await liveBook(page, sockets, { bids: [["99.98", "2"], ["97.5", "1"]], asks: [["100.02", "4"], ["102.5", "1"]] });
+    await liveBook(page, sockets, { bids: [["99.98", "2"], ["98.2", "1"]], asks: [["100.02", "4"], ["101.8", "1"]] });
     await page.locator("#chart-container .dom-power:not([hidden])").waitFor();
     const [power, plot] = await Promise.all([page.locator("#chart-container .dom-power").boundingBox(), page.locator("#chart-container .lw-root").boundingBox()]);
     assert.equal(intersects(power, plot), false, "the power strip sits outside the plot");
@@ -151,7 +151,7 @@ test("R0.2: on a wide price range the main chart hides the ladder strip and says
     assert.match(await page.locator("#chart-ladder-note").innerText(), /^book ladder: zoom in/);
     assert.equal(await page.locator("#chart-container .dom-ladder-strip").count(), 0, "no unreadable hairline strip");
     // A deeper book fits the range again: the ladder comes back.
-    send({ e: "depthUpdate", E: Date.now(), U: 103, u: 104, b: [["97.5", "1"]], a: [["102.5", "1"]] });
+    send({ e: "depthUpdate", E: Date.now(), U: 103, u: 104, b: [["98.2", "1"]], a: [["101.8", "1"]] });
     await page.locator("#chart-container .dom-ladder-strip").waitFor({ state: "attached" });
     assert.equal(await page.locator("#chart-ladder-note").count(), 0);
     await page.locator("#live-chip").click();

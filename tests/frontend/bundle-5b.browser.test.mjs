@@ -186,7 +186,7 @@ test("B3: the DOM bar at price P is drawn at the price axis's y for P; power % a
     const send = (data) => main().send(JSON.stringify({ stream: "synthetic", data }));
     // SYNTHETIC book and trades around the fixture's prices (about 100).
     // (Deep enough to span a fair part of the visible range, so the main chart keeps the ladder: #631 R0.2.)
-    send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.98", "2"], ["99.97", "1"], ["97.5", "1"]], a: [["100.02", "4"], ["102.5", "1"]] });
+    send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.98", "2"], ["99.97", "1"], ["98.2", "1"]], a: [["100.02", "4"], ["101.8", "1"]] });
     send({ e: "aggTrade", p: "100.01", q: "3", T: Date.now(), m: false });
     send({ e: "aggTrade", p: "99.99", q: "1", T: Date.now(), m: true });
     await page.waitForFunction(() => (document.querySelector("#chart-container .dom-ladder-strip")?.ladder?.rows?.length ?? 0) >= 3, null, { timeout: 15000 });

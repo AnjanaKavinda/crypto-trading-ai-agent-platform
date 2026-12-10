@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { drawFootprint } from "../../apps/web/src/panel-layers.mjs";
+import { ladderFitsRange } from "../../apps/web/src/dom-ladder.mjs";
 import { dateText, filterVerdicts, forwardCard, shortSha, unavailable, verdictRows, verdictWord } from "../../apps/web/src/research-results-state.mjs";
 
 // A minimal SVG-ish document: enough for drawFootprint's nodes.
@@ -99,4 +100,12 @@ test("R2 forward card: served fields only; the rest says 'Unavailable: needs <AP
   for (const key of ["months", "lastClose", "estimate"]) assert.match(card[key], /^Unavailable: needs .+ in GET \/api\/research\/forward\/trend-daily-regime$/);
   const failed = forwardCard({ candidate, error: "The API could not build this forward record from the stored snapshots. [FORWARD_SNAPSHOT_NOT_VALID]" });
   assert.match(failed.failed, /FORWARD_SNAPSHOT_NOT_VALID/);
+});
+
+test("R0.2 ladder fit: only the book within ±2% of the mid counts; far-away diff levels don't make a thin book 'fit'", () => {
+  // SYNTHETIC BTC-like book: dense around 47,900 plus two far levels the diff stream touched.
+  const levels = { bids: [[47895.2, 1], [47890, 2], [44000, 5]], asks: [[47895.3, 1], [47905, 2], [52000, 5]] };
+  assert.equal(ladderFitsRange({ top: 70000, bottom: 38000 }, levels), false, "1h chart: hidden");
+  assert.equal(ladderFitsRange({ top: 47960, bottom: 47840 }, levels), true, "1m chart zoomed in: shown");
+  assert.equal(ladderFitsRange({ top: 70000, bottom: 38000 }, { bids: [], asks: [] }), true, "no book yet: nothing to decide");
 });

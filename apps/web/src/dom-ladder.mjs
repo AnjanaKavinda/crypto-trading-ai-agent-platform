@@ -196,9 +196,16 @@ export function attachDomLadder(host, { document, onTape }) {
 
 // #631 R0.2: the ladder is only readable when the book spans a fair part of
 // the visible price range; below `share` (10%) the main chart hides it.
+// Only the dense book near the price counts (levels within ±2% of the mid):
+// the depth stream also updates far-away levels, which would otherwise make
+// a thin book look as if it spanned the whole chart.
+export const LADDER_NEAR = 0.02;
 export function ladderFitsRange({ top, bottom }, levels, share = 0.1) {
   const range = Math.abs(top - bottom);
-  const prices = [...(levels?.bids ?? []), ...(levels?.asks ?? [])].map(([price]) => price);
-  if (!(range > 0) || !prices.length) return true;
-  return Math.max(...prices) - Math.min(...prices) >= range * share;
+  const bids = (levels?.bids ?? []).map(([price]) => price);
+  const asks = (levels?.asks ?? []).map(([price]) => price);
+  if (!(range > 0) || !bids.length || !asks.length) return true;
+  const mid = (Math.max(...bids) + Math.min(...asks)) / 2;
+  const near = [...bids, ...asks].filter((price) => Math.abs(price - mid) <= mid * LADDER_NEAR);
+  return Math.max(...near) - Math.min(...near) >= range * share;
 }
