@@ -300,10 +300,18 @@ test("#590 review: drawing icons, live main chart (forming candle, boundary) and
     await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap .bookmap-v2").dataset.syncedFrom);
     assert.equal(await page.locator("#panel-chart-heatmap .bookmap-v2").getAttribute("data-synced-from"), await page.locator("#panel-chart-footprint").getAttribute("data-visible-from"));
     // The crosshair over the footprint shows on the Bookmap at the same time.
-    const box = await page.locator("#panel-chart-footprint .lw-stage").boundingBox();
     // (Over the candles; the right of the panel is the DOM ladder strip, #614 B3.)
-    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.3);
-    await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap .bookmap-v2").dataset.crosshairTime);
+    // A single pointer move can be lost if the footprint chart is rebuilt at that
+    // moment (live data arriving), so hover with a fresh move per try and poll
+    // the Bookmap's crosshair time, bounded at 15 s.
+    const crosshairTime = () => page.locator("#panel-chart-heatmap .bookmap-v2").getAttribute("data-crosshair-time");
+    const deadline = Date.now() + 15_000;
+    for (let attempt = 0; !(await crosshairTime()); attempt += 1) {
+      assert.ok(Date.now() < deadline, `the Bookmap never showed the footprint's crosshair (${attempt} hover attempts)`);
+      const box = await page.locator("#panel-chart-footprint .lw-stage").boundingBox();
+      await page.mouse.move(box.x + box.width * 0.4 + (attempt % 2 ? 4 : 0), box.y + box.height * 0.3);
+      await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap .bookmap-v2").dataset.crosshairTime, null, { timeout: 500 }).catch(() => {});
+    }
     // #614 B7: on Spot the Futures-only Liquidation map is minimised; expanding it shows why.
     assert.match(await page.locator('[data-panel="liquidation"]').getAttribute("class"), /is-minimised/);
     await page.getByRole("button", { name: "Expand Liquidation map" }).click();
