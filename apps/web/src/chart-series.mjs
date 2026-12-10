@@ -92,17 +92,59 @@ export const TICK_STEPS = Object.freeze(["auto", "0.1", "0.5", "1", "5", "10", "
 // and semi-transparent (never a solid block over the latest candles), plus
 // the POC, VAH and VAL as labelled price lines on the axis.
 export const VP_OPACITY = Object.freeze({ bin: 0.22, valueArea: 0.34, poc: 0.5 });
-export function volumeProfileGeometry(profile, { plotWidth, priceY, maxFraction = 0.2 }) {
+
+// #614 B6: the candle-proxy profile from the validated candles on screen, at
+// a chosen row count (default 60): each candle's volume at its typical price
+// (high + low + close) / 3, the POC (largest row) and the 70% value area grown
+// from the POC toward the larger neighbour. The API's candle-proxy method, at
+// the owner's resolution; nothing is inferred.
+export function candleVolumeProfile(candles, { rows = 60, valueArea = 0.7 } = {}) {
+  const usable = candles.filter(({ values }) => [values.high, values.low, values.close, values.volume].every((metric) => Number.isFinite(metric?.numeric)));
+  if (!usable.length) return null;
+  const low = Math.min(...usable.map(({ values }) => values.low.numeric));
+  const high = Math.max(...usable.map(({ values }) => values.high.numeric));
+  if (!(high > low)) return null;
+  const size = (high - low) / rows;
+  const volumes = new Array(rows).fill(0);
+  for (const { values } of usable) {
+    const typical = (values.high.numeric + values.low.numeric + values.close.numeric) / 3;
+    volumes[Math.min(rows - 1, Math.max(0, Math.floor((typical - low) / size)))] += values.volume.numeric;
+  }
+  const total = volumes.reduce((sum, value) => sum + value, 0);
+  if (!(total > 0)) return null;
+  const poc = volumes.indexOf(Math.max(...volumes));
+  let from = poc;
+  let to = poc;
+  let inside = volumes[poc];
+  while (inside < total * valueArea && (from > 0 || to < rows - 1)) {
+    const below = from > 0 ? volumes[from - 1] : -1;
+    const above = to < rows - 1 ? volumes[to + 1] : -1;
+    if (above >= below) { to += 1; inside += volumes[to]; } else { from -= 1; inside += volumes[from]; }
+  }
+  const bound = (index) => low + index * size;
+  return {
+    rows,
+    bins: volumes.map((volume, index) => ({ lower: bound(index), upper: bound(index + 1), volume, inValueArea: index >= from && index <= to, poc: index === poc })),
+    pocLow: bound(poc), pocHigh: bound(poc + 1), pocLine: (bound(poc) + bound(poc + 1)) / 2, val: bound(from), vah: bound(to + 1),
+  };
+}
+
+// #614 B6: in its own strip next to the price axis (strip: { right, width }),
+// so it never covers the latest candles; the bars grow from the axis side.
+export const VP_STRIP = 90;
+export function volumeProfileGeometry(profile, { plotWidth, priceY, maxFraction = 0.2, strip = null }) {
   const widest = Math.max(0, ...profile.bins.map((bin) => bin.volume));
+  const right = strip ? strip.right : plotWidth;
+  const room = strip ? strip.width - 2 : plotWidth * maxFraction;
   const bars = [];
-  if (widest > 0 && plotWidth > 0) {
+  if (widest > 0 && right > 0 && room > 0) {
     for (const bin of profile.bins) {
       const top = priceY(bin.upper);
       const bottom = priceY(bin.lower);
       if (top === null || bottom === null || bin.volume <= 0) continue;
-      const width = (bin.volume / widest) * plotWidth * maxFraction;
+      const width = (bin.volume / widest) * room;
       bars.push({
-        x: plotWidth - width, y: Math.min(top, bottom), width, height: Math.max(1, Math.abs(bottom - top) - 1),
+        x: right - width, y: Math.min(top, bottom), width, height: Math.max(1, Math.abs(bottom - top) - 1),
         opacity: bin.poc ? VP_OPACITY.poc : bin.inValueArea ? VP_OPACITY.valueArea : VP_OPACITY.bin,
         className: `vp-bin${bin.inValueArea ? " vp-value-area" : ""}${bin.poc ? " vp-poc" : ""}`,
       });

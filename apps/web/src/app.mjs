@@ -6,7 +6,7 @@
 import { mountJournal, snapshotDecisionEligibility } from "./decision-journal.mjs";
 import { markerAnchors, markerDetailHeader, markerFieldDisplay, markersBindingError, MARKER_LABELS, sizingInputs, tradeDetails } from "./strategy-markers.mjs";
 import { mountIndicatorDialog } from "./indicator-dialog.mjs";
-import { BROWSER_STUDY_IDS, rowActive, rowsForSet } from "./indicator-catalog.mjs";
+import { BROWSER_STUDY_IDS, rowActive, rowsForSet, studySettings } from "./indicator-catalog.mjs";
 import { browserStudy } from "./study-series.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
@@ -15,7 +15,7 @@ import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
-import { barData, footprintBars, FOOTPRINT_INITIAL_BARS, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry } from "./chart-series.mjs";
+import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, VP_STRIP } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
@@ -1177,29 +1177,6 @@ function renderDrawingTools(mode, onChange, onClear) {
 
 
 const VOLUME_PROFILE_COLOR = "#f59e0b";
-const PROFILE_DECIMAL = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
-
-// The backend's candle-proxy volume profile for this exact snapshot, or null
-// when it is missing, unbound, not READY or malformed (nothing is inferred).
-function volumeProfileOverlay(snapshot) {
-  const analysis = snapshot?.spot_analysis?.["volume-profile"];
-  if (!["AVAILABLE", "PARTIAL"].includes(analysis?.status) ||
-      spotAnalysisBindingError(snapshot, "volume-profile", analysis)) return null;
-  const result = analysis.result;
-  if (result?.status !== "READY" || !Array.isArray(result.bins) ||
-      ![result.value_area_low, result.value_area_high].every((value) => PROFILE_DECIMAL.test(String(value)))) return null;
-  const valueArea = new Set(Array.isArray(result.value_area_bin_indices) ? result.value_area_bin_indices : []);
-  const bins = result.bins.flatMap((bin) =>
-    [bin?.lower_bound, bin?.upper_bound, bin?.assigned_volume].every((value) => PROFILE_DECIMAL.test(String(value)))
-      ? [{ lower: Number(bin.lower_bound), upper: Number(bin.upper_bound), volume: Number(bin.assigned_volume),
-        inValueArea: valueArea.has(bin.index), poc: bin.index === result.poc_bin_index }]
-      : []);
-  const pocBin = result.bins.find((bin) => bin?.index === result.poc_bin_index);
-  if (!bins.length || !pocBin) return null;
-  // The POC is a returned bin; its line sits at the bin centre (geometry only).
-  return { bins, pocLow: String(pocBin.lower_bound), pocHigh: String(pocBin.upper_bound),
-    pocLine: (Number(pocBin.lower_bound) + Number(pocBin.upper_bound)) / 2, vah: String(result.value_area_high), val: String(result.value_area_low) };
-}
 
 // One chart component (TradingView Lightweight Charts, #598) for the main
 // chart and the three desk panels (ctx). ctx: { id, target(), view, compact,
@@ -1334,7 +1311,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // #614 B3: the DOM side ladder keeps a strip free next to the price axis
   // while the live book of this chart's symbol is on screen.
   const ladderState = ctx.ladderBook?.(snapshot) ?? null;
-  const rightStrip = ladderState ? LADDER_STRIP : 0;
+  // #614 B6: the volume profile (candle proxy, the chosen rows) gets its own strip too.
+  const vpRows = studySettings("volume-profile", preferences.studySettings?.["volume-profile"]).rows;
+  const profile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? candleVolumeProfile(validated, { rows: vpRows }) : null;
+  const rightStrip = (ladderState ? LADDER_STRIP : 0) + (profile ? VP_STRIP : 0);
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
@@ -1349,7 +1329,6 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     : Math.max(ctx.compact ? 220 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
   const bars = ctx.barsFor ? ctx.barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
   // F1: the volume profile's POC, VAH and VAL are labelled lines on the axis.
-  const profile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? volumeProfileOverlay(snapshot) : null;
   const profileLines = profile ? volumeProfileGeometry(profile, { plotWidth: 0, priceY: () => null }).lines : [];
   host.render({
     structure, style, scaleMode: chartView.scale, bars,
@@ -1365,7 +1344,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       ctx.ladder.host = host;
     }
     ctx.ladderStep = defaultPriceStep(Number(lastCandle.values.close.numeric));
-    ctx.ladder.update(ladderState, { step: ctx.ladderStep, strip: rightStrip });
+    ctx.ladder.update(ladderState, { step: ctx.ladderStep, strip: LADDER_STRIP });
   } else if (ctx.ladder) {
     ctx.ladder.destroy();
     ctx.ladder = null;
@@ -1440,7 +1419,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": clipUrl, "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
       group.append(svgNode("title", {}));
       group.firstChild.textContent = "Volume profile (candle proxy): each candle's volume at its typical price";
-      for (const bar of volumeProfileGeometry(profile, { plotWidth: width, priceY: g.priceY }).bars) {
+      for (const bar of volumeProfileGeometry(profile, { plotWidth: width, priceY: g.priceY, strip: { right: width - (ladderState ? LADDER_STRIP : 0), width: VP_STRIP } }).bars) {
         group.append(svgNode("rect", { x: bar.x, y: bar.y, width: bar.width, height: bar.height, class: bar.className, "fill-opacity": bar.opacity }));
       }
       svg.insertBefore(group, svg.firstChild?.nextSibling ?? null);
@@ -1526,7 +1505,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       valueAt.set(overlay.className, overlay.data);
     }
     if (row.id === "volume-profile" && profile) {
-      const text = element("span", `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy)`, "legend-label legend-volume-profile");
+      const text = element("span", `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy, ${profile.rows} rows)`, "legend-label legend-volume-profile");
       text.style.color = VOLUME_PROFILE_COLOR;
       group.append(text);
     }

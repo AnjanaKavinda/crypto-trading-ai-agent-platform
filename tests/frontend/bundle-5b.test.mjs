@@ -9,6 +9,8 @@ import { bookmapWindow } from "../../apps/web/src/bookmap-panel.mjs";
 import { tapeRows } from "../../apps/web/src/time-and-sales.mjs";
 import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_DIM, FOOTPRINT_INITIAL_BARS, FOOTPRINT_OUTSIDE_BUFFER, FOOTPRINT_PARTIAL, footprintBars, footprintCoverage } from "../../apps/web/src/chart-series.mjs";
 import { rebucketMinuteCells } from "../../apps/web/src/live-feed.mjs";
+import { candleVolumeProfile, volumeProfileGeometry, VP_STRIP } from "../../apps/web/src/chart-series.mjs";
+import { studySettings } from "../../apps/web/src/indicator-catalog.mjs";
 import { aggressivePower, ladderRows, nearBookPower, powerPercent } from "../../apps/web/src/bookmap-data.mjs";
 
 test("B0b served-timeframe mapping: every served interval is validated; live-only only where unserved", () => {
@@ -160,4 +162,29 @@ test("B5 footprint cells are kept across re-bucketing (minute cells since connec
   // Back to 1m: nothing was lost by the 5m view.
   assert.deepEqual([...rebucketMinuteCells(minuteCells, "1m").keys()], [minute(0), minute(3), minute(7)]);
   assert.deepEqual([...rebucketMinuteCells(minuteCells, "1h").keys()], [Date.UTC(2026, 11, 10, 6)]);
+});
+
+test("B6 VP strip geometry: about 60 rows by default, bars inside their own strip next to the axis (never over the candles)", () => {
+  assert.equal(studySettings("volume-profile", {}).rows, 60);
+  assert.equal(studySettings("volume-profile", { rows: 120 }).rows, 120, "the rows setting is kept");
+  assert.equal(studySettings("volume-profile", { rows: 5 }).rows, 60, "out of range falls back");
+  // SYNTHETIC candles from 100 to 112.
+  const metric = (value) => ({ numeric: value });
+  const candles = Array.from({ length: 12 }, (_, i) => ({ values: { high: metric(101 + i), low: metric(100 + i), close: metric(100.5 + i), volume: metric(i === 6 ? 50 : 5) } }));
+  const profile = candleVolumeProfile(candles);
+  assert.equal(profile.bins.length, 60);
+  assert.ok(Math.abs(profile.bins[0].lower - 100) < 1e-9 && Math.abs(profile.bins.at(-1).upper - 112) < 1e-9);
+  assert.ok(profile.pocLow <= 106.5 && profile.pocHigh >= 106.5, "the POC holds the heaviest candle's typical price");
+  const inside = profile.bins.filter((bin) => bin.inValueArea).reduce((sum, bin) => sum + bin.volume, 0);
+  assert.ok(inside >= 0.7 * 105, "the value area holds at least 70% of the volume");
+  assert.ok(profile.val <= profile.pocLow && profile.vah >= profile.pocHigh);
+  // In a strip [plot right − ladder − 90, plot right − ladder): bars grow from the axis side and stay inside.
+  const plotWidth = 1000;
+  const right = plotWidth - 96;
+  const { bars } = volumeProfileGeometry(profile, { plotWidth, priceY: (price) => (112 - price) * 40, strip: { right, width: VP_STRIP } });
+  assert.ok(bars.length > 0);
+  for (const bar of bars) {
+    assert.ok(bar.x >= right - VP_STRIP && Math.abs(bar.x + bar.width - right) < 1e-9, "inside the strip, right-aligned");
+  }
+  assert.ok(Math.max(...bars.map((bar) => bar.width)) <= VP_STRIP - 2 + 1e-9);
 });

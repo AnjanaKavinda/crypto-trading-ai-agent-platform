@@ -158,7 +158,7 @@ export function attachDomLadder(host, { document, onTape }) {
       canvas.style.top = "0px";
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
-      power.root.style.right = `${Math.round(g.width - g.plotWidth + strip + 6)}px`;
+      power.root.style.right = `${Math.round(g.width - g.plotWidth + (g.strip || strip) + 6)}px`;
       const context = canvas.getContext?.("2d");
       const rows = ladderRows({ ...bookLevels(state.book), step, priceToY: g.priceY, width: width - 4, top: 0, bottom: height });
       ladder.rows = rows;
