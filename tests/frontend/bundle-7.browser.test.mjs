@@ -199,6 +199,8 @@ const LONG_VERDICTS = {
     verdict_id: "v1", protocol_id: "spot-walk-forward-prospective", protocol_version: "2", strategy_id: "trend-daily-regime", strategy_version: "1",
     profile: "PERSONAL_SPOT_RESEARCH", datasets: ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"].map((symbol) => ({ symbol, timeframe: "1d", content_sha256: SHA("1") })),
     verdict_status: "FAIL", verdict_reasons: LONG_HURDLES, development_max_drawdown: "0.2969", report_sha256: SHA("a"), recorded_at: "2026-11-27T08:59:54Z",
+    // An import from before C-109 schema 3 (#648): no hurdle rows, reasons only.
+    hurdles: null, hurdles_unavailable: "SYNTHETIC: imported before C-109v3",
   }],
   protocol_verdicts: [],
 };
@@ -211,7 +213,7 @@ test("C5: long 'Key hurdles' wrap inside their cell: no truncation, no sideways 
       const cell = page.locator("#research-verdicts tbody tr .hurdle-cell").first();
       await cell.waitFor();
       assert.deepEqual(await cell.locator("li").allTextContents(), [...LONG_HURDLES, "Development max drawdown 29.69%"], "the full text, unchanged");
-      assert.equal(await cell.getAttribute("title"), [...LONG_HURDLES, "Development max drawdown 29.69%"].join("\n"), "full text on hover");
+      assert.equal(await cell.getAttribute("title"), [...LONG_HURDLES, "Development max drawdown 29.69%", "Hurdles not recorded in this report"].join("\n"), "full text on hover");
       const sizes = await page.evaluate(() => {
         const wrap = document.querySelector("#research-verdicts .research-table-wrap");
         const cellNode = document.querySelector("#research-verdicts .hurdle-cell");
