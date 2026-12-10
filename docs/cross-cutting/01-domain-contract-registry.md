@@ -1272,6 +1272,53 @@ study (`claude-correction:rv1-study-verdict-import` on #516).
   are not stored fields and not part of the record digest.
 - **Authority:** qualification, approval and execution flags are fixed false.
 
+**C-109 schema 3 — `VerdictHurdlesRecord` (FW1 item 3, #638):** the hurdle rows
+an imported study report states, attached to the schema 1 or 2 verdict of the
+same report bytes (owner decision on #638: "C-109 schema 3 + re-import").
+
+- **Stored fields:** the report SHA-256; the linked verdict's schema (`1` or
+  `2`) and `verdict_id` (checked to be that schema's UUIDv5 of the same
+  digest); 1–400 rows of candidate id, set, hurdle name, value (decimal text or
+  null), comparator (`>`, `>=`, `<=`), threshold (decimal text or null) and
+  `met` (true, false or null); recorded time.
+- **Taken from the report, never recomputed:** values from the report's
+  evidence sections; thresholds from its protocol block, or the rule's fixed
+  constant where the protocol has no field (`0` for "> 0" checks, carry's `3`
+  positive windows), or the report's buy-and-hold / naive-carry figure for the
+  risk-adjusted comparison; `met` from whether that hurdle's failure code is
+  absent from the report's reasons for that set. Missing figures are null; `met`
+  is null when the report did not evaluate or does not attribute the hurdle.
+- **Hurdles per kind:**
+  - protocol v2 (`development_era`): `MIN_TRADES`, `EXPECTANCY_AFTER_COSTS`,
+    `BEATS_CASH`, `PORTFOLIO_MAX_DRAWDOWN`, `SYMBOL_MAX_DRAWDOWN <symbol>`,
+    `RETURN_TO_DRAWDOWN_VS_BUY_AND_HOLD`, `POSITIVE_WINDOWS`, `PROFIT_FACTOR`,
+    `BOOTSTRAP_LOWER_BOUND`;
+  - carry (`development` / `holdout` / `unseen`): `MIN_EPISODES`,
+    `MIN_DAYS_IN_POSITION` (development), `NET_RETURN`, `MAX_DRAWDOWN`,
+    `RETURN_TO_DRAWDOWN_VS_NAIVE_CARRY`, `BOOTSTRAP_LOWER_BOUND` and
+    `POSITIVE_WINDOWS` (development); unseen has `NET_RETURN` only;
+  - gold (`GU`, `GD`): GU `MIN_TRADES`, `EXPECTANCY_AFTER_COSTS`,
+    `RETURN_TO_DRAWDOWN_VS_PAXG_BUY_AND_HOLD`, `BONFERRONI_BOOTSTRAP_LOWER_BOUND`,
+    `MAX_DRAWDOWN`; GD `EXPECTANCY_AFTER_COSTS`, `MAX_DRAWDOWN`;
+  - tournament: S1 (H1) `MIN_TRADES`, `EXPECTANCY_AFTER_COSTS`,
+    `RETURN_TO_DRAWDOWN_VS_BUY_AND_HOLD`, `POSITIVE_WINDOWS`,
+    `PORTFOLIO_MAX_DRAWDOWN`, `SYMBOL_MAX_DRAWDOWN <symbol>`; S2 (H2) the first
+    three plus `BONFERRONI_BOOTSTRAP_LOWER_BOUND`, `PORTFOLIO_MAX_DRAWDOWN`; S3
+    (H3) and `C<n>-S5` gold the first three.
+- **Import:** keyed by the report SHA-256 and idempotent. A new report stores
+  its verdict and hurdles in one transaction. A re-import of the same bytes keeps
+  the existing verdict and attaches the hurdles once; later re-imports append
+  nothing. A different report for a study (protocol id and version) and
+  candidate that already has a verdict is refused with 422
+  `FORWARD_REPORT_DIFFERENT_FILE_FOR_SAME_STUDY`, naming the stored SHA-256.
+  Imports are serialised by one advisory lock.
+- **Served:** every verdict in `GET /verdicts` (`items` and
+  `protocol_verdicts`) carries `hurdles` (rows) or, without a schema 3 record,
+  `hurdles: null` and `hurdles_unavailable: "Unavailable: re-import for hurdles"`.
+- **Identity and storage:** UUIDv5 of `"C-109:3:" + report SHA-256` under its
+  own namespace; append-only; no migration (the allowlist already holds C-109).
+  Qualification, approval and execution flags are fixed false.
+
 ## C-110 — Signal-engine record (SE1, #578)
 
 C-110 schema 1 `SignalRecord` is one signal-engine evaluation of one strategy

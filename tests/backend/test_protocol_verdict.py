@@ -324,3 +324,242 @@ def test_served_scope_never_lists_all_and_states_the_timeframe(tmp_path: Path) -
         "instruments": ["PAXGUSDT"],
         "instruments_by_set": {"GU+GD": ["PAXGUSDT"]},
     }
+
+
+# ---- FW1 item 3 (#638): C-109v3 hurdle rows, taken from the report --------
+
+
+def _rows(report: dict) -> dict[tuple[str, str, str], tuple]:
+    from trading_platform_api.research.verdict_hurdles import hurdle_rows
+
+    return {
+        (r.candidate_id, r.data_set, r.hurdle): (
+            r.value,
+            r.comparator,
+            r.threshold,
+            r.met,
+        )
+        for r in hurdle_rows(report)
+    }
+
+
+def test_carry_hurdles_are_the_reports_figures_and_reasons(tmp_path: Path) -> None:
+    def summary(*symbols: str, **figures: object) -> dict:
+        return {
+            "status": "AVAILABLE",
+            "datasets": files(*symbols),
+            "portfolio": {
+                "total_return": "0.05",
+                "max_drawdown": "0.12",
+                "return_to_drawdown": "0.41",
+            },
+            "naive_carry": {"return_to_drawdown": "0.50"},
+            **figures,
+        }
+
+    report = carry_report(
+        tmp_path,
+        development=summary(
+            "BTCUSDT",
+            "ETHUSDT",
+            episode_count=31,
+            days_in_position="400.5",
+            bootstrap_lower_bound="0.0012",
+            positive_windows=2,
+        ),
+        holdout=summary("BTCUSDT", "ETHUSDT", episode_count=12),
+        unseen={**summary("BNBUSDT", "SOLUSDT", "XRPUSDT"), "portfolio": {}},
+        verdict={
+            "status": "FAIL",
+            "reasons": [
+                "development:DRAWDOWN_EXCEEDS_10_PERCENT",
+                "development:RETURN_DD_BELOW_NAIVE",
+                "development:FEWER_THAN_THREE_POSITIVE_WINDOWS",
+            ],
+        },
+    )
+    rows = _rows(report)
+    cid = "funding-carry-8h"
+    assert rows == {
+        (cid, "development", "MIN_EPISODES"): ("31", ">=", "20", True),
+        (cid, "development", "MIN_DAYS_IN_POSITION"): ("400.5", ">=", "365", True),
+        (cid, "development", "NET_RETURN"): ("0.05", ">", "0", True),
+        (cid, "development", "MAX_DRAWDOWN"): ("0.12", "<=", "0.10", False),
+        (cid, "development", "RETURN_TO_DRAWDOWN_VS_NAIVE_CARRY"): (
+            "0.41",
+            ">=",
+            "0.50",
+            False,
+        ),
+        (cid, "development", "BOOTSTRAP_LOWER_BOUND"): ("0.0012", ">", "0", True),
+        (cid, "development", "POSITIVE_WINDOWS"): ("2", ">=", "3", False),
+        (cid, "holdout", "MIN_EPISODES"): ("12", ">=", "10", True),
+        (cid, "holdout", "NET_RETURN"): ("0.05", ">", "0", True),
+        (cid, "holdout", "MAX_DRAWDOWN"): ("0.12", "<=", "0.10", True),
+        (cid, "holdout", "RETURN_TO_DRAWDOWN_VS_NAIVE_CARRY"): (
+            "0.41",
+            ">=",
+            "0.50",
+            True,
+        ),
+        # The report states no unseen figure here: null, never computed.
+        (cid, "unseen", "NET_RETURN"): (None, ">", "0", True),
+    }
+    # INSUFFICIENT_PREREGISTERED_SAMPLE names no single check and stops the
+    # verdict: nothing is attributed.
+    short = carry_report(
+        tmp_path,
+        verdict={
+            "status": "INCONCLUSIVE",
+            "reasons": ["INSUFFICIENT_PREREGISTERED_SAMPLE"],
+        },
+    )
+    assert {row[3] for row in _rows(short).values()} == {None}
+
+
+def test_gold_hurdles_are_the_reports_figures_and_reasons() -> None:
+    from test_gold_study import SHORT, series
+
+    report = json.loads(to_json(run_gold_study(series(), protocol=SHORT)))
+    rows = _rows(report)
+    protocol = report["protocol"]
+    assert len(rows) == 3 * 7
+    for candidate in report["candidates"]:
+        cid = candidate["candidate_id"]
+        for name, limit in (("GU", "max_gu_drawdown"), ("GD", "max_gd_drawdown")):
+            evidence = candidate["sets"][name]
+            reasons = evidence["hurdle"]["reasons"]
+            drawdown = rows[(cid, name, "MAX_DRAWDOWN")]
+            assert drawdown[:3] == (
+                evidence["portfolio"]["max_drawdown"],
+                "<=",
+                protocol[limit],
+            )
+            assert drawdown[3] is not any("DRAWDOWN_ABOVE" in r for r in reasons)
+            expectancy = rows[(cid, name, "EXPECTANCY_AFTER_COSTS")]
+            assert expectancy[0] == evidence["pooled"]["expectancy"]
+            assert expectancy[3] is (
+                "NON_POSITIVE_EXPECTANCY_AFTER_COSTS" not in reasons
+            )
+        gu = candidate["sets"]["GU"]
+        assert rows[(cid, "GU", "MIN_TRADES")][:3] == (
+            str(gu["pooled"]["trades"]),
+            ">=",
+            str(protocol["min_gu_trades"]),
+        )
+        assert (
+            rows[(cid, "GU", "BONFERRONI_BOOTSTRAP_LOWER_BOUND")][0]
+            == (gu["bootstrap_lower_bound_mean_return"])
+        )
+        assert rows[(cid, "GU", "RETURN_TO_DRAWDOWN_VS_PAXG_BUY_AND_HOLD")][:3] == (
+            gu["portfolio"]["return_to_drawdown"],
+            ">=",
+            gu["buy_and_hold_portfolio"]["return_to_drawdown"],
+        )
+        # A set the report judged lists every check: met is never null.
+        assert all(met is not None for (c, _, _), (*_, met) in rows.items() if c == cid)
+    # GU and GD UNAVAILABLE (short data): rows stay, values and met are null.
+    unavailable = _rows(gold_report())
+    assert len(unavailable) == 3 * 7
+    assert {(row[0], row[3]) for row in unavailable.values()} == {(None, None)}
+
+
+def test_tournament_hurdles_are_the_reports_figures_and_reasons(
+    tmp_path: Path,
+) -> None:
+    report = tournament_report(tmp_path)
+    rows = _rows(report)
+    protocol = report["protocol"]
+    for candidate in report["candidates"]:
+        cid = candidate["candidate_id"]
+        s1 = candidate["sets"]["S1"]
+        reasons = s1["hurdle"]["reasons"]
+        assert rows[(cid, "S1", "POSITIVE_WINDOWS")] == (
+            str(s1["hurdle"]["positive_windows"]),
+            ">=",
+            str(protocol["min_positive_windows"]),
+            not any(r.startswith("TOO_FEW_POSITIVE_WINDOWS") for r in reasons),
+        )
+        assert rows[(cid, "S1", "MIN_TRADES")][3] is not any(
+            r.startswith("INSUFFICIENT_SAMPLE") for r in reasons
+        )
+        for symbol, item in s1["per_symbol"].items():
+            assert rows[(cid, "S1", f"SYMBOL_MAX_DRAWDOWN {symbol}")] == (
+                item["strategy_curve"]["max_drawdown"],
+                "<=",
+                protocol["max_symbol_drawdown"],
+                not any(
+                    r.startswith(f"SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: {symbol} ")
+                    for r in reasons
+                ),
+            )
+        s2 = candidate["sets"]["S2"]
+        assert rows[(cid, "S2", "BONFERRONI_BOOTSTRAP_LOWER_BOUND")][:3] == (
+            s2["bootstrap_lower_bound_mean_return"],
+            ">",
+            "0",
+        )
+        assert rows[(cid, "S3", "MIN_TRADES")][2] == str(protocol["min_early_trades"])
+        gold = candidate["gold_verdict"]
+        s5 = rows[(f"{cid}-S5", "S5", "EXPECTANCY_AFTER_COSTS")]
+        assert s5[0] == candidate["sets"]["S5"]["pooled"]["expectancy"]
+        if gold["status"] == "GOLD_INCONCLUSIVE":
+            # The gold check stopped at the sample: the rest is not evaluated.
+            assert rows[(f"{cid}-S5", "S5", "MIN_TRADES")][3] is False
+            assert s5[3] is None
+    assert len({cid for cid, _, _ in rows}) == 18
+
+
+def test_hurdles_record_validates_links_and_round_trips(tmp_path: Path) -> None:
+    from trading_platform_api.research.verdict_hurdles import (
+        HurdleRow,
+        VerdictHurdlesRecord,
+        hurdles_record,
+    )
+
+    report = carry_report(tmp_path)
+    verdict = record(report)
+    saved = hurdles_record(report, verdict, recorded_at=NOW)
+    assert (saved.contract_id, saved.schema_version) == ("C-109", "3")
+    assert key_for(saved).version == "3"
+    assert (saved.verdict_schema_version, saved.verdict_id) == (
+        "2",
+        verdict.verdict_id,
+    )
+    assert saved.hurdles_id != verdict.verdict_id
+    assert not (
+        saved.qualification_authorized
+        or saved.approval_authorized
+        or saved.execution_authorized
+    )
+    assert decode(encode(saved)) == saved
+    later = hurdles_record(
+        report, verdict, recorded_at=datetime(2027, 1, 1, tzinfo=UTC)
+    )
+    assert later.hurdles_id == saved.hurdles_id
+    row = saved.rows[0]
+    for changes, match in (
+        ({"verdict_id": verdict.verdict_id, "verdict_schema_version": "1"}, "link"),
+        ({"verdict_schema_version": "3"}, "schema 1 or 2"),
+        ({"rows": ()}, "hurdle rows"),
+        ({"rows": (row, row)}, "unique"),
+    ):
+        fields = {
+            "report_sha256": saved.report_sha256,
+            "verdict_schema_version": "2",
+            "verdict_id": verdict.verdict_id,
+            "rows": saved.rows,
+            "recorded_at": NOW,
+            **changes,
+        }
+        with pytest.raises(ValueError, match=match):
+            VerdictHurdlesRecord(**fields)  # type: ignore[arg-type]
+    base = asdict(row)
+    for changes, match in (
+        ({"value": "1.5x"}, "decimal"),
+        ({"threshold": "NaN"}, "finite"),
+        ({"comparator": "=="}, "comparator"),
+        ({"met": 1}, "met"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            HurdleRow(**{**base, **changes})

@@ -274,6 +274,27 @@ python -m trading_platform_api.research record-verdict research-output\spot-cand
   symbols, never `ALL`.
 - **Forward stage:** unchanged. These verdicts never feed a protocol v2 forward stage.
 
+**Hurdles per verdict (FW1 item 3, #638).** Every imported verdict (protocol v2,
+carry, gold, tournament) also gets its report's hurdle rows, stored as C-109
+schema 3:
+
+- **Rows:** candidate, set, hurdle name, value, comparator, threshold, met. All
+  are taken from the report: values from its evidence sections, thresholds from
+  its protocol block, `met` from whether that hurdle's failure code is absent
+  from the report's own reasons for that set. Nothing is recomputed. A figure the
+  report lacks is null; `met` is null when the report did not evaluate or does
+  not attribute that hurdle (a verdict that stopped at the sample check, an
+  unavailable set).
+- **Older verdicts:** a verdict imported before this shows `hurdles: null` and
+  `hurdles_unavailable: "Unavailable: re-import for hurdles"`. Run
+  `record-verdict` once more with the **same file**: the import is keyed by the
+  report SHA-256, keeps the existing verdict and attaches the hurdles to it once.
+  Repeating it changes nothing.
+- **Different file refused:** a report with different bytes for a study
+  (protocol id and version) and candidate that already has a verdict is refused
+  with 422 `FORWARD_REPORT_DIFFERENT_FILE_FOR_SAME_STUDY`, naming the stored
+  report's SHA-256. Re-import that exact file instead.
+
 **Forward history (E2f2 part 3).** Every forward replay starts at a fixed
 warm-up candle: the prospective start minus the strategy's warm-up bars
 (A: 2026-05-10 on 1d; B: 2026-11-21 12:00 UTC on 4h), so it is identical each
