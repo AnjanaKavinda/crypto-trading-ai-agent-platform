@@ -137,7 +137,7 @@ test("dialog choices persist per set and settings are clamped to their allowed v
   assert.deepEqual(studySettings("ma-custom", { type: "EMA", period: 9999, source: "<script>", color: "red" }),
     { type: "EMA", period: 20, source: "close", color: "#4ade80" });
   values.set("spot-research.desk-preferences.v1", "{broken");
-  assert.deepEqual(activeSeries(loadPreferences(storage)), ["ema-20", "ema-50", "bollinger-bands-20", "volume"]);
+  assert.deepEqual(activeSeries(loadPreferences(storage)), ["ema-20", "ema-50", "volume"], "#635 C4: Beginner defaults to two overlays plus Volume");
 });
 
 test("timeframes: every Binance interval is listed; only served ones can be chosen (TF1)", () => {

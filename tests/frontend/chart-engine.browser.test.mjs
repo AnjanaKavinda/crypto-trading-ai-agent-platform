@@ -123,7 +123,8 @@ test("CE1: Lightweight Charts engine with attribution; wheel zoom, drag pan, dou
 
 test("CE2: indicators draw (overlays on price, oscillators in their own panes); the legend opens expanded and collapses (#635 C1)", async () => {
   const visible = ["ema-20", "ema-50", "bollinger-bands-20", "rsi-14", "macd-12-26-9", "stochastic-14-3", "atr-14", "cci-20", "realized-volatility-20", "adx", "obv"];
-  const { page } = await openChart({ preferences: { mode: "pro", visible, signals: false }, count: 120 });
+  // 160 candles: EMA 50 is not "warming up" (#635 C9 flags periods above a third of the candles).
+  const { page } = await openChart({ preferences: { mode: "pro", visible, signals: false }, count: 160 });
   try {
     const series = await drawnSeries(page);
     const drawn = (className) => series.find((item) => item.className === className && item.values.length > 1);

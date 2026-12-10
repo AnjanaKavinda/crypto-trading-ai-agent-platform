@@ -973,3 +973,9 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .verdict-table th { overflow-wrap: normal; }
 .verdict-table .verdict-chip { white-space: nowrap; }
 @media (max-width: 1100px) { .verdict-table .verdict-chip { font-size: .66rem; padding: .05rem .3rem; } }
+/* #635 C1: the expanded legend never takes clicks meant for the chart (drawing,
+   crosshair); only its buttons (settings, remove, toggle) are clickable. */
+.html-legend .legend-study { pointer-events: none; }
+.html-legend .legend-study button { pointer-events: auto; }
+/* #635 C5 at narrow widths: long headers may wrap anywhere rather than overflow. */
+@media (max-width: 1100px) { .verdict-table th { overflow-wrap: anywhere; } .verdict-table .verdict-chip { white-space: normal; overflow-wrap: anywhere; } }
