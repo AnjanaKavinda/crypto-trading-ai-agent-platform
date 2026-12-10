@@ -112,6 +112,8 @@ class PerpRun:
     holding: tuple[Decimal, ...]
     liquidated: bool
     liquidation_check: str  # VERIFIED | UNVERIFIED | NOT_NEEDED
+    # Hours held without a published mark: the check could not run there.
+    unchecked_hours: tuple[datetime, ...] = ()
 
 
 def history_start(start: datetime = XAU_START) -> datetime:
@@ -195,6 +197,7 @@ def simulate(
     paid = Decimal(0)  # funding of the open trade (negative = paid)
     liquidated = False
     held = False
+    unchecked: list[datetime] = []
     trades: list[Trade] = []
     equity: list[Decimal] = []
     pending_entry = False
@@ -248,7 +251,10 @@ def simulate(
                 if hour:
                     paid += settle(at, units)
                 mark = marks.get(at)
-                if margins is None or mark is None:
+                if mark is None:
+                    unchecked.append(at)  # no mark: cannot rule out liquidation
+                    continue
+                if margins is None:
                     continue
                 maintenance = margins.maintenance(XAU_SYMBOL, at, units * mark.low)
                 balance = units * entry_fill + paid + units * (mark.low - entry_fill)
@@ -274,7 +280,10 @@ def simulate(
         tuple(equity),
         _buy_and_hold(candles, start, marks, funding),
         liquidated,
-        "NOT_NEEDED" if not held else ("UNVERIFIED" if margins is None else "VERIFIED"),
+        "NOT_NEEDED"
+        if not held
+        else ("UNVERIFIED" if margins is None or unchecked else "VERIFIED"),
+        tuple(unchecked),
     )
 
 
@@ -498,6 +507,7 @@ def xau_forward_record(
             "reached": reached,
         },
         "liquidation_check": run.liquidation_check,
+        "liquidation_unchecked_hours": list(run.unchecked_hours),
         "liquidated": run.liquidated,
         "closed_trades": stats.trades,
         "expectancy": stats.expectancy,

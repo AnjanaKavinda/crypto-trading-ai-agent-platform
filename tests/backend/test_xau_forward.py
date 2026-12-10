@@ -134,6 +134,24 @@ def test_liquidation_is_total_loss_of_margin() -> None:
     assert run.equity[-1] == 0
 
 
+def test_missing_mark_while_held_leaves_liquidation_unverified() -> None:
+    """Codex review on #634: an accepted 1h mark gap while the position is
+    open means a liquidation cannot be ruled out there (SYNTHETIC data)."""
+    gappy = marks(5)
+    gap = D0 + DAY + 5 * HOUR  # not a settlement hour
+    del gappy[gap]
+    run = simulate(
+        flat(5),
+        start=0,
+        marks=gappy,
+        funding=four_hourly(5),
+        margins=Tiers(Decimal("0.005")),
+        signals=signals(5, enter=0, leave=2),
+    )
+    assert run.liquidation_check == "UNVERIFIED"
+    assert run.unchecked_hours == (gap,)
+
+
 def test_missing_mark_at_a_settlement_fails_closed() -> None:
     gappy = marks(5)
     del gappy[D0 + DAY + 4 * HOUR]

@@ -129,7 +129,7 @@ the PAXG record above is unchanged.
 | Start | **2026-12-06 00:00 UTC** (fixed), with C2's warm-up days before it |
 | Fills and costs | Signal at the 1d close, fill at the next open; 5 bps taker fee + 5 bps slippage per side |
 | Funding | Each settled rate × units × that hour's mark open while the position is open. A settlement at an open is applied before that open's entry or exit (the carry convention). A settlement Binance did not publish is no funding (#629). |
-| Liquidation | Every hour while open: isolated balance at the hour's mark low ≤ maintenance (tier file) → total loss of the margin. Without the tier file the check is `UNVERIFIED` and blocks FORWARD_PASS. |
+| Liquidation | Every hour while open: isolated balance at the hour's mark low ≤ maintenance (tier file) → total loss of the margin. Without the tier file, or for any held hour with no published mark (listed in `liquidation_unchecked_hours`), the check is `UNVERIFIED` and blocks FORWARD_PASS. |
 | Review | After 6 months AND ≥ 10 closed trades. FORWARD_PASS needs expectancy after costs > 0, return/drawdown ≥ the XAUUSDT perpetual's buy-and-hold (1×, same costs and funding), max drawdown ≤ 15% and no liquidation. A liquidation is FAIL at once. |
 | Information only | PAXGUSDT Spot buy-and-hold over the same dates (E2v costs). A descriptive section reports XAUUSDT funding (a missing settlement counts as a zero slot), basis vs PAXGUSDT close, and weekend vs weekday behaviour. Never judged. |
 
