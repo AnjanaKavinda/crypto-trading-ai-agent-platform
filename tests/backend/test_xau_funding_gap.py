@@ -7,6 +7,7 @@ real.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -105,3 +106,51 @@ def test_fetch_accepts_the_gap_and_the_api_reports_it(
         "XAUUSDT missing funding settlement 2026-01-05T08:00:00+00:00:"
         " none published by Binance; no funding paid or received"
     ]
+
+
+def test_gold_informational_lists_the_gap_and_counts_it_as_zero(
+    tmp_path: Path,
+) -> None:
+    """Codex review on #630: GI keeps the gap's audit trail and its annualised
+    funding mean counts the missing slot as no funding (SYNTHETIC data)."""
+    from decimal import Decimal
+
+    from trading_platform_api.research.candles import format_candle_csv
+    from trading_platform_api.research.gold_study import (
+        GoldStudyProtocol,
+        gold_informational,
+    )
+
+    with gold_client(missing_funding=True) as client:
+        documents = fetch(client)
+    folder = tmp_path / "um-futures"
+    folder.mkdir()
+    for name, document in documents.items():
+        interval = document.split(" interval=", 1)[1].split()[0]
+        (folder / f"XAUUSDT_{name}_{interval}.csv").write_text(
+            document, encoding="utf-8", newline="\n"
+        )
+    paxg = tmp_path / "PAXGUSDT_1h.csv"
+    paxg.write_text(
+        format_candle_csv(
+            source="synthetic",
+            symbol="PAXGUSDT",
+            timeframe="1h",
+            fetched_at=datetime(2026, 1, 6, tzinfo=UTC),
+            rows=[
+                (at, "2650", "2651", "2649", "2650", "1", at + HOUR_MS - 1)
+                for at in range(FIRST, FIRST + 12 * HOUR_MS, HOUR_MS)
+            ],
+        ),
+        encoding="utf-8",
+    )
+    gi = gold_informational(tmp_path, paxg, GoldStudyProtocol())
+    assert gi["status"] == "INFORMATIONAL_NEVER_JUDGED", gi
+    assert gi["funding_events"] == [
+        "XAUUSDT missing funding settlement 2026-01-05T08:00:00+00:00:"
+        " none published by Binance; no funding paid or received"
+    ]
+    # Two published settlements of 0.00005 and one missing slot (zero), 4h grid.
+    assert gi["funding_mean_annualised"] == (
+        Decimal("0.0001") / Decimal(3) * Decimal(365 * 6)
+    )

@@ -741,7 +741,9 @@ Futures fetch and the OF2 API. It is **not** a `funding-carry-8h` symbol.
   - Klines, premium and mark checks are unchanged. The events are listed in
     the API's `accepted_exchange_events`. Every forward report lists them in
     `exchange_events` and Limitations.
-  - No gold-study verdict changes; GI stays informational.
+  - No gold-study verdict changes; GI stays informational. GI lists the
+    events (`funding_events`) and counts each missing settlement as a zero
+    slot in its annualised funding mean.
 - `GET /api/research/futures/XAUUSDT` serves it with the recorded interval
   (`funding_interval_ms`) and the listing fields in `provenance`.
 

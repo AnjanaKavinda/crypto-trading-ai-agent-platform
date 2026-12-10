@@ -271,6 +271,9 @@ def gold_informational(
             basis.append((at, close / paxg[at] - 1))
     rates = [Decimal(row[1]) for row in funding.rows]
     hours = int(funding.interval.removesuffix("h"))
+    # XAUUSDT funding-gap rule (#629): a missing settlement means no funding
+    # at that time, so the annualised mean counts it as a zero slot.
+    missing = sum("missing funding settlement" in e for e in funding.events)
     weekend = lambda at: at.weekday() >= 5  # noqa: E731
     return {
         "status": "INFORMATIONAL_NEVER_JUDGED",
@@ -283,10 +286,13 @@ def gold_informational(
             Decimal(sum(r > 0 for r in rates)) / Decimal(len(rates)) if rates else None
         ),
         "funding_mean_annualised": (
-            sum(rates, Decimal(0)) / Decimal(len(rates)) * Decimal(365 * 24 // hours)
+            sum(rates, Decimal(0))
+            / Decimal(len(rates) + missing)
+            * Decimal(365 * 24 // hours)
             if rates
             else None
         ),
+        "funding_events": list(funding.events),
         "basis_vs_paxg_close": _stats([b for _, b in basis]),
         "basis_weekend": _stats([b for at, b in basis if weekend(at)]),
         "basis_weekday": _stats([b for at, b in basis if not weekend(at)]),
@@ -500,6 +506,13 @@ def to_markdown_gold(report: dict[str, Any]) -> str:
             f"- Basis vs PAXG close: mean {_pct(basis.get('mean'))}, min "
             f"{_pct(basis.get('min'))}, max {_pct(basis.get('max'))}.",
         ]
+        funding_events = gi.get("funding_events") or []
+        lines.append(
+            "- XAUUSDT funding exchange events (accepted; a missing settlement"
+            " means no funding at that time): "
+            + ("; ".join(funding_events) if funding_events else "none")
+            + "."
+        )
         gi_events = gi.get("exchange_events") or []
         lines.append(
             "- PAXGUSDT 1h exchange_events (Amendment 1): "
