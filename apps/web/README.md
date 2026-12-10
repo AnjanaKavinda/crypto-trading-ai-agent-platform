@@ -37,6 +37,18 @@ summary, and display-only line-width settings. Periods and calculations remain
 backend supplied. Volume visibility is now shared by its pill and picker.
 Reset display restores Beginner defaults; chart Reset still resets zoom/scale.
 
+Display defaults (#635): a browser without saved preferences starts Beginner
+with two overlays, EMA20 and EMA50, plus Volume; Pro starts with EMA20, EMA50
+and Bollinger Bands and then keeps the owner's selection. Saved choices are
+never rewritten. The chart legend opens expanded (the collapse choice is
+remembered) and shows each series' latest value, or the hovered candle's value
+while hovering. Each price-pane overlay is named on the price axis (EMA20, BB↑,
+BB mid, BB↓, VWAP). Bollinger Bands use one neutral hue: thin dashed bands and a
+dotted mid line. A moving average whose period exceeds about a third of the
+loaded candles is labelled "warming up — limited history" and draws no points
+before 3 × period candles, so EMA 500 on a 501-candle snapshot is never shown as
+a normal line.
+
 Order-flow Tools shares the same VWAP instance as Indicators in Pro. This is
 the backend's snapshot-anchored candle approximation, not session/trade VWAP.
 Unavailable snapshot inputs keep it disabled with a reason. Candle volume
