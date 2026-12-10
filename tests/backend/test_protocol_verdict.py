@@ -295,6 +295,15 @@ def test_tournament_report_mismatch_fails_closed(tmp_path: Path) -> None:
     tuned["candidates"][1]["strategy"]["fast_period"] = 21
     with pytest.raises(ValueError, match="'C2' is not the pre-registered rule"):
         record(tuned)
+    # Codex review on #640: a status of the wrong row's role is refused.
+    swapped = json.loads(json.dumps(report))
+    swapped["candidates"][0]["verdict"]["status"] = "GOLD_PASS"
+    with pytest.raises(ValueError, match="verdict status 'GOLD_PASS'"):
+        record(swapped)
+    swapped = json.loads(json.dumps(report))
+    swapped["candidates"][0]["gold_verdict"]["status"] = "TOURNAMENT_PASS"
+    with pytest.raises(ValueError, match="verdict status 'TOURNAMENT_PASS'"):
+        record(swapped)
     short = json.loads(json.dumps(report))
     short["candidates"].pop()
     with pytest.raises(ValueError, match="C1 to C9 exactly once"):

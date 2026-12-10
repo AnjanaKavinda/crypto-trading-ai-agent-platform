@@ -35,6 +35,13 @@ GOLD_STUDY = "GOLD_STUDY"
 # tournament v1 report. One entry per candidate (overall verdict, with each
 # set's hurdle result as a reason) plus one per candidate for the S5 gold check.
 TOURNAMENT = "SPOT_CANDIDATE_TOURNAMENT"
+# Each tournament row's role has its own statuses (Codex review on #640).
+TOURNAMENT_OVERALL = frozenset(
+    {"TOURNAMENT_PASS", "PROVISIONAL_PASS", "FAIL", "INCONCLUSIVE"}
+)
+TOURNAMENT_GOLD = frozenset(
+    {"GOLD_PASS", "GOLD_FAIL", "GOLD_INCONCLUSIVE", "UNAVAILABLE"}
+)
 CANDIDATE_STATUSES = {
     FUTURES_CARRY: frozenset({"PASS", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"}),
     GOLD_STUDY: frozenset({"GOLD_HIST_PASS", "FAIL", "INCONCLUSIVE"}),
@@ -134,6 +141,12 @@ class ProtocolStudyVerdictRecord:
             raise ValueError("Candidate ids must be unique.")
         allowed = CANDIDATE_STATUSES[self.report_kind]
         for item in candidates:
+            if self.report_kind == TOURNAMENT:
+                allowed = (
+                    TOURNAMENT_GOLD
+                    if item.candidate_id.endswith("-S5")
+                    else TOURNAMENT_OVERALL
+                )
             if item.status not in allowed:
                 raise ValueError(
                     f"Unknown {self.report_kind} verdict status {item.status!r}."
