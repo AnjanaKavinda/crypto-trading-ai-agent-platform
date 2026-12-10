@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from trading_platform_api.research.backtest import (
@@ -163,6 +163,71 @@ def _trade_signal(trade: Trade, candles: Sequence[Candle]) -> dict[str, Any]:
     }
 
 
+_DAYS_PER_MONTH = Decimal("30.436875")  # 365.2425 / 12
+
+
+def forward_card(
+    *,
+    prospective_start: datetime,
+    completed_through: datetime | None,
+    closed_trades: int,
+    required_trades: int,
+    review_date: datetime,
+    rule: str,
+    net_return: Decimal | None,
+    max_drawdown: Decimal | None,
+) -> dict[str, Any]:
+    """FW1 (#638): the forward card's fields, computed server-side.
+
+    ``rule`` is ``ALL`` (review needs both the date and the trades, as C2) or
+    ``ANY`` (either reaches it, as the protocol v2 pair). The review estimate
+    extrapolates the closed-trade rate since the prospective start; it is
+    labelled an estimate and is never used to judge anything.
+    """
+    if rule not in {"ALL", "ANY"}:
+        raise ValueError("Forward review rule must be ALL or ANY.")
+    through = completed_through or prospective_start
+    days = max(0, (through - prospective_start).days)
+    months = Decimal(days) / _DAYS_PER_MONTH
+    estimate: dict[str, Any] = {
+        "label": "estimate",
+        "basis": "closed-trade rate since the prospective start, extrapolated",
+    }
+    if closed_trades >= required_trades:
+        trades_date: datetime | None = through
+    elif closed_trades == 0 or days == 0:
+        trades_date = None
+    else:
+        per_day = Decimal(closed_trades) / Decimal(days)
+        remaining = Decimal(required_trades - closed_trades)
+        trades_date = through + timedelta(
+            days=int((remaining / per_day).to_integral_value(rounding=ROUND_CEILING))
+        )
+    if rule == "ALL":
+        estimated = None if trades_date is None else max(review_date, trades_date)
+    else:
+        estimated = (
+            review_date if trades_date is None else min(review_date, trades_date)
+        )
+    estimate["review_date"] = None if estimated is None else _iso(estimated)
+    if estimated is None:
+        estimate["reason"] = "NO_CLOSED_TRADES_YET"
+    return {
+        "days_in_forward": days,
+        "months_in_forward": months.quantize(Decimal("0.01")),
+        "closed_trades": closed_trades,
+        "required_trades": required_trades,
+        "review_date": _iso(review_date),
+        "review_rule": rule,
+        "net_return_after_costs": net_return,
+        "max_drawdown": max_drawdown,
+        "last_evaluated_close": None
+        if completed_through is None
+        else _iso(completed_through),
+        "estimated_review": estimate,
+    }
+
+
 FORWARD_STRATEGIES: dict[str, ForwardStrategy] = {
     "trend-daily-regime": TrendDailyRegime(),
     "range-reversion-4h": RangeReversion4h(),
@@ -269,6 +334,7 @@ def forward_stage(
         "win_rate": stats.win_rate,
         "expectancy": stats.expectancy,
         "max_drawdown": None if curve is None else curve.max_drawdown,
+        "net_return": None if curve is None else curve.total_return,
         "review_point": {
             "trades": review.trades,
             "date": _iso(review_at),

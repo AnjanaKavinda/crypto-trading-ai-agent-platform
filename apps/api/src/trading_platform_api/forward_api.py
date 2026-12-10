@@ -34,8 +34,11 @@ from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
 from trading_platform_api.lineage.store import SqlAlchemyLineageStore
 from trading_platform_api.lineage.tables import records
 from trading_platform_api.research.candles import TIMEFRAME_SECONDS, Candle
+from trading_platform_api.research.evaluation import WalkForwardProtocol
 from trading_platform_api.research.forward import (
     FORWARD_STRATEGIES,
+    _day,
+    forward_card,
     forward_record,
     history_start,
 )
@@ -307,6 +310,92 @@ async def stitched_history(
     return str(latest["symbol"]), candles
 
 
+C2_STRATEGY_ID = "ema-cross-1d"
+
+
+async def c2_records(
+    spot: Any, *, now: datetime, correlation_id: str | None
+) -> dict[str, Any]:
+    """FW1 (#638): C2 ema-cross-1d v1's forward records, one per instrument.
+
+    PAXGUSDT is the E2v record on the persisted PAXG 1d snapshots; XAUUSDT is
+    the R1 perpetual record on the daily check's validated files (#633). Each
+    fails closed on its own with a reason; nothing is estimated in its place.
+    """
+    from trading_platform_api.signal_engine_api import (
+        XauForwardUnavailable,
+        paxg_record,
+        xau_record,
+    )
+
+    records: list[dict[str, Any]] = []
+
+    def card(record: dict[str, Any]) -> dict[str, Any]:
+        review = record["review_point"]
+        curve = record.get("strategy_curve")
+        return forward_card(
+            prospective_start=record["prospective_start"],
+            completed_through=record["completed_through"],
+            closed_trades=int(record["closed_trades"]),
+            required_trades=int(review["closed_trades"]),
+            review_date=review["date"],
+            rule="ALL",
+            net_return=None if curve is None else curve.total_return,
+            max_drawdown=None if curve is None else curve.max_drawdown,
+        )
+
+    try:
+        if spot is None:
+            raise error(503, "FORWARD_SNAPSHOTS_UNAVAILABLE")
+        paxg = await paxg_record(spot, now=now, correlation_id=correlation_id)
+        records.append(
+            {"instrument": "PAXGUSDT", "market": "spot", **paxg, "card": card(paxg)}
+        )
+    except (StrategySignalApiError, ValueError) as exc:
+        code = (
+            exc.code
+            if isinstance(exc, StrategySignalApiError)
+            else "FORWARD_STAGE_UNVERIFIED"
+        )
+        records.append(
+            {
+                "instrument": "PAXGUSDT",
+                "market": "spot",
+                "status": "UNAVAILABLE",
+                "reason": code,
+            }
+        )
+    try:
+        xau = xau_record(now=now)
+        if "strategy_curve" not in xau:  # prospective start not reached yet
+            raise XauForwardUnavailable(str(xau["reason"]))
+        records.append(
+            {"instrument": "XAUUSDT", "market": "usdm", **xau, "card": card(xau)}
+        )
+    except XauForwardUnavailable as exc:
+        records.append(
+            {
+                "instrument": "XAUUSDT",
+                "market": "usdm",
+                "status": "UNAVAILABLE",
+                "reason": str(exc),
+            }
+        )
+    result: dict[str, Any] = _jsonable(
+        {
+            "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+            "strategy": {"strategy_id": C2_STRATEGY_ID, "version": 1},
+            "records": records,
+            "authority": {
+                "qualification_authorized": False,
+                "approval_authorized": False,
+                "execution_authorized": False,
+            },
+        }
+    )
+    return result
+
+
 def create_forward_router() -> APIRouter:
     router = APIRouter(prefix="/api/research/forward", tags=["forward-research"])
 
@@ -375,6 +464,15 @@ def create_forward_router() -> APIRouter:
         request: Request,
         version: int = Query(default=1, ge=1),
     ) -> JSONResponse:
+        if strategy_id == C2_STRATEGY_ID and version == 1:
+            service(request)  # same local-research gate as the other records
+            return await respond(
+                c2_records(
+                    request.app.state.spot_research_service,
+                    now=datetime.now(UTC),
+                    correlation_id=request.state.correlation_id,
+                )
+            )
         strategy = FORWARD_STRATEGIES.get(strategy_id)
         if strategy is None or strategy.version != version:
             raise error(404, "FORWARD_STRATEGY_NOT_REGISTERED")
@@ -409,6 +507,21 @@ def create_forward_router() -> APIRouter:
             except ValueError as exc:
                 raise error(422, "FORWARD_HISTORY_INSUFFICIENT", str(exc)) from exc
             record["historical_verdict"] = None if verdict is None else view(verdict)
+            summary = record["forward"]
+            review = summary["review_point"]
+            last_open = min(candles[-1].open_time for candles in series.values())
+            record["card"] = forward_card(
+                prospective_start=_day(WalkForwardProtocol().prospective_start),
+                completed_through=last_open + step,
+                closed_trades=summary["closed_trades"],
+                required_trades=review["trades"],
+                review_date=datetime.fromisoformat(
+                    review["date"].replace("Z", "+00:00")
+                ),
+                rule="ANY",
+                net_return=summary.get("net_return"),
+                max_drawdown=summary.get("max_drawdown"),
+            )
             result: dict[str, Any] = _jsonable(record)
             return result
 

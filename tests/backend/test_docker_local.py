@@ -87,6 +87,7 @@ READ_ID = "00000000-0000-4000-8000-000000000001"
         "/api/research/forward/verdicts",
         "/api/research/forward/trend-daily-regime",
         "/api/research/forward/range-reversion-4h",
+        "/api/research/forward/ema-cross-1d",
         "/api/signals",
         f"/api/signals/{READ_ID}",
         "/api/research/signal-engine/schedule",
