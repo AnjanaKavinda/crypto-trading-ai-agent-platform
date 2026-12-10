@@ -4,7 +4,8 @@
 // full indicator/analysis pass, so it is never repeated needlessly). Also the
 // selected coin/timeframe shared by every tab. Read-only: nothing here
 // refreshes providers or writes to the API.
-import { listSupportedSymbols } from "./research-api.mjs";
+import { listSupportedSymbols, readReadiness } from "./research-api.mjs";
+import { servedTimeframes } from "./served-timeframes.mjs";
 import { deskSelection, DESK_TIMEFRAMES, saveSelection } from "./desk-state.mjs";
 import { readWatchlist, readWatchlistEntry, supportedWatchlistSymbols, watchlistRow } from "./watchlist-state.mjs";
 import { readForwardStage, readForwardVerdicts } from "./forward-api.mjs";
@@ -17,6 +18,9 @@ export function createDesk({ fetcher = globalThis.fetch, storage = null, search 
   let selection = null;
   let forwardStages = null;
   let forwardVerdicts = null;
+  // #614 B0b: the validated intervals the API serves (readiness), read once.
+  let served = [...DESK_TIMEFRAMES];
+  let servedRequest = null;
   const entryKey = (instrumentId, timeframe) => `${instrumentId}|${timeframe}`;
   const notify = (change) => {
     for (const listener of listeners) listener(selection, change);
@@ -59,15 +63,23 @@ export function createDesk({ fetcher = globalThis.fetch, storage = null, search 
       for (const key of [...entries.keys()]) if (!timeframe || key.endsWith(`|${timeframe}`)) entries.delete(key);
       notify({ invalidated: timeframe ?? "all" });
     },
+    // The served (validated) Spot intervals; the known set if readiness fails.
+    servedTimeframes() {
+      servedRequest ??= readReadiness(fetcher).then((readiness) => { served = servedTimeframes(readiness); return served; },
+        () => { served = [...DESK_TIMEFRAMES]; return served; });
+      return servedRequest;
+    },
+    served: () => [...served],
     async selection() {
       if (!selection) {
+        await desk.servedTimeframes();
         let symbols = [];
         try {
           symbols = await desk.symbols();
         } catch {
           symbols = [];
         }
-        selection ??= deskSelection({ search, storage, symbols, timeframes: DESK_TIMEFRAMES });
+        selection ??= deskSelection({ search, storage, symbols, timeframes: served });
         if (selection.instrumentId) saveSelection(storage, selection);
       }
       return selection;
@@ -78,7 +90,7 @@ export function createDesk({ fetcher = globalThis.fetch, storage = null, search 
     // Change the shared coin and/or timeframe; every tab is told.
     select(next) {
       const updated = { ...selection, ...next };
-      if (!DESK_TIMEFRAMES.includes(updated.timeframe)) return selection;
+      if (!served.includes(updated.timeframe)) return selection;
       if (updated.instrumentId === selection?.instrumentId && updated.timeframe === selection?.timeframe) return selection;
       selection = updated;
       saveSelection(storage, selection);

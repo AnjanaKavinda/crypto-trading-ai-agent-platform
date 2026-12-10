@@ -4,7 +4,8 @@
 // signal engine or the journal, and nothing is interpolated across a gap.
 // WebSocket, fetch and timers are injected so tests use labelled synthetic
 // messages and never touch the network.
-import { BOOK_STATUS, bookDiff, bookSnapshot, createBook, resetBook, topLevels } from "./live-book.mjs";
+import { BOOK_STATUS, bookDiff, bookSnapshot, createBook, resetBook } from "./live-book.mjs";
+import { createColumnBuffer, createTradeBuffer } from "./bookmap-data.mjs";
 
 export const LIVE_STATUS = Object.freeze({
   OFF: "OFF", CONNECTING: "CONNECTING", SYNCING: "SYNCING", LIVE: "LIVE", GAP: "GAP", DISCONNECTED: "DISCONNECTED",
@@ -60,18 +61,18 @@ export function intervalOpen(time, interval) {
   const match = /^(\d+)([mhdw])$/.exec(String(interval ?? ""));
   if (!match) return null;
   const size = Number(match[1]) * UNIT_MS[match[2]];
-  const offset = match[2] === "w" ? 4 * UNIT_MS.d : 0; // 1970-01-05 was a Monday
+  const offset = match[2] === "w" ? 4 * UNIT_MS.d : match[2] === "d" && match[1] === "3" ? UNIT_MS.d : 0; // Mondays; 3d on epoch + 1 day (the API's grid)
   return Math.floor((time - offset) / size) * size + offset;
 }
 
-// #613 F4: 30 minutes of trades and book columns.
+// 30 minutes of trade objects (CVD, delta, status bar); the Bookmap keeps 60
+// minutes of 250 ms book columns and trades in typed arrays (#614 B1), and the
+// footprint keeps per-minute cells since connect (#614 B5).
 export const KEEP_MS = 30 * 60_000;
 const KEEP_TRADES = 200_000;
 const KEEP_LIQUIDATIONS = 50;
-const KEEP_COLUMNS = 1800;
 const KEEP_CANDLES = 1000;
-// Book columns keep every level within this distance of the mid price.
-export const COLUMN_RANGE = 0.02;
+export const KEEP_MINUTE_CELLS = 24 * 60;
 
 // A display candle from a Binance kline (REST array or stream object).
 export function klineCandle(raw) {
@@ -82,23 +83,15 @@ export function klineCandle(raw) {
   return { openTime: k.t, closeTime: k.T, open, high, low, close, volume, exact: { open: String(k.o), high: String(k.h), low: String(k.l), close: String(k.c), volume: String(k.v) }, closed: Boolean(k.x) };
 }
 
-// A heatmap column: every resting level within COLUMN_RANGE of the mid price
-// (not only the best few), as flat [price, quantity, …] arrays.
-export function bookColumn(book, second) {
-  const { bids, asks } = topLevels(book, 1);
-  const mid = bids[0] && asks[0] ? (bids[0].price + asks[0].price) / 2 : bids[0]?.price ?? asks[0]?.price;
-  if (!Number.isFinite(mid)) return null;
-  const low = mid * (1 - COLUMN_RANGE);
-  const high = mid * (1 + COLUMN_RANGE);
+// The live book as numeric [price, quantity] levels (the full book: REST
+// snapshot plus @depth diffs).
+export function bookLevels(book) {
   const side = (map) => {
     const out = [];
-    for (const [price, quantity] of map) {
-      const value = Number(price);
-      if (value >= low && value <= high) out.push(value, Number(quantity));
-    }
-    return Float64Array.from(out);
+    for (const [price, quantity] of map) out.push([Number(price), Number(quantity)]);
+    return out;
   };
-  return { second, bids: side(book.bids), asks: side(book.asks) };
+  return { bids: side(book.bids), asks: side(book.asks) };
 }
 
 export function createLiveFeed({ market, symbol, interval = null, since = null, WebSocket: Socket = globalThis.WebSocket, fetch: fetcher = globalThis.fetch,
@@ -120,12 +113,17 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     markPrice: null,
     fundingRate: null,
     liquidations: [],
-    heatmap: [],
+    // #614 B1: 250 ms book columns and trades (typed arrays, 60 minutes).
+    columns: createColumnBuffer(),
+    tape: createTradeBuffer(),
+    bookVersion: 0,
     gaps: 0,
     interval: endpoints.klines ? interval : null,
     since,
     candles: new Map(),
     candleVersion: 0,
+    // #614 B5: per-minute cells since connect; footprint = them on the interval grid.
+    minuteCells: new Map(),
     footprint: new Map(),
     klineError: null,
   };
@@ -206,36 +204,37 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     if (status !== state.status) setStatus(status);
   };
 
-  // A heatmap column once a second (F4: every level near the price).
+  // #614 B1: one book column per 250 ms slot from the full live book.
   const sampleBook = (time) => {
     if (state.book.status !== BOOK_STATUS.LIVE) return;
-    const second = Math.floor(time / 1000);
-    if (state.heatmap.at(-1)?.second === second) return;
-    const column = bookColumn(state.book, second);
-    if (!column) return;
-    state.heatmap.push(column);
-    while (state.heatmap.length > KEEP_COLUMNS || (state.heatmap.length && state.heatmap[0].second < second - KEEP_MS / 1000)) state.heatmap.shift();
+    const { bids, asks } = bookLevels(state.book);
+    if (state.columns.push(time, bids, asks)) state.bookVersion += 1;
   };
 
-  // The footprint candle a trade belongs to: the kline grid of the interval.
+  // #614 B5: trades go into per-minute cells (kept since connect) and into
+  // the footprint candle of the interval on screen; a timeframe change
+  // re-buckets the minute cells, so no candle loses its cells.
+  const addCell = (map, open, exactPrice, side, quantity) => {
+    const cells = map.get(open) ?? new Map();
+    const cell = cells.get(exactPrice) ?? { bid: 0, ask: 0 };
+    if (side === "buy") cell.ask += quantity; else cell.bid += quantity;
+    cells.set(exactPrice, cell);
+    map.set(open, cells);
+  };
   const footprintOpen = (time) => {
     const open = intervalOpen(time, state.interval);
     if (open !== null) return open;
     return [...state.candles.values()].find((candle) => candle.openTime <= time && time <= candle.closeTime)?.openTime ?? null;
   };
   const addToFootprint = (trade, exactPrice) => {
+    const minute = Math.floor(trade.time / 60_000) * 60_000;
+    addCell(state.minuteCells, minute, exactPrice, trade.side, trade.quantity);
+    if (state.minuteCells.size > KEEP_MINUTE_CELLS) state.minuteCells.delete(state.minuteCells.keys().next().value);
     const open = footprintOpen(trade.time);
-    if (open === null) return;
-    const cells = state.footprint.get(open) ?? new Map();
-    const cell = cells.get(exactPrice) ?? { bid: 0, ask: 0 };
-    if (trade.side === "buy") cell.ask += trade.quantity; else cell.bid += trade.quantity;
-    cells.set(exactPrice, cell);
-    state.footprint.set(open, cells);
+    if (open !== null) addCell(state.footprint, open, exactPrice, trade.side, trade.quantity);
   };
-  // After a timeframe change the footprint is rebuilt from the kept trades.
   const rebuildFootprint = () => {
-    state.footprint = new Map();
-    for (const trade of state.trades) addToFootprint(trade, trade.exact);
+    state.footprint = rebucketMinuteCells(state.minuteCells, state.interval);
   };
 
   const onTrade = (data) => {
@@ -248,14 +247,18 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     const trade = { time, price, quantity, side, exact: String(data.p) };
     state.trades.push(trade);
     while (state.trades.length > KEEP_TRADES || state.trades[0].time < time - KEEP_MS) state.trades.shift();
+    state.tape.push(time, price, quantity, side);
     state.cvd += signed;
     state.cvdPoints.push({ time, value: state.cvd });
     while (state.cvdPoints.length > KEEP_TRADES || state.cvdPoints[0].time < time - KEEP_MS) state.cvdPoints.shift();
     // Footprint since connect: bid (sell aggressor) and ask (buy aggressor) volume per exact price.
     addToFootprint(trade, trade.exact);
     // Tick-by-tick: the forming candle follows each trade until the next kline message.
-    const forming = [...state.candles.values()].findLast?.((candle) => candle.openTime <= time && time <= candle.closeTime)
-      ?? [...state.candles.values()].reverse().find((candle) => candle.openTime <= time && time <= candle.closeTime);
+    // O(1) on the interval grid (a burst of trades must not copy every candle).
+    const gridOpen = intervalOpen(time, state.interval);
+    const onGrid = gridOpen === null ? null : state.candles.get(gridOpen);
+    const forming = onGrid && onGrid.openTime <= time && time <= onGrid.closeTime ? onGrid
+      : gridOpen !== null ? null : [...state.candles.values()].reverse().find((candle) => candle.openTime <= time && time <= candle.closeTime);
     if (forming && !forming.closed) {
       forming.close = price;
       forming.exact.close = String(data.p);
@@ -348,7 +351,9 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     state.cvd = 0;
     state.cvdPoints = [];
     state.deltaSeconds = new Map();
-    state.heatmap = [];
+    state.columns = createColumnBuffer();
+    state.tape = createTradeBuffer();
+    state.minuteCells = new Map();
     state.footprint = new Map();
     state.retryAt = null;
     setStatus(LIVE_STATUS.CONNECTING);
@@ -413,4 +418,22 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
       emit();
     },
   };
+}
+
+// #614 B5: per-minute footprint cells summed onto an interval's candle grid.
+export function rebucketMinuteCells(minuteCells, interval) {
+  const footprint = new Map();
+  for (const [minute, cells] of minuteCells) {
+    const open = intervalOpen(minute, interval);
+    if (open === null) continue;
+    const target = footprint.get(open) ?? new Map();
+    for (const [price, cell] of cells) {
+      const sum = target.get(price) ?? { bid: 0, ask: 0 };
+      sum.bid += cell.bid;
+      sum.ask += cell.ask;
+      target.set(price, sum);
+    }
+    footprint.set(open, target);
+  }
+  return footprint;
 }

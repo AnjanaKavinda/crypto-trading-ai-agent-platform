@@ -69,15 +69,16 @@ export function loadPanelSizes(storage) {
       if (Number.isFinite(value) && value > 0 && value < 100) sizes[panel.id] = value;
     }
     const minimised = Array.isArray(saved?.minimised) ? saved.minimised.filter((id) => PANELS.some((panel) => panel.id === id)) : [];
-    return { sizes, minimised: [...new Set(minimised)] };
+    // #614 B7: on Spot the Liquidation map (Futures only) stays minimised unless opened there.
+    return { sizes, minimised: [...new Set(minimised)], spotLiquidationOpen: saved?.spotLiquidationOpen === true };
   } catch {
-    return { sizes: defaultSizes(), minimised: [] };
+    return { sizes: defaultSizes(), minimised: [], spotLiquidationOpen: false };
   }
 }
 
 export function savePanelSizes(storage, state) {
   try {
-    storage?.setItem(PANEL_SIZES_KEY, JSON.stringify({ sizes: state.sizes, minimised: state.minimised }));
+    storage?.setItem(PANEL_SIZES_KEY, JSON.stringify({ sizes: state.sizes, minimised: state.minimised, spotLiquidationOpen: Boolean(state.spotLiquidationOpen) }));
     return true;
   } catch {
     return false;
@@ -103,4 +104,17 @@ export function toggleMinimised(state, id) {
 // narrow strip, an 8 px divider between neighbours.
 export function panelColumns(state, ids) {
   return ids.map((id, index) => `${state.minimised.includes(id) ? "2.6rem" : `minmax(0, ${Number(state.sizes[id].toFixed(4))}fr)`}${index < ids.length - 1 ? " 8px" : ""}`).join(" ");
+}
+
+// #614 B7: the minimised panes for a market. The Liquidation map is a
+// Futures tool: auto-minimised on Spot (unless opened there), restored on
+// Futures to whatever the owner chose there.
+export function effectiveMinimised(state, market) {
+  const futuresChoice = state.minimised.filter((id) => id !== "liquidation" || market === "futures");
+  if (market === "futures") return state.minimised;
+  return state.spotLiquidationOpen ? futuresChoice : [...new Set([...futuresChoice, "liquidation"])];
+}
+export function toggleMinimisedFor(state, id, market) {
+  if (id === "liquidation" && market !== "futures") return { ...state, spotLiquidationOpen: !state.spotLiquidationOpen };
+  return toggleMinimised(state, id);
 }

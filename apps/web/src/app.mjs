@@ -6,7 +6,7 @@
 import { mountJournal, snapshotDecisionEligibility } from "./decision-journal.mjs";
 import { markerAnchors, markerDetailHeader, markerFieldDisplay, markersBindingError, MARKER_LABELS, sizingInputs, tradeDetails } from "./strategy-markers.mjs";
 import { mountIndicatorDialog } from "./indicator-dialog.mjs";
-import { BROWSER_STUDY_IDS, rowActive, rowsForSet } from "./indicator-catalog.mjs";
+import { BROWSER_STUDY_IDS, rowActive, rowsForSet, studySettings } from "./indicator-catalog.mjs";
 import { browserStudy } from "./study-series.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
@@ -15,9 +15,12 @@ import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
-import { barData, footprintBars, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry } from "./chart-series.mjs";
+import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, VP_STRIP } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
-import { renderBookmap } from "./bookmap-panel.mjs";
+import { createBookmapView } from "./bookmap-panel.mjs";
+import { createTimeAndSales } from "./time-and-sales.mjs";
+import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
+import { defaultPriceStep } from "./bookmap-data.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
 import { mountSignalsPanel } from "./signals-panel.mjs";
@@ -75,8 +78,9 @@ import {
   SPOT_ANALYSIS_IDS,
   validateSnapshot,
 } from "./workspace-state.mjs";
-import { DESK_TIMEFRAMES, timeframeLabel } from "./desk-state.mjs";
-import { intervalSeconds, LIVE_ONLY_REASON, LIVE_ONLY_TIMEFRAMES } from "./timeframes.mjs";
+import { timeframeLabel } from "./desk-state.mjs";
+import { intervalSeconds, LIVE_ONLY_REASON } from "./timeframes.mjs";
+import { liveOnlyTimeframes } from "./served-timeframes.mjs";
 import { change24h } from "./today-state.mjs";
 import { markerStrategyOptions, parseStrategyKey, timeframeMismatch, verdictBanner } from "./strategy-studies.mjs";
 import { movePane, niceTicks, orderedPanes, PANE_DEFINITIONS, paneRange } from "./chart-panes.mjs";
@@ -165,7 +169,7 @@ const EDUCATION = Object.freeze({
   },
 });
 
-const TIMEFRAMES = DESK_TIMEFRAMES;
+// #614 B0b: the validated timeframes come from the readiness API (desk.served()).
 const PRICE_UNIT_INDICATORS = new Set([
   "ema-20", "ema-50", "ema-500", "bollinger-bands-20", "atr-14", "macd-12-26-9",
 ]);
@@ -717,6 +721,8 @@ const layoutState = { fullscreen: false };
 let refreshChartMenus = () => {};
 // Set by mountCharts: pane collapse/move actions.
 let chartHandlers = { onPane: () => {}, onStudy: () => {} };
+// #614 B3: the DOM side ladder toggle in the tool rail (set by mountCharts).
+let ladderToggle = null;
 
 // U4: the owner's own annotations (browser-only, never evidence or API data).
 const drawingState = { tool: "cursor", pending: [] };
@@ -1142,6 +1148,23 @@ function renderDrawingTools(mode, onChange, onClear) {
     });
     nav.append(button);
   }
+  // #614 B3: show or hide the DOM side ladder (live book) on every chart.
+  if (ladderToggle) {
+    const button = element("button", undefined, "drawing-tool rail-toggle");
+    const icon = svgNode("svg", { viewBox: "0 0 24 24", width: 20, height: 20, "aria-hidden": "true", focusable: "false", class: "drawing-icon" });
+    icon.append(svgNode("path", { d: "M14 5h6M11 9h9M15 13h5M9 17h11M4 3v18", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round" }));
+    button.append(icon);
+    button.type = "button";
+    button.dataset.control = "toggle-dom-ladder";
+    button.setAttribute("aria-pressed", String(ladderToggle.on()));
+    button.title = "DOM side ladder (live book at its prices) — Live view, not evidence";
+    button.setAttribute("aria-label", button.title);
+    button.addEventListener("click", () => {
+      ladderToggle.toggle();
+      button.setAttribute("aria-pressed", String(ladderToggle.on()));
+    });
+    nav.append(button);
+  }
   const status = $("#drawing-status");
   if (status) status.textContent = drawingStatusText();
   const note = $("#drawing-note-label");
@@ -1154,29 +1177,6 @@ function renderDrawingTools(mode, onChange, onClear) {
 
 
 const VOLUME_PROFILE_COLOR = "#f59e0b";
-const PROFILE_DECIMAL = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
-
-// The backend's candle-proxy volume profile for this exact snapshot, or null
-// when it is missing, unbound, not READY or malformed (nothing is inferred).
-function volumeProfileOverlay(snapshot) {
-  const analysis = snapshot?.spot_analysis?.["volume-profile"];
-  if (!["AVAILABLE", "PARTIAL"].includes(analysis?.status) ||
-      spotAnalysisBindingError(snapshot, "volume-profile", analysis)) return null;
-  const result = analysis.result;
-  if (result?.status !== "READY" || !Array.isArray(result.bins) ||
-      ![result.value_area_low, result.value_area_high].every((value) => PROFILE_DECIMAL.test(String(value)))) return null;
-  const valueArea = new Set(Array.isArray(result.value_area_bin_indices) ? result.value_area_bin_indices : []);
-  const bins = result.bins.flatMap((bin) =>
-    [bin?.lower_bound, bin?.upper_bound, bin?.assigned_volume].every((value) => PROFILE_DECIMAL.test(String(value)))
-      ? [{ lower: Number(bin.lower_bound), upper: Number(bin.upper_bound), volume: Number(bin.assigned_volume),
-        inValueArea: valueArea.has(bin.index), poc: bin.index === result.poc_bin_index }]
-      : []);
-  const pocBin = result.bins.find((bin) => bin?.index === result.poc_bin_index);
-  if (!bins.length || !pocBin) return null;
-  // The POC is a returned bin; its line sits at the bin centre (geometry only).
-  return { bins, pocLow: String(pocBin.lower_bound), pocHigh: String(pocBin.upper_bound),
-    pocLine: (Number(pocBin.lower_bound) + Number(pocBin.upper_bound)) / 2, vah: String(result.value_area_high), val: String(result.value_area_low) };
-}
 
 // One chart component (TradingView Lightweight Charts, #598) for the main
 // chart and the three desk panels (ctx). ctx: { id, target(), view, compact,
@@ -1308,12 +1308,19 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     target.replaceChildren(ctx.notes, ctx.inspector, ctx.host.stage, ctx.toolbar);
   }
   const host = ctx.host;
+  // #614 B3: the DOM side ladder keeps a strip free next to the price axis
+  // while the live book of this chart's symbol is on screen.
+  const ladderState = ctx.ladderBook?.(snapshot) ?? null;
+  // #614 B6: the volume profile (candle proxy, the chosen rows) gets its own strip too.
+  const vpRows = studySettings("volume-profile", preferences.studySettings?.["volume-profile"]).rows;
+  const profile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? candleVolumeProfile(validated, { rows: vpRows }) : null;
+  const rightStrip = (ladderState ? LADDER_STRIP : 0) + (profile ? VP_STRIP : 0);
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
   const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
-    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : ""].join("#");
+    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : "", `strip${rightStrip}`].join("#");
   const sameSnapshot = ctx.lastSnapshot === `${snapshot.snapshot_id}|${snapshot.timeframe}`;
   ctx.lastSnapshot = `${snapshot.snapshot_id}|${snapshot.timeframe}`;
   const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
@@ -1322,15 +1329,26 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     : Math.max(ctx.compact ? 220 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
   const bars = ctx.barsFor ? ctx.barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
   // F1: the volume profile's POC, VAH and VAL are labelled lines on the axis.
-  const profile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? volumeProfileOverlay(snapshot) : null;
   const profileLines = profile ? volumeProfileGeometry(profile, { plotWidth: 0, priceY: () => null }).lines : [];
   host.render({
     structure, style, scaleMode: chartView.scale, bars,
     overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines],
     height: priceHeight + panesHeight + 30,
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
-    keepRange: sameSnapshot, initialBars: ctx.initialBars,
+    keepRange: sameSnapshot, initialBars: ctx.initialBars, rightStrip,
   });
+  if (ladderState) {
+    if (!ctx.ladder || ctx.ladder.host !== host) {
+      ctx.ladder?.destroy();
+      ctx.ladder = attachDomLadder(host, { document, onTape: () => ctx.onTape?.() });
+      ctx.ladder.host = host;
+    }
+    ctx.ladderStep = defaultPriceStep(Number(lastCandle.values.close.numeric));
+    ctx.ladder.update(ladderState, { step: ctx.ladderStep, strip: LADDER_STRIP });
+  } else if (ctx.ladder) {
+    ctx.ladder.destroy();
+    ctx.ladder = null;
+  }
 
   // Overlay SVG (above the candles): clip, live boundary, gap, SMC shapes,
   // volume profile, drawings and strategy markers; then the panel layer.
@@ -1401,7 +1419,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": clipUrl, "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
       group.append(svgNode("title", {}));
       group.firstChild.textContent = "Volume profile (candle proxy): each candle's volume at its typical price";
-      for (const bar of volumeProfileGeometry(profile, { plotWidth: width, priceY: g.priceY }).bars) {
+      for (const bar of volumeProfileGeometry(profile, { plotWidth: width, priceY: g.priceY, strip: { right: width - (ladderState ? LADDER_STRIP : 0), width: VP_STRIP } }).bars) {
         group.append(svgNode("rect", { x: bar.x, y: bar.y, width: bar.width, height: bar.height, class: bar.className, "fill-opacity": bar.opacity }));
       }
       svg.insertBefore(group, svg.firstChild?.nextSibling ?? null);
@@ -1487,7 +1505,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       valueAt.set(overlay.className, overlay.data);
     }
     if (row.id === "volume-profile" && profile) {
-      const text = element("span", `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy)`, "legend-label legend-volume-profile");
+      const text = element("span", `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy, ${profile.rows} rows)`, "legend-label legend-volume-profile");
       text.style.color = VOLUME_PROFILE_COLOR;
       group.append(text);
     }
@@ -1603,7 +1621,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     const note = element("p", undefined, "live-only-note");
     note.id = "chart-live-only";
     note.append(element("strong", "Live view — not evidence"),
-      ` · ${timeframeLabel(snapshot.timeframe)} candles from the public Binance stream (REST history + kline stream). Indicators, plain reading, strategy markers and Record my decision need a validated snapshot (1h, 4h, 1D) and are off here.`);
+      ` · ${timeframeLabel(snapshot.timeframe)} candles from the public Binance stream (REST history + kline stream). Indicators, plain reading, strategy markers and Record my decision need a validated snapshot (a served timeframe) and are off here.`);
     ctx.notes.append(note);
   }
   if (main && ctx.offerLive && !live.length && snapshot.data_quality?.status === "STALE") {
@@ -1855,6 +1873,28 @@ export async function mountCharts({ desk }) {
   MAIN_CHART.liveCandles = () => liveDisplayCandles("spot", liveTimeframe ? selectedSymbol() : snapshot?.symbol, chartTimeframe());
   MAIN_CHART.offerLive = () => live.setEnabled(true);
   MAIN_CHART.liveError = () => live.state()?.klineError ?? null;
+  // #614 B3: the DOM side ladder (tool-rail toggle, remembered per browser):
+  // the live book when it is this chart's market and symbol.
+  let ladderOn = loadLadderOn(localStorage);
+  const ladderBook = (market) => (shown) => {
+    if (!ladderOn || !live.enabled()) return null;
+    const state = live.state();
+    return state && state.market === market() && state.symbol === shown?.symbol ? state : null;
+  };
+  const openTape = () => {
+    singleTape.open();
+    $("#ladder-slot")?.scrollIntoView({ block: "nearest" });
+  };
+  MAIN_CHART.ladderBook = ladderBook(() => "spot");
+  MAIN_CHART.onTape = openTape;
+  ladderToggle = {
+    on: () => ladderOn,
+    toggle: () => {
+      ladderOn = !ladderOn;
+      saveLadderOn(localStorage, ladderOn);
+      redrawChart();
+    },
+  };
 
   // The three desk panels: the same chart component, one shared time window
   // and a shared crosshair.
@@ -1915,13 +1955,30 @@ export async function mountCharts({ desk }) {
       data_quality: { status: "LIVE" }, indicators: {}, spot_analysis: {}, candles: [] } : null;
   };
   const PANEL_NOTES = {
-    heatmap: "Bookmap-style: resting bid and ask size (blue → red, larger is hotter) behind the last-trade price line, trade bubbles sized by quantity (green buy, red sell, large prints labelled) and volume per second, since connect.",
-    footprint: "ATAS-style footprint for candles since connect: bid × ask per price row, 3:1 imbalances (green/red), the POC boxed, delta (Δ) and volume (V) under each bar. Earlier candles: footprint needs trade history.",
+    heatmap: "Bookmap v2: resting book every 250 ms (blue → red, larger is hotter), the current book projected right of now, last-trade line, trade bubbles (green buy, red sell) and volume, since connect. Drag to pan, wheel to zoom price.",
+    footprint: "ATAS-style footprint for candles since connect: bid × ask per price row, 3:1 imbalances (green/red), the POC boxed, delta (Δ) and volume (V) under each bar. Candles without trades since connect are dimmed, with the reason beneath.",
     liquidation: `${MODEL_LABEL}. Dots are forced orders observed since connect.`,
   };
+  // #614 B2: Time & Sales — one under the DOM ladder card, one beside the Bookmap.
+  const singleTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: true });
+  const bookmapTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: false });
+  // Bookmap add-ons (Time & Sales, DOM side ladder): #614 B2 and B3.
+  const bookmapPower = createPowerBox({ document, onTape: () => bookmapTape.open() });
+  const bookmapTabs = {
+    // #614 B4: the approved research symbols (the API allowlist), Spot only.
+    symbols: () => (panelMarket() === "spot" ? symbols.map((item) => ({ instrumentId: item.instrument_id, label: pairLabel(item.symbol) })) : []),
+    current: () => selected.instrumentId,
+    select: (instrumentId) => {
+      desk.select({ instrumentId });
+      document.querySelector(`[data-control="bookmap-tab-${instrumentId}"]`)?.focus();
+    },
+  };
+  const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn }, tabs: bookmapTabs });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
-    id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? 10 : 24,
+    id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? FOOTPRINT_INITIAL_BARS : 24,
     barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
+    ladderBook: id === "heatmap" ? undefined : ladderBook(panelMarket),
+    onTape: openTape,
     target: () => panelHosts[id]?.chart,
     liveCandles: () => liveDisplayCandles(panelMarket(), panelMarket() === "futures" ? live.target().symbol : snapshot?.symbol, panelInterval()),
     layer: (geometry) => {
@@ -1943,9 +2000,9 @@ export async function mountCharts({ desk }) {
     onRange: (range) => {
       for (const other of PANEL_IDS) {
         if (other === id) continue;
-        // The Bookmap follows the latest second only while the shared range reaches it.
-        if (other === "heatmap") { panelCtx.heatmap.follow = range.to >= Math.floor(Date.now() / 1000) - (id === "heatmap" ? 2 : (intervalSeconds(panelInterval()) ?? 60) + 2); panelCtx.heatmap.updateLive?.(); }
-        panelCtx[other].host?.setVisibleRange(range);
+        // The Bookmap follows "now" only while the shared range reaches the forming candle.
+        const reach = other === "heatmap" && id !== "heatmap" ? { ...range, to: range.to + (intervalSeconds(panelInterval()) ?? 60) } : range;
+        panelCtx[other].host?.setVisibleRange(reach);
       }
     },
   }]));
@@ -1963,8 +2020,15 @@ export async function mountCharts({ desk }) {
       const ctx = panelCtx[id];
       ctx.height = Math.round(window.innerHeight * (maximised ? 0.72 : 0.5));
       if (id === "heatmap") {
-        ctx.emptyText = live.enabled() ? "Waiting for live trades since connect." : "Turn on the live view: this panel is drawn from the public stream since connect.";
-        renderBookmap(ctx, live.enabled() ? live.state() : null, { document, height: ctx.height });
+        // #614 B1: the Bookmap v2 canvas (its own animation-frame loop).
+        ctx.host ??= createBookmapView({
+          document, getState: () => (live.enabled() ? live.state() : null), height: () => ctx.height,
+          onRange: (range) => ctx.onRange(range), onCrosshair: (second) => ctx.onInspectSecond(second),
+          extras: bookmapExtras(),
+        });
+        ctx.showSecond = (second) => ctx.host.showTime(second);
+        if (!host.chart.contains(ctx.host.root)) host.chart.replaceChildren(ctx.host.root);
+        ctx.host.update();
         continue;
       }
       ctx.emptyText = panelsUseSnapshot()
@@ -1985,6 +2049,9 @@ export async function mountCharts({ desk }) {
   let lastPanelDraw = 0;
   let panelTimer = null;
   onLiveFrame = () => {
+    singleTape.update();
+    // #614 B3: the DOM ladders follow the live book (the ladder throttles to ~10/s).
+    for (const chartCtx of [MAIN_CHART, panelCtx.footprint]) if (chartCtx.ladder && chartCtx.ladderStep) chartCtx.ladder.update(live.state(), { step: chartCtx.ladderStep, strip: LADDER_STRIP });
     const state = live.state();
     const version = state?.candleVersion ?? -1;
     if ((snapshot || liveTimeframe) && workspace.dataset.layout === "single" && version !== liveCandleVersion) renderChart(snapshot, preferences);
@@ -2040,7 +2107,7 @@ export async function mountCharts({ desk }) {
   };
   // F7: on a live-only timeframe the validated-only features say why they are off.
   const applyLiveOnlyGates = () => {
-    const reason = liveTimeframe ? `Off on ${timeframeLabel(liveTimeframe)}: ${LIVE_ONLY_REASON}. Choose 1h, 4h or 1D for validated research.` : null;
+    const reason = liveTimeframe ? `Off on ${timeframeLabel(liveTimeframe)}: ${LIVE_ONLY_REASON}. Choose a validated (served) timeframe for research.` : null;
     workspace.dataset.liveOnly = String(Boolean(liveTimeframe));
     const signalsButton = $("#pro-signals");
     if (signalsButton) {
@@ -2084,7 +2151,7 @@ export async function mountCharts({ desk }) {
   // live-only ones stay on this chart (and turn the live view on).
   const chooseTimeframe = (choice) => {
     const id = choice?.timeframe;
-    if (LIVE_ONLY_TIMEFRAMES.includes(id) && !TIMEFRAMES.includes(id)) {
+    if (liveOnlyTimeframes(desk.served()).includes(id)) {
       if (liveTimeframe === id) return;
       liveTimeframe = id;
       if (!live.enabled()) live.setEnabled(true);
@@ -2289,7 +2356,7 @@ export async function mountCharts({ desk }) {
       return;
     }
     const selectedSymbol = symbols.find((item) => item.instrument_id === instrumentId).symbol;
-    if (!TIMEFRAMES.includes(selectedTimeframe)) {
+    if (!desk.served().includes(selectedTimeframe)) {
       showFailure(new Error("This timeframe is not supported by the local research API."), sequence);
       return;
     }
@@ -2363,7 +2430,8 @@ export async function mountCharts({ desk }) {
       const selection = await desk.selection();
       selected.instrumentId = symbols.some((item) => item.instrument_id === selection.instrumentId)
         ? selection.instrumentId : symbols[0].instrument_id;
-      selected.timeframe = TIMEFRAMES.includes(selection.timeframe) ? selection.timeframe : TIMEFRAMES[0];
+      const served = desk.served();
+      selected.timeframe = served.includes(selection.timeframe) ? selection.timeframe : served.includes("4h") ? "4h" : served[0];
       syncSelectionLists();
       updateRefreshAvailability();
       renderPreferences();
@@ -2468,7 +2536,7 @@ export async function mountCharts({ desk }) {
   const refreshTimeframesAndStyles = mountChartToolbar({ document,
     state: () => ({ snapshot, preferences, selected, symbols, chartTimeframe: liveTimeframe }),
     update: setPreferences, select: chooseTimeframe, signals: setSignals,
-    served: () => TIMEFRAMES, live: () => LIVE_ONLY_TIMEFRAMES,
+    served: () => desk.served(), live: () => liveOnlyTimeframes(desk.served()),
   });
   indicatorDialog = mountIndicatorDialog({ document,
     state: () => ({ snapshot, preferences }),
@@ -2477,7 +2545,7 @@ export async function mountCharts({ desk }) {
       : INDICATOR_IDS.includes(id) ? indicatorAvailability(snapshot, id) : null,
   });
   const refreshToolbar = () => { refreshTimeframesAndStyles(); indicatorDialog.refresh(); };
-  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody,
+  const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody, slotExtra: () => singleTape.root,
     state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval(), chartTimeframe: liveTimeframe }),
     select: (choice) => desk.select(choice),
     redraw: redrawChart,

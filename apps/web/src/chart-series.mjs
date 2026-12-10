@@ -71,70 +71,6 @@ export function currentLevels(levels) {
   });
 }
 
-// ---- CE3 Bookmap-style panel ----
-
-// Resting size by (time bucket, price bucket) from book columns since connect.
-// A column side is [{ price, quantity }] or a flat [price, quantity, …] array
-// (#613 F4: every level near the price). Optional bounds limit the work to
-// the visible seconds [from, to] and prices [low, high].
-export function heatmapBuckets(columns, { priceStep, timeStep = 1, from = -Infinity, to = Infinity, low = -Infinity, high = Infinity }) {
-  const cells = new Map();
-  const sampled = new Map();
-  for (const column of columns) {
-    if (column.second < from || column.second > to) continue;
-    const time = Math.floor(column.second / timeStep) * timeStep;
-    sampled.set(time, (sampled.get(time) ?? 0) + 1);
-    for (const [side, levels] of [["bid", column.bids], ["ask", column.asks]]) {
-      const flat = ArrayBuffer.isView(levels);
-      const count = flat ? levels.length / 2 : levels.length;
-      for (let index = 0; index < count; index += 1) {
-        const levelPrice = flat ? levels[index * 2] : levels[index].price;
-        const quantity = flat ? levels[index * 2 + 1] : levels[index].quantity;
-        if (levelPrice < low || levelPrice > high) continue;
-        const price = Math.floor(levelPrice / priceStep) * priceStep;
-        const key = `${time}|${price.toFixed(10)}`;
-        const cell = cells.get(key) ?? { time, price, bid: 0, ask: 0 };
-        cell[side] += quantity;
-        cells.set(key, cell);
-      }
-    }
-  }
-  // Average over the seconds sampled in the time bucket (no interpolation).
-  return [...cells.values()].map((cell) => ({ ...cell, bid: cell.bid / sampled.get(cell.time), ask: cell.ask / sampled.get(cell.time) }));
-}
-
-// Trades → per-second last price (a line) and buy/sell volume (a strip).
-export function tradeSeconds(trades) {
-  const byTime = new Map();
-  for (const trade of trades) {
-    const time = Math.floor(trade.time / 1000);
-    const row = byTime.get(time) ?? { time, last: trade.price, buy: 0, sell: 0 };
-    row.last = trade.price;
-    row[trade.side === "buy" ? "buy" : "sell"] += trade.quantity;
-    byTime.set(time, row);
-  }
-  return [...byTime.values()].sort((a, b) => a.time - b.time);
-}
-
-// Trade bubbles: one per (second, side), sized by quantity; the largest
-// tenth (and at least the top 3) carry a label.
-export function tradeBubbles(trades) {
-  const byKey = new Map();
-  for (const trade of trades) {
-    const time = Math.floor(trade.time / 1000);
-    const key = `${time}|${trade.side}`;
-    const bubble = byKey.get(key) ?? { time, side: trade.side, quantity: 0, notional: 0 };
-    bubble.quantity += trade.quantity;
-    bubble.notional += trade.quantity * trade.price;
-    byKey.set(key, bubble);
-  }
-  const bubbles = [...byKey.values()].map((bubble) => ({ ...bubble, price: bubble.notional / bubble.quantity }));
-  const sorted = [...bubbles].sort((a, b) => b.quantity - a.quantity);
-  const cut = sorted[Math.max(2, Math.floor(sorted.length * 0.1))]?.quantity ?? 0;
-  const largest = sorted[0]?.quantity ?? 0;
-  return bubbles.map((bubble) => ({ ...bubble, size: largest > 0 ? Math.sqrt(bubble.quantity / largest) : 0, label: bubble.quantity > cut || (sorted.length <= 3 && bubble.quantity > 0) }));
-}
-
 // ---- CE4 ATAS-style footprint ----
 
 // One candle's footprint at a price step: rows (high → low) with bid × ask,
@@ -156,17 +92,59 @@ export const TICK_STEPS = Object.freeze(["auto", "0.1", "0.5", "1", "5", "10", "
 // and semi-transparent (never a solid block over the latest candles), plus
 // the POC, VAH and VAL as labelled price lines on the axis.
 export const VP_OPACITY = Object.freeze({ bin: 0.22, valueArea: 0.34, poc: 0.5 });
-export function volumeProfileGeometry(profile, { plotWidth, priceY, maxFraction = 0.2 }) {
+
+// #614 B6: the candle-proxy profile from the validated candles on screen, at
+// a chosen row count (default 60): each candle's volume at its typical price
+// (high + low + close) / 3, the POC (largest row) and the 70% value area grown
+// from the POC toward the larger neighbour. The API's candle-proxy method, at
+// the owner's resolution; nothing is inferred.
+export function candleVolumeProfile(candles, { rows = 60, valueArea = 0.7 } = {}) {
+  const usable = candles.filter(({ values }) => [values.high, values.low, values.close, values.volume].every((metric) => Number.isFinite(metric?.numeric)));
+  if (!usable.length) return null;
+  const low = Math.min(...usable.map(({ values }) => values.low.numeric));
+  const high = Math.max(...usable.map(({ values }) => values.high.numeric));
+  if (!(high > low)) return null;
+  const size = (high - low) / rows;
+  const volumes = new Array(rows).fill(0);
+  for (const { values } of usable) {
+    const typical = (values.high.numeric + values.low.numeric + values.close.numeric) / 3;
+    volumes[Math.min(rows - 1, Math.max(0, Math.floor((typical - low) / size)))] += values.volume.numeric;
+  }
+  const total = volumes.reduce((sum, value) => sum + value, 0);
+  if (!(total > 0)) return null;
+  const poc = volumes.indexOf(Math.max(...volumes));
+  let from = poc;
+  let to = poc;
+  let inside = volumes[poc];
+  while (inside < total * valueArea && (from > 0 || to < rows - 1)) {
+    const below = from > 0 ? volumes[from - 1] : -1;
+    const above = to < rows - 1 ? volumes[to + 1] : -1;
+    if (above >= below) { to += 1; inside += volumes[to]; } else { from -= 1; inside += volumes[from]; }
+  }
+  const bound = (index) => low + index * size;
+  return {
+    rows,
+    bins: volumes.map((volume, index) => ({ lower: bound(index), upper: bound(index + 1), volume, inValueArea: index >= from && index <= to, poc: index === poc })),
+    pocLow: bound(poc), pocHigh: bound(poc + 1), pocLine: (bound(poc) + bound(poc + 1)) / 2, val: bound(from), vah: bound(to + 1),
+  };
+}
+
+// #614 B6: in its own strip next to the price axis (strip: { right, width }),
+// so it never covers the latest candles; the bars grow from the axis side.
+export const VP_STRIP = 90;
+export function volumeProfileGeometry(profile, { plotWidth, priceY, maxFraction = 0.2, strip = null }) {
   const widest = Math.max(0, ...profile.bins.map((bin) => bin.volume));
+  const right = strip ? strip.right : plotWidth;
+  const room = strip ? strip.width - 2 : plotWidth * maxFraction;
   const bars = [];
-  if (widest > 0 && plotWidth > 0) {
+  if (widest > 0 && right > 0 && room > 0) {
     for (const bin of profile.bins) {
       const top = priceY(bin.upper);
       const bottom = priceY(bin.lower);
       if (top === null || bottom === null || bin.volume <= 0) continue;
-      const width = (bin.volume / widest) * plotWidth * maxFraction;
+      const width = (bin.volume / widest) * room;
       bars.push({
-        x: plotWidth - width, y: Math.min(top, bottom), width, height: Math.max(1, Math.abs(bottom - top) - 1),
+        x: right - width, y: Math.min(top, bottom), width, height: Math.max(1, Math.abs(bottom - top) - 1),
         opacity: bin.poc ? VP_OPACITY.poc : bin.inValueArea ? VP_OPACITY.valueArea : VP_OPACITY.bin,
         className: `vp-bin${bin.inValueArea ? " vp-value-area" : ""}${bin.poc ? " vp-poc" : ""}`,
       });
@@ -198,26 +176,35 @@ export function footprintLayout({ slot, pxPerPrice, step, minRow = 3, textRow = 
   return { strip, wickX: strip / 2, cellsX, cellsWidth, rowStep, rowHeight, numbers: rowHeight >= textRow && cellsWidth >= textWidth };
 }
 
-// F5: the footprint panel's own candles. Bars stay (transparent: they set the
-// time slots and the price scale; the overlay draws wick, strip and cells),
-// and candles without trades since connect become whitespace so the price
-// axis auto-scales to the footprint candles' range. With no trades yet, all
-// bars stay transparent (the scale follows the candles, nothing is drawn).
+// The footprint panel's own candles. Candles with cells are transparent bars
+// (they set the slots and the scale; the overlay draws wick, strip and
+// cells). #614 B5: candles without cells are drawn as normal candles, dimmed,
+// with their reason beneath (footprintCoverage), instead of blank space.
+export const FOOTPRINT_DIM = Object.freeze({ up: "rgba(34,197,94,0.28)", down: "rgba(239,68,68,0.28)", wick: "rgba(148,163,184,0.45)" });
 export function footprintBars(bars, candles, footprint) {
   const clear = "rgba(0,0,0,0)";
-  const traded = candles.map(({ source }) => Boolean(footprint?.get(Date.parse(source.open_time))?.size));
-  const any = traded.some(Boolean);
-  return bars.map((bar, index) => (any && !traded[index] ? { time: bar.time } : { ...bar, color: clear, wickColor: clear, borderColor: clear }));
+  return bars.map((bar, index) => {
+    const traded = Boolean(footprint?.get(Date.parse(candles[index].source.open_time))?.size);
+    if (traded) return { ...bar, color: clear, wickColor: clear, borderColor: clear };
+    const tone = bar.close >= bar.open ? FOOTPRINT_DIM.up : FOOTPRINT_DIM.down;
+    return { ...bar, color: tone, borderColor: tone, wickColor: FOOTPRINT_DIM.wick };
+  });
 }
 
-// #620 review: why a footprint candle has no cells. Before the connection
-// there were no trades to see; after it, a candle older than the oldest
-// buffered trade lost its trades to the 30-minute buffer (e.g. after a
-// timeframe change rebuilt the footprint). Otherwise null (no label).
+// #614 B5: how much of a candle the footprint covers, and the label beneath it.
+//   before-connect  closed before the live view connected: no trades seen
+//   partial         straddles the connection: cells only since connect
+//   outside-buffer  after connect but older than the kept trades (24 h)
+//   full            null label
 export const FOOTPRINT_BEFORE_CONNECT = "no trades since connect";
-export const FOOTPRINT_OUTSIDE_BUFFER = "outside the 30-min trade buffer";
-export function footprintGapLabel({ openTime, closeTime }, { connectedAt = null, oldestTrade = null } = {}) {
-  if (Number.isFinite(connectedAt) && closeTime < connectedAt) return FOOTPRINT_BEFORE_CONNECT;
-  if (Number.isFinite(oldestTrade) && openTime < oldestTrade) return FOOTPRINT_OUTSIDE_BUFFER;
-  return null;
+export const FOOTPRINT_OUTSIDE_BUFFER = "outside the 24 h trade buffer";
+export const FOOTPRINT_PARTIAL = "partial: trades since connect";
+export function footprintCoverage({ openTime, closeTime }, { connectedAt = null, keptFrom = null } = {}) {
+  if (Number.isFinite(connectedAt) && closeTime < connectedAt) return { kind: "before-connect", label: FOOTPRINT_BEFORE_CONNECT };
+  if (Number.isFinite(connectedAt) && openTime < connectedAt) return { kind: "partial", label: FOOTPRINT_PARTIAL };
+  if (Number.isFinite(keptFrom) && openTime < keptFrom) return { kind: "outside-buffer", label: FOOTPRINT_OUTSIDE_BUFFER };
+  return { kind: "full", label: null };
 }
+
+// #614 B5: the footprint opens zoomed to the latest ~6 candles (numbers readable).
+export const FOOTPRINT_INITIAL_BARS = 6;

@@ -16,6 +16,7 @@ import {
   refreshRequestWithinBounds,
   refreshSnapshot,
   TIMEFRAME_SECONDS,
+  timeframeAnchorMs,
 } from "../../apps/web/src/research-api.mjs";
 import {
   DEFAULT_VISIBILITY,
@@ -265,12 +266,14 @@ for (const selectedTimeframe of Object.keys(TIMEFRAME_SECONDS)) {
       assert.equal(url.searchParams.get("timeframe"), selectedTimeframe);
       assert.equal(url.searchParams.get("limit"), String(limit));
       assert.equal(client.calls[0].options.method, undefined);
-      const eligible = selectedTimeframe !== "1d" || limit <= 90;
+      // The 90-day provider window bounds every interval (TF1 serves 1m–1w, #614 B0b).
+      const maximum = Math.min(501, Math.floor((90 * 86400) / TIMEFRAME_SECONDS[selectedTimeframe]));
+      const eligible = limit <= maximum;
       assert.equal(refreshRequestWithinBounds(selectedTimeframe, limit), eligible);
       if (!eligible) {
         assert.throws(() => refreshSnapshot(client.fetcher, {
           instrumentId, timeframe: selectedTimeframe, limit,
-        }), /select 90 or fewer/);
+        }), new RegExp(`select ${maximum} or fewer`));
         assert.equal(client.calls.length, 1);
         return;
       }
@@ -283,7 +286,8 @@ for (const selectedTimeframe of Object.keys(TIMEFRAME_SECONDS)) {
       assert.equal(options.method, "POST");
       assert.equal(body.timeframe, selectedTimeframe);
       assert.equal(body.limit, limit);
-      assert.equal(Date.parse(body.coverage_end) % (seconds * 1000), 0);
+      // Aligned to the interval's grid (3d: epoch + 1 day; 1w: Mondays).
+      assert.equal((Date.parse(body.coverage_end) - timeframeAnchorMs(seconds)) % (seconds * 1000), 0);
       assert.equal(Date.parse(body.coverage_end) - Date.parse(body.coverage_start), limit * seconds * 1000);
       assert.ok(limit <= Math.min(501, Math.floor(90 * 86400 / seconds)));
     });
