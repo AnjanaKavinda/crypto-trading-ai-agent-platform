@@ -301,15 +301,34 @@ test("#590 review: drawing icons, live main chart (forming candle, boundary) and
     assert.equal(await page.locator("#panel-chart-heatmap .bookmap-v2").getAttribute("data-synced-from"), await page.locator("#panel-chart-footprint").getAttribute("data-visible-from"));
     // The crosshair over the footprint shows on the Bookmap at the same time.
     // (Over the candles; the right of the panel is the DOM ladder strip, #614 B3.)
-    // A single pointer move can be lost if the footprint chart is rebuilt at that
-    // moment (live data arriving), so hover with a fresh move per try and poll
-    // the Bookmap's crosshair time, bounded at 15 s.
+    // Hover a point where the footprint's chart canvas is really on top (the
+    // legend, pane headers or the ladder strip can cover a fixed point,
+    // depending on fonts and layout), with a fresh move per try (a move can be
+    // lost while the chart rebuilds), polling the Bookmap's crosshair time,
+    // bounded at 15 s.
+    const hoverPoint = () => page.evaluate(() => {
+      const stage = document.querySelector("#panel-chart-footprint .lw-stage");
+      const root = stage?.querySelector(".lw-root");
+      if (!root) return { found: null, covered: "no chart" };
+      const box = root.getBoundingClientRect();
+      const name = (node) => (node ? `${node.tagName.toLowerCase()}.${String(node.className?.baseVal ?? node.className ?? "").split(" ").join(".")}` : "none");
+      for (const fy of [0.3, 0.45, 0.6, 0.2, 0.7]) {
+        for (const fx of [0.4, 0.3, 0.5, 0.2, 0.6]) {
+          const x = box.left + box.width * fx;
+          const y = box.top + box.height * fy;
+          const hit = document.elementFromPoint(x, y);
+          if (hit?.tagName === "CANVAS" && root.contains(hit)) return { found: { x, y }, covered: null };
+        }
+      }
+      return { found: null, covered: name(document.elementFromPoint(box.left + box.width * 0.4, box.top + box.height * 0.3)) };
+    });
     const crosshairTime = () => page.locator("#panel-chart-heatmap .bookmap-v2").getAttribute("data-crosshair-time");
     const deadline = Date.now() + 15_000;
+    let last = null;
     for (let attempt = 0; !(await crosshairTime()); attempt += 1) {
-      assert.ok(Date.now() < deadline, `the Bookmap never showed the footprint's crosshair (${attempt} hover attempts)`);
-      const box = await page.locator("#panel-chart-footprint .lw-stage").boundingBox();
-      await page.mouse.move(box.x + box.width * 0.4 + (attempt % 2 ? 4 : 0), box.y + box.height * 0.3);
+      assert.ok(Date.now() < deadline, `the Bookmap never showed the footprint's crosshair (${attempt} hover attempts; ${JSON.stringify(last)})`);
+      last = await hoverPoint();
+      if (last.found) await page.mouse.move(last.found.x + (attempt % 2 ? 3 : 0), last.found.y);
       await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap .bookmap-v2").dataset.crosshairTime, null, { timeout: 500 }).catch(() => {});
     }
     // #614 B7: on Spot the Futures-only Liquidation map is minimised; expanding it shows why.
