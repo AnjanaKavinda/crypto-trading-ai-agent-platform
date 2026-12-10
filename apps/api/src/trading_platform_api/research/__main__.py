@@ -8,6 +8,8 @@ python -m trading_platform_api.research run --strategy range-reversion-4h \
     --protocol v2 --timeframe 4h
 python -m trading_platform_api.research tournament --protocol tournament-v1
 python -m trading_platform_api.research gold-study --protocol gold-study-v1
+python -m trading_platform_api.research intraday-futures --protocol intraday-futures-v1 \
+    --margin-tiers research-data/futures/if1-margin-tiers.json --stage development
 python -m trading_platform_api.research daily-check
 python -m trading_platform_api.research signal-engine
 python -m trading_platform_api.research record-verdict research-output/<report>.json
@@ -49,6 +51,10 @@ from trading_platform_api.research.gold_study import (
     load_paxg,
     run_gold_study,
     to_markdown_gold,
+)
+from trading_platform_api.research.intraday_futures import (
+    build_margin_tiers,
+    run_intraday_study,
 )
 from trading_platform_api.research.report import (
     StudyError,
@@ -135,6 +141,44 @@ def _parser() -> argparse.ArgumentParser:
         "--margin-tiers",
         type=Path,
         help="Sourced, dated historical margin-tier JSON; missing input yields UNAVAILABLE.",
+    )
+    intraday = commands.add_parser(
+        "intraday-futures",
+        help="Run the pre-registered IF1 intraday Futures study once.",
+    )
+    intraday.add_argument("--protocol", required=True, choices=("intraday-futures-v1",))
+    intraday.add_argument(
+        "--stage",
+        required=True,
+        choices=("development", "holdout"),
+        help="development first (written once); then holdout (claimed once).",
+    )
+    intraday.add_argument("--data", type=Path, default=Path("research-data/futures"))
+    intraday.add_argument(
+        "--out", type=Path, default=Path("research-output/intraday-futures")
+    )
+    intraday.add_argument(
+        "--margin-tiers",
+        type=Path,
+        required=True,
+        help="Sourced tier-1 margin JSON for the 13 perpetuals (carry Amendment 1 rule).",
+    )
+    tiers = commands.add_parser(
+        "if1-margin-tiers",
+        help="Write the IF1 margin file from the carry file and the 8 perps' tier 1.",
+    )
+    tiers.add_argument(
+        "--carry-margin-tiers",
+        type=Path,
+        default=Path("research-data/futures/margin-tiers.json"),
+    )
+    tiers.add_argument(
+        "--research-perp-tiers",
+        type=Path,
+        default=Path("docs/research/data/if1-research-perp-tier1.json"),
+    )
+    tiers.add_argument(
+        "--out", type=Path, default=Path("research-data/futures/if1-margin-tiers.json")
     )
     gold = commands.add_parser(
         "gold-study", help="Run the pre-registered gold study (EX3) once."
@@ -322,6 +366,39 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Carry: {report['verdict']['status']}; wrote {args.out / 'futures-carry-v1.json'} and Markdown"
         )
+        return 0
+    if args.command == "if1-margin-tiers":
+        try:
+            margin_file = build_margin_tiers(
+                args.carry_margin_tiers, args.research_perp_tiers, args.out
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"IF1 margin file not written (fail closed): {exc}", file=sys.stderr)
+            return 2
+        combined = margin_file["provenance"]["combined"]
+        print(
+            f"wrote {args.out}: tier-1 rate {combined['maintenance_rate']},"
+            f" cap {combined['notional_cap']} USDT for all 13 symbols"
+        )
+        return 0
+    if args.command == "intraday-futures":
+        try:
+            report = run_intraday_study(
+                args.data, args.out, args.margin_tiers, stage=args.stage
+            )
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"IF1 not run or stopped (fail closed): {exc}", file=sys.stderr)
+            return 2
+        if report["preflight_problems"]:
+            print("IF1 not evaluated (fail closed): input preflight failed:")
+            for problem in report["preflight_problems"]:
+                print(f"  - {problem}")
+            return 1
+        if args.stage == "development":
+            print("IF1 development written; review it, then run --stage holdout once.")
+        for test_id, item in report["verdicts"].items():
+            print(f"IF1 {test_id}: {item['verdict']}")
+        print(f"wrote {args.out / 'intraday-futures-v1.json'} and Markdown")
         return 0
     if args.command == "record-verdict":
         return record_verdict(args.report, base_url=args.base_url)
