@@ -1,0 +1,150 @@
+// #635 UI Bundle 7 in the browser: chart readability (C1–C4, C8, C9) and the
+// Research results fixes (C5, C6). Every API response, Binance message and
+// record below is SYNTHETIC (labelled; not market data or real results).
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { extname, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
+import { createSnapshot } from "./spot-fixture.mjs";
+import { syntheticPage, syntheticSignal } from "./signals-fixture.mjs";
+import { chartModel } from "./chart-model.mjs";
+
+const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
+const { chromium } = require("playwright");
+const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
+const API = "http://127.0.0.1:8000";
+const COINS = [["BTC-USDT-SPOT", "BTCUSDT"], ["ETH-USDT-SPOT", "ETHUSDT"], ["BNB-USDT-SPOT", "BNBUSDT"], ["SOL-USDT-SPOT", "SOLUSDT"], ["XRP-USDT-SPOT", "XRPUSDT"]];
+const M = 60_000;
+
+let server;
+let origin;
+let browser;
+test.before(async () => {
+  server = createServer(async (request, response) => {
+    try {
+      const raw = new URL(request.url, "http://localhost").pathname;
+      const pathname = raw === "/" ? "/index.html" : raw;
+      const path = resolve(root, "." + pathname);
+      const rel = relative(root, path);
+      if (rel.startsWith(".." + sep) || rel === "..") throw new Error("outside root");
+      const body = await readFile(path);
+      response.writeHead(200, { "Content-Type": { ".html": "text/html", ".mjs": "application/javascript", ".css": "text/css" }[extname(path)] ?? "application/octet-stream" });
+      response.end(body);
+    } catch { response.writeHead(404); response.end(); }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
+});
+test.after(async () => {
+  await browser?.close();
+  server?.close();
+});
+
+async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, mutate = null, refresh = null, hold = null, research = null, autoRefresh = "off" } = {}) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(15_000);
+  const requests = [];
+  const sockets = [];
+  const binance = [];
+  await page.addInitScript(([value, frame, mode, auto]) => {
+    if (sessionStorage.getItem("seeded")) return;
+    if (value) localStorage.setItem("spot-research.desk-preferences.v1", value);
+    localStorage.setItem("spot-research.desk-selection.v1", JSON.stringify({ instrumentId: "BTC-USDT-SPOT", timeframe: frame }));
+    localStorage.setItem("spot-research.desk-layout.v1", JSON.stringify({ layout: mode, maximised: null }));
+    localStorage.setItem("spot-research.auto-refresh.v1", auto);
+    sessionStorage.setItem("seeded", "1");
+  }, [preferences ? JSON.stringify(preferences) : null, timeframe, layout, autoRefresh]);
+  await page.route(`${API}/**`, (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    requests.push({ method: request.method(), path: url.pathname, search: url.search });
+    const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+    if (url.pathname.endsWith("/symbols")) {
+      return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: COINS.map(([instrument_id, symbol]) => ({ instrument_id, symbol, venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" })) });
+    }
+    if (url.pathname.endsWith("/candles")) {
+      const instrumentId = url.pathname.split("/").at(-2);
+      const fixture = createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count });
+      mutate?.(fixture, url);
+      if (hold?.(url)) return hold.wait.then(() => json(fixture));
+      return json(fixture);
+    }
+    if (url.pathname.endsWith("/strategy-markers") && markers) return json(markers(url));
+    if (url.pathname === "/api/research/readiness" && served) return json({ served_intervals: { spot: served, futures: ["1h"] } });
+    if (url.pathname.endsWith("/refresh") && refresh) return refresh(url, json, request);
+    const answer = research?.(url, json);
+    if (answer) return answer;
+    if (url.pathname.endsWith("/forward/verdicts")) return json({ items: [] });
+    return json({ code: "FORWARD_STRATEGY_NOT_REGISTERED" }, 404);
+  });
+  // SYNTHETIC Binance public streams and REST.
+  await page.routeWebSocket(/stream\.binance\.com/, (ws) => { sockets.push({ ws, url: ws.url() }); });
+  await page.route("https://api.binance.com/**", (route) => {
+    const url = new URL(route.request().url());
+    binance.push(url.pathname + url.search);
+    const json = (body) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+    if (url.pathname.endsWith("/klines")) {
+      const interval = url.searchParams.get("interval");
+      const ms = { "1m": M, "3m": 3 * M, "5m": 5 * M }[interval] ?? 4 * 3_600_000;
+      const last = Math.floor(Date.now() / ms) * ms;
+      return json(Array.from({ length: 20 }, (_, i) => {
+        const t = last - (19 - i) * ms;
+        const open = 100 + i * 0.1;
+        return [t, String(open), String(open + 0.5), String(open - 0.5), String(open + 0.2), "3", t + ms - 1];
+      }));
+    }
+    return json({ lastUpdateId: 100, bids: [["99.5", "2"]], asks: [["100.5", "3"]] });
+  });
+  await page.goto(`${origin}/${hash}`);
+  return { page, requests, sockets, binance };
+}
+const rangeText = (page) => page.locator("#chart-view-range").innerText();
+
+const intersects = (a, b) => a && b && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+async function liveBook(page, sockets, { bids, asks }) {
+  await page.locator("#live-chip").click();
+  await page.waitForFunction(() => ["SYNCING", "LIVE"].includes(document.querySelector("#live-chip").dataset.state));
+  const ws = sockets.find((item) => /@depth@100ms/.test(item.url)).ws;
+  const send = (data) => ws.send(JSON.stringify({ stream: "synthetic", data }));
+  send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: bids, a: asks });
+  send({ e: "aggTrade", p: "100.01", q: "3", T: Date.now(), m: false });
+  return send;
+}
+
+test("C1: the legend opens expanded and shows each series' latest value without hovering, the hovered candle's while hovering", async () => {
+  const { page } = await openDesk({ preferences: { mode: "pro", visible: ["ema-20", "bollinger-bands-20"], signals: false }, count: 120 });
+  try {
+    await page.locator("#chart-container[data-engine] .lw-root canvas").first().waitFor();
+    const body = page.locator("#chart-container .legend-body");
+    assert.equal(await body.isVisible(), true, "expanded by default");
+    assert.equal(await page.locator("#chart-container").getAttribute("data-legend-mode"), "latest");
+    const model = await chartModel(page);
+    const latest = (className) => model.overlays.find((item) => item.className === className).data.filter((point) => "value" in point).at(-1).value;
+    const ema = page.locator('#chart-container .legend-value[data-series="ema-20"]');
+    assert.notEqual(await ema.innerText(), "—", "a value without hovering");
+    assert.equal(Number((await ema.innerText()).replace(/,/g, "")).toFixed(2), latest("ema-20").toFixed(2));
+    assert.notEqual(await page.locator('#chart-container .legend-value[data-series="bollinger-upper"]').innerText(), "—");
+    // Hovering an earlier candle shows that candle's value.
+    const stage = page.locator("#chart-container .lw-stage");
+    const box = await stage.boundingBox();
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.3);
+    await page.waitForFunction(() => document.querySelector("#chart-container").dataset.legendMode === "hover");
+    const index = Number(await page.locator("#chart-container").getAttribute("data-inspected-index"));
+    const time = model.bars[index].time;
+    const hovered = model.overlays.find((item) => item.className === "ema-20").data.find((point) => point.time === time);
+    assert.equal(Number((await ema.innerText()).replace(/,/g, "")).toFixed(2), hovered.value.toFixed(2));
+    // Leaving the chart returns to the latest values.
+    await page.mouse.move(2, 2);
+    await page.waitForFunction(() => document.querySelector("#chart-container").dataset.legendMode === "latest");
+    assert.equal(Number((await ema.innerText()).replace(/,/g, "")).toFixed(2), latest("ema-20").toFixed(2));
+  } finally {
+    await page.close();
+  }
+});

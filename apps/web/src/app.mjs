@@ -19,6 +19,7 @@ import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, hi
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
+import { legendPoint, loadLegendOpen, saveLegendOpen } from "./chart-readability.mjs";
 import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
 import { bookLevels } from "./live-feed.mjs";
 // The visible price range of a chart host (top and bottom of its price pane).
@@ -1476,7 +1477,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     host.redraw();
   };
 
-  // Legend: one compact line that collapses ("N indicators ▸").
+  // Legend: one line that collapses ("N indicators ▸"). #635 C1: it opens
+  // expanded (the owner's collapse choice is remembered) and shows each
+  // series' latest value, or the hovered candle's value while hovering.
   const valueAt = new Map();
   const seriesKeys = [];
   const legendLine = host.legend;
@@ -1484,7 +1487,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const rowsActive = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
   const toggle = element("button", "", "legend-toggle");
   toggle.type = "button";
-  ctx.legendOpen ??= !ctx.compact && rowsActive.length <= 3;
+  ctx.legendOpen ??= loadLegendOpen(globalThis.localStorage);
   const body = element("span", undefined, "legend-body");
   const setOpen = (open) => {
     ctx.legendOpen = open;
@@ -1492,7 +1495,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     toggle.textContent = `${rowsActive.length} indicator${rowsActive.length === 1 ? "" : "s"} ${open ? "▾" : "▸"}`;
     toggle.setAttribute("aria-expanded", String(open));
   };
-  toggle.addEventListener("click", () => setOpen(!ctx.legendOpen));
+  toggle.addEventListener("click", () => { setOpen(!ctx.legendOpen); saveLegendOpen(globalThis.localStorage, ctx.legendOpen); });
   const valueSpan = (key, color, decimals) => {
     const span = element("span", "—", "legend-value");
     span.dataset.series = key;
@@ -1576,13 +1579,15 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   host.layoutPanes();
 
   // Crosshair: the readout (OHLC + values) follows it; other panels follow too.
-  const inspect = (index) => {
+  const inspect = (index, hovering = false) => {
     const candle = allCandles[Math.max(0, Math.min(allCandles.length - 1, index))];
     const time = seconds(candle.source.open_time);
     const exactReadouts = [];
+    ctx.hovering = hovering;
+    target.dataset.legendMode = hovering ? "hover" : "latest";
     for (const node of host.stage.querySelectorAll(".legend-value[data-series]")) {
       const data = valueAt.get(node.dataset.series);
-      const point = data?.find((item) => item.time === time && "value" in item);
+      const point = legendPoint(data, hovering ? time : null);
       const decimals = seriesKeys.find((item) => item.key === node.dataset.series)?.decimals ?? 2;
       node.textContent = point ? formatDisplayNumber(String(point.value), decimals) : "—";
       if (point) exactReadouts.push(`${node.dataset.series}: ${point.value}`);
@@ -1606,15 +1611,15 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     return candle;
   };
   ctx.crosshair = ({ index, user, keyboard, leave }) => {
-    if (leave) { inspect(ctx.pinned ?? allCandles.length - 1); return; }
+    if (leave) { inspect(ctx.pinned ?? allCandles.length - 1, ctx.pinned != null); return; }
     if (keyboard) ctx.pinned = index;
-    const candle = inspect(index);
+    const candle = inspect(index, true);
     if (user) ctx.onInspect?.(candle.source.close_time);
   };
   ctx.inspectAt = (closeTime) => {
     const index = closeIndex.get(Date.parse(closeTime));
     if (index === undefined) return;
-    inspect(index);
+    inspect(index, true);
     host.showTime(seconds(allCandles[index].source.open_time));
   };
   if (!ctx.inspected || ctx.inspectedSnapshot !== ctx.lastSnapshot) {
@@ -1622,7 +1627,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ctx.pinned = null;
     inspect(allCandles.length - 1);
   } else {
-    inspect(Number(target.dataset.inspectedIndex ?? allCandles.length - 1));
+    inspect(Number(target.dataset.inspectedIndex ?? allCandles.length - 1), Boolean(ctx.hovering));
   }
   ctx.inspected = true;
 

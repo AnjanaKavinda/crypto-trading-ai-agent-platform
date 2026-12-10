@@ -121,7 +121,7 @@ test("CE1: Lightweight Charts engine with attribution; wheel zoom, drag pan, dou
   }
 });
 
-test("CE2: indicators draw (overlays on price, oscillators in their own panes); the legend collapses", async () => {
+test("CE2: indicators draw (overlays on price, oscillators in their own panes); the legend opens expanded and collapses (#635 C1)", async () => {
   const visible = ["ema-20", "ema-50", "bollinger-bands-20", "rsi-14", "macd-12-26-9", "stochastic-14-3", "atr-14", "cci-20", "realized-volatility-20", "adx", "obv"];
   const { page } = await openChart({ preferences: { mode: "pro", visible, signals: false }, count: 120 });
   try {
@@ -135,11 +135,12 @@ test("CE2: indicators draw (overlays on price, oscillators in their own panes); 
     }
     for (const pane of model.panes) assert.equal(await page.locator(`#chart-container .indicator-pane[data-pane="${pane.id}"]`).count(), 1, `${pane.id} header`);
     const toggle = page.locator("#chart-container .legend-toggle");
-    assert.match(await toggle.innerText(), /^\d+ indicators ▸$/);
-    assert.equal(await page.locator("#chart-container .legend-body").isHidden(), true, "collapsed: the chart stays visible");
+    assert.match(await toggle.innerText(), /^\d+ indicators ▾$/);
+    assert.equal(await page.locator("#chart-container .legend-body").isVisible(), true, "#635 C1: expanded by default");
     await toggle.click();
-    assert.equal(await page.locator("#chart-container .legend-body").isVisible(), true);
-    assert.match(await toggle.innerText(), /▾$/);
+    assert.equal(await page.locator("#chart-container .legend-body").isHidden(), true, "collapsed: the chart stays visible");
+    assert.match(await toggle.innerText(), /▸$/);
+    assert.equal(await page.evaluate(() => localStorage.getItem("spot-research.legend-open.v1")), "closed", "the choice is remembered");
   } finally {
     await page.close();
   }
