@@ -34,3 +34,15 @@ test("C3: Bollinger Bands use one neutral hue, thin dashed bands and a dotted mi
   assert.deepEqual(BOLLINGER_STYLE["bollinger-middle"], { color: BOLLINGER_HUE, width: 1, lineStyle: "dotted" });
   assert.ok(!["#4ade80", "#22c55e", "#f87171", "#ef4444", "#fb923c"].includes(BOLLINGER_HUE), "not a bullish/bearish colour");
 });
+
+test("C4: Beginner defaults to at most two overlays plus Volume; Pro keeps its selection", async () => {
+  const { activeSeries, BEGINNER_DEFAULT, defaultPreferences, normalisePreferences, shownIndicators } = await import("../../apps/web/src/workspace-state.mjs");
+  const { rowForSeries } = await import("../../apps/web/src/indicator-catalog.mjs");
+  const defaults = defaultPreferences();
+  const overlays = shownIndicators(defaults).filter((id) => rowForSeries(id)?.placement === "overlay");
+  assert.ok(overlays.length <= 2, `Beginner overlays ${overlays}`);
+  assert.deepEqual(shownIndicators(defaults), [...BEGINNER_DEFAULT]);
+  assert.ok(activeSeries(defaults).includes("volume"), "Volume on by default");
+  const pro = normalisePreferences({ mode: "pro", visible: ["ema-20", "ema-50", "bollinger-bands-20", "vwap", "rsi-14"] });
+  assert.deepEqual(shownIndicators(pro), ["ema-20", "ema-50", "bollinger-bands-20", "vwap", "rsi-14"], "Pro keeps the owner's selection");
+});

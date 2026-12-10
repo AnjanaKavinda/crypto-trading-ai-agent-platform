@@ -173,3 +173,16 @@ test("C3: the drawn Bollinger Bands share one hue (dashed bands, dotted mid); a 
     await page.close();
   }
 });
+
+test("C4 + C9: a fresh desk (Beginner defaults) draws two overlays plus Volume and never EMA 500", async () => {
+  const { page } = await openDesk({ timeframe: "1h", count: 501 });
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container").chartModel?.overlays.length > 0);
+    const model = await chartModel(page);
+    assert.deepEqual(model.overlays.map((item) => item.className), ["ema-20", "ema-50"]);
+    assert.deepEqual(model.panes.map((pane) => pane.id), ["volume"]);
+    assert.equal(model.overlays.some((item) => item.className === "ema-500"), false, "EMA 500 is not drawn by default");
+  } finally {
+    await page.close();
+  }
+});

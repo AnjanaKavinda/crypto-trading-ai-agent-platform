@@ -19,6 +19,7 @@ import {
   timeframeAnchorMs,
 } from "../../apps/web/src/research-api.mjs";
 import {
+  BEGINNER_DEFAULT,
   DEFAULT_VISIBILITY,
   displayCandle,
   indicatorBindingError,
@@ -652,7 +653,7 @@ test("UR1/UR3: preferences are display-only, desk-wide and default to Beginner w
   const defaults = loadPreferences(storage);
   assert.deepEqual(defaults, {
     mode: "beginner", visible: [...DEFAULT_VISIBILITY], signals: false, strategy: null, collapsedPanes: [], paneOrder: [],
-    beginnerVisible: [...DEFAULT_VISIBILITY], beginnerVolume: true, studySettings: {},
+    beginnerVisible: [...BEGINNER_DEFAULT], beginnerVolume: true, studySettings: {},
     ...normaliseToolbarPreferences(),
   });
   savePreferences(storage, {

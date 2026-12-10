@@ -1,9 +1,11 @@
-// Beginner default: the two trend averages and Bollinger Bands on the price
-// pane. Oscillator panes and SIGNALS are opt-in.
+// Defaults: Pro starts with the two trend averages and Bollinger Bands on the
+// price pane; Beginner (#635 C4) with at most two overlays (the two trend
+// averages) plus Volume. Oscillator panes and SIGNALS are opt-in.
 import { normaliseToolbarPreferences } from "./chart-display.mjs";
 import { BROWSER_STUDY_IDS, LIVE_STUDY_IDS, normaliseStudySettings, SET_SERIES_IDS } from "./indicator-catalog.mjs";
 
 export const DEFAULT_VISIBILITY = Object.freeze(["ema-20", "ema-50", "bollinger-bands-20"]);
+export const BEGINNER_DEFAULT = Object.freeze(["ema-20", "ema-50"]);
 // Beginner draws only the series of its indicator set (UI-IND).
 export const BEGINNER_INDICATORS = Object.freeze(SET_SERIES_IDS.beginner.filter((id) => id !== "volume"));
 // Backend spot analyses that are drawn as a price-pane overlay when toggled.
@@ -40,7 +42,7 @@ export function defaultPreferences() {
   return {
     mode: "beginner",
     visible: [...DEFAULT_VISIBILITY],
-    beginnerVisible: [...DEFAULT_VISIBILITY],
+    beginnerVisible: [...BEGINNER_DEFAULT],
     beginnerVolume: true,
     studySettings: {},
     signals: false,
