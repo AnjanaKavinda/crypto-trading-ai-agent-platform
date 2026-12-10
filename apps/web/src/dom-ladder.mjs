@@ -51,51 +51,70 @@ export function createPowerBox({ document, onTape = null, ticks = 10, seconds = 
     if (text !== undefined) el.textContent = text;
     return el;
   };
+  // #631 R0.1: a compact strip outside the plot (never over a chart): two thin
+  // bars with their % by default; "more" opens totals, the N inputs and T&S.
   const root = node("div", "dom-power");
   root.setAttribute("role", "group");
   root.setAttribute("aria-label", "DOM power. Live view — not evidence.");
-  const bar = (title, control, value, unit, min, max) => {
+  const more = node("button", "power-more", "▸");
+  more.type = "button";
+  more.dataset.control = "power-more";
+  more.setAttribute("aria-expanded", "false");
+  more.setAttribute("aria-label", "Show DOM power details (totals, N, Time & Sales)");
+  const details = node("div", "power-details");
+  details.hidden = true;
+  more.addEventListener("click", () => {
+    details.hidden = !details.hidden;
+    more.setAttribute("aria-expanded", String(!details.hidden));
+    more.textContent = details.hidden ? "▸" : "▾";
+  });
+  root.append(more);
+  const bar = (title, short, control, value, unit, min, max) => {
     const row = node("div", "power-row");
+    row.title = title;
+    const meter = node("div", "power-meter");
+    const bid = node("span", "power-bid");
+    const ask = node("span", "power-ask");
+    meter.append(bid, ask);
+    const percent = node("span", "power-percent", "—");
+    row.append(node("span", "power-name", short), meter, percent);
+    root.append(row);
     const label = node("label", "power-label");
     const input = node("input", "power-n");
     input.type = "number";
     Object.assign(input, { min: String(min), max: String(max), step: "1", value: String(value) });
     input.dataset.control = control;
     input.setAttribute("aria-label", `${title}: N (${unit})`);
-    label.append(`${title} ±`, input, ` ${unit}`);
-    const meter = node("div", "power-meter");
-    const bid = node("span", "power-bid");
-    const ask = node("span", "power-ask");
-    meter.append(bid, ask);
     const text = node("span", "power-text", "—");
     text.setAttribute("aria-live", "polite");
-    row.append(label, meter, text);
-    root.append(row);
-    return { input, bid, ask, text, row };
+    label.append(`${title} ${unit === "ticks" ? "±" : "last"} `, input, ` ${unit}`);
+    details.append(label, text);
+    return { input, bid, ask, text, percent, row };
   };
-  const near = bar("Near-book power", "power-ticks", ticks, "ticks", 1, 500);
-  const aggressive = bar("Aggressive power", "power-seconds", seconds, "s", 1, 600);
-  aggressive.row.querySelector("label").firstChild.textContent = "Aggressive power ";
+  const near = bar("Near-book power", "Book", "power-ticks", ticks, "ticks", 1, 500);
+  const aggressive = bar("Aggressive power", "Aggr", "power-seconds", seconds, "s", 1, 600);
   if (onTape) {
     const tape = node("button", "bm-button power-tape", "T&S");
     tape.type = "button";
     tape.dataset.control = "ladder-tape";
     tape.setAttribute("aria-label", "Open Time & Sales");
     tape.addEventListener("click", onTape);
-    root.append(tape);
+    details.append(tape);
   }
-  root.append(node("span", "power-tag", "Live view — not evidence"));
+  root.append(node("span", "power-tag", "Live — not evidence"), details);
   const show = (target, percent, left, right, leftLabel, rightLabel) => {
     if (!percent) {
       target.bid.style.width = "50%";
       target.ask.style.width = "50%";
       target.text.textContent = "—";
+      target.percent.textContent = "—";
       target.row.dataset.bid = "";
       target.row.dataset.ask = "";
       return;
     }
     target.bid.style.width = `${percent.bid}%`;
     target.ask.style.width = `${percent.ask}%`;
+    target.percent.textContent = `${percent.bid}/${percent.ask}`;
     target.text.textContent = `${leftLabel} ${shortSize(left)} ${percent.bid}% · ${rightLabel} ${shortSize(right)} ${percent.ask}%`;
     target.row.dataset.bid = String(percent.bid);
     target.row.dataset.ask = String(percent.ask);
@@ -132,7 +151,9 @@ export function attachDomLadder(host, { document, onTape }) {
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", "DOM side ladder: resting asks (red, above) and bids (green, below) at their prices. Live view — not evidence.");
   const power = createPowerBox({ document, onTape });
-  host.stage.append(canvas, power.root);
+  host.stage.append(canvas);
+  // The power strip sits just above the chart, outside the plot.
+  host.stage.before(power.root);
   let lastDraw = 0;
   let pending = null;
   const ladder = {
@@ -160,7 +181,6 @@ export function attachDomLadder(host, { document, onTape }) {
       canvas.style.top = "0px";
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
-      power.root.style.right = `${Math.round(g.width - g.plotWidth + (g.strip || strip) + 6)}px`;
       const context = canvas.getContext?.("2d");
       const rows = ladderRows({ ...bookLevels(state.book), step, priceToY: g.priceY, width: width - 4, top: 0, bottom: height });
       ladder.rows = rows;
@@ -172,4 +192,13 @@ export function attachDomLadder(host, { document, onTape }) {
     destroy() { canvas.remove(); power.root.remove(); },
   };
   return ladder;
+}
+
+// #631 R0.2: the ladder is only readable when the book spans a fair part of
+// the visible price range; below `share` (10%) the main chart hides it.
+export function ladderFitsRange({ top, bottom }, levels, share = 0.1) {
+  const range = Math.abs(top - bottom);
+  const prices = [...(levels?.bids ?? []), ...(levels?.asks ?? [])].map(([price]) => price);
+  if (!(range > 0) || !prices.length) return true;
+  return Math.max(...prices) - Math.min(...prices) >= range * share;
 }

@@ -885,17 +885,6 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 /* #614 B3 DOM side ladder: a strip between the plot and the price axis. */
 .dom-ladder-strip { position: absolute; z-index: 3; pointer-events: none; }
 .dom-ladder-strip[hidden], .dom-power[hidden] { display: none; }
-.dom-power { position: absolute; top: 4px; z-index: 5; display: grid; grid-template-columns: 1fr auto; gap: .15rem .35rem; width: 196px; padding: .25rem .35rem; border: 1px solid #1f2a37; border-radius: .35rem; background: rgba(11,15,20,.82); font-size: .62rem; line-height: 1.25; color: #cbd5e1; }
-.power-row { grid-column: 1 / -1; display: grid; gap: .1rem; }
-.power-label { display: inline-flex; align-items: center; gap: .15rem; color: var(--muted); white-space: nowrap; }
-.power-n { width: 2.6rem; font-size: .62rem; padding: 0 .15rem; min-height: 0; height: 1.1rem; }
-.power-meter { display: flex; height: 5px; border-radius: 3px; overflow: hidden; background: #1f2937; }
-.power-bid { background: #22c55e; }
-.power-ask { background: #ef4444; }
-.power-text { grid-column: 1 / -1; font-family: var(--mono); white-space: nowrap; }
-.power-tape { min-height: 1.15rem; padding: 0 .4rem; font-size: .62rem; }
-.power-tag { color: #67e8f9; align-self: center; }
-.bm-stage .dom-power { top: 6px; }
 /* #614 B4 Bookmap symbol tabs. */
 .bm-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--border); padding-bottom: .3rem; }
 .bm-tabs[hidden] { display: none; }
@@ -903,5 +892,23 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .bm-tab[aria-selected="true"] { color: #e6edf3; border-color: var(--border-strong); background: #111823; }
 .bm-tab:focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }
 /* The power box never blocks the chart's crosshair; only its inputs and button take the pointer. */
-.dom-power { pointer-events: none; }
-.dom-power input, .dom-power button { pointer-events: auto; }
+/* #631 R0.1 DOM power: a compact strip outside the plot (above the chart or in the Bookmap toolbar). */
+.dom-power { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; margin: 0 0 .25rem; padding: .15rem .4rem; border: 1px solid #1f2a37; border-radius: .35rem; background: #0d131b; font-size: .66rem; color: #cbd5e1; }
+.dom-power[hidden] { display: none; }
+.bm-toolbar .dom-power { margin: 0; }
+.power-more { min-height: 1.2rem; min-width: 1.4rem; padding: 0 .2rem; font-size: .66rem; border: 1px solid var(--border-strong); border-radius: .25rem; background: #111823; color: #cbd5e1; cursor: pointer; }
+.power-row { display: inline-flex; align-items: center; gap: .3rem; }
+.power-name { color: var(--muted); }
+.power-meter { display: flex; width: 64px; height: 4px; border-radius: 2px; overflow: hidden; background: #1f2937; }
+.power-bid { background: #22c55e; }
+.power-ask { background: #ef4444; }
+.power-percent { font-family: var(--mono); min-width: 3.4em; }
+.power-tag { color: #67e8f9; }
+.power-details { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; flex-basis: 100%; }
+.power-details[hidden] { display: none; }
+.power-label { display: inline-flex; align-items: center; gap: .2rem; color: var(--muted); }
+.power-n { width: 3rem; font-size: .66rem; padding: 0 .15rem; height: 1.2rem; }
+.power-text { font-family: var(--mono); }
+.power-tape { min-height: 1.2rem; padding: 0 .4rem; font-size: .66rem; }
+/* #631 R0.2: the main chart's ladder is hidden on wide price ranges. */
+.chart-notes .ladder-zoom-note { margin: 0 0 .3rem; font-size: .74rem; color: #67e8f9; }

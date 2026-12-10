@@ -49,6 +49,15 @@ async function showFreshness(desk) {
   const status = $("#desk-freshness");
   const selection = await desk.selection();
   const timeframe = selection.timeframe;
+  // #631 R0.5: a new coin or timeframe shows "loading" until its snapshot
+  // is read, never the previous selection's state.
+  const key = `${selection.instrumentId}|${timeframe}`;
+  if (status.dataset.key !== key) {
+    status.dataset.key = key;
+    status.textContent = `Data: loading ${timeframeLabel(timeframe)}…`;
+    status.title = "Reading the stored snapshot for this selection";
+    status.dataset.state = "loading";
+  }
   // One data status: the snapshot on screen (same read and rule as the chart
   // and the status bar), not a summary of every coin.
   try {

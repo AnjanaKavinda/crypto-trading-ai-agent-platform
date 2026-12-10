@@ -185,7 +185,8 @@ test("B3: the DOM bar at price P is drawn at the price axis's y for P; power % a
     const main = () => sockets.find((item) => /@depth@100ms/.test(item.url)).ws;
     const send = (data) => main().send(JSON.stringify({ stream: "synthetic", data }));
     // SYNTHETIC book and trades around the fixture's prices (about 100).
-    send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.98", "2"], ["99.97", "1"]], a: [["100.02", "4"]] });
+    // (Deep enough to span a fair part of the visible range, so the main chart keeps the ladder: #631 R0.2.)
+    send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.98", "2"], ["99.97", "1"], ["97.5", "1"]], a: [["100.02", "4"], ["102.5", "1"]] });
     send({ e: "aggTrade", p: "100.01", q: "3", T: Date.now(), m: false });
     send({ e: "aggTrade", p: "99.99", q: "1", T: Date.now(), m: true });
     await page.waitForFunction(() => (document.querySelector("#chart-container .dom-ladder-strip")?.ladder?.rows?.length ?? 0) >= 3, null, { timeout: 15000 });
@@ -213,7 +214,10 @@ test("B3: the DOM bar at price P is drawn at the price axis's y for P; power % a
     for (const row of await power.locator(".power-row").all()) {
       assert.equal(Number(await row.getAttribute("data-bid")) + Number(await row.getAttribute("data-ask")), 100);
     }
-    assert.match(await power.innerText(), /Near-book power[\s\S]*bid[\s\S]*%[\s\S]*Aggressive power[\s\S]*buy 3\.0 75%[\s\S]*sell 1\.0 25%/);
+    // #631 R0.1: two thin bars by default; "more" opens the totals, N and T&S.
+    assert.match(await power.innerText(), /Book[\s\S]*Aggr[\s\S]*75\/25/);
+    await power.locator('[data-control="power-more"]').click();
+    assert.match(await power.innerText(), /Near-book power[\s\S]*Aggressive power[\s\S]*buy 3\.0 75%[\s\S]*sell 1\.0 25%/);
     assert.equal(await power.locator('[data-control="power-ticks"]').inputValue(), "10");
     assert.equal(await power.locator('[data-control="ladder-tape"]').count(), 1, "a T&S button");
     // The tool-rail toggle hides it (remembered) and frees the strip.

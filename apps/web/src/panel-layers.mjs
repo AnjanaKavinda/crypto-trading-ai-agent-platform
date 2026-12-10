@@ -63,16 +63,16 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
   const group = svg(document, "g", { class: "footprint-layer", "data-bucket": layout.rowStep, "data-numbers": layout.numbers });
   const traded = [...footprint.values()];
   const largest = Math.max(1e-12, ...traded.map((cells) => Math.max(0, ...[...cells.values()].map((cell) => cell.bid + cell.ask))));
-  // #614 B5: each candle's coverage; candles without cells are dimmed normal
-  // candles (footprintBars) with their reason beneath (or once per reason
-  // when the slots are too narrow for a label each).
+  // #614 B5 / #631 R0.4: candles without cells are dimmed normal candles
+  // (footprintBars); their reason ("before connect", "outside buffer") is
+  // shown once, at the boundary candle (the last one of that reason). The
+  // straddling candle's "partial" sits above it, clear of its Δ / V line.
   const quiet = new Map();
+  const boundary = new Map();
   const context = { connectedAt: state?.connectedAt ?? null, keptFrom: state?.minuteCells?.keys?.().next?.().value ?? null };
   const wide = g.spacing >= 44;
-  const beneath = (candle, center, coverage) => {
-    const low = g.priceY(candle.values.low.numeric);
-    if (low === null) return;
-    const label = svg(document, "text", { x: center, y: Math.min(g.priceTop + g.priceHeight - 4, low + 13), class: `footprint-quiet ${coverage.kind}`, "data-reason": coverage.kind, "text-anchor": "middle" }, SHORT_REASON[coverage.kind]);
+  const reasonLabel = (coverage, x, y, anchor = "middle") => {
+    const label = svg(document, "text", { x, y, class: `footprint-quiet ${coverage.kind}`, "data-reason": coverage.kind, "text-anchor": anchor }, SHORT_REASON[coverage.kind]);
     label.prepend(svg(document, "title", {}, coverage.label));
     group.append(label);
   };
@@ -82,13 +82,13 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
     const cells = footprint.get(Date.parse(candle.source.open_time));
     const coverage = footprintCoverage({ openTime: Date.parse(candle.source.open_time), closeTime: Date.parse(candle.source.close_time) }, context);
     if (!cells?.size) {
-      if (coverage.label && wide) beneath(candle, center, coverage);
-      else if (coverage.label) quiet.set(coverage.kind, { center, label: coverage.label });
+      if (coverage.label) (wide ? boundary : quiet).set(coverage.kind, wide ? { candle, center, coverage } : { center, label: coverage.label });
       return;
     }
     // A candle that started before connect: its cells only cover the time since.
     if (coverage.kind === "partial") {
-      if (wide) beneath(candle, center, coverage);
+      const high = g.priceY(candle.values.high.numeric);
+      if (wide && high !== null) reasonLabel(coverage, center, Math.max(g.priceTop + 11, high - 6));
       else quiet.set(coverage.kind, { center, label: coverage.label });
     }
     const left = center - g.spacing * 0.46;
@@ -133,6 +133,11 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
       );
     }
   });
+  // Wide slots: each reason once, beneath its boundary (last) candle.
+  for (const { candle, center, coverage } of boundary.values()) {
+    const low = g.priceY(candle.values.low.numeric);
+    if (low !== null) reasonLabel(coverage, center, Math.min(g.priceTop + g.priceHeight - 4, low + 13));
+  }
   // Narrow slots: one label per reason, at the last such candle.
   [...quiet].forEach(([kind, { center, label }], row) => {
     // Ends at its candle when the text fits to the left; otherwise starts at the plot edge.
