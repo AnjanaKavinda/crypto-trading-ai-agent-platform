@@ -19,7 +19,7 @@ import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, hi
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
-import { legendPoint, loadLegendOpen, saveLegendOpen } from "./chart-readability.mjs";
+import { axisTitle, legendPoint, loadLegendOpen, saveLegendOpen } from "./chart-readability.mjs";
 import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
 import { bookLevels } from "./live-feed.mjs";
 // The visible price range of a chart host (top and bottom of its price pane).
@@ -1297,6 +1297,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     key: overlay.className, className: overlay.className, label: overlay.label, color: overlay.color,
     width: preferences.studyWidths?.[overlay.id] ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step),
     data: lineData(allCandles, overlay.points, { split: overlay.split }), id: overlay.id,
+    axisTitle: axisTitle(overlay),
   }));
 
   // The chart host persists per target; it is rebuilt only when what is drawn changes.

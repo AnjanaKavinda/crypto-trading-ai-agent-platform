@@ -148,3 +148,16 @@ test("C1: the legend opens expanded and shows each series' latest value without 
     await page.close();
   }
 });
+
+test("C2: every price-pane overlay carries its short name for the axis label", async () => {
+  const { page } = await openDesk({ preferences: { mode: "pro", visible: ["ema-20", "bollinger-bands-20", "vwap"], signals: false }, timeframe: "1h", count: 120 });
+  try {
+    await page.locator("#chart-container[data-engine] .lw-root canvas").first().waitFor();
+    await page.waitForFunction(() => document.querySelector("#chart-container").chartModel?.overlays.length >= 5);
+    const model = await chartModel(page);
+    const titles = Object.fromEntries(model.overlays.map((item) => [item.className, item.axisTitle]));
+    assert.deepEqual(titles, { "ema-20": "EMA20", "bollinger-upper": "BB↑", "bollinger-middle": "BB mid", "bollinger-lower": "BB↓", "spot-vwap-line": "VWAP" });
+  } finally {
+    await page.close();
+  }
+});

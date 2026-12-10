@@ -2,7 +2,7 @@
 // below is SYNTHETIC (labelled; not market data).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { legendPoint, loadLegendOpen, saveLegendOpen } from "../../apps/web/src/chart-readability.mjs";
+import { axisTitle, legendPoint, loadLegendOpen, saveLegendOpen } from "../../apps/web/src/chart-readability.mjs";
 
 const memory = () => { const map = new Map(); return { getItem: (key) => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) }; };
 
@@ -17,4 +17,13 @@ test("C1: the legend shows the latest value when not hovering, the hovered candl
   saveLegendOpen(storage, false);
   assert.equal(loadLegendOpen(storage), false, "the collapse is remembered");
   assert.equal(loadLegendOpen({ getItem() { throw new Error("blocked"); } }), true);
+});
+
+test("C2: each overlay series gets a short axis name (synthetic labels)", () => {
+  const cases = [
+    ["ema-20", "EMA20"], ["ema-50", "EMA50"], ["bollinger-upper", "BB↑"], ["bollinger-middle", "BB mid"],
+    ["bollinger-lower", "BB↓"], ["spot-vwap-line", "VWAP"], ["anchored-vwap-line", "AVWAP"],
+  ];
+  for (const [className, title] of cases) assert.equal(axisTitle({ className, label: "ignored" }), title, className);
+  assert.equal(axisTitle({ className: "donchian-upper", label: "DC20 upper " }), "DC20 upper", "others keep their legend label");
 });

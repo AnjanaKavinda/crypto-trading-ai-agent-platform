@@ -182,13 +182,14 @@ export function createDeskChart(target, { document = globalThis.document, compac
       for (const item of wanted) {
         let api = series.get(item.key);
         if (!api) {
-          const options = { color: item.color, lineWidth: item.width ?? 2, priceLineVisible: false, lastValueVisible: item.pane > 0, crosshairMarkerVisible: item.pane > 0, title: "" };
+          // #635 C2: each price-pane overlay names itself on the price axis.
+          const options = { color: item.color, lineWidth: item.width ?? 2, priceLineVisible: false, lastValueVisible: item.pane > 0 || Boolean(item.axisTitle), crosshairMarkerVisible: item.pane > 0, title: item.axisTitle ?? "" };
           if (item.type === "histogram") api = chart.addSeries(HistogramSeries, { color: item.color, priceLineVisible: false, lastValueVisible: false, ...(item.volume ? { priceFormat: { type: "volume" } } : {}) }, item.pane);
           else api = chart.addSeries(LineSeries, { ...options, lineType: item.step ? LineType.WithSteps : LineType.Simple, lineStyle: item.dashed ? LineStyle.Dashed : LineStyle.Solid }, item.pane);
           for (const price of item.references ?? []) api.createPriceLine({ price, color: "#3a4656", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
           series.set(item.key, api);
         } else {
-          api.applyOptions({ color: item.color, ...(item.type === "histogram" ? {} : { lineWidth: item.width ?? 2 }) });
+          api.applyOptions({ color: item.color, ...(item.type === "histogram" ? {} : { lineWidth: item.width ?? 2, ...(item.axisTitle ? { title: item.axisTitle } : {}) }) });
         }
         api.setData(item.data);
       }
@@ -207,7 +208,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
         engine: ENGINE,
         style: next.style,
         bars: next.bars,
-        overlays: (next.overlays ?? []).map(({ key, label, className, data, color, width }) => ({ key, label, className, data, color, width })),
+        overlays: (next.overlays ?? []).map(({ key, label, className, data, color, width, axisTitle, lineStyle, note }) => ({ key, label, className, data, color, width, axisTitle, lineStyle, note })),
         panes: (next.panes ?? []).map(({ id, title, series: items, collapsed }) => ({ id, title, collapsed, series: items.map(({ key, label, className, data, color, width }) => ({ key, label, className, data, color, width })) })),
         priceLines: next.priceLines ?? [],
       };
