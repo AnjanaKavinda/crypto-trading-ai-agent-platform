@@ -19,7 +19,13 @@ import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, hi
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
-import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
+import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
+import { bookLevels } from "./live-feed.mjs";
+// The visible price range of a chart host (top and bottom of its price pane).
+const chartPriceRange = (host) => {
+  const g = host.helpers();
+  return { top: g.priceAt(0) ?? 0, bottom: g.priceAt(g.paneHeight) ?? 0 };
+};
 import { defaultPriceStep } from "./bookmap-data.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
@@ -1314,7 +1320,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // #614 B6: the volume profile (candle proxy, the chosen rows) gets its own strip too.
   const vpRows = studySettings("volume-profile", preferences.studySettings?.["volume-profile"]).rows;
   const profile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? candleVolumeProfile(validated, { rows: vpRows }) : null;
-  const rightStrip = (ladderState ? LADDER_STRIP : 0) + (profile ? VP_STRIP : 0);
+  // #631 R0.2: on the main chart the ladder strip hides while the book spans
+  // under ~10% of the visible price range (the Bookmap and footprint keep it).
+  const ladderWide = Boolean(ladderState && main && ctx.host?.chart && !ladderFitsRange(chartPriceRange(ctx.host), bookLevels(ladderState.book)));
+  ctx.ladderWide = ladderWide;
+  const ladderShown = Boolean(ladderState) && !ladderWide;
+  const rightStrip = (ladderShown ? LADDER_STRIP : 0) + (profile ? VP_STRIP : 0);
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
@@ -1337,7 +1348,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
     keepRange: sameSnapshot, initialBars: ctx.initialBars, rightStrip,
   });
-  if (ladderState) {
+  if (ladderShown) {
     if (!ctx.ladder || ctx.ladder.host !== host) {
       ctx.ladder?.destroy();
       ctx.ladder = attachDomLadder(host, { document, onTape: () => ctx.onTape?.() });
@@ -1419,7 +1430,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": clipUrl, "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
       group.append(svgNode("title", {}));
       group.firstChild.textContent = "Volume profile (candle proxy): each candle's volume at its typical price";
-      for (const bar of volumeProfileGeometry(profile, { plotWidth: width, priceY: g.priceY, strip: { right: width - (ladderState ? LADDER_STRIP : 0), width: VP_STRIP } }).bars) {
+      for (const bar of volumeProfileGeometry(profile, { plotWidth: width, priceY: g.priceY, strip: { right: width - (ladderShown ? LADDER_STRIP : 0), width: VP_STRIP } }).bars) {
         group.append(svgNode("rect", { x: bar.x, y: bar.y, width: bar.width, height: bar.height, class: bar.className, "fill-opacity": bar.opacity }));
       }
       svg.insertBefore(group, svg.firstChild?.nextSibling ?? null);
@@ -1617,6 +1628,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
 
   // Notes and the view toolbar.
   ctx.notes.replaceChildren();
+  // #631 R0.2: the main chart hides an unreadable ladder and says how to get it back.
+  if (main && ladderWide) {
+    const note = element("p", "book ladder: zoom in (the live book spans under 10% of this price range)", "ladder-zoom-note");
+    note.id = "chart-ladder-note";
+    ctx.notes.append(note);
+  }
   if (main && liveOnly) {
     const note = element("p", undefined, "live-only-note");
     note.id = "chart-live-only";
@@ -1840,6 +1857,8 @@ export async function mountCharts({ desk }) {
   let preferences = loadPreferences(localStorage);
   const selected = { instrumentId: null, timeframe: null };
   let autoRefresh = { schedule() {} };
+  // The selection that already had its one stale-open refresh (#631 R0.3).
+  let staleRefreshKey = null;
   // LV1: off until the owner turns it on with the toolbar chip.
   let onLiveFrame = () => {};
   let indicatorDialog = { open: () => {}, remove: () => {}, refresh: () => {} };
@@ -2052,6 +2071,9 @@ export async function mountCharts({ desk }) {
     singleTape.update();
     // #614 B3: the DOM ladders follow the live book (the ladder throttles to ~10/s).
     for (const chartCtx of [MAIN_CHART, panelCtx.footprint]) if (chartCtx.ladder && chartCtx.ladderStep) chartCtx.ladder.update(live.state(), { step: chartCtx.ladderStep, strip: LADDER_STRIP });
+    // #631 R0.2: zooming in or out can make the main chart's ladder readable again (or not).
+    const mainBook = snapshot && workspace.dataset.layout === "single" ? MAIN_CHART.ladderBook?.(snapshot) : null;
+    if (mainBook && MAIN_CHART.host?.chart && !ladderFitsRange(chartPriceRange(MAIN_CHART.host), bookLevels(mainBook.book)) !== Boolean(MAIN_CHART.ladderWide)) renderChart(snapshot, preferences);
     const state = live.state();
     const version = state?.candleVersion ?? -1;
     if ((snapshot || liveTimeframe) && workspace.dataset.layout === "single" && version !== liveCandleVersion) renderChart(snapshot, preferences);
@@ -2397,6 +2419,13 @@ export async function mountCharts({ desk }) {
       markerAsOf = asOf;
       void loadMarkers(snapshot, { asOf });
       autoRefresh.schedule();
+      // #631 R0.3: opening a selection whose snapshot is STALE runs one validated
+      // refresh now (auto-refresh on; the CE6 path with its retry handling).
+      const openedKey = `${instrumentId}|${selectedTimeframe}`;
+      if (!asOf && snapshot.data_quality?.status === "STALE" && staleRefreshKey !== openedKey) {
+        staleRefreshKey = openedKey;
+        void autoRefresh.run?.();
+      }
     } catch (error) {
       showFailure(error, sequence);
     }
@@ -2457,6 +2486,7 @@ export async function mountCharts({ desk }) {
     const timeframeChanged = selection.timeframe !== selected.timeframe;
     const changed = timeframeChanged || selection.instrumentId !== selected.instrumentId;
     if (!changed) return;
+    staleRefreshKey = null;
     selected.instrumentId = selection.instrumentId;
     selected.timeframe = selection.timeframe;
     syncSelectionLists();

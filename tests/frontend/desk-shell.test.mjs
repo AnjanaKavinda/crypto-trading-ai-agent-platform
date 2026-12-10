@@ -27,7 +27,7 @@ const memoryStorage = () => {
 };
 
 test("UR1: one page with the four approved tabs; old pages redirect to their tab", async () => {
-  assert.deepEqual(DESK_TABS.map((tab) => tab.label), ["Today", "Charts", "Strategy lab", "My results"]);
+  assert.deepEqual(DESK_TABS.map((tab) => tab.label), ["Today", "Charts", "Strategy lab", "Research results", "My results"]);
   const html = await readFile(new URL("../../apps/web/index.html", import.meta.url), "utf8");
   for (const tab of DESK_TABS) {
     assert.match(html, new RegExp(`id="tab-${tab.id}"[^>]*role|role="tab" id="tab-${tab.id}"`));

@@ -32,6 +32,10 @@ async function mountTab(id, desk, initialTab, search) {
       mountStrategyLab({ document, fetcher: globalThis.fetch, renderRecorded: renderVerdictCards }),
       bootstrapEvidence({ document, search: DEEP_LINK_TABS.has(id) ? linked : "" }),
     ]);
+  } else if (id === "research-results") {
+    // #631: study verdicts, forward tracking and research signals (read-only).
+    const { mountResearchResults } = await import("./research-results.mjs");
+    await mountResearchResults({ document, desk, fetcher: globalThis.fetch });
   } else if (id === "my-results") {
     const [{ bootstrapBoard }, { bootstrapResults }] = await Promise.all([
       import("./signal-board.mjs"), import("./owner-results.mjs"),
@@ -49,6 +53,15 @@ async function showFreshness(desk) {
   const status = $("#desk-freshness");
   const selection = await desk.selection();
   const timeframe = selection.timeframe;
+  // #631 R0.5: a new coin or timeframe shows "loading" until its snapshot
+  // is read, never the previous selection's state.
+  const key = `${selection.instrumentId}|${timeframe}`;
+  if (status.dataset.key !== key) {
+    status.dataset.key = key;
+    status.textContent = `Data: loading ${timeframeLabel(timeframe)}…`;
+    status.title = "Reading the stored snapshot for this selection";
+    status.dataset.state = "loading";
+  }
   // One data status: the snapshot on screen (same read and rule as the chart
   // and the status bar), not a summary of every coin.
   try {

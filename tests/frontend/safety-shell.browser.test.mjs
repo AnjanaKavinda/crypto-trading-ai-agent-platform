@@ -16,7 +16,7 @@ const { chromium } = require("playwright");
 const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
 const API = "http://127.0.0.1:8000";
 const COINS = [["BTC-USDT-SPOT", "BTCUSDT"], ["ETH-USDT-SPOT", "ETHUSDT"], ["BNB-USDT-SPOT", "BNBUSDT"], ["SOL-USDT-SPOT", "SOLUSDT"], ["XRP-USDT-SPOT", "XRPUSDT"]];
-const TABS = ["Today", "Charts", "Strategy lab", "My results"];
+const TABS = ["Today", "Charts", "Strategy lab", "Research results", "My results"];
 const SIGNAL = syntheticSignal();
 // Any control that could look like trading.
 const TRADING_CONTROL = /\b(buy|sell|order|execute|approve|place trade|submit trade|go live)\b/i;

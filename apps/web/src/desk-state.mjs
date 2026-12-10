@@ -4,6 +4,8 @@ export const DESK_TABS = Object.freeze([
   Object.freeze({ id: "today", label: "Today" }),
   Object.freeze({ id: "charts", label: "Charts" }),
   Object.freeze({ id: "strategy-lab", label: "Strategy lab" }),
+  // #631 R4: research evidence (study verdicts, forward tracking, research signals).
+  Object.freeze({ id: "research-results", label: "Research results" }),
   Object.freeze({ id: "my-results", label: "My results" }),
 ]);
 
