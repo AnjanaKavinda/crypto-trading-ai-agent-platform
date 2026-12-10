@@ -24,6 +24,8 @@ from trading_platform_api.signal_scheduler import (
 from trading_platform_api.spot_research import SpotResearchError
 
 PAIRS = sorted(PERSONAL_SPOT_INSTRUMENTS)
+# SE-G1: C2 on PAXGUSDT is evaluated (and so refreshed) at 1d only.
+PAIRS_1D = sorted({*PERSONAL_SPOT_INSTRUMENTS, "PAXG-USDT-SPOT"})
 
 
 @dataclass
@@ -123,6 +125,8 @@ def test_daily_close_runs_both_timeframes_once() -> None:
     asyncio.run(sched.tick(close - timedelta(minutes=1)))
     assert len(engine.calls) == 1
     assert {tf for tf, _ in engine.calls[0]["targets"]} == {"4h", "1d"}
+    assert ("1d", "PAXG-USDT-SPOT") in engine.calls[0]["targets"]
+    assert ("4h", "PAXG-USDT-SPOT") not in engine.calls[0]["targets"]
     assert sched.status()["last_run"]["timeframes"] == ["4h", "1d"]
 
 
@@ -174,10 +178,10 @@ def test_late_wake_records_missed_closes_and_never_back_fills() -> None:
     # One catch-up refresh of the latest closed candle per engine timeframe.
     assert [(c[0], c[1], c[2]) for c in spot.calls] == [
         (pair, "4h", datetime(2026, 12, 4, 12, tzinfo=UTC)) for pair in PAIRS
-    ] + [(pair, "1d", datetime(2026, 12, 4, tzinfo=UTC)) for pair in PAIRS]
+    ] + [(pair, "1d", datetime(2026, 12, 4, tzinfo=UTC)) for pair in PAIRS_1D]
     run = sched.status()["last_run"]
     assert run["kind"] == "CATCH_UP_REFRESH" and run["engine"] is None
-    assert run["status"] == "OK" and run["refreshed"] == 10
+    assert run["status"] == "OK" and run["refreshed"] == 11
     assert run["candle_close_times"] == {
         "4h": "2026-12-04T12:00:00Z",
         "1d": "2026-12-04T00:00:00Z",

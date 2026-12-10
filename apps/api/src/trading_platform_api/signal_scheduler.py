@@ -6,8 +6,9 @@ the day. This local scheduler runs inside the API service and, at each close
 of every timeframe the registered strategies use (plus a fixed delay for the
 exchange to publish the candle):
 
-1. refreshes each approved Spot pair's snapshot for that timeframe through the
-   existing validated refresh path (``SpotResearchService.refresh``), with
+1. refreshes the snapshot of each instrument the registry entries of that
+   timeframe use (the approved Spot pairs, plus PAXGUSDT at 1d since SE-G1)
+   through the existing validated refresh path (``SpotResearchService.refresh``), with
    retries and backoff;
 2. runs the signal engine (SE2) for exactly the (timeframe, pair) targets that
    refreshed; a pair whose refresh still failed is recorded as a gap and is not
@@ -45,7 +46,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
 from trading_platform_api.research.candles import TIMEFRAME_SECONDS
 from trading_platform_api.research.engine_registry import ENGINE_REGISTRY
 from trading_platform_api.signal_engine_api import LABEL, run_signal_engine
@@ -81,6 +81,14 @@ def engine_timeframes() -> tuple[str, ...]:
             key=TIMEFRAME_SECONDS.__getitem__,
         )
     )
+
+
+def engine_instruments() -> dict[str, tuple[str, ...]]:
+    """Per timeframe, every instrument a registry entry of it evaluates."""
+    result: dict[str, set[str]] = {}
+    for entry in ENGINE_REGISTRY:
+        result.setdefault(entry.timeframe, set()).update(entry.instruments)
+    return {timeframe: tuple(sorted(items)) for timeframe, items in result.items()}
 
 
 def _iso(moment: datetime) -> str:
@@ -156,6 +164,7 @@ class CandleCloseScheduler:
         self.sleep = sleep
         self.engine = engine
         self.timeframes = timeframes or engine_timeframes()
+        self.instruments = engine_instruments()
         self.started_at: datetime | None = None
         self.next_due_close: datetime | None = None
         self.last_wake_check_at: datetime | None = None
@@ -221,7 +230,7 @@ class CandleCloseScheduler:
         failed: list[dict[str, Any]] = []
         for timeframe in sorted(closes, key=TIMEFRAME_SECONDS.__getitem__):
             close = closes[timeframe]
-            for instrument in sorted(PERSONAL_SPOT_INSTRUMENTS):
+            for instrument in self.instruments.get(timeframe, ()):
                 ok, attempts, code = await self._refresh(instrument, timeframe, close)
                 if ok:
                     targets.add((timeframe, instrument))

@@ -488,8 +488,13 @@ version, sha256, market, pairs, timeframe and current stage:
   comment 7213649154), so these records carry `STRATEGY_FAILED_VALIDATION`
   and `TOURNAMENT_V1_RECORDED_FAIL` and are never actionable. C9 is
   `trend-daily-regime` v1 and is evaluated once, under its protocol v2 entry.
-- C2 `ema-cross-1d` on PAXGUSDT joins after EX1 makes PAXG a research symbol
-  with validated snapshots.
+- **`PAXG_FORWARD_E2V`** (SE-G1): C2 `ema-cross-1d` v1 on PAXGUSDT (1d,
+  Spot). Stage from the E2v forward tracker run on the persisted PAXG 1d
+  snapshots: `FORWARD_TESTING` until its pre-registered review point (6 months
+  and 10 closed trades), so its records are research and never actionable
+  before `FORWARD_PASS`. If that history cannot be verified through the latest
+  closed day, the stage is `NOT_VALIDATED`. The scheduler refreshes PAXGUSDT
+  at each 1d close; the daily check's PAXG tracker is unchanged.
 
 Each snapshot is read once per run and shared by the entries that use it.
 
@@ -508,8 +513,8 @@ passes it to the api service. Refresh also needs
 
 While the API runs, at each close of every timeframe the registered strategies
 use (from the registry; today 4h and 1d) plus a 30-second delay for the exchange to publish the
-candle, the scheduler refreshes each approved Spot pair for that timeframe
-through the same validated refresh path as the browser (501-candle window
+candle, the scheduler refreshes each pair the registry evaluates at that
+timeframe (the approved Spot pairs; PAXGUSDT too at 1d) through the same validated refresh path as the browser (501-candle window
 ending at the close), then runs the signal engine for exactly the pairs that
 refreshed. Public candle data only; SIMULATED research records; no order path.
 

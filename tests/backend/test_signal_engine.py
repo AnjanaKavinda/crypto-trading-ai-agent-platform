@@ -233,8 +233,9 @@ def test_runner_evaluates_every_strategy_and_pair_and_fails_closed() -> None:
         ("qualification_authorized", "approval_authorized", "execution_authorized"),
         False,
     )
-    # 2 protocol v2 + 8 tournament shadow entries (C9 = trend-daily-regime) x 5.
-    assert len(items) == 50 and len(store.saved) == 40
+    # 2 protocol v2 + 8 tournament shadow entries (C9 = trend-daily-regime) x 5,
+    # plus C2 on PAXGUSDT (SE-G1).
+    assert len(items) == 51 and len(store.saved) == 41
     assert {
         (i["strategy_id"], i["timeframe"]) for i in items if not i["candidate_id"]
     } == {
@@ -244,13 +245,16 @@ def test_runner_evaluates_every_strategy_and_pair_and_fails_closed() -> None:
     missing = [i for i in items if i["status"] == "UNAVAILABLE"]
     assert {i["instrument_id"] for i in missing} == {"XRP-USDT-SPOT"}
     assert all(i["reason_codes"] == ["SPOT_SNAPSHOT_NOT_FOUND"] for i in missing)
-    # One snapshot read per (pair, timeframe) per run, shared by the entries.
-    assert len(spot.reads) == len(set(spot.reads)) == 10
+    # One snapshot read per (pair, timeframe) per run, shared by the entries;
+    # PAXG is read once more for its E2v stage history.
+    assert len(set(spot.reads)) == 11
+    assert len(spot.reads) == 12 and spot.reads.count(("PAXG-USDT-SPOT", "1d")) == 2
     stored = [i for i in items if i["status"] == "STORED"]
     assert all(not i["actionable"] and i["data_fresh"] for i in stored)
     v2 = [i for i in stored if i["stage_source"] == "PROTOCOL_V2"]
     shadow = [i for i in stored if i["stage_source"] == "TOURNAMENT_V1_SHADOW"]
-    assert len(v2) == 8 and len(shadow) == 32
+    paxg = [i for i in stored if i["stage_source"] == "PAXG_FORWARD_E2V"]
+    assert len(v2) == 8 and len(shadow) == 32 and len(paxg) == 1
     assert all(i["validation_stage"] == "NOT_VALIDATED" for i in v2)
     assert all("NO_HISTORICAL_VERDICT_RECORDED" in i["reason_codes"] for i in v2)
     assert all(i["validation_stage"] == "FAIL" for i in shadow)
@@ -284,11 +288,11 @@ def test_run_endpoint_is_local_origin_bound_and_fails_closed_without_storage() -
         ran = client.post(path, headers={"origin": origin})
         assert ran.status_code == 200, ran.text
         assert ran.headers["cache-control"] == "no-store"
-        assert len(ran.json()["items"]) == 50
+        assert len(ran.json()["items"]) == 51
         registry = client.get("/api/research/signal-engine/registry")
         assert registry.status_code == 200, registry.text
         entries = registry.json()["entries"]
-        assert len(entries) == 10
+        assert len(entries) == 11
         assert all(not e["actionable_possible"] for e in entries)
         assert {e["candidate_id"] for e in entries} == {
             None,
@@ -320,12 +324,78 @@ def test_registry_lists_v2_and_tournament_shadow_once() -> None:
     )
     from trading_platform_api.research.strategy import TOURNAMENT_CANDIDATES
 
-    keys = [entry.key for entry in ENGINE_REGISTRY]
-    assert len(keys) == len(set(keys)) == 10
+    keys = [(entry.key, entry.instruments) for entry in ENGINE_REGISTRY]
+    assert len(keys) == len(set(keys)) == 11
     shadow = [e for e in ENGINE_REGISTRY if e.stage_source == TOURNAMENT_V1_SHADOW]
     assert [e.candidate_id for e in shadow] == [f"C{n}" for n in range(1, 9)]
     c9 = dict(TOURNAMENT_CANDIDATES)["C9"]
     v2 = {e.strategy.strategy_id: e for e in ENGINE_REGISTRY if not e.candidate_id}
     assert v2[c9.strategy_id].strategy.content_sha256 == c9.content_sha256
     assert all(e.timeframe == "1d" and e.market == "spot" for e in shadow)
-    assert all(len(e.instruments) == 5 for e in ENGINE_REGISTRY)
+    assert all(
+        len(e.instruments) == 5
+        for e in ENGINE_REGISTRY
+        if e.stage_source != "PAXG_FORWARD_E2V"
+    )
+
+
+def test_registry_lists_c2_on_paxg_staged_by_the_e2v_tracker() -> None:
+    """SE-G1 (#625): C2 ema-cross-1d v1 on PAXGUSDT 1d, Spot."""
+    from trading_platform_api.research.engine_registry import (
+        ENGINE_REGISTRY,
+        PAXG_FORWARD_E2V,
+    )
+
+    (entry,) = [e for e in ENGINE_REGISTRY if e.stage_source == PAXG_FORWARD_E2V]
+    assert (
+        entry.describe()
+        == {
+            "strategy_id": "ema-cross-1d",
+            "version": 1,
+            "strategy_sha256": (
+                "f0f80642028d59e360ed34f26cb287275c7665016524e08b12f3817be44fbfb2"  # pragma: allowlist secret
+            ),
+            "candidate_id": "C2",
+            "market": "spot",
+            "instruments": ["PAXG-USDT-SPOT"],
+            "timeframe": "1d",
+            "stage_source": PAXG_FORWARD_E2V,
+        }
+    )
+
+
+def test_paxg_record_is_forward_testing_research_and_fails_closed() -> None:
+    """SYNTHETIC flat PAXG candles: no trade, so the E2v review point is not
+    reached; the record is stored as research, never actionable."""
+    paxg = frozenset({("1d", "PAXG-USDT-SPOT")})
+    spot, store = FakeSpot(), FakeStore()
+    result = asyncio.run(
+        run_signal_engine(spot, FakeForward(), store, now=NOW, targets=paxg)  # type: ignore[arg-type]
+    )
+    (item,) = result["items"]
+    assert item["status"] == "STORED" and item["symbol"] == "PAXGUSDT"
+    assert item["stage_source"] == "PAXG_FORWARD_E2V"
+    assert item["validation_stage"] == "FORWARD_TESTING"
+    assert item["actionable"] is False and item["data_fresh"] is True
+    assert "RESEARCH_ONLY_STAGE_FORWARD_TESTING" in item["reason_codes"]
+    (record,) = store.saved.values()
+    assert record.symbol == "PAXGUSDT" and record.actionable is False
+
+    # History that does not reach the latest closed day: stage unverified.
+    late = asyncio.run(
+        run_signal_engine(
+            FakeSpot(),
+            FakeForward(),  # type: ignore[arg-type]
+            FakeStore(),  # type: ignore[arg-type]
+            now=NOW + DAY,
+            targets=paxg,
+        )
+    )
+    assert late["items"][0]["validation_stage"] == "NOT_VALIDATED"
+    assert late["items"][0]["actionable"] is False
+    # No PAXG snapshot: nothing recorded.
+    gone = FakeSpot(missing="PAXG-USDT-SPOT")
+    none = asyncio.run(
+        run_signal_engine(gone, FakeForward(), FakeStore(), now=NOW, targets=paxg)  # type: ignore[arg-type]
+    )
+    assert none["items"][0]["status"] == "UNAVAILABLE"
