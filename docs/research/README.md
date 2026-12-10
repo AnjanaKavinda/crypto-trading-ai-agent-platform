@@ -813,10 +813,30 @@ candles come through the EX1/TF1 snapshot path.
   --timeframe 15m --start 2023-01-01 --include-mark
 ```
 
-- **Row cap:** one fetch holds at most 200,000 rows per dataset and fails
-  closed (nothing written) above that. That is about 22 years at 1h, 5.7 years
-  at 15m and 139 days at 1m, so choose `--start` to fit: the 15m example above
-  starts at 2023-01-01; at 1h every listing since 2019 fits.
+- **Chunked fetch and row cap (IF1, claude-correction:futures-fetch-memory):**
+  a long range is requested in consecutive chunks of at most 200,000 candles
+  (about 22 years at 1h, 5.7 years at 15m, 139 days at 1m). The cap applies
+  per chunk, so IF1's 15m range from the 2020-06-01 warm-up start (about
+  228,000 rows per symbol) fits. Chunks meet exactly at their edges, and one
+  validator sees every row of the whole range in order, so a gap, duplicate
+  or overlap at a chunk edge fails closed exactly as it would inside a chunk;
+  the file and its `content_sha256` are identical to an unchunked fetch. Every
+  dataset (klines, premium, mark, funding, and the carry Spot leg) is
+  stream-parsed without whole-text copies; `--scan-only` uses the same path.
+  For IF1 data:
+
+  ```powershell
+  .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
+    --symbols BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT,DOTUSDT,TRXUSDT,BCHUSDT `
+    --timeframe 15m --start 2020-06-01 --include-mark
+  ```
+
+  The eight listed research perpetuals start at their first full candle after
+  listing automatically. The five carry symbols do not: a carry symbol whose
+  perpetual was listed after 2020-06-01 (SOLUSDT) fails closed from that
+  start, so run `--scan-only` first and fetch it on its own with `--start` at
+  the first full month the scan shows data for (IF1: "If a symbol's first full
+  month starts later, it starts there").
 
 - **Every TF1 interval:** `--timeframe` takes any of the 14 fixed intervals
   (1m … 1w), for every Futures data symbol. The perpetual, premium-index and
