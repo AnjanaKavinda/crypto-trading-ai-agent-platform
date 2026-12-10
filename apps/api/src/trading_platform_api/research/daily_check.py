@@ -298,6 +298,7 @@ def run_daily_check(
             )
         )
     results.extend(signal_engine_checks(base, origin, transport))
+    results.append(signal_outcome_check(base, origin, transport))
     return results
 
 
@@ -451,6 +452,41 @@ def signal_engine_checks(
     except (ValueError, KeyError, TypeError):
         return [CheckResult(name, False, "unreadable response")]
     return results or [CheckResult(name, False, "no evaluations returned")]
+
+
+SIGNAL_OUTCOMES_PATH = "/api/research/signal-outcomes/run"
+
+
+def signal_outcome_check(base: str, origin: str, transport: Transport) -> CheckResult:
+    """LM1a (#650): append the outcome of every signal whose candles closed.
+
+    Pending outcomes (open trades, horizons not reached) are normal. An
+    unresolvable signal (inputs contradict it) is a PROBLEM to look at.
+    """
+    name = "signal outcomes (research - not proven)"
+    try:
+        status, payload = transport(
+            "POST",
+            f"{base}{SIGNAL_OUTCOMES_PATH}",
+            _headers(origin=origin, json_body=False),
+            None,
+        )
+    except OSError as exc:
+        return CheckResult(name, False, f"unreachable: {exc}")
+    if status != 200:
+        return CheckResult(name, False, _problem_text(status, payload))
+    try:
+        body = json.loads(payload)
+        counts = body["counts"]
+        reasons = ", ".join(f"{k} {v}" for k, v in body["reasons"].items()) or "none"
+        detail = (
+            f"{counts['STORED']} stored, {counts['PENDING']} pending, "
+            f"{counts['UNRESOLVABLE']} unresolvable of {body['examined']} "
+            f"signals; reasons {reasons}"
+        )
+        return CheckResult(name, counts["UNRESOLVABLE"] == 0, detail, body)
+    except (ValueError, KeyError, TypeError):
+        return CheckResult(name, False, "unreadable response")
 
 
 def _paxg_forward_check(now: datetime, fetch: Callable[..., str]) -> CheckResult:

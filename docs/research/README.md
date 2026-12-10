@@ -593,8 +593,19 @@ are `AVAILABLE` on both timeframes (501 candles warm up EMA 500 and give
 Strategy A's SMA200 enough history), and that the decision-journal and strategy-signal
 reads return 200. It writes `research-output/daily-check-<UTC date>.md` with
 READY/PROBLEM per check and exits `1` on any PROBLEM. It refreshes and reads,
-and finally runs the signal engine (below); it never records a decision,
-journal entry or outcome.
+then runs the signal engine (below), and last runs the signal-outcome job
+(LM1a, below); it never records a decision, journal entry or owner outcome.
+
+### Signal outcomes (LM1a, #650)
+
+The daily check's last step is `POST /api/research/signal-outcomes/run`. It appends a C-111 outcome for every stored signal whose deciding candles have closed: research and failed-strategy signals included, one outcome per signal, never edited.
+- **BUY:** the trade from the next open to the strategy's own exit, found by replaying the frozen rule. The net return is after the signal's costs, plus funding on USD-M. The record also holds the maximum adverse and favourable excursion.
+- **NO_TRADE / EXIT:** what the next 1, 5 and 20 bars did.
+- **Every outcome:** tagged with BTC above or below its 200-day average and the instrument's volatility tercile from its own trailing year (`owner-answer:lm1-design`).
+
+The check line reports how many outcomes were stored, are pending (open trades, horizons not reached) and are unresolvable. Pending is normal; an unresolvable signal, whose inputs contradict it, is a PROBLEM.
+
+Read the outcomes with `GET /api/research/signal-outcomes` (`?strategy_id=&symbol=&timeframe=`). Every item is labelled "research — not proven". An outcome never makes a signal actionable.
 
 ### Signal engine (SE2)
 

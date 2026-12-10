@@ -1,0 +1,443 @@
+"""Local-only C-111 signal-outcome job and read API (LM1a, #650).
+
+``POST /api/research/signal-outcomes/run`` computes the outcome of every
+stored C-110 signal that has none yet, once the candles that decide it have
+closed (``research/signal_outcome.py``), and appends it to the lineage store.
+The daily check calls it after the signal-engine run. A signal whose candles
+are still open stays pending and is tried again on the next run; one whose
+inputs contradict it is reported and nothing is appended. One outcome per
+signal, first stored wins: an outcome is never edited.
+
+``GET /api/research/signal-outcomes`` lists stored outcomes (newest signal
+first, optional strategy / symbol / timeframe filters) and ``GET
+/api/research/signal-outcomes/{signal_id}`` returns one. Every item is
+labelled "research — not proven": a C-111 outcome never makes a signal
+actionable (only a pre-registered forward pass does).
+
+Research evidence only: no order path, no exchange keys, no authority.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from trading_platform_api.contracts.serialization import canonical_json_dumps
+from trading_platform_api.forward_api import research_candles
+from trading_platform_api.lineage.codec import LineageError, LineageKey
+from trading_platform_api.lineage.store import SqlAlchemyLineageStore
+from trading_platform_api.lineage.tables import records
+from trading_platform_api.research.candles import Candle
+from trading_platform_api.research.engine_registry import (
+    ENGINE_REGISTRY,
+    XAU_INSTRUMENT,
+)
+from trading_platform_api.research.signal_engine import EngineStrategy
+from trading_platform_api.research.signal_outcome import (
+    OutcomePending,
+    OutcomeUnresolvable,
+    SignalOutcomeRecord,
+    horizon_outcome,
+    regime,
+    trade_outcome,
+)
+from trading_platform_api.research.signal_record import SignalRecord
+from trading_platform_api.signal_store import SignalStore
+from trading_platform_api.spot_research import SpotResearchError
+from trading_platform_api.spot_research_store import MAX_READ_CANDLES
+from trading_platform_api.spot_symbols import BY_SYMBOL
+from trading_platform_api.strategy_api import StrategySignalApiError
+
+LABEL = "RESEARCH — NOT PROVEN (simulated outcome; never makes a signal actionable)"
+MAX_PER_RUN = 5000
+BTC_SYMBOL = "BTCUSDT"
+
+
+def error(status: int, code: str) -> StrategySignalApiError:
+    return StrategySignalApiError(
+        status=status,
+        code=code,
+        title="Signal outcome request rejected",
+        detail="Nothing was recorded.",
+    )
+
+
+def outcome_key(signal_id: str) -> LineageKey:
+    return LineageKey("C-111", signal_id, "1")
+
+
+class SignalOutcomeStore:
+    """Append-only C-111 store: one outcome per signal, first stored wins."""
+
+    def __init__(self, session_factory: Callable[[], AsyncSession]):
+        self.sessions = session_factory
+
+    async def _read(
+        self, store: SqlAlchemyLineageStore, signal_id: str
+    ) -> SignalOutcomeRecord:
+        record = await store.get(outcome_key(signal_id))
+        if type(record) is not SignalOutcomeRecord:
+            raise LineageError("Not a signal outcome record.")
+        return record
+
+    async def append(
+        self, record: SignalOutcomeRecord
+    ) -> tuple[SignalOutcomeRecord, bool]:
+        if type(record) is not SignalOutcomeRecord:
+            raise LineageError("Only C-111 outcome records can be stored here.")
+        signal_id = record.outcome_id
+        async with self.sessions() as session:
+            async with session.begin():
+                await session.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            func.hashtextextended("C-111:" + signal_id, 0)
+                        )
+                    )
+                )
+                store = SqlAlchemyLineageStore(session)
+                exists = (
+                    await session.execute(
+                        select(records.c.record_id).where(
+                            records.c.contract_id == "C-111",
+                            records.c.record_id == signal_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if exists is not None:
+                    return await self._read(store, signal_id), False
+                await store.append(record)
+                if await self._read(store, signal_id) != record:
+                    raise LineageError("Outcome transaction readback failed.")
+        return record, True
+
+    async def find(self, signal_id: str) -> SignalOutcomeRecord | None:
+        async with self.sessions() as session:
+            exists = (
+                await session.execute(
+                    select(records.c.record_id).where(
+                        records.c.contract_id == "C-111",
+                        records.c.record_id == signal_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if exists is None:
+                return None
+            return await self._read(SqlAlchemyLineageStore(session), signal_id)
+
+    async def pending_signal_ids(self, limit: int) -> list[str]:
+        """C-110 signals without a C-111 outcome, oldest first."""
+        outcome = records.alias("outcome")
+        async with self.sessions() as session:
+            rows = await session.execute(
+                select(records.c.record_id)
+                .where(
+                    records.c.contract_id == "C-110",
+                    records.c.version == "1",
+                    ~select(outcome.c.record_id)
+                    .where(
+                        outcome.c.contract_id == "C-111",
+                        outcome.c.record_id == records.c.record_id,
+                    )
+                    .exists(),
+                )
+                .order_by(records.c.occurred_at, records.c.record_id)
+                .limit(limit)
+            )
+            found: list[str] = list(rows.scalars().all())
+            return [str(item) for item in found]
+
+    async def all(self) -> list[SignalOutcomeRecord]:
+        async with self.sessions() as session:
+            ids: list[str] = list(
+                (
+                    await session.execute(
+                        select(records.c.record_id).where(
+                            records.c.contract_id == "C-111", records.c.version == "1"
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            store = SqlAlchemyLineageStore(session)
+            return [await self._read(store, str(item)) for item in ids]
+
+
+def _strategies() -> dict[tuple[str, str], EngineStrategy]:
+    return {
+        (entry.strategy.strategy_id, str(entry.strategy.version)): entry.strategy
+        for entry in ENGINE_REGISTRY
+    }
+
+
+class _Inputs:
+    """Candles read once per run, shared by every signal that needs them."""
+
+    def __init__(self, spot: Any, correlation_id: str | None):
+        self.spot = spot
+        self.correlation_id = correlation_id
+        self.cache: dict[tuple[str, str, str], tuple[Candle, ...] | str] = {}
+        self.xau_funding: (
+            tuple[dict[datetime, Decimal], dict[datetime, Decimal]] | None
+        ) = None
+        self.regimes: dict[tuple[str, str, int], tuple[str, str, str]] = {}
+
+    async def candles(
+        self, market: str, symbol: str, timeframe: str
+    ) -> tuple[Candle, ...]:
+        key = (market, symbol, timeframe)
+        cached = self.cache.get(key)
+        if cached is None:
+            cached = await self._load(market, symbol, timeframe)
+            self.cache[key] = cached
+        if isinstance(cached, str):
+            raise OutcomePending(cached)
+        return cached
+
+    async def _load(
+        self, market: str, symbol: str, timeframe: str
+    ) -> tuple[Candle, ...] | str:
+        if market == "usdm":
+            from trading_platform_api.signal_engine_api import xau_series
+
+            if symbol != XAU_INSTRUMENT or timeframe != "1d":
+                return "NO_VALIDATED_SERIES"
+            try:
+                return xau_series()[1]
+            except SpotResearchError:
+                return "XAU_FORWARD_DATA_UNAVAILABLE"
+        listing = BY_SYMBOL.get(symbol)
+        if listing is None or self.spot is None:
+            return "NO_VALIDATED_SERIES"
+        try:
+            served = await self.spot.read(
+                instrument_id=listing.instrument_id,
+                timeframe=timeframe,
+                as_of=None,
+                limit=MAX_READ_CANDLES,
+                correlation_id=self.correlation_id,
+            )
+        except SpotResearchError as exc:
+            return exc.code
+        if str(served["data_quality"]["status"]) != "VALID":
+            return "DATA_NOT_VALID"
+        return research_candles(served)
+
+    def funding(self) -> tuple[dict[datetime, Decimal], dict[datetime, Decimal]]:
+        """XAUUSDT settlements and the mark open at each (validated files)."""
+        if self.xau_funding is None:
+            from trading_platform_api.futures_api import load_dataset
+            from trading_platform_api.signal_engine_api import xau_root
+
+            root = xau_root()
+            if root is None:
+                raise OutcomePending("FUNDING_UNAVAILABLE")
+            try:
+                rates = load_dataset(root, XAU_INSTRUMENT, "funding")
+                marks = load_dataset(root, XAU_INSTRUMENT, "mark", "1h")
+            except (OSError, ValueError, KeyError, IndexError) as exc:
+                raise OutcomePending("FUNDING_UNAVAILABLE") from exc
+
+            def at(ms: str) -> datetime:
+                return datetime.fromtimestamp(int(ms) / 1000, UTC)
+
+            self.xau_funding = (
+                {at(row[0]): Decimal(row[1]) for row in rates.rows},
+                {at(row[0]): Decimal(row[1]) for row in marks.rows},
+            )
+        return self.xau_funding
+
+
+async def outcome_for(
+    signal: SignalRecord,
+    inputs: _Inputs,
+    strategies: dict[tuple[str, str], EngineStrategy],
+    *,
+    now: datetime,
+) -> SignalOutcomeRecord:
+    """Raises OutcomePending or OutcomeUnresolvable when not decidable."""
+    candles = await inputs.candles(signal.market, signal.symbol, signal.timeframe)
+    btc = await inputs.candles("spot", BTC_SYMBOL, "1d")
+    own = (
+        candles
+        if signal.timeframe == "1d"
+        else await inputs.candles(signal.market, signal.symbol, "1d")
+    )
+    # The tag depends only on the daily candles closed by the signal: one
+    # computation per instrument and UTC day.
+    day = int(signal.candle_close_time.timestamp()) // 86_400
+    key = (signal.market, signal.symbol, day)
+    tag = inputs.regimes.get(key)
+    if tag is None:
+        tag = regime(signal.candle_close_time, btc, own)
+        inputs.regimes[key] = tag
+    if signal.side in {"NO_TRADE", "EXIT"}:
+        return horizon_outcome(signal, candles, tag, now=now)
+    strategy = strategies.get((signal.strategy_id, signal.strategy_version))
+    if strategy is None:
+        raise OutcomeUnresolvable("STRATEGY_NOT_REGISTERED")
+    funding = marks = None
+    if signal.market == "usdm":
+        funding, marks = inputs.funding()
+    return trade_outcome(
+        signal, strategy, candles, tag, now=now, funding=funding, marks=marks
+    )
+
+
+async def run_signal_outcomes(
+    spot: Any,
+    signals: SignalStore,
+    outcomes: SignalOutcomeStore,
+    *,
+    now: datetime,
+    correlation_id: str | None = None,
+    limit: int = MAX_PER_RUN,
+) -> dict[str, Any]:
+    pending = await outcomes.pending_signal_ids(limit)
+    inputs = _Inputs(spot, correlation_id)
+    strategies = _strategies()
+    counts = {"STORED": 0, "PENDING": 0, "UNRESOLVABLE": 0}
+    reasons: dict[str, int] = {}
+    unresolvable: list[dict[str, str]] = []
+    for signal_id in pending:
+        signal = await signals.get(signal_id)
+        try:
+            record = await outcome_for(signal, inputs, strategies, now=now)
+        except OutcomePending as exc:
+            counts["PENDING"] += 1
+            reasons[str(exc)] = reasons.get(str(exc), 0) + 1
+            continue
+        except OutcomeUnresolvable as exc:
+            counts["UNRESOLVABLE"] += 1
+            reasons[str(exc)] = reasons.get(str(exc), 0) + 1
+            if len(unresolvable) < 50:
+                unresolvable.append({"signal_id": signal_id, "reason": str(exc)})
+            continue
+        _, created = await outcomes.append(record)
+        counts["STORED"] += created
+    return {
+        "label": LABEL,
+        "computed_at": now.astimezone(UTC).isoformat(),
+        "examined": len(pending),
+        "counts": counts,
+        "reasons": dict(sorted(reasons.items())),
+        "unresolvable": unresolvable,
+        "authority": {
+            "qualification_authorized": False,
+            "approval_authorized": False,
+            "execution_authorized": False,
+        },
+    }
+
+
+def view(record: SignalOutcomeRecord) -> dict[str, Any]:
+    import json
+
+    served: dict[str, Any] = json.loads(canonical_json_dumps(record))
+    served["label"] = LABEL
+    return served
+
+
+def create_signal_outcome_router(
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> APIRouter:
+    router = APIRouter(prefix="/api/research/signal-outcomes", tags=["signal-outcomes"])
+
+    def local(request: Request) -> None:
+        settings = request.app.state.settings
+        if settings.mode.value != "research" or settings.environment.value not in {
+            "dev",
+            "test",
+        }:
+            raise error(403, "SIGNAL_OUTCOMES_LOCAL_RESEARCH_REQUIRED")
+
+    def stores(request: Request) -> tuple[SignalStore, SignalOutcomeStore]:
+        signals = getattr(request.app.state, "signal_store", None)
+        outcomes = getattr(request.app.state, "signal_outcome_store", None)
+        if signals is None or outcomes is None:
+            raise error(503, "SIGNAL_OUTCOMES_STORAGE_UNAVAILABLE")
+        return signals, outcomes
+
+    @router.post("/run")
+    async def run(request: Request) -> JSONResponse:
+        local(request)
+        allowed = request.app.state.allowed_origin
+        if allowed is None or request.headers.get("origin") != allowed:
+            raise error(403, "SIGNAL_OUTCOMES_ORIGIN_REQUIRED")
+        signals, outcomes = stores(request)
+        spot = getattr(request.app.state, "spot_research_service", None)
+        try:
+            content = await run_signal_outcomes(
+                spot,
+                signals,
+                outcomes,
+                now=clock(),
+                correlation_id=request.state.correlation_id,
+            )
+        except StrategySignalApiError:
+            raise
+        except (LineageError, ValueError, TypeError, ArithmeticError) as exc:
+            raise error(422, "SIGNAL_OUTCOMES_EVIDENCE_INVALID") from exc
+        except Exception as exc:
+            raise error(503, "SIGNAL_OUTCOMES_STORAGE_UNCONFIRMED") from exc
+        return JSONResponse(content, headers={"Cache-Control": "no-store"})
+
+    @router.get("")
+    async def list_outcomes(
+        request: Request,
+        strategy_id: str | None = Query(default=None, max_length=128),
+        symbol: str | None = Query(default=None, max_length=20),
+        timeframe: str | None = Query(default=None, max_length=8),
+        limit: int = Query(default=200, ge=1, le=2000),
+    ) -> JSONResponse:
+        local(request)
+        _, outcomes = stores(request)
+        try:
+            items = await outcomes.all()
+        except LineageError as exc:
+            raise error(422, "SIGNAL_OUTCOMES_EVIDENCE_INVALID") from exc
+        chosen = [
+            item
+            for item in items
+            if (strategy_id is None or item.strategy_id == strategy_id)
+            and (symbol is None or item.symbol == symbol)
+            and (timeframe is None or item.timeframe == timeframe)
+        ]
+        chosen.sort(
+            key=lambda item: (item.signal_close_time, item.outcome_id), reverse=True
+        )
+        return JSONResponse(
+            {
+                "label": LABEL,
+                "total": len(chosen),
+                "items": [view(item) for item in chosen[:limit]],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/{signal_id}")
+    async def read_outcome(signal_id: str, request: Request) -> JSONResponse:
+        local(request)
+        _, outcomes = stores(request)
+        try:
+            UUID(signal_id)
+        except ValueError as exc:
+            raise error(404, "SIGNAL_OUTCOME_NOT_FOUND") from exc
+        try:
+            found = await outcomes.find(signal_id)
+        except LineageError as exc:
+            raise error(422, "SIGNAL_OUTCOMES_EVIDENCE_INVALID") from exc
+        if found is None:
+            raise error(404, "SIGNAL_OUTCOME_NOT_FOUND")
+        return JSONResponse(view(found), headers={"Cache-Control": "no-store"})
+
+    return router

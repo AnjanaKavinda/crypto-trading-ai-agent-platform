@@ -1355,3 +1355,39 @@ repeat returns it, and a repeat with a different strategy digest, side or
 dataset SHA-256 fails closed (`SignalConflictError`, reported by the SE2 runner
 as `CONFLICT`). Qualification, approval and execution flags
 are fixed false; there is no order path.
+
+## C-111 — Signal outcome (LM1a, #650)
+
+C-111 schema 1 `SignalOutcomeRecord` is the prospective outcome of one C-110
+signal (`claude-correction:learning-module` on #516, design fixed in
+`owner-answer:lm1-design`). The outcome job (`POST
+/api/research/signal-outcomes/run`, called by the daily check after the
+signal-engine run) appends it once the candles that decide it have closed.
+`GET /api/research/signal-outcomes` (filters: strategy, symbol, timeframe) and
+`GET /api/research/signal-outcomes/{signal_id}` read it. LM1b's scoreboard
+and the LM2 Learning view consume it.
+
+- **Kinds:** `TRADE` for a `BUY` signal and `HORIZON` for `NO_TRADE` / `EXIT`.
+  The side decides the kind. `SELL` is not produced by the engine yet and is
+  refused.
+- **TRADE:**
+  - entry at the next open;
+  - exit by replaying the frozen strategy on the validated candles (`SIGNAL_EXIT`, `TIME_EXIT` or `STOP`);
+  - gross return, funding return (USD-M only: each settlement after the entry open up to and including the exit open, on the position's units at the mark), and net return after the signal record's own fee and slippage bps;
+  - bars held.
+  
+  A replay that has no entry at the signal candle, or a changed strategy digest, is unresolvable and nothing is appended.
+- **HORIZON:** close-to-close returns after 1, 5 and 20 bars from the signal close. No costs, because nothing was traded.
+- **Both kinds:**
+  - maximum adverse (≤ 0) and favourable (≥ 0) excursion;
+  - regime tag: BTC `ABOVE_200D` / `BELOW_200D` against its 200-day simple average on the last daily candle closed by the signal, and the volatility tercile `LOW` / `MID` / `HIGH` (the instrument's 20-day realised volatility of daily closes ranked against its own trailing 365 days). Either is `UNAVAILABLE` when there is not enough history.
+- **Digests:**
+  - the signal's `content_sha256`;
+  - the SHA-256 of exactly the candles used, from the first candle to the last deciding candle, with that range;
+  - the SHA-256 of the daily candles used for the regime.
+- **Identity and storage:**
+  - The record id is the signal id: one outcome per signal.
+  - Append-only in the lineage store; migration 0020 only extends the contract allowlist.
+  - The first stored outcome wins, and a later computation never replaces it.
+  - A signal whose candles have not closed stays pending and is tried on the next run.
+- **Labels and authority:** every record carries `evidence_label` `RESEARCH_NOT_PROVEN`. A C-111 outcome never makes a signal actionable; only a pre-registered forward pass does. Qualification, approval and execution flags are fixed false. All money and return values are `Decimal`.

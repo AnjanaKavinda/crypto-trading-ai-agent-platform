@@ -88,6 +88,15 @@ SIGNAL_RUN = {
 }
 
 
+# SYNTHETIC LM1a outcome-job response (#650).
+OUTCOME_RUN = {
+    "examined": 3,
+    "counts": {"STORED": 2, "PENDING": 1, "UNRESOLVABLE": 0},
+    "reasons": {"HORIZON_NOT_REACHED": 1},
+    "unresolvable": [],
+}
+
+
 class FakeTransport:
     def __init__(self, responses=None, history_covered=True):
         self.calls = []
@@ -102,6 +111,8 @@ class FakeTransport:
                 return status, json.dumps(payload).encode()
         if url.endswith(daily_check.SIGNAL_ENGINE_PATH):
             return 200, json.dumps(SIGNAL_RUN).encode()
+        if url.endswith(daily_check.SIGNAL_OUTCOMES_PATH):
+            return 200, json.dumps(OUTCOME_RUN).encode()
         if method == "POST":
             timeframe = json.loads(body)["timeframe"]
             return 200, json.dumps(synthetic_snapshot(timeframe)).encode()
@@ -152,7 +163,13 @@ def test_all_ready_refreshes_every_pair_and_only_reads_otherwise():
         "http://127.0.0.1:5173/api/research/signal-engine/run",
     )
     assert engine[2]["Origin"] == "http://127.0.0.1:5173" and engine[3] is None
-    assert transport.calls[-1] == engine
+    [outcomes] = [call for call in transport.calls if "signal-outcomes" in call[1]]
+    assert outcomes[:2] == (
+        "POST",
+        "http://127.0.0.1:5173/api/research/signal-outcomes/run",
+    )
+    assert outcomes[2]["Origin"] == "http://127.0.0.1:5173" and outcomes[3] is None
+    assert transport.calls[-2:] == [engine, outcomes]
     assert all(call[2]["Origin"] == "http://127.0.0.1:5173" for call in posts)
     gets = [call for call in transport.calls if call[0] == "GET"]
     assert [
@@ -169,8 +186,9 @@ def test_all_ready_refreshes_every_pair_and_only_reads_otherwise():
         "http://127.0.0.1:5173/api/research/forward/range-reversion-4h?version=1",
     ]
     assert all("Origin" not in call[2] for call in gets)
-    # Only refresh POSTs, the signal-engine run and reads: nothing else is written.
-    assert len(posts) + 1 == sum(call[0] == "POST" for call in transport.calls)
+    # Only refresh POSTs, the signal-engine run, the outcome job (LM1a) and
+    # reads: nothing else is written.
+    assert len(posts) + 2 == sum(call[0] == "POST" for call in transport.calls)
     assert len(sleeps) == 9 and all(value >= 1 for value in sleeps)
     one_day = next(
         item for item in results if item.name == "BTC-USDT-SPOT 1d indicators"
@@ -302,7 +320,7 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
     }
     [report] = tmp_path.glob("daily-check-*.md")
     text = report.read_text("utf-8")
-    assert "Overall: **PROBLEM** (1 problem(s), 37 checks)" in text
+    assert "Overall: **PROBLEM** (1 problem(s), 38 checks)" in text
     assert "| strategy-signal read | PROBLEM | HTTP 500 |" in text
     assert "no decision, journal entry, outcome or order was recorded" in text
     assert (
@@ -435,3 +453,29 @@ def test_signal_engine_problems_are_visible_and_cli_exit_code(monkeypatch):
     assert main(["signal-engine"]) == 0
     monkeypatch.setattr(daily_check, "urllib_transport", transport)
     assert main(["signal-engine"]) == 1
+
+
+def test_signal_outcome_step_reports_counts_and_unresolvable_is_a_problem():
+    """LM1a (#650): pending is normal; an unresolvable signal is a PROBLEM."""
+    ok = daily_check.signal_outcome_check(
+        "http://127.0.0.1:5173", "http://127.0.0.1:5173", FakeTransport()
+    )
+    assert ok.ready
+    assert ok.detail.startswith("2 stored, 1 pending, 0 unresolvable of 3 signals")
+    bad = dict(
+        OUTCOME_RUN,
+        counts={"STORED": 0, "PENDING": 0, "UNRESOLVABLE": 1},
+        reasons={"REPLAY_HAS_NO_ENTRY_AT_SIGNAL": 1},
+    )
+    problem = daily_check.signal_outcome_check(
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:5173",
+        FakeTransport({"signal-outcomes": (200, bad)}),
+    )
+    assert not problem.ready and "REPLAY_HAS_NO_ENTRY_AT_SIGNAL 1" in problem.detail
+    down = daily_check.signal_outcome_check(
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:5173",
+        FakeTransport({"signal-outcomes": (503, {"code": "X"})}),
+    )
+    assert not down.ready

@@ -43,6 +43,10 @@ from trading_platform_api.problems import (
 )
 from trading_platform_api.readiness_api import create_readiness_router
 from trading_platform_api.signal_engine_api import create_signal_engine_router
+from trading_platform_api.signal_outcome_api import (
+    SignalOutcomeStore,
+    create_signal_outcome_router,
+)
 from trading_platform_api.signal_scheduler import ENABLE_ENV, CandleCloseScheduler
 from trading_platform_api.signal_store import SignalStore
 from trading_platform_api.signals_api import create_signals_router
@@ -274,6 +278,9 @@ def create_app(
     app.state.forward_service = (
         ForwardService(session_factory) if session_factory is not None else None
     )
+    app.state.signal_outcome_store = (
+        SignalOutcomeStore(session_factory) if session_factory is not None else None
+    )
     app.state.signal_store = (
         SignalStore(session_factory) if session_factory is not None else None
     )
@@ -321,6 +328,7 @@ def create_app(
     app.include_router(create_forward_router())
     app.include_router(create_signal_engine_router())
     app.include_router(create_signals_router())
+    app.include_router(create_signal_outcome_router())
     app.include_router(create_readiness_router())
     app.include_router(create_futures_router())
 
