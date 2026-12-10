@@ -16,8 +16,13 @@ source of its validation stage:
   version, timeframe and pairs as the protocol v2 entry, so it is evaluated
   once, under that entry (same record identity).
 
-C2 ``ema-cross-1d`` on PAXGUSDT (E2v tracker) joins once EX1 makes PAXG a
-research symbol with validated snapshots; it is not registered yet.
+- ``PAXG_FORWARD_E2V`` (SE-G1, #625, ``claude-correction:se-paxg-c2``): C2
+  ``ema-cross-1d`` v1 on PAXGUSDT 1d (a research symbol since EX1). Its stage
+  is the E2v forward tracker's (``paxg_forward_record``) on the persisted
+  PAXG snapshots: FORWARD_TESTING until its pre-registered review point, and
+  never actionable before FORWARD_PASS (C-110). It shares the C2 shadow
+  entry's strategy identity but not its instruments, so it is kept as its own
+  entry.
 Research evidence only: no order path, no exchange keys, no authority.
 """
 
@@ -30,9 +35,16 @@ from trading_platform_api.research.forward import FORWARD_STRATEGIES
 from trading_platform_api.research.signal_engine import EngineStrategy
 from trading_platform_api.research.strategy import TOURNAMENT_CANDIDATES
 from trading_platform_api.research.walk_forward import V2_STRATEGIES
+from trading_platform_api.spot_symbols import BY_SYMBOL
 
 PROTOCOL_V2 = "PROTOCOL_V2"
 TOURNAMENT_V1_SHADOW = "TOURNAMENT_V1_SHADOW"
+PAXG_FORWARD_E2V = "PAXG_FORWARD_E2V"
+PAXG_INSTRUMENT = BY_SYMBOL["PAXGUSDT"].instrument_id
+PAXG_FORWARD_EVIDENCE = (
+    "E2v forward tracker (paxg_forward_record): C2 ema-cross-1d v1 on PAXGUSDT "
+    "1d, prospective start 2026-11-27, #516 comment 7213649154"
+)
 
 # Recorded result of the pre-registered tournament v1 run (#516 comment
 # 7213649154, 2026-11-27): all nine candidates FAIL.
@@ -111,6 +123,18 @@ def build_registry() -> tuple[EngineEntry, ...]:
             continue
         seen[entry.key] = entry
         entries.append(entry)
+    # SE-G1: C2 on PAXGUSDT, staged by the E2v tracker (other instruments
+    # than the C2 shadow entry, so no record identity is shared).
+    entries.append(
+        EngineEntry(
+            strategy=dict(TOURNAMENT_CANDIDATES)["C2"],
+            market="spot",
+            instruments=(PAXG_INSTRUMENT,),
+            timeframe="1d",
+            stage_source=PAXG_FORWARD_E2V,
+            candidate_id="C2",
+        )
+    )
     return tuple(entries)
 
 
