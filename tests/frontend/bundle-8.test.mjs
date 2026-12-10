@@ -120,3 +120,26 @@ test("K5 (#642 T2): timeframe, instruments and per-set symbols come from the ser
   const [old] = verdictRows({ protocolVerdicts: [{ verdict_id: "x", files: [{ symbol: "BTCUSDT", dataset: "spot_4h" }], candidates: [{ candidate_id: "A", strategy_id: "s", strategy_version: "1", status: "FAIL" }] }] });
   assert.deepEqual([old.timeframe, old.instruments, old.instrumentsBySet], ["Unavailable", "Unavailable", null], "not served: says so, never inferred");
 });
+
+// SYNTHETIC candles for the K6 volume profile (not market data).
+const { candleVolumeProfile, profileCandles, vpStripWidth, VP_OPACITY } = await import("../../apps/web/src/chart-series.mjs");
+const { studySettings } = await import("../../apps/web/src/indicator-catalog.mjs");
+test("K6 volume profile: 'Visible range' (default) re-profiles the candles on screen when zoomed; 'Whole snapshot' keeps all; own ~15% strip; readable", () => {
+  const candle = (price, volume) => ({ values: { high: { numeric: price + 1 }, low: { numeric: price - 1 }, close: { numeric: price }, volume: { numeric: volume } } });
+  // 20 candles around 100 with heavy volume, then 20 around 200.
+  const validated = [...Array.from({ length: 20 }, () => candle(100, 50)), ...Array.from({ length: 20 }, (_, i) => candle(200 + (i % 5), 5))];
+  assert.equal(studySettings("volume-profile", {}).range, "Visible range", "the default");
+  const whole = candleVolumeProfile(profileCandles({ validated, range: { from: 0, to: 39 }, mode: "Whole snapshot" }), { rows: 60 });
+  assert.ok(whole.pocLine < 110, "whole snapshot: the POC is the heavy 100 area");
+  // Zoomed to the last 10 candles: recomputed from those only.
+  const zoomed = profileCandles({ validated, range: { from: 29.6, to: 42.4 }, mode: "Visible range" });
+  assert.equal(zoomed.length, 11, "candles 29–39 (live candles past the validated ones are not profiled)");
+  const visible = candleVolumeProfile(zoomed, { rows: 60 });
+  assert.ok(visible.pocLine > 190 && visible.val >= 199 - 1e-9, "the visible profile's POC / VAL follow the zoom");
+  assert.equal(profileCandles({ validated, range: { from: 5, to: 30 }, mode: "Whole snapshot" }), validated);
+  assert.deepEqual(profileCandles({ validated, range: { from: 50, to: 60 }, mode: "Visible range" }), [], "nothing validated on screen");
+  assert.equal(vpStripWidth(1200), 180, "15% of the plot");
+  assert.equal(vpStripWidth(400), 90, "at least 90 px");
+  assert.equal(vpStripWidth(3000), 240, "at most 240 px");
+  assert.deepEqual([VP_OPACITY.bin, VP_OPACITY.valueArea], [0.55, 0.85]);
+});

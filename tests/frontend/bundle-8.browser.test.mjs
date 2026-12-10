@@ -272,3 +272,55 @@ test("K5 (#642): Research results shows tournament badges (PROVISIONAL PASS expl
     await page.close();
   }
 });
+
+test("K6: the volume profile has its own strip clear of the DOM ladder, follows a price-axis drag, and re-profiles the visible range on zoom", async () => {
+  const { page, sockets } = await openDesk({ count: 120, preferences: { mode: "pro", visible: ["volume-profile"], signals: false } });
+  try {
+    await page.locator("#chart-container[data-engine] .lw-root canvas").first().waitFor();
+    // SYNTHETIC live book deep enough for the main chart to show its ladder (#631 R0.2).
+    await page.locator("#live-chip").click();
+    await page.waitForFunction(() => ["SYNCING", "LIVE"].includes(document.querySelector("#live-chip").dataset.state));
+    const main = () => sockets.find((item) => /@depth@100ms/.test(item.url)).ws;
+    main().send(JSON.stringify({ stream: "synthetic", data: { e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.98", "2"], ["99.97", "1"], ["95.2", "1"]], a: [["100.02", "4"], ["104.8", "1"]] } }));
+    await page.locator("#chart-container .volume-profile-overlay").waitFor();
+    await page.waitForFunction(() => document.querySelector("#chart-container .dom-ladder-strip")?.style.left);
+    const geometry = () => page.evaluate(() => {
+      const target = document.querySelector("#chart-container");
+      const group = target.querySelector(".volume-profile-overlay");
+      const poc = group.querySelector(".vp-poc");
+      const stage = group.ownerSVGElement.getBoundingClientRect();
+      const ladder = target.querySelector(".dom-ladder-strip").getBoundingClientRect();
+      const rects = [...group.querySelectorAll("rect")].map((rect) => ({ x: Number(rect.getAttribute("x")), width: Number(rect.getAttribute("width")) }));
+      return {
+        range: group.dataset.range, stripLeft: Number(group.dataset.stripLeft), stripRight: Number(group.dataset.stripRight),
+        barsRight: Math.max(...rects.map((r) => r.x + r.width)), barsLeft: Math.min(...rects.map((r) => r.x)),
+        ladderLeft: ladder.left - stage.left, pocY: Number(poc.getAttribute("y")), pocAxisY: target.priceToY(Number(group.dataset.pocHigh)),
+        pocLow: group.dataset.pocLow, plot: target.querySelector(".lw-root").getBoundingClientRect().width - 70,
+      };
+    });
+    const before = await geometry();
+    assert.equal(before.range, "Visible range", "the default mode");
+    assert.ok(before.barsRight <= before.ladderLeft + 0.5, `the profile never shares the ladder's strip: ${JSON.stringify(before)}`);
+    assert.ok(before.barsRight <= before.ladderLeft - 50, "a gap keeps the axis name tags (POC, VAL, EMA20…) readable");
+    assert.ok(before.barsLeft >= before.stripLeft - 0.5 && before.stripRight - before.stripLeft >= 0.12 * before.plot - 10, `its own strip of about 15%: ${JSON.stringify(before)}`);
+    assert.ok(Math.abs(before.pocY - before.pocAxisY) < 1.5, "the POC bar sits at its price on the axis");
+    // Drag the price axis: the bars follow the new price scale.
+    const root = await page.locator("#chart-container .lw-root").boundingBox();
+    const axisX = root.x + root.width - 30;
+    await page.mouse.move(axisX, root.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(axisX, root.y + 220, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction((y) => Math.abs(Number(document.querySelector("#chart-container .volume-profile-overlay .vp-poc")?.getAttribute("y")) - y) > 2, before.pocY);
+    const dragged = await geometry();
+    assert.ok(Math.abs(dragged.pocY - dragged.pocAxisY) < 1.5, `after the axis drag the POC bar is still at its price: ${JSON.stringify(dragged)}`);
+    // Zoom in (time): the visible-range profile is recomputed (legend says which range).
+    await page.locator("#chart-container .lw-stage").focus();
+    for (let i = 0; i < 4; i += 1) await page.locator('[data-chart-action="zoom-in"]').first().click();
+    await page.waitForFunction((low) => document.querySelector("#chart-container .volume-profile-overlay")?.dataset.pocLow !== low, before.pocLow);
+    assert.match(await page.locator("#chart-container .overlay-legend").textContent(), /candle proxy, 60 rows, visible range/);
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});

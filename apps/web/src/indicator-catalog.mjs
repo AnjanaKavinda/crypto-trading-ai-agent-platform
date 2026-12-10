@@ -46,7 +46,7 @@ export const STUDY_PARAMS = Object.freeze({
   "anchored-vwap": [{ key: "start", label: "Anchor start (UTC)", type: "datetime", default: "" }, { key: "barsBack", label: "Else candles back", type: "int", default: 100, min: 2, max: 501 }, color("#c084fc")],
   "prev-hl": [{ key: "history", label: "History (stepped line)", type: "select", default: "off", options: ["off", "on"] }],
   // #614 B6: rows of the candle-proxy profile (computed from the validated candles on screen).
-  "volume-profile": [{ key: "rows", label: "Rows", type: "int", default: 60, min: 10, max: 200 }],
+  "volume-profile": [{ key: "rows", label: "Rows", type: "int", default: 60, min: 10, max: 200 }, { key: "range", label: "Range", type: "select", default: "Visible range", options: ["Visible range", "Whole snapshot"] }],
   "smc-structure": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 }],
   "smc-liquidity": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 }],
 });

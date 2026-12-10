@@ -15,7 +15,7 @@ import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
-import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, VP_STRIP } from "./chart-series.mjs";
+import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, profileCandles, VP_TAG_GAP, vpStripWidth } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
@@ -1239,6 +1239,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   };
   const priceDecimals = displayDecimals(allCandles.at(-1).values.close.exact);
   const formatPrice = (value) => formatDisplayNumber(value, priceDecimals);
+  const profileLegend = (shown, range) => (shown
+    ? `POC ${formatPrice(Number(shown.pocLow))}–${formatPrice(Number(shown.pocHigh))} · VAH ${formatPrice(Number(shown.vah))} · VAL ${formatPrice(Number(shown.val))} (candle proxy, ${shown.rows} rows, ${range.toLowerCase()})`
+    : `No validated candles in the ${range.toLowerCase()} to profile`);
   const style = preferences.chartStyle ?? "candles";
 
   // Price-pane overlays: backend series (bound to this snapshot) and browser
@@ -1331,14 +1334,21 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // while the live book of this chart's symbol is on screen.
   const ladderState = ctx.ladderBook?.(snapshot) ?? null;
   // #614 B6: the volume profile (candle proxy, the chosen rows) gets its own strip too.
-  const vpRows = studySettings("volume-profile", preferences.studySettings?.["volume-profile"]).rows;
-  const profile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? candleVolumeProfile(validated, { rows: vpRows }) : null;
+  // #644 K6: "Visible range" (default) re-profiles the validated candles on
+  // screen whenever the time range changes; "Whole snapshot" keeps all of them.
+  const vpSettings = studySettings("volume-profile", preferences.studySettings?.["volume-profile"]);
+  const wholeProfile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? candleVolumeProfile(validated, { rows: vpSettings.rows }) : null;
+  const profileFor = (range) => (wholeProfile && vpSettings.range === "Visible range"
+    ? candleVolumeProfile(profileCandles({ validated, range, mode: vpSettings.range }), { rows: vpSettings.rows })
+    : wholeProfile);
+  const profile = wholeProfile ? profileFor(host.chart?.timeScale().getVisibleLogicalRange() ?? null) : null;
+  const vpStrip = vpStripWidth((host.stage.clientWidth || target.clientWidth || 0) - 70);
   // #631 R0.2: on the main chart the ladder strip hides while the book spans
   // under ~10% of the visible price range (the Bookmap and footprint keep it).
   const ladderWide = Boolean(ladderState && main && ctx.host?.chart && !ladderFitsRange(chartPriceRange(ctx.host), bookLevels(ladderState.book)));
   ctx.ladderWide = ladderWide;
   const ladderShown = Boolean(ladderState) && !ladderWide;
-  const rightStrip = (ladderShown ? LADDER_STRIP : 0) + (profile ? VP_STRIP : 0);
+  const rightStrip = (ladderShown ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + VP_TAG_GAP : 0);
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
@@ -1353,7 +1363,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     : Math.max(ctx.compact ? 220 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
   const bars = ctx.barsFor ? ctx.barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
   // F1: the volume profile's POC, VAH and VAL are labelled lines on the axis.
-  const profileLines = profile ? volumeProfileGeometry(profile, { plotWidth: 0, priceY: () => null }).lines : [];
+  const profileLines = wholeProfile ? volumeProfileGeometry(profile ?? wholeProfile, { plotWidth: 0, priceY: () => null }).lines : [];
   host.render({
     structure, style, scaleMode: chartView.scale, bars,
     overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines],
@@ -1438,12 +1448,21 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       }
       svg.append(group);
     }
-    if (profile) {
-      // Semi-transparent bars, right-aligned (candles stay visible through them).
-      const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": clipUrl, "data-poc-low": profile.pocLow, "data-poc-high": profile.pocHigh, "data-vah": profile.vah, "data-val": profile.val });
+    const shownProfile = wholeProfile ? profileFor(g.range) : null;
+    if (wholeProfile) {
+      // #644 K6: POC / VAH / VAL and the legend follow the profile on screen.
+      host.setPriceLinePrices({ POC: Number(shownProfile?.pocLine), VAH: Number(shownProfile?.vah), VAL: Number(shownProfile?.val) });
+      const legendText = host.legend.querySelector(".legend-volume-profile");
+      if (legendText) legendText.textContent = profileLegend(shownProfile, vpSettings.range);
+    }
+    if (shownProfile) {
+      // Its own strip (about 15% of the plot, left of the axis-tag gap and the DOM ladder's strip), in price coordinates.
+      const stripRight = width - (ladderShown ? LADDER_STRIP : 0) - VP_TAG_GAP;
+      const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": clipUrl, "data-poc-low": shownProfile.pocLow, "data-poc-high": shownProfile.pocHigh, "data-vah": shownProfile.vah, "data-val": shownProfile.val,
+        "data-range": vpSettings.range, "data-strip-left": stripRight - vpStrip, "data-strip-right": stripRight });
       group.append(svgNode("title", {}));
-      group.firstChild.textContent = "Volume profile (candle proxy): each candle's volume at its typical price";
-      for (const bar of volumeProfileGeometry(profile, { plotWidth: width, priceY: g.priceY, strip: { right: width - (ladderShown ? LADDER_STRIP : 0), width: VP_STRIP } }).bars) {
+      group.firstChild.textContent = `Volume profile (candle proxy, ${vpSettings.range.toLowerCase()}): each candle's volume at its typical price`;
+      for (const bar of volumeProfileGeometry(shownProfile, { plotWidth: width, priceY: g.priceY, strip: { right: stripRight, width: vpStrip } }).bars) {
         group.append(svgNode("rect", { x: bar.x, y: bar.y, width: bar.width, height: bar.height, class: bar.className, "fill-opacity": bar.opacity }));
       }
       svg.insertBefore(group, svg.firstChild?.nextSibling ?? null);
@@ -1536,8 +1555,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       }
       valueAt.set(overlay.className, overlay.data);
     }
-    if (row.id === "volume-profile" && profile) {
-      const text = element("span", `POC ${formatPrice(Number(profile.pocLow))}–${formatPrice(Number(profile.pocHigh))} · VAH ${formatPrice(Number(profile.vah))} · VAL ${formatPrice(Number(profile.val))} (candle proxy, ${profile.rows} rows)`, "legend-label legend-volume-profile");
+    if (row.id === "volume-profile" && wholeProfile) {
+      const text = element("span", profileLegend(profile, vpSettings.range), "legend-label legend-volume-profile");
       text.style.color = VOLUME_PROFILE_COLOR;
       group.append(text);
     }
@@ -1997,7 +2016,7 @@ export async function mountCharts({ desk }) {
       data_quality: { status: "LIVE" }, indicators: {}, spot_analysis: {}, candles: [] } : null;
   };
   const PANEL_NOTES = {
-    heatmap: "Bookmap v2: resting book every 250 ms (blue → red, larger is hotter), the current book projected right of now, last-trade line, trade bubbles (green buy, red sell) and volume, since connect. Drag to pan, wheel to zoom price.",
+    heatmap: "Bookmap v2: resting book every 250 ms (blue → red, larger is hotter), the current book projected right of now, last-trade line, trade bubbles (green buy, red sell) and volume, since connect. Wheel zooms time (Shift or Ctrl + wheel zooms price), drag pans, drag the price axis to scale price, double-click resets.",
     footprint: "ATAS-style footprint for candles since connect: bid × ask per price row, 3:1 imbalances (green/red), the POC boxed, delta (Δ) and volume (V) under each bar. Candles without trades since connect are dimmed, with the reason beneath.",
     liquidation: `${MODEL_LABEL}. Dots are forced orders observed since connect.`,
   };

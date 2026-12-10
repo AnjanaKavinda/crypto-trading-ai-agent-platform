@@ -59,6 +59,21 @@ export function createDeskChart(target, { document = globalThis.document, compac
   let syncing = false;
   let inspected = null;
   let redrawOverlay = () => {};
+  // #644 K6: overlays follow the price scale too (axis drag, wheel, autoscale),
+  // not only the time range: a cheap per-frame check of the price mapping
+  // redraws them when it changed.
+  let priceSignature = "";
+  let destroyed = false;
+  const scaleSignature = () => (main ? `${main.coordinateToPrice(0)}|${main.coordinateToPrice(100)}` : "");
+  const watchScale = () => {
+    if (destroyed) return;
+    if (chart && main && stage.isConnected && !document.hidden) {
+      const signature = scaleSignature();
+      if (signature !== priceSignature) redrawOverlay();
+    }
+    requestAnimationFrame(watchScale);
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(watchScale);
   // Range sync follows the user (wheel, drag, keys, toolbar), never a data
   // update such as a new live second or candle.
   let userInput = 0;
@@ -168,7 +183,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
       if (main) {
         main.setData(next.bars);
         main.priceScale().applyOptions({ mode: SCALE_MODES[next.scaleMode] ?? PriceScaleMode.Normal, autoScale: true });
-        for (const line of host.priceLines ?? []) main.removePriceLine(line);
+        if (host.priceLinesOf === main) for (const line of host.priceLines ?? []) main.removePriceLine(line);
+        host.priceLinesOf = main;
         host.priceLines = (next.priceLines ?? []).map((line) => main.createPriceLine({
           price: line.price, color: line.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: line.title,
         }));
@@ -225,6 +241,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     setOverlay(draw) {
       redrawOverlay = () => {
         if (!chart) return;
+        priceSignature = scaleSignature();
         const width = root.clientWidth;
         const height = root.clientHeight;
         overlay.setAttribute("width", String(width));
@@ -327,7 +344,20 @@ export function createDeskChart(target, { document = globalThis.document, compac
       return `Showing candles ${from}–${to} of ${count}`;
     },
     redraw() { redrawOverlay(); },
-    destroy() { chart?.remove(); chart = null; stage.remove(); },
+    // #644 K6: move labelled price lines (by title) without rebuilding them;
+    // a line without a finite price is hidden.
+    setPriceLinePrices(prices) {
+      // Only lines of the current series (an overlay redraw during a rebuild
+      // can run before the new lines exist).
+      if (!main || host.priceLinesOf !== main) return;
+      for (const line of host.priceLines ?? []) {
+        const title = line.options().title;
+        if (!Object.hasOwn(prices, title)) continue;
+        const price = prices[title];
+        line.applyOptions(Number.isFinite(price) ? { price, lineVisible: true, axisLabelVisible: true } : { lineVisible: false, axisLabelVisible: false });
+      }
+    },
+    destroy() { destroyed = true; chart?.remove(); chart = null; stage.remove(); },
   };
   return host;
 }
