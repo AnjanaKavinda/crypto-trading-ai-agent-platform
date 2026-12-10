@@ -725,7 +725,23 @@ Futures fetch and the OF2 API. It is **not** a `funding-carry-8h` symbol.
   If Binance does not report one, the fetch fails closed (8h is never
   assumed); `--scan-only` says so and lists the settlement gaps.
 - **No Spot leg:** there is no Binance Spot XAUUSDT. Klines, premium index,
-  mark and funding pass the same fail-closed checks as the E11a symbols.
+  mark and funding pass the same fail-closed checks as the E11a symbols,
+  except for the funding-gap rule below.
+- **Funding-gap rule** (XAUUSDT only; `owner-answer:xauusdt-funding-gap` on
+  #516, #629): Binance's XAUUSDT funding history lacks some regular
+  settlements (e.g. 2026-06-24 04:00 UTC).
+  - A regular settlement missing before a later on-grid one is accepted as an
+    exchange event, "missing funding settlement", with its time.
+  - It means **no funding paid or received** at that time, because Binance
+    published none. Nothing is interpolated or copied, and the file holds no
+    row for it.
+  - The fetch fails closed if more than 3 are missing in the whole range, or
+    2 in a row. A settlement missing at the very end of the range also still
+    fails closed.
+  - Klines, premium and mark checks are unchanged. The events are listed in
+    the API's `accepted_exchange_events`. Every forward report lists them in
+    `exchange_events` and Limitations.
+  - No gold-study verdict changes; GI stays informational.
 - `GET /api/research/futures/XAUUSDT` serves it with the recorded interval
   (`funding_interval_ms`) and the listing fields in `provenance`.
 

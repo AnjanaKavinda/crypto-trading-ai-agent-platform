@@ -122,11 +122,13 @@ def test_gold_without_a_reported_interval_fails_closed() -> None:
     assert any("funding interval not reported" in f for f in findings)
 
 
-@pytest.mark.parametrize(
-    "bad", [{"contract": "CURRENT_QUARTER"}, {"missing_funding": True}]
-)
-def test_gold_listing_and_funding_grid_fail_closed(bad: dict[str, object]) -> None:
-    with gold_client(**bad) as client, pytest.raises(CandleDataError):  # type: ignore[arg-type]
+def test_gold_listing_fails_closed() -> None:
+    # A single missing XAUUSDT settlement is now an accepted exchange event
+    # (owner-answer:xauusdt-funding-gap, #629): see test_xau_funding_gap.py.
+    with (
+        gold_client(contract="CURRENT_QUARTER") as client,
+        pytest.raises(CandleDataError),
+    ):
         fetch(client)
 
 
