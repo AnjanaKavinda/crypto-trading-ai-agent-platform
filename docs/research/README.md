@@ -509,7 +509,10 @@ below 4 x capital:
   then evaluates the holdout (2026-06-05 → 2026-12-04), once. A second holdout
   run is refused; an interrupted one consumes the claim.
 - **Preflight (fails closed before any evaluation):** every file present and
-  valid, candles and marks through the holdout end, funding covering the whole
+  valid, candles and marks from the 2020-06-01 warm-up start (or from the
+  perpetual's listing, or for a later-listed carry symbol at least 30 days
+  before 2021-01-01; anything later is a truncated file) through the holdout
+  end, funding covering the whole
   range, a traded perpetual bar and a mark at every funding settlement (both
   timeframes), and margin tiers covering 0 → 4 × capital for every symbol over
   the whole range (carry Amendment 1).

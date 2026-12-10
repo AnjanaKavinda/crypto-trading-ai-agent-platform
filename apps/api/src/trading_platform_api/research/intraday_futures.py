@@ -1141,6 +1141,43 @@ def settlement_problems(
     return found
 
 
+WARMED_BEFORE_DEVELOPMENT_MS = 30 * DAY_MS
+
+
+def start_check(path: Path, first_ms: int, p: IntradayProtocol) -> str | None:
+    """A file may start later than the fixed warm-up start only for a reason.
+
+    Accepted (Codex on #649): data from the 2020-06-01 warm-up start or
+    earlier; data from the perpetual's listing (the file records
+    ``first_candle``, and its first row is that candle; the pre-registered
+    later-start exception); or, for a carry symbol fetched from a later
+    ``--start`` (SOLUSDT, listed after the warm-up start), data that begins at
+    least 30 days before the development start, so D is fully covered and
+    warmed. Anything else is a truncated file and fails closed.
+    """
+    if first_ms <= _ms(p.warmup_start):
+        return None
+    with path.open("r", encoding="utf-8") as handle:
+        header = handle.readline()
+    meta = dict(
+        part.split("=", 1) for part in header.removeprefix("# ").split() if "=" in part
+    )
+    listed = meta.get("first_candle")
+    if listed is not None:
+        at = int(
+            datetime.fromisoformat(listed.replace("Z", "+00:00")).timestamp() * 1000
+        )
+        if at == first_ms:
+            return None
+    if first_ms <= _ms(p.development_start) - WARMED_BEFORE_DEVELOPMENT_MS:
+        return None
+    return (
+        f"data starts {_iso(first_ms)}, after the {p.warmup_start} warm-up start,"
+        " not at the perpetual's listing, and less than 30 days before the"
+        " development start (truncated input)"
+    )
+
+
 def preflight(
     root: Path, margins: MarginSchedule, p: IntradayProtocol = PROTOCOL
 ) -> tuple[dict[str, dict[str, FileCheck]], list[str]]:
@@ -1176,6 +1213,11 @@ def preflight(
                 )
             if first_full_month(check.first_ms) >= _ms(p.development_end_exclusive):
                 problems.append(f"{symbol} {name}: no full month before the holdout")
+            start_problem = start_check(
+                kline_path(root, symbol, *name.split("_")), check.first_ms, p
+            )
+            if start_problem:
+                problems.append(f"{symbol} {name}: {start_problem}")
         checks[symbol] = files
         funding_step = int(hours.removesuffix("h")) * HOUR_MS
         first_kline = min(files[f"klines_{i}"].first_ms for i in p.timeframes)

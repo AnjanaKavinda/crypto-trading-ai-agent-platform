@@ -566,3 +566,29 @@ def test_margin_file_fails_closed_below_four_times_capital(tmp_path: Path) -> No
             write_carry_tiers(tmp_path / "c.json", cap="3000"), OWNER_PERP_TIERS, out
         )
     assert not out.exists()
+
+
+def test_preflight_rejects_a_file_truncated_after_the_warm_up_start(
+    tmp_path: Path,
+) -> None:
+    """Codex on #649: a later start needs a reason (listing or a warmed D)."""
+    data = tmp_path / "data"
+    write_data(data)
+    path = data / "um-futures" / "BTCUSDT_klines_15m.csv"
+    cut = if1._ms("2025-12-10")  # SYNTHETIC: after the warm-up start
+    _drop_rows(
+        path,
+        {
+            int(x.split(",")[0])
+            for x in path.read_text("utf-8").splitlines()[2:]
+            if int(x.split(",")[0]) < cut
+        },
+    )
+    report = if1.run_intraday_study(
+        data, tmp_path / "out", write_margins(tmp_path / "t.json"), PROTOCOL
+    )
+    assert any(
+        "BTCUSDT klines_15m: data starts" in p and "truncated input" in p
+        for p in report["preflight_problems"]
+    )
+    assert report["development"]["status"] == "UNAVAILABLE"
