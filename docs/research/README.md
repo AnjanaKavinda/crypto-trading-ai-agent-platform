@@ -445,6 +445,20 @@ to the whole period; the owner supplies it with its source URL and retrieval
 time). Every file is validated before anything is evaluated; a missing,
 short or changed file stops the run with nothing evaluated.
 
+**Margin file** (`owner-answer:if1-margin-tiers`): the eight research
+perpetuals' tier-1 values are in `docs/research/data/if1-research-perp-tier1.json`
+(owner-supplied, 2026-12-10). Combine them with your carry margin file (the
+five carry symbols); the command applies the highest tier-1 rate and the
+smallest tier-1 cap across all 13 to every symbol (expected: 0.65% and
+10,000 USDT), records both input files' SHA256, and fails closed if the cap is
+below 4 x capital:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research if1-margin-tiers `
+  --carry-margin-tiers research-data/futures/margin-tiers.json `
+  --out research-data/futures/if1-margin-tiers.json
+```
+
 ```powershell
 .venv\Scripts\python -m trading_platform_api.research intraday-futures `
   --protocol intraday-futures-v1 --data research-data/futures `

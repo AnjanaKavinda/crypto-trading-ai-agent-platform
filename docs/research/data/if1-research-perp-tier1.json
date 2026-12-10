@@ -1,0 +1,85 @@
+{
+  "source": "https://www.binance.com/en/futures/trading-rules/perpetual/leverage-margin",
+  "retrieved_at": "2026-12-10T00:00:00Z",
+  "provenance": {
+    "supplied_by": "owner (Anjana), read from Binance's public leverage and margin page, contract selector per symbol (USDⓈ-M perpetual)",
+    "recorded_in": "owner-answer:if1-margin-tiers on #516 (2026-12-10)",
+    "retrieved_date_only": "2026-12-10 (no time of day supplied; 00:00 UTC used)",
+    "rules_last_update_time_timezone": "as shown on the page; time zone not stated",
+    "use": "IF1 input only: combined with the carry margin file's five symbols by build-if1-margin-tiers (carry Amendment 1: highest tier-1 rate, smallest tier-1 cap across all 13)"
+  },
+  "tier_1": [
+    {
+      "symbol": "DOGEUSDT",
+      "notional_floor": "0",
+      "notional_cap": "80000",
+      "max_leverage": "75x",
+      "maintenance_rate": "0.0065",
+      "maintenance_amount": "0",
+      "binance_rules_last_update_time": "2025-06-24 13:51"
+    },
+    {
+      "symbol": "ADAUSDT",
+      "notional_floor": "0",
+      "notional_cap": "10000",
+      "max_leverage": "75x",
+      "maintenance_rate": "0.005",
+      "maintenance_amount": "0",
+      "binance_rules_last_update_time": "2024-11-19 13:00"
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "notional_floor": "0",
+      "notional_cap": "25000",
+      "max_leverage": "75x",
+      "maintenance_rate": "0.005",
+      "maintenance_amount": "0",
+      "binance_rules_last_update_time": "2024-12-05 14:00"
+    },
+    {
+      "symbol": "LINKUSDT",
+      "notional_floor": "0",
+      "notional_cap": "10000",
+      "max_leverage": "75x",
+      "maintenance_rate": "0.005",
+      "maintenance_amount": "0",
+      "binance_rules_last_update_time": "2025-08-21 12:28"
+    },
+    {
+      "symbol": "LTCUSDT",
+      "notional_floor": "0",
+      "notional_cap": "10000",
+      "max_leverage": "75x",
+      "maintenance_rate": "0.005",
+      "maintenance_amount": "0",
+      "binance_rules_last_update_time": "2024-12-12 14:48"
+    },
+    {
+      "symbol": "DOTUSDT",
+      "notional_floor": "0",
+      "notional_cap": "10000",
+      "max_leverage": "75x",
+      "maintenance_rate": "0.0065",
+      "maintenance_amount": "0",
+      "binance_rules_last_update_time": "2024-09-17 13:00"
+    },
+    {
+      "symbol": "TRXUSDT",
+      "notional_floor": "0",
+      "notional_cap": "10000",
+      "max_leverage": "75x",
+      "maintenance_rate": "0.0065",
+      "maintenance_amount": "0",
+      "binance_rules_last_update_time": "2024-09-11 13:00"
+    },
+    {
+      "symbol": "BCHUSDT",
+      "notional_floor": "0",
+      "notional_cap": "10000",
+      "max_leverage": "75x",
+      "maintenance_rate": "0.005",
+      "maintenance_amount": "0",
+      "binance_rules_last_update_time": "2024-12-12 14:48"
+    }
+  ]
+}

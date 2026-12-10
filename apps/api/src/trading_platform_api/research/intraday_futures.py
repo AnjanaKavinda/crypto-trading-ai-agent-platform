@@ -41,9 +41,11 @@ from trading_platform_api.research.carry_inputs import (
 )
 from trading_platform_api.research.futures_data import (
     HOUR_MS,
+    RESEARCH_PERP_SYMBOLS,
     interval_ms,
     validate_rows,
 )
+from trading_platform_api.research.futures_data import SYMBOLS as CARRY_SYMBOLS
 from trading_platform_api.research.report import StudyError, _jsonable
 
 D = Decimal
@@ -1455,6 +1457,101 @@ def _decimals(summary: dict[str, Any]) -> dict[str, Any]:
             {**w, "pnl_usdt": D(w["pnl_usdt"])} for w in summary.get("windows", [])
         ],
     }
+
+
+def build_margin_tiers(
+    carry_path: Path,
+    perp_path: Path,
+    out_path: Path,
+    p: IntradayProtocol = PROTOCOL,
+) -> dict[str, Any]:
+    """Write the IF1 margin file (owner-answer:if1-margin-tiers, #516).
+
+    Carry Amendment 1 rule over all 13 symbols: the highest tier-1 maintenance
+    rate and the smallest tier-1 cap among the carry file's five symbols and
+    the owner-supplied tier-1 values of the eight research perpetuals, applied
+    to every symbol for the whole IF1 range with maintenance amount 0.
+    Nothing is assumed: a missing or extra symbol, a non-zero maintenance
+    amount, or a cap below 4 x capital fails closed and writes nothing.
+    """
+    carry = load_margin_schedule(carry_path)
+    raw = perp_path.read_bytes()
+    perp = json.loads(raw)
+    source = perp["source"]
+    if not isinstance(source, str) or not source.startswith("https://"):
+        raise StudyError("Research-perpetual tier file needs its HTTPS source.")
+    inputs: dict[str, tuple[Decimal, Decimal]] = {}
+    for symbol in CARRY_SYMBOLS:
+        first = [t for t in carry.tiers if t.symbol == symbol and t.floor == 0]
+        if not first:
+            raise StudyError(f"{symbol}: no tier-1 row in the carry margin file.")
+        if any(t.amount != 0 for t in first):
+            raise StudyError(f"{symbol}: carry tier-1 maintenance amount is not 0.")
+        inputs[symbol] = (max(t.rate for t in first), min(t.cap for t in first))
+    rows = perp["tier_1"]
+    listed = [row["symbol"] for row in rows]
+    if sorted(listed) != sorted(RESEARCH_PERP_SYMBOLS):
+        raise StudyError(
+            "Research-perpetual tier file must list exactly: "
+            + ", ".join(RESEARCH_PERP_SYMBOLS)
+        )
+    for row in rows:
+        rate, cap = D(row["maintenance_rate"]), D(row["notional_cap"])
+        if (
+            D(row["notional_floor"]) != 0
+            or D(row["maintenance_amount"]) != 0
+            or not D(0) < rate < D(1)
+            or cap <= 0
+        ):
+            raise StudyError(f"{row['symbol']}: invalid tier-1 row.")
+        inputs[row["symbol"]] = (rate, cap)
+    if sorted(inputs) != sorted(p.symbols):
+        raise StudyError("The combined tiers must cover exactly the 13 IF1 symbols.")
+    rate = max(value[0] for value in inputs.values())
+    cap = min(value[1] for value in inputs.values())
+    if cap < p.capital_usdt * 4:
+        raise StudyError(
+            f"Combined tier-1 cap {cap} USDT is below 4 x capital"
+            f" ({p.capital_usdt * 4} USDT; carry Amendment 1)."
+        )
+    document = {
+        "source": source,
+        "retrieved_at": perp["retrieved_at"],
+        "provenance": {
+            "rule": (
+                "carry Amendment 1 over the 13 IF1 symbols: highest tier-1"
+                " maintenance rate and smallest tier-1 cap, maintenance amount 0,"
+                " applied to every symbol for the whole IF1 range"
+            ),
+            "recorded_in": "owner-answer:if1-margin-tiers on #516 (2026-12-10)",
+            "carry_file_sha256": carry.content_sha256,
+            "carry_source": carry.source,
+            "carry_retrieved_at": _jsonable(carry.retrieved_at),
+            "research_perp_file_sha256": sha256(raw).hexdigest(),
+            "tier_1_inputs": {
+                symbol: {"maintenance_rate": str(r), "notional_cap": str(c)}
+                for symbol, (r, c) in sorted(inputs.items())
+            },
+            "combined": {"maintenance_rate": str(rate), "notional_cap": str(cap)},
+        },
+        "tiers": [
+            {
+                "symbol": symbol,
+                "effective_from": f"{p.warmup_start}T00:00:00Z",
+                "effective_until": f"{p.holdout_end_exclusive}T00:00:00Z",
+                "notional_floor": "0",
+                "notional_cap": str(cap),
+                "maintenance_rate": str(rate),
+                "maintenance_amount": "0",
+            }
+            for symbol in p.symbols
+        ],
+    }
+    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(text, encoding="utf-8", newline="\n")
+    load_margin_schedule(out_path, symbols=p.symbols)  # the study's own reader
+    return document
 
 
 def to_markdown(report: dict[str, Any]) -> str:

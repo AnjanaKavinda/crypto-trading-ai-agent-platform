@@ -477,3 +477,92 @@ def test_preflight_requires_margin_tiers_to_four_times_capital(tmp_path: Path) -
         data, tmp_path / "out", write_margins(tmp_path / "t.json", cap="3999"), PROTOCOL
     )
     assert any("margin tiers do not cover" in p for p in report["preflight_problems"])
+
+
+# ---------------------------------------------------------- IF1 margin file
+
+OWNER_PERP_TIERS = Path("docs/research/data/if1-research-perp-tier1.json")
+
+
+def write_carry_tiers(path: Path, rate: str = "0.005", cap: str = "50000") -> Path:
+    """SYNTHETIC stand-in for the owner's carry margin file (not his values)."""
+    path.write_text(
+        json.dumps(
+            {
+                "source": "https://example.invalid/synthetic-carry-tiers",
+                "retrieved_at": "2026-11-26T00:00:00Z",
+                "tiers": [
+                    {
+                        "symbol": symbol,
+                        "effective_from": "2021-09-30T00:00:00Z",
+                        "effective_until": "2026-11-25T00:00:00Z",
+                        "notional_floor": "0",
+                        "notional_cap": cap,
+                        "maintenance_rate": rate,
+                        "maintenance_amount": "0",
+                    }
+                    for symbol in (
+                        "BTCUSDT",
+                        "ETHUSDT",
+                        "BNBUSDT",
+                        "SOLUSDT",
+                        "XRPUSDT",
+                    )
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_owner_tier_file_holds_the_eight_research_perpetuals() -> None:
+    body = json.loads(OWNER_PERP_TIERS.read_text("utf-8"))
+    values = {
+        row["symbol"]: (row["maintenance_rate"], row["notional_cap"])
+        for row in body["tier_1"]
+    }
+    assert values == {
+        "DOGEUSDT": ("0.0065", "80000"),
+        "ADAUSDT": ("0.005", "10000"),
+        "AVAXUSDT": ("0.005", "25000"),
+        "LINKUSDT": ("0.005", "10000"),
+        "LTCUSDT": ("0.005", "10000"),
+        "DOTUSDT": ("0.0065", "10000"),
+        "TRXUSDT": ("0.0065", "10000"),
+        "BCHUSDT": ("0.005", "10000"),
+    }
+    assert body["retrieved_at"] == "2026-12-10T00:00:00Z"
+
+
+def test_margin_file_applies_the_highest_rate_and_smallest_cap(tmp_path: Path) -> None:
+    out = tmp_path / "if1-margin-tiers.json"
+    document = if1.build_margin_tiers(
+        write_carry_tiers(tmp_path / "carry.json"), OWNER_PERP_TIERS, out
+    )
+    assert document["provenance"]["combined"] == {
+        "maintenance_rate": "0.0065",
+        "notional_cap": "10000",
+    }
+    schedule = load_margin_schedule(out, symbols=if1.SYMBOLS)
+    assert {t.symbol for t in schedule.tiers} == set(if1.SYMBOLS)
+    assert all(t.rate == D("0.0065") and t.cap == D("10000") for t in schedule.tiers)
+    # A carry symbol with a higher rate or a smaller cap wins (SYNTHETIC).
+    harder = if1.build_margin_tiers(
+        write_carry_tiers(tmp_path / "c2.json", rate="0.01", cap="5000"),
+        OWNER_PERP_TIERS,
+        tmp_path / "o2.json",
+    )
+    assert harder["provenance"]["combined"] == {
+        "maintenance_rate": "0.01",
+        "notional_cap": "5000",
+    }
+
+
+def test_margin_file_fails_closed_below_four_times_capital(tmp_path: Path) -> None:
+    out = tmp_path / "o.json"
+    with pytest.raises(StudyError, match="below 4 x capital"):
+        if1.build_margin_tiers(
+            write_carry_tiers(tmp_path / "c.json", cap="3000"), OWNER_PERP_TIERS, out
+        )
+    assert not out.exists()
