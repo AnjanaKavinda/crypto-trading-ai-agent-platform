@@ -19,7 +19,7 @@ import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, hi
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
-import { axisTitle, BOLLINGER_STYLE, legendPoint, loadLegendOpen, saveLegendOpen } from "./chart-readability.mjs";
+import { afterWarmup, axisTitle, BOLLINGER_STYLE, legendPoint, loadLegendOpen, maPeriod, maWarmup, saveLegendOpen } from "./chart-readability.mjs";
 import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
 import { bookLevels } from "./live-feed.mjs";
 // The visible price range of a chart host (top and bottom of its price pane).
@@ -1256,6 +1256,15 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ? enabled.filter((id) => BROWSER_STUDY_IDS.includes(id)).map((id) => ({ id, ...browserStudy(id, allCandles, preferences.studySettings?.[id], TIMEFRAME_SECONDS[snapshot.timeframe]) }))
     : [];
   for (const study of studies) overlays.push(...study.overlays);
+  // #635 C9: a moving average longer than about a third of the loaded candles
+  // is still warming up: labelled so, its first 3 × period points not drawn.
+  const closeTimes = allCandles.map((candle) => candle.source.close_time);
+  for (const overlay of overlays) {
+    const warmup = maWarmup(maPeriod(overlay.id, studySettings(overlay.id, preferences.studySettings?.[overlay.id])), allCandles.length);
+    if (!warmup.warming) continue;
+    overlay.points = afterWarmup(overlay.points, closeTimes, warmup.from);
+    overlay.note = warmup.label;
+  }
   const studyShapes = studies.flatMap((study) => study.shapes);
   const priceLines = studies.flatMap((study) => study.levels ?? []);
   const browserPanes = new Map(studies.filter((study) => study.pane).map((study) => [study.id, study.pane]));
@@ -1299,7 +1308,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     key: overlay.className, className: overlay.className, label: overlay.label, color: overlay.color,
     width: preferences.studyWidths?.[overlay.id] ?? (OVERLAY_SERIES[overlay.id] ? overlay.width : undefined) ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step), lineStyle: overlay.lineStyle ?? null,
     data: lineData(allCandles, overlay.points, { split: overlay.split }), id: overlay.id,
-    axisTitle: axisTitle(overlay),
+    axisTitle: axisTitle(overlay), note: overlay.note ?? null,
   }));
 
   // The chart host persists per target; it is rebuilt only when what is drawn changes.
@@ -1519,6 +1528,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const label = element("span", `${overlay.label} `, `legend-label legend-${overlay.className}`);
       label.style.color = overlay.color;
       group.append(label, valueSpan(overlay.className, overlay.color, priceDecimals));
+      if (overlay.note) {
+        const note = element("span", overlay.note, "legend-warmup");
+        note.dataset.series = overlay.className;
+        note.title = `${overlay.label}: the period is longer than about a third of the ${allCandles.length} loaded candles, so its first values are not comparable with a full-history chart. Points before 3 × period candles are not drawn.`;
+        group.append(note);
+      }
       valueAt.set(overlay.className, overlay.data);
     }
     if (row.id === "volume-profile" && profile) {

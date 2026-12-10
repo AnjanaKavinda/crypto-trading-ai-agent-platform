@@ -89,3 +89,25 @@ test("C8: a ladder size label is skipped when it would overlap its neighbour or 
   assert.equal(calls.rect, 1 + rows.length, "background plus every bar");
   assert.deepEqual(calls.text.sort(), ["2.0", "3.0", "5.0"]);
 });
+
+test("C9: a moving average longer than about 1/3 of the loaded candles is labelled warming up; points before 3 × period are dropped (synthetic)", async () => {
+  const { afterWarmup, maPeriod, maWarmup, WARMUP_LABEL } = await import("../../apps/web/src/chart-readability.mjs");
+  const { DEFAULT_VISIBILITY, BEGINNER_DEFAULT } = await import("../../apps/web/src/workspace-state.mjs");
+  const { INDICATOR_ROWS } = await import("../../apps/web/src/indicator-catalog.mjs");
+  assert.equal(WARMUP_LABEL, "warming up — limited history");
+  assert.deepEqual(maWarmup(500, 501), { warming: true, from: 1500, label: WARMUP_LABEL }, "EMA 500 on a 501-candle snapshot");
+  assert.equal(maWarmup(200, 501).warming, true, "200 > 501 / 3");
+  assert.equal(maWarmup(50, 501).warming, false);
+  assert.equal(maWarmup(20, 501).warming, false);
+  assert.equal(maWarmup(20, 50).warming, true, "EMA 20 on 50 candles");
+  assert.equal(maWarmup(null, 501).warming, false, "not a moving average");
+  assert.equal(maPeriod("ema-500"), 500);
+  assert.equal(maPeriod("ma-custom", { period: 200 }), 200);
+  assert.equal(maPeriod("bollinger-bands-20"), null);
+  const closes = Array.from({ length: 10 }, (_, i) => `2026-01-01T${String(i).padStart(2, "0")}:59:59.999Z`);
+  const points = closes.map((candleEnd, i) => ({ candleEnd, value: String(100 + i) }));
+  assert.deepEqual(afterWarmup(points, closes, 6).map((point) => point.value), ["106", "107", "108", "109"]);
+  assert.equal(afterWarmup(points, closes, 0), points);
+  // EMA 500 is in no default.
+  for (const list of [DEFAULT_VISIBILITY, BEGINNER_DEFAULT, ...INDICATOR_ROWS.map((row) => row.defaultIds)]) assert.equal(list.includes("ema-500"), false);
+});

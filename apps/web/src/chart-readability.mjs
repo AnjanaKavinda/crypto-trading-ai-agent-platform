@@ -88,3 +88,12 @@ export function ladderLabelRows(rows, { lastY = null, textHeight = 11, tagHalf =
   }
   return new Set(placed);
 }
+
+// C9: the period of each moving-average overlay (backend EMAs by id; the
+// browser MA studies from their settings). Other overlays have none.
+const BACKEND_MA_PERIODS = Object.freeze({ "ema-20": 20, "ema-50": 50, "ema-500": 500 });
+export function maPeriod(id, settings = {}) {
+  if (id in BACKEND_MA_PERIODS) return BACKEND_MA_PERIODS[id];
+  if (id === "ma-custom" || id === "wma") return Number(settings?.period);
+  return null;
+}

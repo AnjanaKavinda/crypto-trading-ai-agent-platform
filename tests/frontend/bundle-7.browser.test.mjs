@@ -262,3 +262,20 @@ test("C6: each forward card shows its own progress ('building… N s') until its
     await page.close();
   }
 });
+
+test("C9: EMA 500 chosen on a 501-candle snapshot is labelled 'warming up — limited history' and not drawn as a normal line", async () => {
+  const { page } = await openDesk({ preferences: { mode: "pro", visible: ["ema-20", "ema-500"], signals: false }, timeframe: "1h", count: 501 });
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container").chartModel?.overlays.length === 2);
+    const model = await chartModel(page);
+    const values = (className) => model.overlays.find((item) => item.className === className).data.filter((point) => "value" in point).length;
+    assert.equal(values("ema-500"), 0, "no EMA 500 points before 3 × 500 candles");
+    assert.ok(values("ema-20") > 400, "EMA 20 is drawn as usual");
+    assert.equal(model.overlays.find((item) => item.className === "ema-500").note, "warming up — limited history");
+    const note = page.locator('#chart-container .legend-warmup[data-series="ema-500"]');
+    assert.equal(await note.innerText(), "warming up — limited history");
+    assert.equal(await page.locator('#chart-container .legend-warmup[data-series="ema-20"]').count(), 0);
+  } finally {
+    await page.close();
+  }
+});

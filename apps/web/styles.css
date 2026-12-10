@@ -967,3 +967,5 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 /* #635 C6: per-card progress while the server builds a forward record. */
 .forward-card.forward-building { border-style: dashed; }
 .forward-progress { margin: 0; font: 600 .9rem var(--mono); color: #93c5fd; }
+/* #635 C9: a long moving average on limited history. */
+.html-legend .legend-warmup { font: 600 11px var(--mono); color: #fde68a; }
