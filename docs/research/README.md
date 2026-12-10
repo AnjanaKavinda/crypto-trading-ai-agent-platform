@@ -521,11 +521,19 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
   (for example after the computer slept) is a `MISSED_CLOSE` gap. It is never
   run late or back-filled as if it had run on time. Closes before the API
   started are not gaps; the daily check still covers them.
+- **Sleep and wake (SCH1):** the scheduler sleeps in chunks of at most 30 s
+  and re-checks the wall clock each time, so a PC or Docker VM suspend delays
+  a run by at most one chunk instead of stalling it for days. After a wake
+  that missed closes, it refreshes the latest closed candle of each engine
+  timeframe once (`CATCH_UP_REFRESH` in the run log). That refresh only makes
+  stored data current; it runs no engine and creates no late signal.
 - **Idempotent with the daily check:** the signal store keeps one record per
   strategy, version, market, symbol, timeframe and candle close.
 - **Status for the desk:** `GET /api/research/signal-engine/schedule` returns
-  `enabled` (or the reason it is off), timeframes, `next_due_close`,
-  `last_run` (status `OK` / `PARTIAL` / `FAILED`), the last 50 runs and the
+  `enabled` (or the reason it is off), `status` (`RUNNING`, or `STALLED` with
+  a `status_reason` when `next_due_close` is overdue by more than 15 minutes),
+  timeframes, `next_due_close`, `last_wake_check_at`, `last_run` (`kind`
+  `CLOSE` or `CATCH_UP_REFRESH`; status `OK` / `PARTIAL` / `FAILED`), the last 50 runs and the
   last 200 gaps, newest first. The log is in memory and resets when the API
   restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
 
