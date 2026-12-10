@@ -135,8 +135,10 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
   });
   // Narrow slots: one label per reason, at the last such candle.
   [...quiet].forEach(([kind, { center, label }], row) => {
-    const x = Math.min(center, g.left + g.plotWidth - 4);
-    group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${kind}`, "data-reason": kind, "text-anchor": "end" }, `${label} ←`));
+    // Ends at its candle when the text fits to the left; otherwise starts at the plot edge.
+    const room = center - g.left > label.length * 6 + 14;
+    const x = room ? Math.min(center, g.left + g.plotWidth - 4) : g.left + 4;
+    group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${kind}`, "data-reason": kind, "text-anchor": room ? "end" : "start" }, room ? `${label} ←` : `← ${label}`));
   });
   g.svg.append(group);
 }
