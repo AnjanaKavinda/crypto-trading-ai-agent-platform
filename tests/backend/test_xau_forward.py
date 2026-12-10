@@ -451,6 +451,11 @@ def test_engine_evaluates_r1_from_the_daily_check_files(
     assert item["validation_stage"] == "FORWARD_TESTING"
     assert item["actionable"] is False and item["data_fresh"] is True
     assert item["side"] != "SELL"
+    # Codex review on #636: the perp costs are stated per item and per market.
+    assert item["costs"]["fee_bps_per_side"] == "5"
+    assert item["costs"]["slippage_bps_per_side"] == "5"
+    assert result["costs_by_market"]["usdm"] == item["costs"]
+    assert result["costs"]["market"] == "spot"
     (record,) = store.saved.values()
     assert record.snapshot_id.startswith("usdm-file-sha256:")
 

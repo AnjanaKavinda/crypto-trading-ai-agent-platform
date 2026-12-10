@@ -180,6 +180,14 @@ async def paxg_stage(
     return str(record["stage"]), str(record["reason"])
 
 
+def _costs(costs: CostAssumptions) -> dict[str, str]:
+    return {
+        "fee_bps_per_side": str(costs.fee_bps_per_side),
+        "slippage_bps_per_side": str(costs.slippage_bps_per_side),
+        "basis": costs.basis,
+    }
+
+
 def xau_root() -> Path | None:
     """``<Futures research root>/xau-forward``, or None when not configured."""
     from trading_platform_api.futures_api import ROOT_ENV
@@ -328,6 +336,7 @@ async def run_signal_engine(
                 "market": entry.market,
                 "instrument_id": instrument,
                 "timeframe": timeframe,
+                "costs": _costs(PERP_COSTS if entry.market == "usdm" else costs),
             }
             items.append(item)
             try:
@@ -400,10 +409,9 @@ async def run_signal_engine(
         "label": LABEL,
         "evaluated_at": now.astimezone(UTC).isoformat(),
         "freshness_rule": FRESHNESS_RULE,
-        "costs": {
-            "fee_bps_per_side": str(costs.fee_bps_per_side),
-            "slippage_bps_per_side": str(costs.slippage_bps_per_side),
-        },
+        # Spot costs (kept for existing readers); each item states its own.
+        "costs": {**_costs(costs), "market": "spot"},
+        "costs_by_market": {"spot": _costs(costs), "usdm": _costs(PERP_COSTS)},
         "items": items,
         "authority": {
             "qualification_authorized": False,
