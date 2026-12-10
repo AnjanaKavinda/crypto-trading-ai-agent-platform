@@ -1242,7 +1242,13 @@ study (`claude-correction:rv1-study-verdict-import` on #516).
 
 - **Accepted reports:** `FUTURES_CARRY` (`funding-carry-8h` v1 under
   `futures-carry-holdout` v1), `GOLD_STUDY` (`gold-study` v1, candidates G1–G3)
-  and `SPOT_CANDIDATE_TOURNAMENT` (`spot-candidate-tournament` v1, C1–C9; FW1, #638).
+  `SPOT_CANDIDATE_TOURNAMENT` (`spot-candidate-tournament` v1, C1–C9; FW1, #638)
+  and `SPOT_TREND_HOLDOUT` (`ema-trend-atr-stop` v1 under `spot-trend-holdout`
+  v1; FW1 item 8). For the last, both frozen digests are pinned
+  (protocol `4ab04210…bac5`, strategy `53425349…e9a`, recomputed by the operator
+  at `f29ca2d`). The report records no code commit, so the candidate's reasons
+  end with `code_commit: not recorded in report`, and the API serves
+  `code_commit: null` with that note. No commit is inferred.
 - **Stored fields:**
   - the SHA-256 of the exact report bytes;
   - the report kind and creation time (null for carry, which records none);
@@ -1256,7 +1262,7 @@ study (`claude-correction:rv1-study-verdict-import` on #516).
   tournament: one entry per candidate (`TOURNAMENT_PASS` / `PROVISIONAL_PASS` /
   `FAIL` / `INCONCLUSIVE`, with each set's hurdle result in its reasons) plus one
   `C<n>-S5` gold-check entry (`GOLD_PASS` / `GOLD_FAIL` / `GOLD_INCONCLUSIVE` /
-  `UNAVAILABLE`).
+  `UNAVAILABLE`); spot-trend-holdout `PASS` / `FAIL` / `INCONCLUSIVE`.
 - **Import checks:** the import fails closed unless every digest equals the
   current frozen definition (carry also its self digest, gold every candidate
   exactly once).

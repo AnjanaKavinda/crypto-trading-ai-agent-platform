@@ -252,6 +252,7 @@ reports:
 python -m trading_platform_api.research record-verdict research-output\carry\futures-carry-v1.json
 python -m trading_platform_api.research record-verdict research-output\gold\gold-study-v1-4h-<stamp>.json
 python -m trading_platform_api.research record-verdict research-output\spot-candidate-tournament-v1-1d-<stamp>.json
+python -m trading_platform_api.research record-verdict research-output\ema-trend-atr-stop-v1-4h-<stamp>.json
 ```
 
 - **Storage:** C-109 schema 2 (append-only; an identical re-import returns the

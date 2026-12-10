@@ -33,6 +33,7 @@ from trading_platform_api.research.protocol_verdict import (
     FUTURES_CARRY,
     GOLD_STUDY,
     PROTOCOL_VERDICT_NAMESPACE,
+    SPOT_TREND_HOLDOUT,
     TOURNAMENT,
     ProtocolStudyVerdictRecord,
     report_kind,
@@ -370,6 +371,106 @@ def _walk_forward(report: dict[str, Any], rows: _Rows) -> None:
     )
 
 
+def _spot_trend(report: dict[str, Any], rows: _Rows) -> None:
+    """Protocol v1 ``spot-trend-holdout`` (``evaluation.decide`` on the holdout)."""
+    cid = str(report["strategy"]["strategy_id"])
+    protocol = report["protocol"]
+    status = report["verdict"]["status"]
+    reasons = _reasons(report["verdict"]["reasons"])
+    evidence = report.get("holdout_evidence")
+    short = any(item.startswith("INSUFFICIENT_SAMPLE") for item in reasons)
+    base = _absent(reasons, not short)
+    # As in v2: profit factor and the bootstrap bound are judged only when no
+    # hard criterion failed (met on PASS, listed on INCONCLUSIVE, unknown on FAIL).
+    weak = (
+        _absent(reasons, True)
+        if status == "PASS" or status == "INCONCLUSIVE" and not short
+        else _never
+    )
+    name = "holdout"
+    rows.add(
+        cid,
+        name,
+        "MIN_TRADES",
+        _at(evidence, "pooled", "trades"),
+        ">=",
+        protocol.get("min_holdout_trades"),
+        not short,
+    )
+    rows.add(
+        cid,
+        name,
+        "EXPECTANCY_AFTER_COSTS",
+        _at(evidence, "pooled", "expectancy"),
+        ">",
+        "0",
+        base("NON_POSITIVE_EXPECTANCY_AFTER_COSTS"),
+    )
+    rows.add(
+        cid,
+        name,
+        "BEATS_CASH",
+        _at(evidence, "portfolio", "total_return"),
+        ">",
+        "0",
+        base("DOES_NOT_BEAT_CASH"),
+    )
+    rows.add(
+        cid,
+        name,
+        "PORTFOLIO_MAX_DRAWDOWN",
+        _at(evidence, "portfolio", "max_drawdown"),
+        "<=",
+        protocol.get("max_portfolio_drawdown"),
+        base("PORTFOLIO_DRAWDOWN_LIMIT_EXCEEDED"),
+    )
+    for item in report.get("datasets") or ():
+        symbol = str(item["symbol"])
+        rows.add(
+            cid,
+            name,
+            f"SYMBOL_MAX_DRAWDOWN {symbol}",
+            _at(
+                report,
+                "per_symbol",
+                symbol,
+                "holdout",
+                "strategy_curve",
+                "max_drawdown",
+            ),
+            "<=",
+            protocol.get("max_symbol_drawdown"),
+            base(f"SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: {symbol}"),
+        )
+    rows.add(
+        cid,
+        name,
+        "RETURN_TO_DRAWDOWN_VS_BUY_AND_HOLD",
+        _at(evidence, "portfolio", "return_to_drawdown"),
+        ">=",
+        _at(evidence, "buy_and_hold_portfolio", "return_to_drawdown"),
+        base("DOES_NOT_BEAT_BUY_AND_HOLD_RISK_ADJUSTED"),
+    )
+    rows.add(
+        cid,
+        name,
+        "PROFIT_FACTOR",
+        _at(evidence, "pooled", "profit_factor"),
+        ">=",
+        protocol.get("min_profit_factor"),
+        weak("PROFIT_FACTOR_BELOW_THRESHOLD"),
+    )
+    rows.add(
+        cid,
+        name,
+        "BOOTSTRAP_LOWER_BOUND",
+        _at(evidence, "bootstrap_lower_bound_mean_return"),
+        ">",
+        "0",
+        weak("EXPECTANCY_NOT_DISTINGUISHABLE_FROM_ZERO"),
+    )
+
+
 def _gold(report: dict[str, Any], rows: _Rows) -> None:
     """``gold_study.gu_hurdle`` / ``gd_hurdle``: every check is always listed."""
     protocol = report["protocol"]
@@ -607,6 +708,8 @@ def hurdle_rows(report: dict[str, Any]) -> tuple[HurdleRow, ...]:
             _gold(report, rows)
         elif kind == TOURNAMENT:
             _tournament(report, rows)
+        elif kind == SPOT_TREND_HOLDOUT:
+            _spot_trend(report, rows)
         elif report.get("report_type") == "LEAN_SPOT_WALK_FORWARD_STUDY":
             _walk_forward(report, rows)
         else:
