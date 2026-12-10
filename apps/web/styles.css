@@ -896,3 +896,9 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .power-tape { justify-self: start; min-height: 1.5rem; }
 .power-tag { color: #67e8f9; }
 .bm-stage .dom-power { top: 6px; }
+/* #614 B4 Bookmap symbol tabs. */
+.bm-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--border); padding-bottom: .3rem; }
+.bm-tabs[hidden] { display: none; }
+.bm-tab { min-height: 1.75rem; padding: 0 .7rem; font-size: .78rem; border: 1px solid transparent; border-radius: .35rem .35rem 0 0; background: transparent; color: var(--muted); cursor: pointer; font-weight: 600; }
+.bm-tab[aria-selected="true"] { color: #e6edf3; border-color: var(--border-strong); background: #111823; }
+.bm-tab:focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }

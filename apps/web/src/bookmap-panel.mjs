@@ -107,7 +107,39 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   note.append(node("strong", undefined, "Live view — not evidence"), " · drawn from the public stream since connect; no history before connect. History needs the recorder (OF5).");
   const summary = node("p", "bm-summary sr-only");
   summary.setAttribute("aria-live", "polite");
-  root.append(toolbar, body, note, summary);
+  // #614 B4: symbol tabs (approved research symbols only); a tab switches the
+  // desk's symbol, so the one live connection follows it.
+  const tabs = node("div", "bm-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Bookmap symbol (approved research symbols)");
+  let tabsKey = "";
+  function renderTabs() {
+    const list = extras.tabs?.symbols?.() ?? [];
+    const current = extras.tabs?.current?.() ?? null;
+    const key = `${list.map((item) => item.instrumentId).join(",")}|${current}`;
+    tabs.hidden = list.length < 2;
+    if (key === tabsKey) return;
+    tabsKey = key;
+    tabs.replaceChildren(...list.map((item) => {
+      const tab = node("button", "bm-tab", item.label);
+      tab.type = "button";
+      tab.setAttribute("role", "tab");
+      tab.dataset.control = `bookmap-tab-${item.instrumentId}`;
+      tab.setAttribute("aria-selected", String(item.instrumentId === current));
+      tab.tabIndex = item.instrumentId === current ? 0 : -1;
+      tab.addEventListener("click", () => extras.tabs.select(item.instrumentId));
+      tab.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+        event.preventDefault();
+        const index = list.findIndex((entry) => entry.instrumentId === item.instrumentId);
+        const next = list[(index + (event.key === "ArrowRight" ? 1 : -1) + list.length) % list.length];
+        extras.tabs.select(next.instrumentId);
+      });
+      return tab;
+    }));
+  }
+  root.append(tabs, toolbar, body, note, summary);
+  renderTabs();
 
   // View state (time follows "now" until the user pans; price auto-centres).
   const view = { follow: true, rightTime: null, autoCenter: true, center: null, span: null, pointer: null, syncedTime: null, geometry: null };
@@ -617,7 +649,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     root,
     canvas,
     settings,
-    update() { start(); },
+    update() { renderTabs(); start(); },
     // Other panels: the same time window (stops following unless it reaches now).
     setVisibleRange(range) {
       if (!range) return;

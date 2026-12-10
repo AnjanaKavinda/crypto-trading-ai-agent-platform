@@ -1985,7 +1985,16 @@ export async function mountCharts({ desk }) {
   const bookmapTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: false });
   // Bookmap add-ons (Time & Sales, DOM side ladder): #614 B2 and B3.
   const bookmapPower = createPowerBox({ document, onTape: () => bookmapTape.open() });
-  const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn } });
+  const bookmapTabs = {
+    // #614 B4: the approved research symbols (the API allowlist), Spot only.
+    symbols: () => (panelMarket() === "spot" ? symbols.map((item) => ({ instrumentId: item.instrument_id, label: pairLabel(item.symbol) })) : []),
+    current: () => selected.instrumentId,
+    select: (instrumentId) => {
+      desk.select({ instrumentId });
+      document.querySelector(`[data-control="bookmap-tab-${instrumentId}"]`)?.focus();
+    },
+  };
+  const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn }, tabs: bookmapTabs });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
     id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? 10 : 24,
     barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,

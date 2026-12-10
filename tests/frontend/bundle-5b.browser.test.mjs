@@ -222,3 +222,20 @@ test("B3: the DOM bar at price P is drawn at the price axis's y for P; power % a
     await page.close();
   }
 });
+
+test("B4: Bookmap symbol tabs list the approved research symbols and switch the desk's symbol", async () => {
+  const { page } = await openDesk({ layout: "panels" });
+  try {
+    await page.locator('#of-panels [data-panel="heatmap"]').waitFor();
+    const tabs = page.locator("#panel-chart-heatmap .bm-tabs [role=tab]");
+    await page.waitForFunction(() => document.querySelectorAll("#panel-chart-heatmap .bm-tabs [role=tab]").length === 5);
+    assert.deepEqual(await tabs.allInnerTexts(), ["BTC/USDT", "ETH/USDT", "BNB/USDT", "SOL/USDT", "XRP/USDT"]);
+    assert.equal(await page.locator('[data-control="bookmap-tab-BTC-USDT-SPOT"]').getAttribute("aria-selected"), "true");
+    await page.locator('[data-control="bookmap-tab-ETH-USDT-SPOT"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-control="bookmap-tab-ETH-USDT-SPOT"]')?.getAttribute("aria-selected") === "true");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("spot-research.desk-selection.v1")).instrumentId), "ETH-USDT-SPOT");
+    assert.match(await page.locator("#symbol-button").innerText(), /ETH/);
+  } finally {
+    await page.close();
+  }
+});
