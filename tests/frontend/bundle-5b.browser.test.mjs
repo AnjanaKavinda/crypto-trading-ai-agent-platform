@@ -122,3 +122,50 @@ test("B0b: a served interval (5m) is selectable and validated; an unserved one (
     await page.close();
   }
 });
+
+test("B1: Bookmap v2 keeps frames under 33 ms (≥ 30 fps) during a SYNTHETIC message burst; one canvas, no per-bubble DOM", async () => {
+  const { page, requests, sockets } = await openDesk({ layout: "panels" });
+  try {
+    await page.locator('#of-panels [data-panel="heatmap"]').waitFor();
+    await page.locator("#live-chip").click();
+    await page.waitForFunction(() => document.querySelector("#live-chip").dataset.state === "SYNCING");
+    const main = () => sockets.find((item) => /@depth@100ms/.test(item.url)).ws;
+    // SYNTHETIC burst at peak BTC Spot pace: a book diff (60 levels changed) every
+    // 100 ms, as @depth@100ms sends, and 30 trades per 100 ms (300 trades/s).
+    const send = (data) => main().send(JSON.stringify({ stream: "synthetic", data }));
+    let u = 100;
+    const burst = async (ticks) => {
+      for (let tick = 0; tick < ticks; tick += 1) {
+        const time = Date.now();
+        const levels = (side) => Array.from({ length: 30 }, (_, i) => [(side === "b" ? 99.5 - i * 0.01 : 100.5 + i * 0.01).toFixed(2), String(((tick * 7 + i * 13) % 50) / 10 + 0.1)]);
+        send({ e: "depthUpdate", E: time, U: u + 1, u: u + 2, b: levels("b"), a: levels("a") });
+        u += 2;
+        for (let k = 0; k < 30; k += 1) send({ e: "aggTrade", p: (100 + Math.sin(tick / 7 + k) * 0.4).toFixed(2), q: String(0.01 + ((tick + k) % 9) / 3), T: time, m: (tick + k) % 2 === 0 });
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    };
+    await burst(10);
+    const root = page.locator("#panel-chart-heatmap .bookmap-v2");
+    await page.waitForFunction(() => Number(document.querySelector("#panel-chart-heatmap .bookmap-v2")?.dataset.columns ?? 0) > 0);
+    const before = await root.evaluate((node) => ({ frames: Number(node.dataset.frames), at: performance.now() }));
+    await burst(50);
+    const after = await root.evaluate((node) => ({ frames: Number(node.dataset.frames), at: performance.now(), frameMs: Number(node.dataset.frameMs), bubbles: Number(node.dataset.bubbles), columns: Number(node.dataset.columns) }));
+    const fps = (after.frames - before.frames) / ((after.at - before.at) / 1000);
+    assert.ok(after.frameMs < 33, `average draw ${after.frameMs} ms (${fps.toFixed(1)} fps)`);
+    assert.ok(fps >= 30, `${fps.toFixed(1)} frames per second during the burst`);
+    assert.ok(after.columns > 0 && after.bubbles > 0, "heatmap columns and trade bubbles drawn");
+    assert.equal(await page.locator("#panel-chart-heatmap canvas").count(), 1, "one persistent canvas");
+    assert.equal(await page.locator("#panel-chart-heatmap circle, #panel-chart-heatmap .trade-bubble").count(), 0, "bubbles are on the canvas, not DOM nodes");
+    assert.match(await page.locator("#panel-chart-heatmap .bm-note").innerText(), /Live view — not evidence[\s\S]*History needs the recorder \(OF5\)/);
+    // Presets, Live/Center, grouping, contrast/brightness and ramp are there.
+    for (const control of ["bookmap-preset-scalp", "bookmap-preset-bookmap", "bookmap-preset-swing", "bookmap-live", "bookmap-center", "bookmap-group-1", "bookmap-group-5", "bookmap-group-10", "bookmap-contrast", "bookmap-brightness", "bookmap-ramp"]) {
+      assert.equal(await page.locator(`[data-control="${control}"]`).count(), 1, control);
+    }
+    // The window starts at the time since connect (not a fixed 10 minutes).
+    assert.ok(Number(await root.getAttribute("data-window-seconds")) < 120);
+    assert.ok(requests.every((request) => request.method === "GET"), "nothing is sent to the backend");
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});

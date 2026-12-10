@@ -851,3 +851,19 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .timeframe-mismatch { margin: .35rem 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; color: #fde68a; font-weight: 600; }
 .timeframe-mismatch .ghost-button { min-height: 1.7rem; font-size: .76rem; }
 #chart-signal-banner .chart-banner-title { display: block; }
+/* #614 B1 Bookmap v2: one canvas, toolbar of presets and view controls. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.bookmap-v2 { display: grid; gap: .4rem; min-width: 0; }
+.bm-toolbar { display: flex; flex-wrap: wrap; gap: .35rem .6rem; align-items: center; font-size: .76rem; }
+.bm-group { display: inline-flex; gap: .2rem; align-items: center; }
+.bm-caption, .bm-group-label { color: var(--muted); }
+.bm-button { min-height: 1.75rem; padding: 0 .55rem; font-size: .76rem; border-radius: .35rem; border: 1px solid var(--border-strong); background: #111823; color: #c3ccd6; cursor: pointer; }
+.bm-button[aria-pressed="true"] { background: #0b2730; border-color: #22d3ee; color: #cffafe; }
+.bm-button:focus-visible, .bm-canvas:focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }
+.bm-slider { display: inline-flex; gap: .3rem; align-items: center; color: var(--muted); }
+.bm-slider input { width: 84px; }
+.bm-ramp { font-size: .76rem; }
+.bm-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; min-width: 0; }
+.bm-stage { position: relative; min-width: 0; }
+.bm-canvas { display: block; width: 100%; border: 1px solid var(--border); border-radius: .4rem; background: #0b0f14; touch-action: none; cursor: crosshair; }
+.bm-note { margin: 0; font-size: .76rem; }

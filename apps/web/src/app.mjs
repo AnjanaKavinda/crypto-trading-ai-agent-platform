@@ -17,7 +17,7 @@ import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refr
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
 import { barData, footprintBars, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
-import { renderBookmap } from "./bookmap-panel.mjs";
+import { createBookmapView } from "./bookmap-panel.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
 import { mountSignalsPanel } from "./signals-panel.mjs";
@@ -1916,10 +1916,12 @@ export async function mountCharts({ desk }) {
       data_quality: { status: "LIVE" }, indicators: {}, spot_analysis: {}, candles: [] } : null;
   };
   const PANEL_NOTES = {
-    heatmap: "Bookmap-style: resting bid and ask size (blue → red, larger is hotter) behind the last-trade price line, trade bubbles sized by quantity (green buy, red sell, large prints labelled) and volume per second, since connect.",
+    heatmap: "Bookmap v2: resting book every 250 ms (blue → red, larger is hotter), the current book projected right of now, last-trade line, trade bubbles (green buy, red sell) and volume, since connect. Drag to pan, wheel to zoom price.",
     footprint: "ATAS-style footprint for candles since connect: bid × ask per price row, 3:1 imbalances (green/red), the POC boxed, delta (Δ) and volume (V) under each bar. Earlier candles: footprint needs trade history.",
     liquidation: `${MODEL_LABEL}. Dots are forced orders observed since connect.`,
   };
+  // Bookmap add-ons (Time & Sales, DOM side ladder): #614 B2 and B3.
+  const bookmapExtras = () => ({});
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
     id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? 10 : 24,
     barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
@@ -1944,9 +1946,9 @@ export async function mountCharts({ desk }) {
     onRange: (range) => {
       for (const other of PANEL_IDS) {
         if (other === id) continue;
-        // The Bookmap follows the latest second only while the shared range reaches it.
-        if (other === "heatmap") { panelCtx.heatmap.follow = range.to >= Math.floor(Date.now() / 1000) - (id === "heatmap" ? 2 : (intervalSeconds(panelInterval()) ?? 60) + 2); panelCtx.heatmap.updateLive?.(); }
-        panelCtx[other].host?.setVisibleRange(range);
+        // The Bookmap follows "now" only while the shared range reaches the forming candle.
+        const reach = other === "heatmap" && id !== "heatmap" ? { ...range, to: range.to + (intervalSeconds(panelInterval()) ?? 60) } : range;
+        panelCtx[other].host?.setVisibleRange(reach);
       }
     },
   }]));
@@ -1964,8 +1966,15 @@ export async function mountCharts({ desk }) {
       const ctx = panelCtx[id];
       ctx.height = Math.round(window.innerHeight * (maximised ? 0.72 : 0.5));
       if (id === "heatmap") {
-        ctx.emptyText = live.enabled() ? "Waiting for live trades since connect." : "Turn on the live view: this panel is drawn from the public stream since connect.";
-        renderBookmap(ctx, live.enabled() ? live.state() : null, { document, height: ctx.height });
+        // #614 B1: the Bookmap v2 canvas (its own animation-frame loop).
+        ctx.host ??= createBookmapView({
+          document, getState: () => (live.enabled() ? live.state() : null), height: () => ctx.height,
+          onRange: (range) => ctx.onRange(range), onCrosshair: (second) => ctx.onInspectSecond(second),
+          extras: bookmapExtras(),
+        });
+        ctx.showSecond = (second) => ctx.host.showTime(second);
+        if (!host.chart.contains(ctx.host.root)) host.chart.replaceChildren(ctx.host.root);
+        ctx.host.update();
         continue;
       }
       ctx.emptyText = panelsUseSnapshot()

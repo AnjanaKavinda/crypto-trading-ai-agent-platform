@@ -2,10 +2,10 @@
 // input below is SYNTHETIC (labelled; not market data or real results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_OUTSIDE_BUFFER, footprintBars, footprintGapLabel, footprintLayout, heatmapBuckets, volumeProfileGeometry, VP_OPACITY } from "../../apps/web/src/chart-series.mjs";
+import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_OUTSIDE_BUFFER, footprintBars, footprintGapLabel, footprintLayout, volumeProfileGeometry, VP_OPACITY } from "../../apps/web/src/chart-series.mjs";
 import { markerDetailHeader } from "../../apps/web/src/strategy-markers.mjs";
 import { timeframeMismatch, verdictBanner } from "../../apps/web/src/strategy-studies.mjs";
-import { bookColumn, createLiveFeed, intervalOpen } from "../../apps/web/src/live-feed.mjs";
+import { bookLevels, createLiveFeed, intervalOpen } from "../../apps/web/src/live-feed.mjs";
 import { bookSnapshot, createBook } from "../../apps/web/src/live-book.mjs";
 import { loadPanelSizes, MIN_PANEL_SHARE, panelColumns, resizePanels, savePanelSizes, toggleMinimised } from "../../apps/web/src/desk-layout.mjs";
 import { intervalSeconds, LIVE_ONLY_TIMEFRAMES, timeframeOptions } from "../../apps/web/src/timeframes.mjs";
@@ -111,15 +111,13 @@ test("F3 live feed: a new interval keeps the connection, trades and 'since conne
   feed.stop();
 });
 
-test("F4 book columns keep every level near the price; the heatmap buckets flat columns within the visible bounds", () => {
+test("F4/B1 the Bookmap reads the full live book; klines open on the interval grid", () => {
+  // (#614 B1 replaced the per-second columns; their bucketing is tested in bundle-5b.test.mjs.)
   const book = createBook("spot");
   bookSnapshot(book, { lastUpdateId: 1, bids: [["99", "1"], ["98", "2"], ["50", "9"]], asks: [["101", "3"], ["102", "4"], ["150", "9"]] });
-  const column = bookColumn(book, 10);
-  assert.deepEqual([...column.bids], [99, 1, 98, 2], "levels beyond 2% of the mid are left out");
-  assert.deepEqual([...column.asks], [101, 3, 102, 4]);
-  const cells = heatmapBuckets([column, { ...bookColumn(book, 11) }, { second: 99, bids: Float64Array.from([99, 5]), asks: new Float64Array() }],
-    { priceStep: 1, timeStep: 2, from: 10, to: 11, low: 98.5, high: 101.5 });
-  assert.deepEqual(cells.map(({ time, price, bid, ask }) => [time, price, bid, ask]).sort((a, b) => a[1] - b[1]), [[10, 99, 1, 0], [10, 101, 0, 3]]);
+  const levels = bookLevels(book);
+  assert.deepEqual(levels.bids.sort((a, b) => b[0] - a[0]), [[99, 1], [98, 2], [50, 9]], "every level, not only the best few");
+  assert.deepEqual(levels.asks.sort((a, b) => a[0] - b[0]), [[101, 3], [102, 4], [150, 9]]);
   assert.equal(intervalOpen(Date.UTC(2026, 11, 9, 13, 7, 30), "5m"), Date.UTC(2026, 11, 9, 13, 5));
   assert.equal(intervalOpen(Date.UTC(2026, 11, 9, 13), "1w"), Date.UTC(2026, 11, 7), "weeks start on Monday");
 });

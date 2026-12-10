@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { liveOnlyTimeframes, servedTimeframes, timeframeMode } from "../../apps/web/src/served-timeframes.mjs";
 import { nextRefreshAt } from "../../apps/web/src/auto-refresh.mjs";
+import { COLUMN_MS, createColumnBuffer, createTradeBuffer, defaultPriceStep, groupStep, niceStep } from "../../apps/web/src/bookmap-data.mjs";
+import { bookmapWindow } from "../../apps/web/src/bookmap-panel.mjs";
 
 test("B0b served-timeframe mapping: every served interval is validated; live-only only where unserved", () => {
   const readiness = { served_intervals: { spot: ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w"], futures: ["1h"] } };
@@ -24,4 +26,57 @@ test("B0b served-timeframe mapping: every served interval is validated; live-onl
   assert.deepEqual(servedTimeframes({ served_intervals: { spot: [] } }), ["1h", "4h", "1d"]);
   // Weekly candles close on Monday 00:00 UTC (auto-refresh follows).
   assert.equal(new Date(nextRefreshAt(Date.UTC(2026, 11, 10, 5), 604800, 5000)).toISOString(), "2026-12-14T00:00:05.000Z");
+});
+
+test("B1 price grouping scales with price (BTC ≈ $5, ETH ≈ $0.2–0.5), times 1× / 5× / 10×", () => {
+  assert.equal(defaultPriceStep(48_800), 5);
+  assert.equal(defaultPriceStep(95_000), 10);
+  assert.equal(defaultPriceStep(3_500), 0.5);
+  assert.equal(defaultPriceStep(1_700), 0.2);
+  assert.equal(defaultPriceStep(0.62), 0.00005, "XRP-sized prices get a fine step");
+  assert.deepEqual([1, 5, 10].map((multiple) => groupStep(5, multiple)), [5, 25, 50]);
+  assert.equal(groupStep(0.2, 5), 1, "no floating-point dust");
+  assert.equal(groupStep(5, 3), 5, "only 1×, 5× and 10×");
+  assert.deepEqual([0.9, 1.6, 4, 8].map(niceStep), [1, 2, 5, 10]);
+});
+
+test("B1 column bucketing: one 250 ms column per slot from the full book, sized per base price step", () => {
+  // SYNTHETIC book levels around 100.
+  const columns = createColumnBuffer({ capacity: 4, rows: 40 });
+  const bids = [[99.98, 1], [99.97, 2], [99.5, 4]];
+  const asks = [[100.02, 3], [100.4, 5]];
+  assert.equal(columns.push(10_000, bids, asks), true);
+  assert.equal(columns.step, 0.01, "100 × 1e-4");
+  // The same 250 ms slot replaces the column; the next slot appends.
+  columns.push(10_100, bids, [[100.02, 6]]);
+  assert.equal(columns.count, 1);
+  columns.push(10_000 + COLUMN_MS, bids, asks);
+  assert.equal(columns.count, 2);
+  const first = columns.at(0);
+  assert.equal(columns.times[first], 10_000);
+  // Groups of 0.05: [99.95, 100.00) holds 1 + 2; [100.00, 100.05) holds 6 (the replaced slot).
+  const groups = columns.groups(first, 99.95, 2, 0.05);
+  assert.deepEqual([...groups], [3, 6]);
+  // Levels beyond the stored rows (±20 steps of 0.01 around the mid) are left out, not wrapped.
+  assert.deepEqual([...columns.groups(first, 99.5, 1, 0.01)], [0]);
+  // The ring keeps `capacity` columns, oldest first, and finds by time.
+  for (let i = 2; i < 6; i += 1) columns.push(10_000 + i * COLUMN_MS, bids, asks);
+  assert.equal(columns.count, 4);
+  assert.equal(columns.times[columns.at(0)], 10_000 + 2 * COLUMN_MS);
+  assert.equal(columns.times[columns.find(10_000 + 3 * COLUMN_MS + 100)], 10_000 + 3 * COLUMN_MS);
+  assert.equal(columns.find(10_000), -1, "nothing before the oldest kept column");
+});
+
+test("B1 trade buffer keeps 60 minutes; the window grows from connect to the preset", () => {
+  const tape = createTradeBuffer(10);
+  const T = 1_000_000_000;
+  tape.push(T, 100, 1, "buy");
+  tape.push(T + 30 * 60_000, 101, 2, "sell");
+  tape.push(T + 61 * 60_000, 102, 3, "buy");
+  assert.equal(tape.count, 2, "the trade older than an hour is dropped");
+  assert.equal(tape.prices[tape.at(0)], 101);
+  assert.equal(tape.from(T + 61 * 60_000), 1);
+  assert.equal(bookmapWindow({ now: T + 40_000, connectedAt: T, presetMs: 900_000 }), 40_000, "40 s after connect: 40 s window");
+  assert.equal(bookmapWindow({ now: T + 3_000, connectedAt: T, presetMs: 900_000 }), 10_000, "a 10 s minimum");
+  assert.equal(bookmapWindow({ now: T + 3_600_000, connectedAt: T, presetMs: 900_000 }), 900_000, "grows to the preset");
 });
