@@ -946,3 +946,7 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .label-actionable { color: #86efac; font-weight: 700; white-space: nowrap; }
 .no-trade-headline { color: #fbbf24; font-weight: 700; margin: 0; }
 @media (max-width: 640px) { .forward-field { grid-template-columns: 1fr; } }
+/* The verdict table scrolls inside its card; the page never widens. */
+.desk-panel.research-panel { grid-template-columns: minmax(0, 1fr); }
+.research-panel > *, .research-results > * { min-width: 0; }
+.hurdle-list li { overflow-wrap: anywhere; }
