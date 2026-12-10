@@ -1390,4 +1390,5 @@ and the LM2 Learning view consume it.
   - Append-only in the lineage store; migration 0020 only extends the contract allowlist.
   - The first stored outcome wins, and a later computation never replaces it.
   - A signal whose candles have not closed stays pending and is tried on the next run.
+  - **Older history:** a signal older than the latest snapshot window is computed on history stitched from the persisted snapshots, as the forward trackers do. A BUY gets the engine's 501-candle window; every signal gets 386 days of daily history for the regime tag. When older snapshots don't cover it, the signal stays pending and is never guessed.
 - **Labels and authority:** every record carries `evidence_label` `RESEARCH_NOT_PROVEN`. A C-111 outcome never makes a signal actionable; only a pre-registered forward pass does. Qualification, approval and execution flags are fixed false. All money and return values are `Decimal`.

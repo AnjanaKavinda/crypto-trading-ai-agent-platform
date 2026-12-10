@@ -236,7 +236,9 @@ def _signal_index(record: SignalRecord, candles: Sequence[Candle]) -> int:
             return index
         if close < record.candle_close_time:
             break
-    raise OutcomeUnresolvable("SIGNAL_CANDLE_NOT_IN_HISTORY")
+    # Not in the candles read for this run (for example older than the
+    # stitched snapshots): tried again on the next run, never guessed.
+    raise OutcomePending("SIGNAL_CANDLE_NOT_IN_HISTORY")
 
 
 def regime(
@@ -368,7 +370,9 @@ def trade_outcome(
     if index + 1 >= len(candles):
         raise OutcomePending("ENTRY_BAR_NOT_CLOSED")
     signals = strategy.signals(candles)
-    if index < signals.first_tradable_index or not signals.enter_long[index]:
+    if index < signals.first_tradable_index:
+        raise OutcomePending("WARMUP_HISTORY_MISSING")
+    if not signals.enter_long[index]:
         raise OutcomeUnresolvable("REPLAY_HAS_NO_ENTRY_AT_SIGNAL")
     costs = CostAssumptions(
         fee_bps_per_side=record.fee_bps,

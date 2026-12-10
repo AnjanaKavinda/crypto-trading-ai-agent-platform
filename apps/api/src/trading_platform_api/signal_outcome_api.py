@@ -20,7 +20,7 @@ Research evidence only: no order path, no exchange keys, no authority.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -31,11 +31,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_platform_api.contracts.serialization import canonical_json_dumps
-from trading_platform_api.forward_api import research_candles
+from trading_platform_api.forward_api import research_candles, stitched_history
 from trading_platform_api.lineage.codec import LineageError, LineageKey
 from trading_platform_api.lineage.store import SqlAlchemyLineageStore
 from trading_platform_api.lineage.tables import records
-from trading_platform_api.research.candles import Candle
+from trading_platform_api.research.candles import TIMEFRAME_SECONDS, Candle
 from trading_platform_api.research.engine_registry import (
     ENGINE_REGISTRY,
     XAU_INSTRUMENT,
@@ -59,6 +59,9 @@ from trading_platform_api.strategy_api import StrategySignalApiError
 LABEL = "RESEARCH — NOT PROVEN (simulated outcome; never makes a signal actionable)"
 MAX_PER_RUN = 5000
 BTC_SYMBOL = "BTCUSDT"
+# The regime tag's daily history: 20 + 365 days of volatility, and the 200-day
+# BTC average, plus the signal day itself.
+REGIME_HISTORY_DAYS = 386
 
 
 def error(status: int, code: str) -> StrategySignalApiError:
@@ -182,9 +185,18 @@ def _strategies() -> dict[tuple[str, str], EngineStrategy]:
 class _Inputs:
     """Candles read once per run, shared by every signal that needs them."""
 
-    def __init__(self, spot: Any, correlation_id: str | None):
+    def __init__(
+        self,
+        spot: Any,
+        correlation_id: str | None,
+        needed_from: dict[tuple[str, str, str], datetime] | None = None,
+    ):
         self.spot = spot
         self.correlation_id = correlation_id
+        # Earliest open each series must reach back to for this run's
+        # signals (Codex on #653): older history is stitched from the
+        # persisted snapshots, as the forward trackers do.
+        self.needed_from = needed_from or {}
         self.cache: dict[tuple[str, str, str], tuple[Candle, ...] | str] = {}
         self.xau_funding: (
             tuple[dict[datetime, Decimal], dict[datetime, Decimal]] | None
@@ -230,7 +242,24 @@ class _Inputs:
             return exc.code
         if str(served["data_quality"]["status"]) != "VALID":
             return "DATA_NOT_VALID"
-        return research_candles(served)
+        candles = research_candles(served)
+        start = self.needed_from.get(("spot", symbol, timeframe))
+        if candles and start is not None and candles[0].open_time > start:
+            try:
+                _, candles = await stitched_history(
+                    self.spot,
+                    listing.instrument_id,
+                    timeframe,
+                    start=start,
+                    step=timedelta(seconds=TIMEFRAME_SECONDS[timeframe]),
+                    correlation_id=self.correlation_id,
+                )
+            except (StrategySignalApiError, SpotResearchError):
+                # Older snapshots do not cover it: use what the latest window
+                # has. A signal it cannot decide stays pending (never guessed),
+                # and a short daily history gives an UNAVAILABLE regime tag.
+                pass
+        return candles
 
     def funding(self) -> tuple[dict[datetime, Decimal], dict[datetime, Decimal]]:
         """XAUUSDT settlements and the mark open at each (validated files)."""
@@ -255,6 +284,44 @@ class _Inputs:
                 {at(row[0]): Decimal(row[1]) for row in marks.rows},
             )
         return self.xau_funding
+
+
+def _floor(at: datetime, step: timedelta) -> datetime:
+    seconds = int(step.total_seconds())
+    return datetime.fromtimestamp(int(at.timestamp()) // seconds * seconds, UTC)
+
+
+def history_starts(
+    signals: list[SignalRecord],
+) -> dict[tuple[str, str, str], datetime]:
+    """How far back each series must reach for these signals.
+
+    The signal's own series: for a BUY, ``MAX_READ_CANDLES`` candles before
+    it (the window the engine evaluated); otherwise its own candle. The daily
+    series (BTC and the instrument's own) for the regime tag: 200 and 385
+    days, so 386.
+    """
+    needed: dict[tuple[str, str, str], datetime] = {}
+
+    def need(key: tuple[str, str, str], at: datetime) -> None:
+        if key not in needed or at < needed[key]:
+            needed[key] = at
+
+    day = timedelta(days=1)
+    for signal in signals:
+        step = timedelta(seconds=TIMEFRAME_SECONDS[signal.timeframe])
+        close = signal.candle_close_time
+        # A trade replays the rule, so it needs the warm-up the engine had; a
+        # horizon needs only the signal candle onward.
+        back = MAX_READ_CANDLES if signal.side == "BUY" else 1
+        need(
+            (signal.market, signal.symbol, signal.timeframe),
+            _floor(close - step * back, step),
+        )
+        daily = _floor(close - day * REGIME_HISTORY_DAYS, day)
+        need(("spot", BTC_SYMBOL, "1d"), daily)
+        need((signal.market, signal.symbol, "1d"), daily)
+    return needed
 
 
 async def outcome_for(
@@ -303,13 +370,13 @@ async def run_signal_outcomes(
     limit: int = MAX_PER_RUN,
 ) -> dict[str, Any]:
     pending = await outcomes.pending_signal_ids(limit)
-    inputs = _Inputs(spot, correlation_id)
+    loaded = [await signals.get(signal_id) for signal_id in pending]
+    inputs = _Inputs(spot, correlation_id, history_starts(loaded))
     strategies = _strategies()
     counts = {"STORED": 0, "PENDING": 0, "UNRESOLVABLE": 0}
     reasons: dict[str, int] = {}
     unresolvable: list[dict[str, str]] = []
-    for signal_id in pending:
-        signal = await signals.get(signal_id)
+    for signal_id, signal in zip(pending, loaded, strict=True):
         try:
             record = await outcome_for(signal, inputs, strategies, now=now)
         except OutcomePending as exc:

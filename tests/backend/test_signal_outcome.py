@@ -222,6 +222,7 @@ class FakeSpot:
     """SYNTHETIC snapshots: the same daily walk for every symbol."""
 
     bars: tuple[Candle, ...]
+    repository: None = None  # no older persisted snapshots to stitch
 
     async def read(self, *, instrument_id, timeframe, as_of, limit, correlation_id):
         return served(instrument_id.replace("-SPOT", "").replace("-", ""), self.bars)
@@ -277,6 +278,28 @@ def test_job_appends_decided_outcomes_once_and_leaves_the_rest_pending() -> None
     )
     assert again["counts"]["STORED"] == 0 and again["examined"] == 1
     assert not any(result["authority"].values())
+
+
+def test_a_signal_older_than_the_read_window_stays_pending_not_lost() -> None:
+    """Codex on #653: history beyond the latest window is stitched from older
+    snapshots; when none cover it, the signal stays pending (never unresolvable)."""
+    from trading_platform_api.signal_outcome_api import history_starts
+
+    bars = walk(80)
+    old = signal_at(FakeStrategy(), bars, 30)
+    buy = signal_at(FakeStrategy(enter=frozenset({40})), bars, 40)
+    starts = history_starts([old, buy])
+    assert starts[("spot", "BTCUSDT", "1d")] == bars[40].open_time + DAY - DAY * 501
+    signals = {str(old.signal_id): old}
+    outcomes = FakeOutcomes(signals=signals)
+    recent_window = FakeSpot(bars[40:])  # the latest read no longer has bar 30
+    result = asyncio.run(
+        run_signal_outcomes(
+            recent_window, FakeSignals(signals), outcomes, now=bars[-1].open_time + DAY
+        )  # type: ignore[arg-type]
+    )
+    assert result["counts"] == {"STORED": 0, "PENDING": 1, "UNRESOLVABLE": 0}
+    assert result["reasons"] == {"SIGNAL_CANDLE_NOT_IN_HISTORY": 1}
 
 
 def test_api_runs_locally_lists_labelled_outcomes_and_reads_one() -> None:
