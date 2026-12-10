@@ -31,9 +31,32 @@ MAX_FILES = 64
 MAX_CANDIDATES = 20
 FUTURES_CARRY = "FUTURES_CARRY"
 GOLD_STUDY = "GOLD_STUDY"
+# FW1 item 5 (claude-correction:fw1-additions, #638): the Spot candidate
+# tournament v1 report. One entry per candidate (overall verdict, with each
+# set's hurdle result as a reason) plus one per candidate for the S5 gold check.
+TOURNAMENT = "SPOT_CANDIDATE_TOURNAMENT"
+# Each tournament row's role has its own statuses (Codex review on #640).
+TOURNAMENT_OVERALL = frozenset(
+    {"TOURNAMENT_PASS", "PROVISIONAL_PASS", "FAIL", "INCONCLUSIVE"}
+)
+TOURNAMENT_GOLD = frozenset(
+    {"GOLD_PASS", "GOLD_FAIL", "GOLD_INCONCLUSIVE", "UNAVAILABLE"}
+)
 CANDIDATE_STATUSES = {
     FUTURES_CARRY: frozenset({"PASS", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"}),
     GOLD_STUDY: frozenset({"GOLD_HIST_PASS", "FAIL", "INCONCLUSIVE"}),
+    TOURNAMENT: frozenset(
+        {
+            "TOURNAMENT_PASS",
+            "PROVISIONAL_PASS",
+            "FAIL",
+            "INCONCLUSIVE",
+            "GOLD_PASS",
+            "GOLD_FAIL",
+            "GOLD_INCONCLUSIVE",
+            "UNAVAILABLE",
+        }
+    ),
 }
 
 
@@ -118,6 +141,12 @@ class ProtocolStudyVerdictRecord:
             raise ValueError("Candidate ids must be unique.")
         allowed = CANDIDATE_STATUSES[self.report_kind]
         for item in candidates:
+            if self.report_kind == TOURNAMENT:
+                allowed = (
+                    TOURNAMENT_GOLD
+                    if item.candidate_id.endswith("-S5")
+                    else TOURNAMENT_OVERALL
+                )
             if item.status not in allowed:
                 raise ValueError(
                     f"Unknown {self.report_kind} verdict status {item.status!r}."
@@ -311,10 +340,158 @@ def _gold(
     )
 
 
+def _tournament(
+    report: dict[str, Any], report_sha256: str, recorded_at: datetime
+) -> ProtocolStudyVerdictRecord:
+    from trading_platform_api.research.report import _jsonable
+    from trading_platform_api.research.strategy import TOURNAMENT_CANDIDATES
+    from trading_platform_api.research.tournament import TournamentProtocol
+
+    protocol = TournamentProtocol()
+    frozen_protocol = _jsonable(
+        {**protocol.describe(), "content_sha256": protocol.content_sha256}
+    )
+    if report.get("protocol") != frozen_protocol:
+        raise ValueError(
+            "The tournament report's protocol is not the pre-registered v1 "
+            "(description or digest differs)."
+        )
+    expected = dict(TOURNAMENT_CANDIDATES)
+    rows = report.get("candidates")
+    if type(rows) is not list:
+        raise ValueError("The tournament report lists no candidates.")
+    candidates: list[CandidateVerdict] = []
+    for row in rows:
+        cid = row["candidate_id"]
+        strategy = expected.get(cid)
+        frozen = (
+            None
+            if strategy is None
+            else _jsonable(
+                {**strategy.describe(), "content_sha256": strategy.content_sha256}
+            )
+        )
+        if strategy is None or row["strategy"] != frozen:
+            raise ValueError(
+                f"Tournament candidate {cid!r} is not the pre-registered rule."
+            )
+        reasons = list(_reasons(row["verdict"]["reasons"]))
+        for name, label in (("S1", "H1"), ("S2", "H2"), ("S3", "H3")):
+            item = row["sets"].get(name)
+            hurdle = None if type(item) is not dict else item.get("hurdle")
+            if type(hurdle) is dict:
+                met = "PASS" if hurdle.get("met") is True else "FAIL"
+                detail = ", ".join(_reasons(hurdle.get("reasons")))
+                reasons.append(f"{name} {label} {met}: {detail}")
+            elif type(item) is dict:
+                reasons.append(f"{name} {item.get('status', 'UNAVAILABLE')}")
+        common = {
+            "strategy_id": strategy.strategy_id,
+            "strategy_version": str(strategy.version),
+            "strategy_sha256": strategy.content_sha256,
+        }
+        candidates.append(
+            CandidateVerdict(
+                candidate_id=cid,
+                status=str(row["verdict"]["status"]),
+                reasons=tuple(reasons),
+                **common,
+            )
+        )
+        gold = row["gold_verdict"]
+        candidates.append(
+            CandidateVerdict(
+                candidate_id=f"{cid}-S5",
+                status=str(gold["status"]),
+                reasons=_reasons(gold["reasons"]),
+                **common,
+            )
+        )
+    if sorted(
+        item.candidate_id for item in candidates if "-" not in item.candidate_id
+    ) != sorted(expected):
+        raise ValueError("The tournament report must list C1 to C9 exactly once.")
+    data = report.get("datasets")
+    if type(data) is not dict:
+        raise ValueError("The tournament report lacks its datasets.")
+    included = {
+        "S1": data["S1"],
+        "S2": data["S2"]["included"],
+        "S3": data["S3"]["included"],
+        "S5": data["S5"]["included"],
+    }
+    files = [
+        StudyFile(
+            name,
+            str(item["symbol"]),
+            f"spot_{item['timeframe']}",
+            str(item["content_sha256"]),
+        )
+        for name, items in included.items()
+        for item in items
+    ]
+    created = report.get("created_at")
+    if type(created) is not str:
+        raise ValueError("The tournament report lacks its creation time.")
+    return ProtocolStudyVerdictRecord(
+        report_sha256=report_sha256,
+        report_kind=TOURNAMENT,
+        report_created_at=datetime.fromisoformat(created.replace("Z", "+00:00")),
+        report_self_sha256=None,
+        protocol_id=protocol.protocol_id,
+        protocol_version=str(protocol.version),
+        protocol_sha256=protocol.content_sha256,
+        candidates=tuple(candidates),
+        files=tuple(files),
+        recorded_at=recorded_at,
+    )
+
+
+# The judged data sets of each kind (informational sets such as gold's GI and
+# the carry margin binding are not instruments of the verdict).
+_JUDGED_SETS = {
+    FUTURES_CARRY: ("development", "holdout", "unseen"),
+    GOLD_STUDY: ("GU+GD",),
+    TOURNAMENT: ("S1", "S2", "S3", "S5"),
+}
+
+
+def served_scope(record: ProtocolStudyVerdictRecord) -> dict[str, Any]:
+    """FW1 item 6 (claude-correction:fw1-additions): the verdict's timeframe
+    and the real symbols of each judged set, as stored; never "ALL"."""
+    sets = _JUDGED_SETS[record.report_kind]
+    by_set: dict[str, list[str]] = {}
+    for item in record.files:
+        if item.data_set in sets and item.symbol != "ALL":
+            symbols = by_set.setdefault(item.data_set, [])
+            if item.symbol not in symbols:
+                symbols.append(item.symbol)
+    if record.report_kind == FUTURES_CARRY:
+        # Carry trades on 1h data; decisions at the 00/08/16 UTC settlements.
+        timeframe: str | None = "1h"
+    else:
+        intervals = {
+            item.dataset.removeprefix("spot_")
+            for item in record.files
+            if item.data_set in sets and item.dataset.startswith("spot_")
+        }
+        timeframe = intervals.pop() if len(intervals) == 1 else None
+    instruments: list[str] = []
+    for symbols in by_set.values():
+        instruments.extend(s for s in symbols if s not in instruments)
+    return {
+        "timeframe": timeframe,
+        "instruments": instruments,
+        "instruments_by_set": by_set,
+    }
+
+
 def report_kind(report: dict[str, Any]) -> str | None:
-    """FUTURES_CARRY, GOLD_STUDY or None (not a schema-2 report)."""
+    """FUTURES_CARRY, GOLD_STUDY, TOURNAMENT or None (not a schema-2 report)."""
     if report.get("report_type") == GOLD_STUDY:
         return GOLD_STUDY
+    if report.get("report_type") == TOURNAMENT:
+        return TOURNAMENT
     strategy = report.get("strategy")
     if (
         "report_type" not in report
@@ -336,6 +513,8 @@ def protocol_verdict_from_report(
             return _carry(report, report_sha256, recorded_at)
         if kind == GOLD_STUDY:
             return _gold(report, report_sha256, recorded_at)
+        if kind == TOURNAMENT:
+            return _tournament(report, report_sha256, recorded_at)
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError(f"The {kind} report is incomplete or malformed.") from exc
     raise ValueError("Not a recognised study report.")

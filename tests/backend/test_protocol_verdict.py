@@ -240,3 +240,87 @@ def test_record_verdict_cli_prints_every_candidate(
     out = capsys.readouterr().out
     for cid, name in (("G1", "ema-cross-4h"), ("G2", "donchian-4h-120-60")):
         assert f"Recorded gold-study v1 {cid} {name}: FAIL" in out
+
+
+def tournament_report(tmp_path: Path) -> dict:
+    """SYNTHETIC tournament v1 report: the real report shape, built on short
+    synthetic data, with the frozen v1 protocol block (fields only)."""
+    from test_research_tournament import SHORT, write_sets
+    from trading_platform_api.research.report import _jsonable
+    from trading_platform_api.research.tournament import (
+        TournamentProtocol,
+        load_tournament_data,
+        run_tournament,
+    )
+
+    write_sets(tmp_path)
+    data = load_tournament_data(tmp_path / "data", tmp_path / "early", SHORT)
+    report: dict = json.loads(
+        to_json(run_tournament(data, protocol=SHORT, created_at=NOW))
+    )
+    frozen = TournamentProtocol()
+    report["protocol"] = _jsonable(
+        {**frozen.describe(), "content_sha256": frozen.content_sha256}
+    )
+    return report
+
+
+def test_tournament_report_becomes_a_c109_v2_record(tmp_path: Path) -> None:
+    """FW1 item 5 (#638): C1-C9 overall verdicts with each set's hurdle, plus
+    the S5 gold check per candidate; protocol, candidate and data digests."""
+    from trading_platform_api.research.protocol_verdict import TOURNAMENT
+    from trading_platform_api.research.strategy import TOURNAMENT_CANDIDATES
+
+    report = tournament_report(tmp_path)
+    saved = record(report)
+    assert saved.report_kind == TOURNAMENT and saved.schema_version == "2"
+    ids = [item.candidate_id for item in saved.candidates]
+    assert ids == [x for cid, _ in TOURNAMENT_CANDIDATES for x in (cid, f"{cid}-S5")]
+    c2 = next(item for item in saved.candidates if item.candidate_id == "C2")
+    assert any(reason.startswith("S1 H1 ") for reason in c2.reasons)
+    gold = next(item for item in saved.candidates if item.candidate_id == "C2-S5")
+    assert gold.status in {"GOLD_PASS", "GOLD_FAIL", "GOLD_INCONCLUSIVE", "UNAVAILABLE"}
+    assert {item.data_set for item in saved.files} >= {"S1", "S2", "S5"}
+    assert all(item.dataset == "spot_1d" for item in saved.files)
+    assert saved.report_created_at == NOW
+
+
+def test_tournament_report_mismatch_fails_closed(tmp_path: Path) -> None:
+    report = tournament_report(tmp_path)
+    changed = json.loads(json.dumps(report))
+    changed["protocol"]["min_trades"] = 1
+    with pytest.raises(ValueError, match="pre-registered v1"):
+        record(changed)
+    tuned = json.loads(json.dumps(report))
+    tuned["candidates"][1]["strategy"]["fast_period"] = 21
+    with pytest.raises(ValueError, match="'C2' is not the pre-registered rule"):
+        record(tuned)
+    # Codex review on #640: a status of the wrong row's role is refused.
+    swapped = json.loads(json.dumps(report))
+    swapped["candidates"][0]["verdict"]["status"] = "GOLD_PASS"
+    with pytest.raises(ValueError, match="verdict status 'GOLD_PASS'"):
+        record(swapped)
+    swapped = json.loads(json.dumps(report))
+    swapped["candidates"][0]["gold_verdict"]["status"] = "TOURNAMENT_PASS"
+    with pytest.raises(ValueError, match="verdict status 'TOURNAMENT_PASS'"):
+        record(swapped)
+    short = json.loads(json.dumps(report))
+    short["candidates"].pop()
+    with pytest.raises(ValueError, match="C1 to C9 exactly once"):
+        record(short)
+
+
+def test_served_scope_never_lists_all_and_states_the_timeframe(tmp_path: Path) -> None:
+    """FW1 item 6 (#638): carry is 1h with its real symbols; never 'ALL'."""
+    from trading_platform_api.research.protocol_verdict import served_scope
+
+    carry = served_scope(record(carry_report(tmp_path)))
+    assert carry["timeframe"] == "1h"
+    assert "ALL" not in carry["instruments"] and carry["instruments"]
+    assert set(carry["instruments_by_set"]) <= {"development", "holdout", "unseen"}
+    gold = served_scope(record(gold_report()))
+    assert gold == {
+        "timeframe": "4h",
+        "instruments": ["PAXGUSDT"],
+        "instruments_by_set": {"GU+GD": ["PAXGUSDT"]},
+    }
