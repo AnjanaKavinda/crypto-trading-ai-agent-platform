@@ -1241,7 +1241,8 @@ an owner-imported, pre-registered study that is not a protocol v2 walk-forward
 study (`claude-correction:rv1-study-verdict-import` on #516).
 
 - **Accepted reports:** `FUTURES_CARRY` (`funding-carry-8h` v1 under
-  `futures-carry-holdout` v1) and `GOLD_STUDY` (`gold-study` v1, candidates G1–G3).
+  `futures-carry-holdout` v1), `GOLD_STUDY` (`gold-study` v1, candidates G1–G3)
+  and `SPOT_CANDIDATE_TOURNAMENT` (`spot-candidate-tournament` v1, C1–C9; FW1, #638).
 - **Stored fields:**
   - the SHA-256 of the exact report bytes;
   - the report kind and creation time (null for carry, which records none);
@@ -1251,7 +1252,11 @@ study (`claude-correction:rv1-study-verdict-import` on #516).
     and reasons;
   - every bound data file: set, symbol, dataset and digest.
 - **Statuses:** each kind has its own closed set: carry `PASS` / `FAIL` /
-  `INCONCLUSIVE` / `UNAVAILABLE`; gold `GOLD_HIST_PASS` / `FAIL` / `INCONCLUSIVE`.
+  `INCONCLUSIVE` / `UNAVAILABLE`; gold `GOLD_HIST_PASS` / `FAIL` / `INCONCLUSIVE`;
+  tournament: one entry per candidate (`TOURNAMENT_PASS` / `PROVISIONAL_PASS` /
+  `FAIL` / `INCONCLUSIVE`, with each set's hurdle result in its reasons) plus one
+  `C<n>-S5` gold-check entry (`GOLD_PASS` / `GOLD_FAIL` / `GOLD_INCONCLUSIVE` /
+  `UNAVAILABLE`).
 - **Import checks:** the import fails closed unless every digest equals the
   current frozen definition (carry also its self digest, gold every candidate
   exactly once).
@@ -1259,6 +1264,12 @@ study (`claude-correction:rv1-study-verdict-import` on #516).
   namespace separate from schema 1. Schema 2 is listed separately, so schema 1
   consumers, including the forward stage, are unchanged. No migration: the
   lineage allowlist already holds C-109.
+- **Tournament check:** the full frozen v1 protocol description and digest, and
+  each of C1–C9's full frozen rule description and digest, exactly once.
+- **Served scope (FW1 item 6):** the verdicts API adds `timeframe`, `instruments`
+  and `instruments_by_set`, derived from the stored judged sets. Carry is `1h` with its
+  development/holdout/unseen symbols, never the margin binding's `ALL`. These
+  are not stored fields and not part of the record digest.
 - **Authority:** qualification, approval and execution flags are fixed false.
 
 ## C-110 — Signal-engine record (SE1, #578)

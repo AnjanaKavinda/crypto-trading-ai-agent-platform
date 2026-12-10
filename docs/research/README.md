@@ -244,12 +244,14 @@ stage.
   Each record fails closed on its own (`status: UNAVAILABLE` with a reason).
 - **Stale snapshots:** a forward read fails closed (`FORWARD_SNAPSHOT_NOT_VALID`) when a pair's latest 1d or 4h snapshot is not VALID and current. The candle-close scheduler refreshes all five pairs at every 4h and 1d close. If one stays stale, `GET /api/research/signal-engine/schedule` shows its `REFRESH_FAILED` gaps and their codes.
 
-**Carry and gold verdicts (RV1, #621).** The same command imports the
-`funding-carry-8h` v1 report and the `gold-study` v1 report:
+**Carry, gold and tournament verdicts (RV1, #621; FW1, #638).** The same command
+imports the `funding-carry-8h` v1, `gold-study` v1 and `spot-candidate-tournament` v1
+reports:
 
 ```powershell
 python -m trading_platform_api.research record-verdict research-output\carry\futures-carry-v1.json
 python -m trading_platform_api.research record-verdict research-output\gold\gold-study-v1-4h-<stamp>.json
+python -m trading_platform_api.research record-verdict research-output\spot-candidate-tournament-v1-1d-<stamp>.json
 ```
 
 - **Storage:** C-109 schema 2 (append-only; an identical re-import returns the
@@ -260,11 +262,16 @@ python -m trading_platform_api.research record-verdict research-output\gold\gold
   - every bound data file digest.
 - **Checks:** each report is checked against its own frozen definitions:
   - **carry:** strategy and protocol digests, plus the report's own `report_sha256`;
-  - **gold:** protocol digest, plus G1–G3 strategy digests, exactly once each.
+  - **gold:** protocol digest, plus G1–G3 strategy digests, exactly once each;
+  - **tournament:** the full frozen v1 protocol and the full frozen C1–C9 rules, each exactly once.
+    One verdict is stored per candidate, with the S1/S2/S3 hurdle results in its reasons, plus a `C<n>-S5` gold-check entry.
 - **Refused:** anything else gets 422 with the specific reason. `intraday-futures-v1`
   has no report format yet; its import comes with the IF1 runner.
 - **Listing:** `GET /api/research/forward/verdicts` lists these under
-  `protocol_verdicts`; `items` still holds the protocol v2 verdicts.
+  `protocol_verdicts`; `items` still holds the protocol v2 verdicts. Each protocol
+  verdict also carries `timeframe`, `instruments` and `instruments_by_set` (the
+  judged symbols as stored). For carry these are `1h` and the development/holdout/unseen
+  symbols, never `ALL`.
 - **Forward stage:** unchanged. These verdicts never feed a protocol v2 forward stage.
 
 **Forward history (E2f2 part 3).** Every forward replay starts at a fixed

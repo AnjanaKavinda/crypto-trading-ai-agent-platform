@@ -50,6 +50,7 @@ from trading_platform_api.research.protocol_verdict import (
     ProtocolStudyVerdictRecord,
     protocol_verdict_from_report,
     report_kind,
+    served_scope,
 )
 from trading_platform_api.research.report import _jsonable
 from trading_platform_api.research.study_verdict import (
@@ -77,7 +78,10 @@ def error(status: int, code: str, detail: str | None = None) -> StrategySignalAp
 
 
 def view(record: StudyVerdictRecord | ProtocolStudyVerdictRecord) -> dict[str, Any]:
-    return json.loads(canonical_json_dumps(record))
+    served: dict[str, Any] = json.loads(canonical_json_dumps(record))
+    if isinstance(record, ProtocolStudyVerdictRecord):
+        served.update(served_scope(record))  # FW1 item 6 (#638)
+    return served
 
 
 class ForwardService:
@@ -144,7 +148,8 @@ class ForwardService:
                 422,
                 "FORWARD_REPORT_UNKNOWN_TYPE",
                 "Not a recognised study report: accepted are protocol v2 "
-                "walk-forward studies, funding-carry-8h v1 and gold-study v1.",
+                "walk-forward studies, funding-carry-8h v1, gold-study v1 and "
+                "spot-candidate-tournament v1.",
             )
         try:
             record = verdict_record_from_report(
