@@ -28,7 +28,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from trading_platform_api.research.candles import parse_candle_csv
+from trading_platform_api.research.candles import CandleDataError, parse_candle_csv
+from trading_platform_api.research.carry_inputs import load_margin_schedule
 from trading_platform_api.research.fetch import fetch_klines
 from trading_platform_api.research.forward import (
     FORWARD_STRATEGIES,
@@ -37,8 +38,15 @@ from trading_platform_api.research.forward import (
     history_start,
     paxg_forward_record,
 )
-from trading_platform_api.research.report import _jsonable
+from trading_platform_api.research.futures_data import fetch_futures_data
+from trading_platform_api.research.report import StudyError, _jsonable
 from trading_platform_api.research.walk_forward import V2_STRATEGIES
+from trading_platform_api.research.xau_forward import (
+    XAU_HISTORY_START,
+    XAU_START,
+    XAU_SYMBOL,
+    xau_forward_record,
+)
 
 DEFAULT_BASE_URL = "http://127.0.0.1:5173"
 INSTRUMENTS = (
@@ -218,6 +226,9 @@ def run_daily_check(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     sleep: Callable[[float], None] = time.sleep,
     paxg_fetch: Callable[..., str] = fetch_klines,
+    xau_data: Path | None = None,
+    xau_margin_tiers: Path | None = None,
+    futures_fetch: Callable[..., dict[str, str]] = fetch_futures_data,
 ) -> list[CheckResult]:
     base = base_url.rstrip("/")
     parts = urlsplit(base)
@@ -280,8 +291,117 @@ def run_daily_check(
     as_of = now()
     results.extend(_forward_checks(base, origin, transport, as_of, sleep))
     results.append(_paxg_forward_check(as_of, paxg_fetch))
+    if xau_data is not None:
+        results.append(
+            _xau_forward_check(
+                as_of, xau_data, xau_margin_tiers, futures_fetch, paxg_fetch
+            )
+        )
     results.extend(signal_engine_checks(base, origin, transport))
     return results
+
+
+def _xau_forward_check(
+    now: datetime,
+    root: Path,
+    margin_path: Path | None,
+    futures_fetch: Callable[..., dict[str, str]],
+    paxg_fetch: Callable[..., str],
+) -> CheckResult:
+    """R1 on the XAUUSDT perpetual (#633): fetch, validate, store, evaluate.
+
+    Every dataset is fetched and validated before any file is written, so a
+    failed run never leaves a mix of old and new files. The files go to
+    ``root/um-futures`` (owner-answer:xau-r1-engine), where the OF2 loader
+    re-validates them on every read.
+    """
+    from trading_platform_api.futures_api import load_dataset
+
+    name = "forward stage XAUUSDT ema-cross-1d v1 (R1, perpetual, research only)"
+    try:
+        documents: dict[str, str] = {}
+        for interval, mark in (("1d", False), ("1h", True)):
+            fetched = futures_fetch(
+                symbol=XAU_SYMBOL,
+                start=XAU_HISTORY_START,
+                now=now,
+                include_mark=mark,
+                interval=interval,
+            )
+            for dataset, document in fetched.items():
+                stated = document.split(" interval=", 1)[1].split()[0]
+                documents[f"{XAU_SYMBOL}_{dataset}_{stated}.csv"] = document
+        paxg_1h = parse_candle_csv(
+            paxg_fetch(
+                symbol=PAXG_SYMBOL,
+                timeframe="1h",
+                start=XAU_HISTORY_START,
+                research_only=True,
+                allow_exchange_short=True,
+                now=now,
+            ),
+            research_only=True,
+            allow_exchange_short=True,
+        )
+        paxg_1d = parse_candle_csv(
+            paxg_fetch(
+                symbol=PAXG_SYMBOL,
+                timeframe="1d",
+                start=XAU_START,
+                research_only=True,
+                now=now,
+            ),
+            research_only=True,
+        )
+        margins = (
+            None
+            if margin_path is None
+            else load_margin_schedule(margin_path, (XAU_SYMBOL,))
+        )
+        folder = root / "um-futures"
+        folder.mkdir(parents=True, exist_ok=True)
+        for filename, document in sorted(documents.items()):
+            (folder / filename).write_text(document, encoding="utf-8", newline="\n")
+        record = xau_forward_record(
+            load_dataset(root, XAU_SYMBOL, "klines", "1d"),
+            load_dataset(root, XAU_SYMBOL, "mark", "1h"),
+            load_dataset(root, XAU_SYMBOL, "funding"),
+            start=XAU_START,
+            as_of=now,
+            margins=margins,
+            margin_source=None
+            if margins is None
+            else {
+                "source": margins.source,
+                "retrieved_at": margins.retrieved_at.isoformat(),
+                "content_sha256": margins.content_sha256,
+            },
+            perp_1h=load_dataset(root, XAU_SYMBOL, "klines", "1h"),
+            paxg_1h=paxg_1h,
+            paxg_1d=paxg_1d,
+        )
+    except (
+        httpx.HTTPError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        ArithmeticError,
+        CandleDataError,
+        StudyError,
+    ) as exc:
+        return CheckResult(
+            name,
+            False,
+            f"XAUUSDT research data unavailable ({type(exc).__name__}: {exc})",
+        )
+    detail = (
+        f"{record['stage']} ({record['reason']}), "
+        f"{record['closed_trades']} closed SIMULATED trades, "
+        f"liquidation check {record.get('liquidation_check', 'NOT_NEEDED')}"
+    )
+    return CheckResult(name, True, detail, record)
 
 
 SIGNAL_ENGINE_PATH = "/api/research/signal-engine/run"

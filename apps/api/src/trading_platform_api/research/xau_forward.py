@@ -43,6 +43,12 @@ from trading_platform_api.research.strategy import EmaCross1d, StrategySignals
 from trading_platform_api.research.tournament import _beats_buy_and_hold
 
 XAU_SYMBOL = "XAUUSDT"
+# owner-answer:xau-r1-tracker (#516): the first 1d candle after EX3 was
+# approved (2026-12-05). Fixed; never moved.
+XAU_START = datetime(2026, 12, 6, tzinfo=UTC)
+# PAXGUSDT Spot buy-and-hold, information only: the E2v PAXG costs.
+PAXG_INFO_FEE = Decimal("0.001")
+PAXG_INFO_SLIPPAGE = Decimal("0.0005")
 STRATEGY = EmaCross1d()
 # Public SHA-256 of the approved C2 rule definition (same as E2v).
 APPROVED_DIGEST = "f0f80642028d59e360ed34f26cb287275c7665016524e08b12f3817be44fbfb2"  # pragma: allowlist secret
@@ -89,6 +95,8 @@ class Rows(Protocol):
     def events(self) -> tuple[str, ...]: ...
     @property
     def interval(self) -> str: ...
+    @property
+    def fetched_at(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,9 +114,33 @@ class PerpRun:
     liquidation_check: str  # VERIFIED | UNVERIFIED | NOT_NEEDED
 
 
-def history_start(start: datetime) -> datetime:
+def history_start(start: datetime = XAU_START) -> datetime:
     """Fixed first candle of every replay: the start minus C2's warm-up days."""
     return start - DAY * STRATEGY.signals(()).first_tradable_index
+
+
+XAU_HISTORY_START = history_start()
+
+
+def paxg_buy_and_hold(
+    paxg_1d: CandleSeries, start: datetime, completed_through: datetime
+) -> dict[str, Any] | None:
+    """PAXGUSDT Spot held from the first forward open; information only."""
+    candles = [c for c in paxg_1d.candles if start <= c.open_time < completed_through]
+    if not candles or candles[0].open_time != start:
+        return None
+    units = (1 - PAXG_INFO_FEE) / (candles[0].open * (1 + PAXG_INFO_SLIPPAGE))
+    curve = curve_stats(
+        [
+            c.close * units * (1 - PAXG_INFO_SLIPPAGE) * (1 - PAXG_INFO_FEE)
+            for c in candles
+        ]
+    )
+    return {
+        "status": "INFORMATION_ONLY_NEVER_JUDGED",
+        "costs": "PAXGUSDT Spot: 10 bps fee and 5 bps slippage per side (E2v)",
+        "curve": curve,
+    }
 
 
 def _utc(ms: str) -> datetime:
@@ -348,6 +380,7 @@ def xau_forward_record(
     margin_source: Mapping[str, str] | None = None,
     perp_1h: Rows | None = None,
     paxg_1h: CandleSeries | None = None,
+    paxg_1d: CandleSeries | None = None,
 ) -> dict[str, Any]:
     """Evaluate the pre-registered R1 paper record on the XAUUSDT perpetual."""
     if STRATEGY.content_sha256 != APPROVED_DIGEST:
@@ -370,6 +403,13 @@ def xau_forward_record(
             "XAUUSDT forward history must cover the fixed warm-up through the "
             "latest closed day."
         )
+    for name, data in (("mark", mark_1h), ("funding", funding)):
+        fetched = datetime.fromisoformat(data.fetched_at.replace("Z", "+00:00"))
+        if fetched < completed_through:
+            # An older file would turn recent settlements into "no funding".
+            raise ValueError(
+                f"XAUUSDT {name} data was fetched before the latest closed day."
+            )
     index = next((i for i, c in enumerate(candles) if c.open_time >= start), None)
     settled = {
         at: rate
@@ -463,6 +503,11 @@ def xau_forward_record(
         "expectancy": stats.expectancy,
         "strategy_curve": strategy_curve,
         "buy_and_hold_curve": holding_curve,
+        "paxg_buy_and_hold_information_only": (
+            None
+            if paxg_1d is None
+            else paxg_buy_and_hold(paxg_1d, start, completed_through)
+        ),
         "trades": [
             {
                 "entry_time": t.entry_time,

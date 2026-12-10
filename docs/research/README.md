@@ -116,6 +116,37 @@ is marked to market and does not count as a completed trade. Missing or
 incomplete daily history makes the daily check report a problem. PAXG is a
 research-only dataset outside the standard Spot watchlist.
 
+## XAUUSDT perpetual forward tracking (R1, #633)
+
+R1 is C2 `ema-cross-1d` v1 unchanged, pre-registered for forward tracking on
+the XAUUSDT USDⓈ-M perpetual in `claude-question:EX3`. The open details were
+settled in `owner-answer:xau-r1-tracker` on #516. This is a separate record;
+the PAXG record above is unchanged.
+
+| Item | Value |
+|---|---|
+| Instrument | XAUUSDT perpetual, 1d candles; long-only; 1× isolated margin (margin = notional) |
+| Start | **2026-12-06 00:00 UTC** (fixed), with C2's warm-up days before it |
+| Fills and costs | Signal at the 1d close, fill at the next open; 5 bps taker fee + 5 bps slippage per side |
+| Funding | Each settled rate × units × that hour's mark open while the position is open. A settlement at an open is applied before that open's entry or exit (the carry convention). A settlement Binance did not publish is no funding (#629). |
+| Liquidation | Every hour while open: isolated balance at the hour's mark low ≤ maintenance (tier file) → total loss of the margin. Without the tier file the check is `UNVERIFIED` and blocks FORWARD_PASS. |
+| Review | After 6 months AND ≥ 10 closed trades. FORWARD_PASS needs expectancy after costs > 0, return/drawdown ≥ the XAUUSDT perpetual's buy-and-hold (1×, same costs and funding), max drawdown ≤ 15% and no liquidation. A liquidation is FAIL at once. |
+| Information only | PAXGUSDT Spot buy-and-hold over the same dates (E2v costs). A descriptive section reports XAUUSDT funding (a missing settlement counts as a zero slot), basis vs PAXGUSDT close, and weekend vs weekday behaviour. Never judged. |
+
+`research daily-check` runs it after the PAXG check:
+- It fetches XAUUSDT 1d candles and 1h candles with mark and funding, plus PAXGUSDT 1h and 1d.
+- Everything is validated before any file is written, so a failed run leaves the previous files untouched.
+- It then writes the XAUUSDT files to `research-data/xau-forward/um-futures/` (`--xau-data`). The signal engine will read them from there (PR 2), and the OF2 loader re-validates every file on each read.
+- The tracker refuses mark or funding files fetched before the latest close.
+- The record, its stage, the exchange events and the Limitations are in the daily report's evidence.
+
+**Maintenance tier:** `docs/research/data/xau-margin-tiers.json` (the default `--xau-margin-tiers`), in the carry-study format.
+- **Values:** XAUUSDT tier 1 is 0–50,000 USDT notional, maintenance rate 0.50%, amount 0 (max leverage 100×).
+- **Source:** owner-supplied from Binance's public leverage-and-margin page (contract XAUUSDT Perpetual), retrieved 2026-12-10, "Rules Last Update Time" 2026-01-26 12:59.
+- **Validity:** applied from the start for one year. Before `effective_until` (2027-12-06), re-read the page and update the file, or the liquidation check fails closed.
+
+At 1× a long's balance at the mark low equals its notional, so in practice only funding drain can trigger a liquidation; the check still runs.
+
 ## Audit simulated Spot trades
 
 New study and tournament reports include a `trade_records` list in JSON and a

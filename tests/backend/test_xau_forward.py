@@ -37,6 +37,7 @@ class FakeRows:
     interval: str
     events: tuple[str, ...] = ()
     sha256: str = "synthetic"
+    fetched_at: str = "2030-01-01T00:00:00Z"  # SYNTHETIC: after every as_of
 
 
 def ms(at: datetime) -> str:
@@ -201,6 +202,11 @@ def test_record_fails_closed_on_short_or_stale_history() -> None:
         xau_forward_record(
             klines, mark, funding, start=start, as_of=start + 6 * DAY, margins=None
         )
+    stale = FakeRows(funding.rows, "4h", fetched_at="2026-12-05T00:00:00Z")
+    with pytest.raises(ValueError, match="funding data was fetched before"):
+        xau_forward_record(
+            klines, mark, stale, start=start, as_of=start + 4 * DAY, margins=None
+        )
     short = FakeRows(klines.rows[3:], "1d")
     with pytest.raises(ValueError, match="fixed warm-up"):
         xau_forward_record(
@@ -228,3 +234,146 @@ def test_descriptive_counts_a_missing_slot_as_zero() -> None:
         Decimal("0.0002") / 3 * Decimal(365 * 6)
     )
     assert section["basis"].startswith("UNAVAILABLE")
+
+
+def test_committed_margin_file_loads_for_xauusdt_only() -> None:
+    """The owner-supplied tier (owner-answer:xau-r1-tracker) loads for XAUUSDT
+    and is rejected by the carry study's default symbol list."""
+    from pathlib import Path
+
+    from trading_platform_api.research.carry_inputs import load_margin_schedule
+    from trading_platform_api.research.report import StudyError
+
+    path = Path(__file__).parents[2] / "docs/research/data/xau-margin-tiers.json"
+    schedule = load_margin_schedule(path, ("XAUUSDT",))
+    at = datetime(2026, 12, 7, tzinfo=UTC)
+    assert schedule.maintenance("XAUUSDT", at, Decimal(1000)) == Decimal("5.000")
+    with pytest.raises(StudyError):
+        load_margin_schedule(path)  # carry symbols only
+
+
+def _binance(start: datetime, end: datetime):
+    """SYNTHETIC Binance USD-M public responses for XAUUSDT (flat at 2650)."""
+    import httpx
+
+    listed = int((start - DAY).timestamp() * 1000)
+
+    def response(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        assert "X-MBX-APIKEY" not in request.headers
+        if path.endswith("exchangeInfo"):
+            item = {
+                "symbol": "XAUUSDT",
+                "contractType": "TRADIFI_PERPETUAL",
+                "quoteAsset": "USDT",
+                "status": "TRADING",
+                "onboardDate": listed,
+            }
+            return httpx.Response(200, json={"symbols": [item]})
+        if path.endswith("fundingInfo"):
+            return httpx.Response(
+                200, json=[{"symbol": "XAUUSDT", "fundingIntervalHours": 4}]
+            )
+        cursor = int(request.url.params["startTime"])
+        stop = int(request.url.params["endTime"])
+        if path.endswith("fundingRate"):
+            step = 4 * 3_600_000
+            first = cursor + (-cursor) % step
+            rows = [
+                {"symbol": "XAUUSDT", "fundingTime": at, "fundingRate": "0.00005"}
+                for at in range(first, stop + 1, step)
+            ][:1000]
+            return httpx.Response(200, json=rows)
+        step = 86_400_000 if request.url.params["interval"] == "1d" else 3_600_000
+        premium = path.endswith("premiumIndexKlines")
+        rows = [
+            [
+                at,
+                *(("0.0001",) * 4 if premium else ("2650", "2650", "2650", "2650")),
+                "0" if premium else "5",
+                at + step - 1,
+            ]
+            for at in range(cursor, stop + 1, step)
+        ][:1000]
+        return httpx.Response(200, json=rows)
+
+    return httpx.Client(transport=httpx.MockTransport(response))
+
+
+def _paxg_fetch(**kwargs) -> str:
+    """SYNTHETIC PAXGUSDT Spot candles (flat at 2640)."""
+    from trading_platform_api.research.candles import format_candle_csv
+    from trading_platform_api.research.fetch import SOURCE_ID
+
+    step = DAY if kwargs["timeframe"] == "1d" else HOUR
+    now = kwargs["now"]
+    at, rows = kwargs["start"], []
+    while at + step <= now:
+        ms_at = int(at.timestamp() * 1000)
+        step_ms = int(step.total_seconds() * 1000)
+        rows.append((ms_at, "2640", "2640", "2640", "2640", "1", ms_at + step_ms - 1))
+        at += step
+    return format_candle_csv(
+        source=SOURCE_ID,
+        symbol="PAXGUSDT",
+        timeframe=kwargs["timeframe"],
+        fetched_at=now,
+        rows=rows,
+    )
+
+
+def test_daily_check_fetches_validates_writes_and_evaluates(tmp_path) -> None:
+    """End to end on SYNTHETIC responses: the daily-check step writes the
+    validated files to the folder the engine will read, and the record is
+    FORWARD_TESTING research with the margin file's provenance."""
+    from pathlib import Path
+
+    from trading_platform_api.research import daily_check
+    from trading_platform_api.research.futures_data import fetch_futures_data
+    from trading_platform_api.research.xau_forward import (
+        XAU_HISTORY_START,
+        XAU_START,
+    )
+
+    now = XAU_START + 3 * DAY + 10 * timedelta(minutes=1)
+    client = _binance(XAU_HISTORY_START, now)
+
+    def futures_fetch(**kwargs):
+        return fetch_futures_data(client=client, pause_seconds=0, **kwargs)
+
+    margin = Path(__file__).parents[2] / "docs/research/data/xau-margin-tiers.json"
+    result = daily_check._xau_forward_check(
+        now, tmp_path, margin, futures_fetch, _paxg_fetch
+    )
+    assert result.ready, result.detail
+    record = result.evidence
+    assert record["stage"] == "FORWARD_TESTING"
+    assert record["margin_schedule"]["source"].startswith("https://www.binance.com/")
+    assert record["descriptive"]["basis_vs_paxg_close"]["count"] > 0
+    assert record["paxg_buy_and_hold_information_only"]["status"] == (
+        "INFORMATION_ONLY_NEVER_JUDGED"
+    )
+    names = sorted(p.name for p in (tmp_path / "um-futures").iterdir())
+    assert names == [
+        "XAUUSDT_funding_4h.csv",
+        "XAUUSDT_klines_1d.csv",
+        "XAUUSDT_klines_1h.csv",
+        "XAUUSDT_mark_1h.csv",
+        "XAUUSDT_premium_1d.csv",
+        "XAUUSDT_premium_1h.csv",
+    ]
+
+
+def test_daily_check_writes_nothing_when_a_fetch_fails(tmp_path) -> None:
+    from trading_platform_api.research import daily_check
+    from trading_platform_api.research.candles import CandleDataError
+    from trading_platform_api.research.xau_forward import XAU_START
+
+    def broken(**kwargs):
+        raise CandleDataError("synthetic failure")
+
+    result = daily_check._xau_forward_check(
+        XAU_START + DAY, tmp_path, None, broken, _paxg_fetch
+    )
+    assert not result.ready and "unavailable" in result.detail
+    assert not (tmp_path / "um-futures").exists()

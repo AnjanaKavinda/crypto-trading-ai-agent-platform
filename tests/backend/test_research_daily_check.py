@@ -286,12 +286,20 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
     from trading_platform_api.research.__main__ import main
 
     responses = {"strategy-signals": (500, {})}
-    monkeypatch.setattr(
-        daily_check,
-        "run_daily_check",
-        lambda base_url: run(FakeTransport(responses)),
-    )
+    passed: dict[str, object] = {}
+
+    def fake_run(base_url, **kwargs):
+        passed.update(kwargs)
+        return run(FakeTransport(responses))
+
+    monkeypatch.setattr(daily_check, "run_daily_check", fake_run)
     assert main(["daily-check", "--out", str(tmp_path)]) == 1
+    # R1 on XAUUSDT (#633): the CLI passes its data folder and the committed
+    # owner-supplied margin file by default.
+    assert passed == {
+        "xau_data": Path("research-data/xau-forward"),
+        "xau_margin_tiers": Path("docs/research/data/xau-margin-tiers.json"),
+    }
     [report] = tmp_path.glob("daily-check-*.md")
     text = report.read_text("utf-8")
     assert "Overall: **PROBLEM** (1 problem(s), 37 checks)" in text
@@ -303,7 +311,7 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
     )
 
     monkeypatch.setattr(
-        daily_check, "run_daily_check", lambda base_url: run(FakeTransport())
+        daily_check, "run_daily_check", lambda base_url, **_: run(FakeTransport())
     )
     assert main(["daily-check", "--out", str(tmp_path)]) == 0
     assert "Overall: **READY**" in report.read_text("utf-8")
