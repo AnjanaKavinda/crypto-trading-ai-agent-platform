@@ -27,7 +27,7 @@ test("F1 volume profile: semi-transparent bars right-aligned in at most 20% of t
   for (const bar of bars) {
     assert.equal(Math.round(bar.x + bar.width), 1000, "right-aligned to the price pane");
     assert.ok(bar.width <= 200 + 1e-9, "at most 20% of the pane width");
-    assert.ok(bar.opacity > 0 && bar.opacity <= 0.5, "never a solid block over the candles");
+    assert.ok(bar.opacity >= 0.55 && bar.opacity < 1, "#644 K6: readable (0.55 / 0.85 value area / POC highlighted) in its own strip, never fully opaque");
   }
   const poc = bars.find((bar) => bar.className.includes("vp-poc"));
   assert.deepEqual([poc.width, poc.y, poc.height, poc.opacity], [200, 60, 19, VP_OPACITY.poc]);

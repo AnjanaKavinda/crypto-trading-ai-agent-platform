@@ -49,6 +49,24 @@ loaded candles is labelled "warming up — limited history" and draws no points
 before 3 × period candles, so EMA 500 on a 501-candle snapshot is never shown as
 a normal line.
 
+Bookmap and volume profile (#644): the Bookmap toolbar has +, − (time zoom),
+◀ ▶ (pan), Reset, Auto, Log and %, like the Footprint. The wheel zooms time
+(Shift or Ctrl + wheel zooms price), a drag on the plot pans, a drag on the
+price axis scales price and a double-click resets. Auto (the default) fits the
+price axis to the visible trades, the last price and the best bid / ask, with a
+margin of at least 0.15% or 10 grouped rows; moving or scaling price turns it
+off and Reset turns it back on. Bubbles are sized by quantity percentile within
+the visible window (6–28 px across, then the size slider); "Min size" merges
+smaller prints into the next bubble on their side. The volume profile (candle
+proxy) has its own strip, about 15% of the plot width, left of the DOM ladder's
+strip. Its default "Visible range" re-profiles the validated candles on screen
+whenever you zoom or pan ("Whole snapshot" is an option), and its bars and
+POC / VAH / VAL lines follow the price scale. Research results maps tournament
+statuses (#642): TOURNAMENT_PASS reads PASS, PROVISIONAL_PASS reads PROVISIONAL
+PASS (passed development and holdout, not yet forward-tested), GOLD_PASS /
+GOLD_FAIL read GOLD PASS / GOLD FAIL, and any other served status is shown as
+served. Timeframe and instruments come from the served verdict scope.
+
 Order-flow Tools shares the same VWAP instance as Indicators in Pro. This is
 the backend's snapshot-anchored candle approximation, not session/trade VWAP.
 Unavailable snapshot inputs keep it disabled with a reason. Candle volume

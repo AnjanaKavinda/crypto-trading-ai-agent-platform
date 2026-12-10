@@ -7,7 +7,7 @@ import { readSignals } from "./signals-api.mjs";
 import { signalsView } from "./signals-view.mjs";
 import { forwardRecordError, stageText } from "./signal-center-state.mjs";
 import {
-  C2_PAXG, dateText, filterVerdicts, forwardCard, RESEARCH_LABEL, shortSha, SIGNALS_API, unavailable, VERDICTS, VERDICTS_API, verdictRows,
+  C2_PAXG, dateText, filterVerdicts, forwardCard, RESEARCH_LABEL, shortSha, SIGNALS_API, unavailable, VERDICT_NOTES, VERDICTS, VERDICTS_API, verdictRows, verdictSlug,
 } from "./research-results-state.mjs";
 
 export async function mountResearchResults({ document, desk, fetcher = globalThis.fetch, root = document.getElementById("research-results") }) {
@@ -71,6 +71,15 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     });
     return item;
   };
+  // #642 T2: the per-set symbols (as served) on hover.
+  const instrumentCell = (row) => {
+    const cell = node("td", `${row.market} · ${row.instruments}`);
+    if (row.instrumentsBySet) {
+      cell.title = row.instrumentsBySet;
+      cell.dataset.sets = row.instrumentsBySet;
+    }
+    return cell;
+  };
   function drawVerdicts() {
     if (!rows) return;
     const shown = filterVerdicts(rows, filters);
@@ -86,10 +95,17 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     thead.append(head);
     const tbody = node("tbody");
     for (const row of shown) {
-      const tr = node("tr", undefined, `verdict-row verdict-${row.verdict.toLowerCase()}`);
+      const slug = verdictSlug(row.verdict);
+      const tr = node("tr", undefined, `verdict-row verdict-${slug}`);
       tr.dataset.verdict = row.verdict;
       const verdictCell = node("td");
-      verdictCell.append(node("span", row.verdict, `verdict-chip verdict-${row.verdict.toLowerCase()}`));
+      const chip = node("span", row.verdict, `verdict-chip verdict-${slug}`);
+      verdictCell.append(chip);
+      // #642 T1: PROVISIONAL PASS carries its meaning next to the badge.
+      if (VERDICT_NOTES[row.verdict]) {
+        chip.title = VERDICT_NOTES[row.verdict];
+        verdictCell.append(node("span", VERDICT_NOTES[row.verdict], "verdict-note"));
+      }
       const hurdles = node("td", undefined, "hurdle-cell");
       const list = node("ul", undefined, "hurdle-list");
       const hurdleTexts = row.hurdles.length ? row.hurdles : [unavailable(`hurdle values in ${VERDICTS_API}`)];
@@ -106,7 +122,7 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
         button.addEventListener("click", () => copy(row.reportSha, button));
         sha.append(button);
       } else sha.append("Unavailable");
-      tr.append(node("td", row.study), node("td", row.candidate), node("td", `${row.market} · ${row.instruments}`), node("td", row.timeframe), verdictCell, hurdles, sha, node("td", dateText(row.recorded)));
+      tr.append(node("td", row.study), node("td", row.candidate), instrumentCell(row), node("td", row.timeframe), verdictCell, hurdles, sha, node("td", dateText(row.recorded)));
       tbody.append(tr);
     }
     table.append(columns, thead, tbody);

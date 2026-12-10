@@ -58,24 +58,27 @@ const studyPage = {
   }],
   protocolVerdicts: [{
     verdict_id: "g1", protocol_id: "gold-study", protocol_version: "1", profile: "PERSONAL_SPOT_RESEARCH", files: [{ symbol: "PAXGUSDT", dataset: "spot_4h" }],
+    timeframe: "4h", instruments: ["PAXGUSDT"], instruments_by_set: { "GU+GD": ["PAXGUSDT"] },
     report_sha256: SHA("b"), recorded_at: "2026-12-10T05:01:51Z",
     candidates: [
       { candidate_id: "G2", strategy_id: "donchian-4h-120-60", strategy_version: "1", status: "INCONCLUSIVE", reasons: ["INSUFFICIENT_SAMPLE: 5 GU trades < 20"] },
       { candidate_id: "G9", strategy_id: "odd", strategy_version: "1", status: "SOMETHING_ELSE", reasons: [] },
+      { candidate_id: "G0", strategy_id: "missing", strategy_version: "1", reasons: [] },
     ],
   }],
 };
 
-test("R1 verdict mapping: both verdict kinds, newest first, verdicts as served (unknown → UNAVAILABLE), hurdles as reported", () => {
+test("R1 verdict mapping: both verdict kinds, newest first, verdicts as served (#642: unknown shown verbatim, missing → UNAVAILABLE), hurdles as reported", () => {
   const rows = verdictRows(studyPage);
   assert.deepEqual(rows.map((row) => [row.study, row.candidate, row.verdict]), [
     ["gold-study v1", "G2 · donchian-4h-120-60 v1", "INCONCLUSIVE"],
-    ["gold-study v1", "G9 · odd v1", "UNAVAILABLE"],
+    ["gold-study v1", "G9 · odd v1", "SOMETHING_ELSE"],
+    ["gold-study v1", "G0 · missing v1", "UNAVAILABLE"],
     ["spot-walk-forward-prospective v2", "trend-daily-regime v1", "FAIL"],
   ]);
   assert.deepEqual([rows[0].market, rows[0].instruments, rows[0].timeframe], ["Spot", "PAXGUSDT", "4h"]);
-  assert.deepEqual([rows[2].market, rows[2].instruments, rows[2].timeframe], ["Spot", "BTCUSDT, ETHUSDT", "1d"]);
-  assert.deepEqual(rows[2].hurdles, ["SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: BNBUSDT 41.26%", "Development max drawdown 29.69%"]);
+  assert.deepEqual([rows[3].market, rows[3].instruments, rows[3].timeframe], ["Spot", "BTCUSDT, ETHUSDT", "1d"]);
+  assert.deepEqual(rows[3].hurdles, ["SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: BNBUSDT 41.26%", "Development max drawdown 29.69%"]);
   assert.equal(verdictWord("HISTORICAL_PASS"), "PASS");
   assert.equal(shortSha(SHA("a")), "aaaaaaaaaaaa…");
   assert.equal(shortSha(null), "Unavailable");

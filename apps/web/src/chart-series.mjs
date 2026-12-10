@@ -91,7 +91,8 @@ export const TICK_STEPS = Object.freeze(["auto", "0.1", "0.5", "1", "5", "10", "
 // Bars right-aligned inside the price pane, at most maxFraction of its width
 // and semi-transparent (never a solid block over the latest candles), plus
 // the POC, VAH and VAL as labelled price lines on the axis.
-export const VP_OPACITY = Object.freeze({ bin: 0.22, valueArea: 0.34, poc: 0.5 });
+// #644 K6: readable — about 0.55 for normal rows, 0.85 in the value area, the POC row highlighted.
+export const VP_OPACITY = Object.freeze({ bin: 0.55, valueArea: 0.85, poc: 0.95 });
 
 // #614 B6: the candle-proxy profile from the validated candles on screen, at
 // a chosen row count (default 60): each candle's volume at its typical price
@@ -132,6 +133,25 @@ export function candleVolumeProfile(candles, { rows = 60, valueArea = 0.7 } = {}
 // #614 B6: in its own strip next to the price axis (strip: { right, width }),
 // so it never covers the latest candles; the bars grow from the axis side.
 export const VP_STRIP = 90;
+// #644 K6: the strip is about 15% of the plot width (90–240 px, in 10 px steps).
+export function vpStripWidth(plotWidth) {
+  if (!(plotWidth > 0)) return VP_STRIP;
+  return Math.max(VP_STRIP, Math.min(240, Math.round((plotWidth * 0.15) / 10) * 10));
+}
+// #644 K6: "Visible range" (default) profiles the validated candles on screen
+// (the same candle-proxy maths); "Whole snapshot" profiles every validated
+// candle. allCandles starts with the validated candles, then any live ones.
+export const VP_RANGES = Object.freeze(["Visible range", "Whole snapshot"]);
+// The overlay name tags (EMA20, BB mid, VWAP, POC, VAL…) are drawn at the
+// pane's right edge; the profile strip stops this far left of it so the tags
+// stay readable.
+export const VP_TAG_GAP = 58;
+export function profileCandles({ validated, range, mode = "Visible range" }) {
+  if (mode !== "Visible range" || !range || !Number.isFinite(range.from) || !Number.isFinite(range.to)) return validated;
+  const from = Math.max(0, Math.floor(range.from));
+  const to = Math.min(validated.length - 1, Math.ceil(range.to));
+  return to >= from ? validated.slice(from, to + 1) : [];
+}
 export function volumeProfileGeometry(profile, { plotWidth, priceY, maxFraction = 0.2, strip = null }) {
   const widest = Math.max(0, ...profile.bins.map((bin) => bin.volume));
   const right = strip ? strip.right : plotWidth;
