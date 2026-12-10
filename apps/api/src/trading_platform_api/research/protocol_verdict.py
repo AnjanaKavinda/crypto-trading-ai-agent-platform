@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -50,6 +51,7 @@ SPOT_TREND_HOLDOUT = "SPOT_TREND_HOLDOUT"
 SPOT_TREND_PROTOCOL_SHA256 = "4ab04210f174187f2a1aa2cafcd98182099ece64f0e6601161a36352c5a6bac5"  # pragma: allowlist secret
 SPOT_TREND_STRATEGY_SHA256 = "534253499a2fd5e5dc605b7c7c0f5dcac4a59c1a14ac11f75ac85bc169b05e9a"  # pragma: allowlist secret
 CODE_COMMIT_NOT_RECORDED = "code_commit: not recorded in report"
+SPOT_TREND_TIMEFRAME = "4h"
 CANDIDATE_STATUSES = {
     FUTURES_CARRY: frozenset({"PASS", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"}),
     GOLD_STUDY: frozenset({"GOLD_HIST_PASS", "FAIL", "INCONCLUSIVE"}),
@@ -456,6 +458,86 @@ def _tournament(
     )
 
 
+def _number(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise ValueError("A holdout figure in the report is not decimal text.")
+    try:
+        number = Decimal(value)
+    except InvalidOperation as exc:
+        raise ValueError("A holdout figure in the report is not a decimal.") from exc
+    if not number.is_finite():
+        raise ValueError("A holdout figure in the report is not finite.")
+    return number
+
+
+def _spot_trend_verdict(
+    report: dict[str, Any], protocol: Any
+) -> tuple[str, tuple[str, ...]]:
+    """``evaluation.decide`` re-applied to the report's own holdout figures.
+
+    The figures cannot be recomputed without the candle files; this proves the
+    stored verdict is the one the frozen rules give for the evidence the report
+    states (an edited status or reasons is refused). The file itself is bound
+    by its sha256, which the operator verified.
+    """
+    evidence = report["holdout_evidence"]
+    trades = evidence["pooled"]["trades"]
+    if type(trades) is not int or trades < 0:
+        raise ValueError("The report's holdout trade count is invalid.")
+    if trades < protocol.min_holdout_trades:
+        return "INCONCLUSIVE", (
+            f"INSUFFICIENT_SAMPLE: {trades} holdout trades < "
+            f"{protocol.min_holdout_trades}",
+        )
+    expectancy = _number(evidence["pooled"]["expectancy"])
+    total = _number(evidence["portfolio"]["total_return"])
+    drawdown = _number(evidence["portfolio"]["max_drawdown"])
+    ratio = _number(evidence["portfolio"]["return_to_drawdown"])
+    hold_total = _number(evidence["buy_and_hold_portfolio"]["total_return"])
+    hold_ratio = _number(evidence["buy_and_hold_portfolio"]["return_to_drawdown"])
+    if expectancy is None or total is None or drawdown is None or hold_total is None:
+        raise ValueError("The report's holdout evidence is incomplete.")
+    failures: list[str] = []
+    if expectancy <= 0:
+        failures.append("NON_POSITIVE_EXPECTANCY_AFTER_COSTS")
+    if total <= 0:
+        failures.append("DOES_NOT_BEAT_CASH")
+    if drawdown > protocol.max_portfolio_drawdown:
+        failures.append("PORTFOLIO_DRAWDOWN_LIMIT_EXCEEDED")
+    for item in report["datasets"]:
+        name = str(item["symbol"])
+        symbol_drawdown = _number(
+            report["per_symbol"][name]["holdout"]["strategy_curve"]["max_drawdown"]
+        )
+        if symbol_drawdown is None:
+            raise ValueError(f"The report lacks {name}'s holdout drawdown.")
+        if symbol_drawdown > protocol.max_symbol_drawdown:
+            failures.append(
+                f"SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: {name} {(symbol_drawdown * 100):.2f}%"
+            )
+    if hold_ratio is not None and (
+        ratio is None
+        and total <= hold_total
+        or ratio is not None
+        and ratio < hold_ratio
+    ):
+        failures.append("DOES_NOT_BEAT_BUY_AND_HOLD_RISK_ADJUSTED")
+    if failures:
+        return "FAIL", tuple(failures)
+    weak: list[str] = []
+    factor = _number(evidence["pooled"]["profit_factor"])
+    if factor is not None and factor < protocol.min_profit_factor:
+        weak.append("PROFIT_FACTOR_BELOW_THRESHOLD")
+    lower = _number(evidence["bootstrap_lower_bound_mean_return"])
+    if lower is None or lower <= 0:
+        weak.append("EXPECTANCY_NOT_DISTINGUISHABLE_FROM_ZERO")
+    if weak:
+        return "INCONCLUSIVE", tuple(weak)
+    return "PASS", ("ALL_PREREGISTERED_CRITERIA_MET",)
+
+
 def _spot_trend(
     report: dict[str, Any], report_sha256: str, recorded_at: datetime
 ) -> ProtocolStudyVerdictRecord:
@@ -494,9 +576,19 @@ def _spot_trend(
     datasets = report["datasets"]
     if type(datasets) is not list or not datasets:
         raise ValueError("The report lists no datasets.")
-    intervals = {str(item["timeframe"]) for item in datasets}
-    if len(intervals) != 1:
-        raise ValueError("The report's datasets are not all one timeframe.")
+    # The CLI registers this strategy/protocol pair on 4h only (Codex, #645).
+    if any(str(item["timeframe"]) != SPOT_TREND_TIMEFRAME for item in datasets):
+        raise ValueError(
+            f"The report's datasets are not all {SPOT_TREND_TIMEFRAME}, the"
+            " registered timeframe of ema-trend-atr-stop v1."
+        )
+    expected = _spot_trend_verdict(report, protocol)
+    if (status, tuple(verdict["reasons"])) != expected:
+        raise ValueError(
+            "The report's verdict does not follow from its own holdout evidence"
+            f" under spot-trend-holdout v1 (expected {expected[0]}:"
+            f" {', '.join(expected[1])})."
+        )
     files = [
         StudyFile(
             "development+holdout",

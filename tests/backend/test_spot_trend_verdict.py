@@ -84,6 +84,22 @@ def test_report_becomes_a_record_without_inventing_a_commit(
         (lambda r: r.update(method_version="lean-spot-backtest-v0"), "method"),
         (lambda r: r["verdict"].update(status="HISTORICAL_PASS"), "status"),
         (lambda r: r.pop("created_at"), "creation time"),
+        # Codex on #645: an edited verdict must follow from the evidence.
+        (
+            lambda r: r["verdict"].update(
+                status="PASS", reasons=["ALL_PREREGISTERED_CRITERIA_MET"]
+            ),
+            "does not follow from its own holdout evidence",
+        ),
+        (
+            lambda r: r["verdict"].update(reasons=["SOMETHING_ELSE"]),
+            "does not follow from its own holdout evidence",
+        ),
+        # Codex on #645: only the registered 4h timeframe is accepted.
+        (
+            lambda r: [d.update(timeframe="1h") for d in r["datasets"]],
+            "registered timeframe",
+        ),
     ],
 )
 def test_anything_else_fails_closed(
@@ -113,3 +129,42 @@ def test_hurdles_are_the_reports_holdout_figures(report: dict[str, Any]) -> None
         )
     if report["verdict"]["status"] == "FAIL":
         assert rows["PROFIT_FACTOR"].met is None  # not judged after a failure
+
+
+@pytest.fixture(scope="module")
+def failed_report() -> dict[str, Any]:
+    """SYNTHETIC 3-coin run with enough holdout trades to reach a FAIL."""
+    series = [
+        parse_candle_csv(
+            synthetic_csv(wave(3000, period=40, drift=drift), symbol=symbol)
+        )
+        for symbol, drift in (
+            ("BTCUSDT", "0.01"),
+            ("ETHUSDT", "-0.01"),
+            ("SOLUSDT", "0"),
+        )
+    ]
+    built = run_study(series, created_at=datetime(2026, 11, 25, 18, tzinfo=UTC))
+    return json.loads(to_json(built))
+
+
+def test_a_judged_fail_is_rederived_exactly_from_the_evidence(
+    failed_report: dict[str, Any],
+) -> None:
+    verdict = failed_report["verdict"]
+    assert verdict["status"] == "FAIL"
+    assert any(
+        r.startswith("SYMBOL_DRAWDOWN_LIMIT_EXCEEDED") for r in verdict["reasons"]
+    )
+    record = protocol_verdict_from_report(
+        failed_report, report_sha256=SHA, recorded_at=NOW
+    )
+    assert record.candidates[0].status == "FAIL"
+    # Dropping one stated failure is refused.
+    edited = json.loads(json.dumps(failed_report))
+    edited["verdict"]["reasons"] = edited["verdict"]["reasons"][1:]
+    with pytest.raises(ValueError, match="does not follow"):
+        protocol_verdict_from_report(edited, report_sha256=SHA, recorded_at=NOW)
+    rows = {row.hurdle: row for row in hurdle_rows(failed_report)}
+    assert rows["EXPECTANCY_AFTER_COSTS"].met is False
+    assert rows["PROFIT_FACTOR"].met is None
