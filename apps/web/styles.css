@@ -950,3 +950,17 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .desk-panel.research-panel { grid-template-columns: minmax(0, 1fr); }
 .research-panel > *, .research-results > * { min-width: 0; }
 .hurdle-list li { overflow-wrap: anywhere; }
+/* #635 C5: the verdict table keeps the page width; long hurdles wrap in their cell. */
+.verdict-table { table-layout: fixed; }
+.verdict-table th { white-space: normal; overflow-wrap: anywhere; }
+.verdict-table td { white-space: normal; overflow-wrap: anywhere; }
+.verdict-table .col-study { width: 13%; }
+.verdict-table .col-candidate { width: 13%; }
+.verdict-table .col-market { width: 14%; }
+.verdict-table .col-timeframe { width: 6%; }
+.verdict-table .col-verdict { width: 9%; }
+.verdict-table .col-hurdles { width: 27%; }
+.verdict-table .col-sha { width: 10%; }
+.verdict-table .col-recorded { width: 8%; }
+.verdict-table .hurdle-list li { overflow-wrap: anywhere; white-space: normal; }
+.verdict-table .sha-copy { max-width: 100%; overflow-wrap: anywhere; }

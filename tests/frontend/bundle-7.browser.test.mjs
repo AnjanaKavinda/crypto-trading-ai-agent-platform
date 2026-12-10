@@ -47,8 +47,8 @@ test.after(async () => {
   server?.close();
 });
 
-async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, mutate = null, refresh = null, hold = null, research = null, autoRefresh = "off" } = {}) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, mutate = null, refresh = null, hold = null, research = null, autoRefresh = "off", width = 1440 } = {}) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const requests = [];
   const sockets = [];
@@ -184,5 +184,44 @@ test("C4 + C9: a fresh desk (Beginner defaults) draws two overlays plus Volume a
     assert.equal(model.overlays.some((item) => item.className === "ema-500"), false, "EMA 500 is not drawn by default");
   } finally {
     await page.close();
+  }
+});
+
+// ---- C5–C6 Research results (SYNTHETIC records shaped like the read APIs) ----
+const SHA = (digit) => digit.repeat(64);
+const LONG_HURDLES = [
+  "GU: BONFERRONI_BOOTSTRAP_LOWER_BOUND_NOT_ABOVE_ZERO_SYNTHETIC",
+  "SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: SYNTHETIC_BNBUSDT 41.26%",
+  "DOES_NOT_BEAT_BUY_AND_HOLD_RISK_ADJUSTED_SYNTHETIC",
+];
+const LONG_VERDICTS = {
+  items: [{
+    verdict_id: "v1", protocol_id: "spot-walk-forward-prospective", protocol_version: "2", strategy_id: "trend-daily-regime", strategy_version: "1",
+    profile: "PERSONAL_SPOT_RESEARCH", datasets: ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"].map((symbol) => ({ symbol, timeframe: "1d", content_sha256: SHA("1") })),
+    verdict_status: "FAIL", verdict_reasons: LONG_HURDLES, development_max_drawdown: "0.2969", report_sha256: SHA("a"), recorded_at: "2026-11-27T08:59:54Z",
+  }],
+  protocol_verdicts: [],
+};
+
+test("C5: long 'Key hurdles' wrap inside their cell: no truncation, no sideways scroll, full text on hover", async () => {
+  const research = (url, json) => (url.pathname === "/api/research/forward/verdicts" ? json(LONG_VERDICTS) : null);
+  for (const width of [1280, 900]) {
+    const { page } = await openDesk({ hash: "#research-results", research, width });
+    try {
+      const cell = page.locator("#research-verdicts tbody tr .hurdle-cell").first();
+      await cell.waitFor();
+      assert.deepEqual(await cell.locator("li").allTextContents(), [...LONG_HURDLES, "Development max drawdown 29.69%"], "the full text, unchanged");
+      assert.equal(await cell.getAttribute("title"), [...LONG_HURDLES, "Development max drawdown 29.69%"].join("\n"), "full text on hover");
+      const sizes = await page.evaluate(() => {
+        const wrap = document.querySelector("#research-verdicts .research-table-wrap");
+        const cellNode = document.querySelector("#research-verdicts .hurdle-cell");
+        return { page: [document.documentElement.scrollWidth, document.documentElement.clientWidth], wrap: [wrap.scrollWidth, wrap.clientWidth], cell: [cellNode.scrollWidth, cellNode.clientWidth] };
+      });
+      assert.ok(sizes.page[0] <= sizes.page[1], `${width}px: no sideways page scroll ${sizes.page}`);
+      assert.ok(sizes.wrap[0] <= sizes.wrap[1], `${width}px: the table fits its card ${sizes.wrap}`);
+      assert.ok(sizes.cell[0] <= sizes.cell[1], `${width}px: hurdles wrap inside the cell ${sizes.cell}`);
+    } finally {
+      await page.close();
+    }
   }
 });

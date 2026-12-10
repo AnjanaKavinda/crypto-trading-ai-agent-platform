@@ -60,6 +60,17 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     const done = (text) => { button.textContent = text; setTimeout(() => { button.textContent = shortSha(sha); }, 1500); };
     globalThis.navigator?.clipboard?.writeText?.(sha).then(() => done("copied"), () => done("select to copy")) ?? done("select to copy");
   };
+  // The full hurdle text, with a line-break opportunity after each "_" (a
+  // <wbr>, so copying gives the text exactly as reported).
+  const hurdleItem = (text) => {
+    const item = node("li");
+    const parts = String(text).split("_");
+    parts.forEach((part, index) => {
+      item.append(index < parts.length - 1 ? `${part}_` : part);
+      if (index < parts.length - 1) item.append(document.createElement("wbr"));
+    });
+    return item;
+  };
   function drawVerdicts() {
     if (!rows) return;
     const shown = filterVerdicts(rows, filters);
@@ -67,6 +78,9 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     const table = node("table", undefined, "research-table verdict-table");
     table.setAttribute("aria-label", "Study verdicts, newest first");
     const head = node("tr");
+    // #635 C5: fixed column widths, so long hurdles wrap inside their cell.
+    const columns = node("colgroup");
+    for (const name of ["study", "candidate", "market", "timeframe", "verdict", "hurdles", "sha", "recorded"]) columns.append(node("col", undefined, `col-${name}`));
     for (const title of ["Study / protocol", "Candidate", "Market · instrument", "Timeframe", "Verdict", "Key hurdles (as reported)", "Report sha256", "Recorded"]) head.append(node("th", title));
     const thead = node("thead");
     thead.append(head);
@@ -76,9 +90,11 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
       tr.dataset.verdict = row.verdict;
       const verdictCell = node("td");
       verdictCell.append(node("span", row.verdict, `verdict-chip verdict-${row.verdict.toLowerCase()}`));
-      const hurdles = node("td");
+      const hurdles = node("td", undefined, "hurdle-cell");
       const list = node("ul", undefined, "hurdle-list");
-      for (const hurdle of row.hurdles.length ? row.hurdles : [unavailable(`hurdle values in ${VERDICTS_API}`)]) list.append(node("li", hurdle));
+      const hurdleTexts = row.hurdles.length ? row.hurdles : [unavailable(`hurdle values in ${VERDICTS_API}`)];
+      for (const hurdle of hurdleTexts) list.append(hurdleItem(hurdle));
+      hurdles.title = hurdleTexts.join("\n");
       hurdles.append(list);
       const sha = node("td");
       if (row.reportSha) {
@@ -93,7 +109,7 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
       tr.append(node("td", row.study), node("td", row.candidate), node("td", `${row.market} · ${row.instruments}`), node("td", row.timeframe), verdictCell, hurdles, sha, node("td", dateText(row.recorded)));
       tbody.append(tr);
     }
-    table.append(thead, tbody);
+    table.append(columns, thead, tbody);
     wrap.append(table);
     verdicts.body.replaceChildren(filterBar, wrap, node("p", `${shown.length} of ${rows.length} verdicts shown.`, "card-note"));
     if (!shown.length) verdicts.body.append(node("p", "No verdict matches these filters.", "empty-state"));
