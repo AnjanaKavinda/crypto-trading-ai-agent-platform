@@ -79,3 +79,44 @@ test("K4 bubbles: percentile sizing within the window (6–28 px, scaled, never 
   assert.deepEqual(merged.map((item) => [item.x, item.side, item.notional]), [[2, 0, 2_000], [4, 1, 1_200]], "the trailing small sell waits for the next print");
   assert.equal(mergeSmallBubbles(quantities, 0), quantities, "off: unchanged");
 });
+
+// SYNTHETIC tournament and carry verdicts shaped like GET /api/research/forward/verdicts (#640).
+const { verdictRows, verdictSlug, verdictWord, VERDICT_NOTES } = await import("../../apps/web/src/research-results-state.mjs");
+test("K5 (#642 T1): tournament statuses map to their badges; any other served status is verbatim, never Unavailable", () => {
+  assert.equal(verdictWord("TOURNAMENT_PASS"), "PASS");
+  assert.equal(verdictWord("PROVISIONAL_PASS"), "PROVISIONAL PASS");
+  assert.equal(VERDICT_NOTES["PROVISIONAL PASS"], "passed development and holdout, not yet forward-tested");
+  assert.equal(verdictWord("GOLD_PASS"), "GOLD PASS");
+  assert.equal(verdictWord("GOLD_FAIL"), "GOLD FAIL");
+  assert.equal(verdictWord("NEW_STATUS"), "NEW_STATUS");
+  assert.equal(verdictWord(undefined), "UNAVAILABLE");
+  assert.equal(verdictSlug("PROVISIONAL PASS"), "provisional-pass");
+  const rows = verdictRows({ protocolVerdicts: [{
+    verdict_id: "synthetic-tournament", protocol_id: "tournament", protocol_version: "1", report_kind: "TOURNAMENT", recorded_at: "2026-12-10T05:00:00Z",
+    files: [{ symbol: "ALL", dataset: "spot_1d", data_set: "S1" }], timeframe: "1d",
+    instruments: ["BTCUSDT", "ETHUSDT", "PAXGUSDT"], instruments_by_set: { S1: ["BTCUSDT", "ETHUSDT"], S5: ["PAXGUSDT"] },
+    candidates: [
+      { candidate_id: "C1", strategy_id: "a", strategy_version: "1", status: "TOURNAMENT_PASS", reasons: [] },
+      { candidate_id: "C2", strategy_id: "b", strategy_version: "1", status: "PROVISIONAL_PASS", reasons: [] },
+      { candidate_id: "C2-S5", strategy_id: "b", strategy_version: "1", status: "GOLD_PASS", reasons: [] },
+      { candidate_id: "C3-S5", strategy_id: "c", strategy_version: "1", status: "GOLD_FAIL", reasons: [] },
+    ],
+  }] });
+  assert.deepEqual(rows.map((row) => row.verdict), ["PASS", "PROVISIONAL PASS", "GOLD PASS", "GOLD FAIL"]);
+  assert.ok(rows.every((row) => row.verdict !== "UNAVAILABLE"));
+});
+
+test("K5 (#642 T2): timeframe, instruments and per-set symbols come from the served fields, not from files (carry is 1h, never ALL)", () => {
+  const [carry] = verdictRows({ protocolVerdicts: [{
+    verdict_id: "synthetic-carry", report_kind: "FUTURES_CARRY", protocol_id: "futures-carry-holdout", protocol_version: "1", recorded_at: "2026-11-27T08:59:54Z",
+    files: [{ symbol: "ALL", dataset: "funding" }, { symbol: "BTCUSDT", dataset: "spot_4h" }],
+    timeframe: "1h", instruments: ["BTCUSDT", "ETHUSDT"], instruments_by_set: { development: ["BTCUSDT"], holdout: ["BTCUSDT", "ETHUSDT"] },
+    candidates: [{ candidate_id: "K1", strategy_id: "funding-carry-8h", strategy_version: "1", status: "FAIL", reasons: [] }],
+  }] });
+  assert.equal(carry.timeframe, "1h", "served, not the 4h in files");
+  assert.equal(carry.instruments, "BTCUSDT, ETHUSDT");
+  assert.ok(!carry.instruments.includes("ALL"));
+  assert.equal(carry.instrumentsBySet, "development: BTCUSDT\nholdout: BTCUSDT, ETHUSDT");
+  const [old] = verdictRows({ protocolVerdicts: [{ verdict_id: "x", files: [{ symbol: "BTCUSDT", dataset: "spot_4h" }], candidates: [{ candidate_id: "A", strategy_id: "s", strategy_version: "1", status: "FAIL" }] }] });
+  assert.deepEqual([old.timeframe, old.instruments, old.instrumentsBySet], ["Unavailable", "Unavailable", null], "not served: says so, never inferred");
+});

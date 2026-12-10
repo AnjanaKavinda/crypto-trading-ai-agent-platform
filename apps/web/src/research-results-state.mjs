@@ -8,7 +8,7 @@
 export const VERDICTS_API = "GET /api/research/forward/verdicts";
 export const FORWARD_API = "GET /api/research/forward/{strategy_id}";
 export const SIGNALS_API = "GET /api/signals";
-export const VERDICTS = Object.freeze(["PASS", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"]);
+export const VERDICTS = Object.freeze(["PASS", "PROVISIONAL PASS", "GOLD PASS", "GOLD FAIL", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"]);
 export const RESEARCH_LABEL = "research — not proven";
 
 export const unavailable = (api) => `Unavailable: needs ${api}`;
@@ -16,11 +16,21 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const time = (value) => (typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null);
 const unique = (values) => [...new Set(values.filter(Boolean))];
 
-// The verdict word as served; anything else is UNAVAILABLE (never guessed).
+// The verdict word for a served status (#642 T1: tournament statuses). Any
+// other status the API serves is shown verbatim; only a missing one is
+// UNAVAILABLE (never guessed).
+const STATUS_WORDS = Object.freeze({
+  PASS: "PASS", HISTORICAL_PASS: "PASS", GOLD_HIST_PASS: "PASS", TOURNAMENT_PASS: "PASS",
+  PROVISIONAL_PASS: "PROVISIONAL PASS", GOLD_PASS: "GOLD PASS", GOLD_FAIL: "GOLD FAIL",
+  FAIL: "FAIL", INCONCLUSIVE: "INCONCLUSIVE",
+});
 export function verdictWord(status) {
-  if (status === "HISTORICAL_PASS" || status === "GOLD_HIST_PASS") return "PASS";
-  return VERDICTS.includes(status) ? status : "UNAVAILABLE";
+  if (typeof status !== "string" || !status.trim()) return "UNAVAILABLE";
+  return STATUS_WORDS[status] ?? status.trim();
 }
+export const VERDICT_NOTES = Object.freeze({ "PROVISIONAL PASS": "passed development and holdout, not yet forward-tested" });
+// A class-name-safe form of the word ("PROVISIONAL PASS" → "provisional-pass").
+export const verdictSlug = (word) => String(word).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "unavailable";
 
 // "spot_4h" → { market: "Spot", timeframe: "4h" }; the C-109v1 datasets carry both apart.
 function datasetParts(dataset) {
@@ -56,14 +66,20 @@ export function verdictRows({ items = [], protocolVerdicts = [] } = {}) {
     if (!verdict || typeof verdict !== "object") continue;
     const files = Array.isArray(verdict.files) ? verdict.files : [];
     const parts = files.map((file) => datasetParts(file?.dataset));
+    // #642 T2: the verdict's scope as served (timeframe, instruments and the
+    // symbols of each judged set), never inferred from `files`.
+    const served = Array.isArray(verdict.instruments) ? verdict.instruments.filter((symbol) => typeof symbol === "string" && symbol) : [];
+    const bySet = verdict.instruments_by_set && typeof verdict.instruments_by_set === "object" ? verdict.instruments_by_set : {};
+    const setLines = Object.entries(bySet).filter(([, symbols]) => Array.isArray(symbols)).map(([set, symbols]) => `${set}: ${symbols.join(", ")}`);
     for (const candidate of Array.isArray(verdict.candidates) ? verdict.candidates : []) {
       rows.push({
         id: `${verdict.verdict_id}:${candidate.candidate_id}`,
         study: `${verdict.protocol_id ?? "protocol unavailable"} v${verdict.protocol_version ?? "?"}`,
         candidate: `${candidate.candidate_id ? `${candidate.candidate_id} · ` : ""}${candidate.strategy_id ?? "strategy unavailable"} v${candidate.strategy_version ?? "?"}`,
         market: verdict.report_kind === "FUTURES_CARRY" ? "Futures" : unique(parts.map((part) => part.market))[0] ?? profileMarket(verdict.profile) ?? "Unavailable",
-        instruments: unique(files.map((file) => file?.symbol)).join(", ") || "Unavailable",
-        timeframe: unique(parts.map((part) => part.timeframe)).join(", ") || "Unavailable",
+        instruments: served.join(", ") || "Unavailable",
+        instrumentsBySet: setLines.join("\n") || null,
+        timeframe: typeof verdict.timeframe === "string" && verdict.timeframe ? verdict.timeframe : "Unavailable",
         verdict: verdictWord(candidate.status),
         hurdles: Array.isArray(candidate.reasons) ? candidate.reasons : [],
         reportSha: HEX64.test(verdict.report_sha256 ?? "") ? verdict.report_sha256 : null,

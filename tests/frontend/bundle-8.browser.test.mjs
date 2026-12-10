@@ -47,7 +47,7 @@ test.after(async () => {
   server?.close();
 });
 
-async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null } = {}) {
+async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, verdicts = { items: [] } } = {}) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15_000);
   const requests = [];
@@ -74,7 +74,7 @@ async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#ch
     }
     if (url.pathname.endsWith("/strategy-markers") && markers) return json(markers(url));
     if (url.pathname === "/api/research/readiness" && served) return json({ served_intervals: { spot: served, futures: ["1h"] } });
-    if (url.pathname.endsWith("/forward/verdicts")) return json({ items: [] });
+    if (url.pathname.endsWith("/forward/verdicts")) return json(verdicts);
     return json({ code: "FORWARD_STRATEGY_NOT_REGISTERED" }, 404);
   });
   // SYNTHETIC Binance public streams and REST.
@@ -239,6 +239,35 @@ test("K4: in a quiet SYNTHETIC burst every bubble is at least 6 px; the min-size
     await page.locator('[data-control="bookmap-bubble-scale"]').fill("2");
     await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbleMaxPx) > 50, BM);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("spot-research.bookmap.v2")).bubbleScale), 2, "remembered");
+  } finally {
+    await page.close();
+  }
+});
+
+test("K5 (#642): Research results shows tournament badges (PROVISIONAL PASS explained) and the served per-set symbols on hover", async () => {
+  // SYNTHETIC tournament verdict shaped like GET /api/research/forward/verdicts (#640).
+  const verdicts = { items: [], protocol_verdicts: [{
+    verdict_id: "synthetic-t", protocol_id: "tournament", protocol_version: "1", report_kind: "TOURNAMENT", profile: "PERSONAL_SPOT_RESEARCH",
+    files: [{ symbol: "ALL", dataset: "spot_1d", data_set: "S1" }], timeframe: "1d", instruments: ["BTCUSDT", "ETHUSDT", "PAXGUSDT"],
+    instruments_by_set: { S1: ["BTCUSDT", "ETHUSDT"], S5: ["PAXGUSDT"] }, report_sha256: "c".repeat(64), recorded_at: "2026-12-10T05:00:00Z",
+    candidates: [
+      { candidate_id: "C1", strategy_id: "synthetic-a", strategy_version: "1", status: "TOURNAMENT_PASS", reasons: ["H1_H2_H3_MET"] },
+      { candidate_id: "C2", strategy_id: "synthetic-b", strategy_version: "1", status: "PROVISIONAL_PASS", reasons: ["H1_H2_MET_S3_UNAVAILABLE"] },
+      { candidate_id: "C2-S5", strategy_id: "synthetic-b", strategy_version: "1", status: "GOLD_FAIL", reasons: ["SYNTHETIC"] },
+    ],
+  }] };
+  const { page } = await openDesk({ hash: "#research-results", verdicts });
+  try {
+    const rows = page.locator("#research-verdicts tbody tr");
+    await rows.first().waitFor();
+    assert.deepEqual(await rows.evaluateAll((list) => list.map((row) => row.dataset.verdict)), ["PASS", "PROVISIONAL PASS", "GOLD FAIL"]);
+    assert.equal(await page.locator("#research-verdicts .verdict-chip.verdict-unavailable").count(), 0, "never Unavailable");
+    assert.match(await rows.nth(1).innerText(), /PROVISIONAL PASS[\s\S]*passed development and holdout, not yet forward-tested/);
+    const cell = rows.first().locator("td").nth(2);
+    assert.match(await cell.innerText(), /Spot · BTCUSDT, ETHUSDT, PAXGUSDT/);
+    assert.equal(await cell.getAttribute("title"), "S1: BTCUSDT, ETHUSDT\nS5: PAXGUSDT");
+    assert.equal(await rows.first().locator("td").nth(3).innerText(), "1d");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scroll");
   } finally {
     await page.close();
   }
