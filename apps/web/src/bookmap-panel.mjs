@@ -9,6 +9,7 @@
 // view — not evidence: nothing is stored or sent.
 import { bookLevels } from "./live-feed.mjs";
 import { GROUPINGS, groupStep, ladderRows, shortSize } from "./bookmap-data.mjs";
+import { axisLabel, MIN_WINDOW_MS, panTime, priceProjection, zoomTime } from "./bookmap-view.mjs";
 
 export const PRESETS = Object.freeze([
   Object.freeze({ id: "scalp", label: "Scalp", minutes: 2 }),
@@ -26,7 +27,6 @@ const BG = [11, 15, 20];
 const AXIS_W = 64;
 const VOLUME_H = 54;
 const TIME_H = 18;
-const MIN_WINDOW_MS = 10_000;
 
 export function rampColor(ramp, level) {
   const stops = RAMPS[ramp] ?? RAMPS.bookmap;
@@ -100,7 +100,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   const canvas = node("canvas", "bm-canvas");
   canvas.tabIndex = 0;
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "Bookmap-style live view: resting book heatmap with the current book projected right of now, last-trade line, trade bubbles and volume. Live view — not evidence. Arrows pan, plus and minus zoom price, L follows live, C centers price.");
+  canvas.setAttribute("aria-label", "Bookmap-style live view: resting book heatmap with the current book projected right of now, last-trade line, trade bubbles and volume. Live view — not evidence. Left and right arrows pan time, up and down move price, plus and minus zoom time, L follows live, C centers price.");
   stage.append(canvas);
   body.append(stage);
   const note = node("p", "bm-note card-note");
@@ -141,8 +141,9 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   root.append(tabs, toolbar, body, note, summary);
   renderTabs();
 
-  // View state (time follows "now" until the user pans; price auto-centres).
-  const view = { follow: true, rightTime: null, autoCenter: true, center: null, span: null, pointer: null, syncedTime: null, geometry: null };
+  // View state (time follows "now" until the user pans; price is automatic
+  // until the user moves or scales it). windowMs null = the preset window.
+  const view = { follow: true, rightTime: null, auto: true, center: null, span: null, windowMs: null, scale: "linear", pointer: null, syncedTime: null, geometry: null };
   const presetMs = () => PRESETS.find((item) => item.id === settings.preset).minutes * 60_000;
 
   // Rendering state.
@@ -167,11 +168,31 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     settings.preset = item.id;
     save();
     view.follow = true;
+    view.windowMs = null;
     syncControls();
     invalidate();
   }, `bookmap-preset-${item.id}`));
-  const live = button("Live ▸", "Follow the latest time (live)", () => { view.follow = true; syncControls(); invalidate(); }, "bookmap-live");
-  const centre = button("Center", "Center the price on the last trade", () => { view.autoCenter = true; view.center = null; syncControls(); invalidate(); }, "bookmap-center");
+  const live = button("Live ▸", "Follow the latest time (live)", () => { view.follow = true; view.rightTime = null; syncControls(); invalidate(); }, "bookmap-live");
+  const centre = button("Center", "Center the price on the last trade", () => { view.auto = false; view.center = view.geometry?.lastPrice ?? null; syncControls(); invalidate(); }, "bookmap-center");
+  // #644 K1: zoom / pan / scale controls like the Footprint chart's.
+  const act = (fn) => () => { fn(); syncControls(); invalidate(); };
+  const currentWindow = () => view.geometry?.windowMs ?? presetMs();
+  const zoomBy = (factor) => { view.windowMs = zoomTime(currentWindow(), factor); };
+  const panBy = (fraction) => Object.assign(view, panTime({ rightTime: view.follow ? null : view.rightTime, now: now(), windowMs: currentWindow(), fraction }));
+  const reset = () => Object.assign(view, { follow: true, rightTime: null, windowMs: null, auto: true, center: null, span: null, scale: "linear" });
+  const setScale = (mode) => { view.scale = view.scale === mode ? "linear" : mode; };
+  const zoomIn = button("+", "Zoom in: a shorter time window (also mouse wheel or + key)", act(() => zoomBy(0.8)), "bookmap-zoom-in");
+  const zoomOut = button("−", "Zoom out: a longer time window (also mouse wheel or - key)", act(() => zoomBy(1.25)), "bookmap-zoom-out");
+  const panLeft = button("◀", "Show earlier time (also drag the plot or ←)", act(() => panBy(-0.2)), "bookmap-pan-left");
+  const panRight = button("▶", "Show later time (also drag the plot or →)", act(() => panBy(0.2)), "bookmap-pan-right");
+  const resetButton = button("Reset", "Live time, preset window and Auto price scale (also double-click the plot)", act(reset), "bookmap-reset");
+  const autoButton = button("Auto", "Auto price scale: fit the visible trades, last price and book", act(() => { view.auto = !view.auto; if (view.auto) view.span = null; }), "bookmap-auto");
+  const logButton = button("Log", "Logarithmic price scale", act(() => setScale("log")), "bookmap-scale-log");
+  const percentButton = button("%", "Percent change from the first visible trade", act(() => setScale("percent")), "bookmap-scale-percent");
+  const viewGroup = node("span", "bm-group");
+  viewGroup.setAttribute("role", "group");
+  viewGroup.setAttribute("aria-label", "Zoom, pan and price scale");
+  viewGroup.append(zoomIn, zoomOut, panLeft, panRight, resetButton, autoButton, logButton, percentButton);
   const groupButtons = GROUPINGS.map((multiple) => button(`${multiple}×`, `Price grouping ${multiple}× the base step`, () => {
     settings.grouping = multiple;
     view.span = null;
@@ -206,7 +227,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   presetGroup.append(...presetButtons);
   const priceGroup = node("span", "bm-group");
   priceGroup.append(node("span", "bm-caption", "Group"), ...groupButtons, groupLabel);
-  toolbar.append(presetGroup, live, centre, priceGroup,
+  toolbar.append(presetGroup, viewGroup, live, centre, priceGroup,
     slider("Contrast", "contrast", 0.5, 3, 0.1, "bookmap-contrast"), slider("Brightness", "brightness", -0.5, 0.5, 0.05, "bookmap-brightness"), rampSelect);
   for (const extra of Object.values(extras)) if (extra?.control) toolbar.append(extra.control);
   if (extras.tape?.root) body.append(extras.tape.root);
@@ -222,8 +243,12 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     for (const [index, item] of PRESETS.entries()) presetButtons[index].setAttribute("aria-pressed", String(item.id === settings.preset));
     for (const [index, multiple] of GROUPINGS.entries()) groupButtons[index].setAttribute("aria-pressed", String(multiple === settings.grouping));
     live.setAttribute("aria-pressed", String(view.follow));
-    centre.setAttribute("aria-pressed", String(view.autoCenter));
+    autoButton.setAttribute("aria-pressed", String(view.auto));
+    logButton.setAttribute("aria-pressed", String(view.scale === "log"));
+    percentButton.setAttribute("aria-pressed", String(view.scale === "percent"));
     root.dataset.follow = String(view.follow);
+    root.dataset.auto = String(view.auto);
+    root.dataset.scale = view.scale;
     root.dataset.preset = settings.preset;
     root.dataset.grouping = String(settings.grouping);
   }
@@ -293,7 +318,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       return;
     }
     const nowMs = now();
-    const windowMs = bookmapWindow({ now: nowMs, connectedAt: state.connectedAt, presetMs: presetMs() });
+    const windowMs = view.windowMs ?? bookmapWindow({ now: nowMs, connectedAt: state.connectedAt, presetMs: presetMs() });
     const right = view.follow ? nowMs : view.rightTime ?? nowMs;
     const pxPerMs = L.nowX / windowMs;
     const step = groupStep(columns.step, settings.grouping);
@@ -301,20 +326,23 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     const latest = columns.latest();
     const lastPrice = tape?.count ? tape.prices[tape.at(tape.count - 1)] : (columns.bidTop[latest] + columns.askTop[latest]) / 2;
     view.span ??= step * 90;
-    if (view.autoCenter && (view.center === null || Math.abs(lastPrice - view.center) > view.span * 0.3)) view.center = lastPrice;
+    if (view.auto && (view.center === null || Math.abs(lastPrice - view.center) > view.span * 0.3)) view.center = lastPrice;
     view.center ??= lastPrice;
-    const top = view.center + view.span / 2;
+    const projection = priceProjection({ center: view.center, span: view.span, height: L.heatH, mode: view.scale });
+    const { top, priceToY, yToPrice } = projection;
     const perPx = view.span / L.heatH;
-    const priceToY = (price) => (top - price) / perPx;
-    const groupLow = Math.floor((top - view.span) / step) * step - step;
+    const groupLow = Math.floor(projection.bottom / step) * step - step;
     const groupCount = Math.ceil(view.span / step) + 3;
+    // % axis base: the first visible trade (else the last price).
+    const firstVisible = tape?.count ? tape.from(right - windowMs) : -1;
+    const base = firstVisible >= 0 && firstVisible < tape.count ? tape.prices[tape.at(firstVisible)] : lastPrice;
     if (groupSizes.length !== groupCount) groupSizes = new Float32Array(groupCount);
     // Intensity reference: the latest column's largest group (a change of more than ~25% repaints).
     const newest = columns.groups(latest, groupLow, groupCount, step, groupSizes);
     let peak = 0;
     for (const value of newest) if (value > peak) peak = value;
     if (!ref || peak > ref * 1.25 || peak < ref * 0.6) { ref = Math.max(peak, 1e-9); last = null; }
-    const key = `${width}|${L.height}|${L.ladderW}|${step}|${groupLow}|${view.span}|${settings.ramp}|${settings.contrast}|${settings.brightness}|${windowMs}|${view.follow}`;
+    const key = `${width}|${L.height}|${L.ladderW}|${step}|${groupLow}|${view.span}|${view.center}|${projection.effective}|${settings.ramp}|${settings.contrast}|${settings.brightness}|${windowMs}|${view.follow}`;
     if (`${settings.ramp}|${settings.contrast}|${settings.brightness}` !== tableKey) {
       tableKey = `${settings.ramp}|${settings.contrast}|${settings.brightness}`;
       table = rampTable(settings.ramp, settings.contrast, settings.brightness);
@@ -326,7 +354,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     }
     if (yToGroup.length !== L.heatH || !last || last.key !== key) {
       yToGroup = new Int32Array(L.heatH);
-      for (let y = 0; y < L.heatH; y += 1) yToGroup[y] = Math.floor((top - y * perPx - groupLow) / step);
+      for (let y = 0; y < L.heatH; y += 1) yToGroup[y] = Math.floor((yToPrice(y) - groupLow) / step);
     }
     const g = { columns, heatH: L.heatH, step, groupLow, groupCount, bg: ((255 << 24) | (BG[2] << 16) | (BG[1] << 8) | BG[0]) >>> 0 };
     const columnAt = (x) => {
@@ -505,10 +533,10 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     const tickStep = step * Math.max(1, Math.ceil(36 * perPx / step));
     context.textAlign = "left";
     context.fillStyle = "#9aa7b5";
-    for (let price = Math.ceil((top - view.span) / tickStep) * tickStep; price <= top; price += tickStep) {
+    for (let price = Math.ceil(projection.bottom / tickStep) * tickStep; price <= top; price += tickStep) {
       const y = priceToY(price);
-      if (y < 8 || y > L.heatH - 4) continue;
-      context.fillText(price.toFixed(decimals), axisX + 6, y + 4);
+      if (!(y >= 8 && y <= L.heatH - 4)) continue;
+      context.fillText(axisLabel(price, { mode: projection.effective, base, decimals }), axisX + 6, y + 4);
     }
     if (Number.isFinite(lastPrice)) {
       const y = priceToY(lastPrice);
@@ -521,7 +549,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     let ladder = [];
     if (L.ladderW && state.book) {
       // Book rows refresh at most ~10 times a second (or when the price scale moves).
-      const scaleKey = `${top}|${perPx}|${step}|${L.ladderW}`;
+      const scaleKey = `${top}|${perPx}|${projection.effective}|${step}|${L.ladderW}`;
       if (!ladderCache || ladderCache.key !== scaleKey || nowMs - ladderCache.at > 100) ladderCache = { key: scaleKey, at: nowMs, rows: ladderRows({ ...bookLevels(state.book), step, priceToY, width: L.ladderW - 4, top: 0, bottom: L.heatH }) };
       ladder = ladderCache.rows;
       root.dataset.ladderLabels = String(extras.ladder?.drawRows?.(context, ladder, { x: L.plotRight, width: L.ladderW, height: L.heatH, lastY: Number.isFinite(lastPrice) ? priceToY(lastPrice) : null }) ?? 0);
@@ -534,7 +562,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       context.moveTo(x, 0); context.lineTo(x, L.heatH);
       context.moveTo(0, y); context.lineTo(L.plotRight, y);
       context.stroke();
-      const price = top - y * perPx;
+      const price = yToPrice(y);
       const time = right - (L.nowX - x) / pxPerMs;
       const column = x >= L.nowX ? latest : columnAt(x);
       const size = column >= 0 ? columns.groups(column, groupLow, groupCount, step, groupSizes)[Math.floor((price - groupLow) / step)] ?? 0 : 0;
@@ -556,7 +584,11 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     root.dataset.visibleFrom = String(Math.floor(left / 1000));
     root.dataset.visibleTo = String(Math.floor(right / 1000));
     groupLabel.textContent = `${shortSize(step)} USDT`;
-    view.geometry = { L, top, perPx, right, pxPerMs, priceToY, step };
+    root.dataset.windowMs = String(Math.round(windowMs));
+    root.dataset.priceSpan = String(view.span);
+    root.dataset.priceTop = String(top);
+    root.dataset.priceBottom = String(projection.bottom);
+    view.geometry = { L, top, perPx, right, pxPerMs, priceToY, yToPrice, step, windowMs, lastPrice };
     extras.tape?.update?.();
     const power = extras.ladder?.power;
     if (power) {
@@ -636,7 +668,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       view.rightTime = Math.min(now(), drag.right - dx / geometry.pxPerMs);
     }
     if (Math.abs(dy) > 2) {
-      view.autoCenter = false;
+      view.auto = false;
       view.center = drag.center + dy * geometry.perPx;
     }
     syncControls();
@@ -653,26 +685,25 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     if (view.span) view.span *= event.deltaY > 0 ? 1.15 : 1 / 1.15;
     dirty = true;
   }, { passive: false });
-  canvas.addEventListener("dblclick", () => { view.follow = true; view.autoCenter = true; view.center = null; syncControls(); });
+  canvas.addEventListener("dblclick", act(reset));
   canvas.addEventListener("keydown", (event) => {
     const geometry = view.geometry;
     if (!geometry) return;
-    const windowMs = geometry.L.nowX / geometry.pxPerMs;
-    const toLive = () => { view.follow = true; };
-    const toCentre = () => { view.autoCenter = true; view.center = null; };
+    // #644 K1: + / − zoom time, ← / → pan time, ↑ / ↓ move price, L live, C center.
+    const toLive = () => { view.follow = true; view.rightTime = null; };
+    const toCentre = () => { view.auto = false; view.center = geometry.lastPrice; };
     const actions = {
-      ArrowLeft: () => { view.follow = false; view.rightTime = (view.rightTime ?? now()) - windowMs * 0.1; },
-      ArrowRight: () => { view.rightTime = (view.rightTime ?? now()) + windowMs * 0.1; if (view.rightTime >= now()) view.follow = true; },
-      ArrowUp: () => { view.autoCenter = false; view.center += view.span * 0.1; },
-      ArrowDown: () => { view.autoCenter = false; view.center -= view.span * 0.1; },
-      "+": () => { view.span /= 1.25; }, "=": () => { view.span /= 1.25; },
-      "-": () => { view.span *= 1.25; }, _: () => { view.span *= 1.25; },
+      ArrowLeft: () => panBy(-0.1),
+      ArrowRight: () => panBy(0.1),
+      ArrowUp: () => { view.auto = false; view.center += view.span * 0.1; },
+      ArrowDown: () => { view.auto = false; view.center -= view.span * 0.1; },
+      "+": () => zoomBy(0.8), "=": () => zoomBy(0.8),
+      "-": () => zoomBy(1.25), _: () => zoomBy(1.25),
       l: toLive, L: toLive, c: toCentre, C: toCentre,
     };
     if (!actions[event.key]) return;
     event.preventDefault();
-    actions[event.key]();
-    syncControls();
+    act(actions[event.key])();
   });
 
   return {
