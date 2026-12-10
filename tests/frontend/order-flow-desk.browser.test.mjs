@@ -170,7 +170,7 @@ test("UF1/UF2: order-flow tools, strategy menu, replay, status bar and research 
     await page.keyboard.press("Escape");
     await page.locator("#chart-container .volume-profile-overlay").waitFor();
     // #614 B6: computed from the validated candles on screen at 60 rows (candle proxy), in its own strip.
-    assert.match(await page.locator("#chart-container .overlay-legend").textContent(), /POC [\d.]+–[\d.]+ · VAH [\d.]+ · VAL [\d.]+ \(candle proxy, 60 rows\)/);
+    assert.match(await page.locator("#chart-container .overlay-legend").textContent(), /POC [\d.]+–[\d.]+ · VAH [\d.]+ · VAL [\d.]+ \(candle proxy, 60 rows, visible range\)/);
 
     await page.locator("#strategy-menu summary").click();
     await page.locator("#strategy-panel .strategy-row", { hasText: "synthetic-strategy v1" }).waitFor();

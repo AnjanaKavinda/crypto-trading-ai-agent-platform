@@ -212,6 +212,7 @@ const VERDICT_PAGE = {
   }],
   protocol_verdicts: [{
     verdict_id: "g1", protocol_id: "gold-study", protocol_version: "1", profile: "PERSONAL_SPOT_RESEARCH", files: [{ symbol: "PAXGUSDT", dataset: "spot_4h" }],
+    timeframe: "4h", instruments: ["PAXGUSDT"], instruments_by_set: { "GU+GD": ["PAXGUSDT"] },
     report_sha256: SHA("b"), recorded_at: "2026-12-10T05:01:51Z",
     candidates: [{ candidate_id: "G2", strategy_id: "donchian-4h-120-60", strategy_version: "1", status: "INCONCLUSIVE", reasons: ["INSUFFICIENT_SAMPLE: SYNTHETIC 5 < 20"] }],
   }],
