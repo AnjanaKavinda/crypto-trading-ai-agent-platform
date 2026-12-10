@@ -902,3 +902,6 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .bm-tab { min-height: 1.75rem; padding: 0 .7rem; font-size: .78rem; border: 1px solid transparent; border-radius: .35rem .35rem 0 0; background: transparent; color: var(--muted); cursor: pointer; font-weight: 600; }
 .bm-tab[aria-selected="true"] { color: #e6edf3; border-color: var(--border-strong); background: #111823; }
 .bm-tab:focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }
+/* The power box never blocks the chart's crosshair; only its inputs and button take the pointer. */
+.dom-power { pointer-events: none; }
+.dom-power input, .dom-power button { pointer-events: auto; }

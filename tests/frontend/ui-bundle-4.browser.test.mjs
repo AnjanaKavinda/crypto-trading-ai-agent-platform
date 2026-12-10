@@ -301,8 +301,12 @@ test("#590 review: drawing icons, live main chart (forming candle, boundary) and
     assert.equal(await page.locator("#panel-chart-heatmap .bookmap-v2").getAttribute("data-synced-from"), await page.locator("#panel-chart-footprint").getAttribute("data-visible-from"));
     // The crosshair over the footprint shows on the Bookmap at the same time.
     const box = await page.locator("#panel-chart-footprint .lw-stage").boundingBox();
-    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3);
+    // (Over the candles; the right of the panel is the DOM ladder strip, #614 B3.)
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.3);
     await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap .bookmap-v2").dataset.crosshairTime);
+    // #614 B7: on Spot the Futures-only Liquidation map is minimised; expanding it shows why.
+    assert.match(await page.locator('[data-panel="liquidation"]').getAttribute("class"), /is-minimised/);
+    await page.getByRole("button", { name: "Expand Liquidation map" }).click();
     assert.match(await page.locator('[data-panel="liquidation"]').innerText(), /Futures only/);
     const small = (await page.locator("#panel-chart-footprint .lw-stage").boundingBox()).height;
     await page.getByRole("button", { name: "Maximise Footprint" }).click();

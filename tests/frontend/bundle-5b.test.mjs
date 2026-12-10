@@ -11,6 +11,7 @@ import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_DIM, FOOTPRINT_INITIAL_BARS, FOOTPR
 import { rebucketMinuteCells } from "../../apps/web/src/live-feed.mjs";
 import { candleVolumeProfile, volumeProfileGeometry, VP_STRIP } from "../../apps/web/src/chart-series.mjs";
 import { studySettings } from "../../apps/web/src/indicator-catalog.mjs";
+import { effectiveMinimised, loadPanelSizes, savePanelSizes, toggleMinimisedFor } from "../../apps/web/src/desk-layout.mjs";
 import { aggressivePower, ladderRows, nearBookPower, powerPercent } from "../../apps/web/src/bookmap-data.mjs";
 
 test("B0b served-timeframe mapping: every served interval is validated; live-only only where unserved", () => {
@@ -187,4 +188,20 @@ test("B6 VP strip geometry: about 60 rows by default, bars inside their own stri
     assert.ok(bar.x >= right - VP_STRIP && Math.abs(bar.x + bar.width - right) < 1e-9, "inside the strip, right-aligned");
   }
   assert.ok(Math.max(...bars.map((bar) => bar.width)) <= VP_STRIP - 2 + 1e-9);
+});
+
+test("B7 Liquidation map: auto-minimised on Spot, restored on Futures; opening it on Spot is remembered", () => {
+  const store = new Map();
+  const storage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  let state = loadPanelSizes(storage);
+  assert.deepEqual(effectiveMinimised(state, "spot"), ["liquidation"]);
+  assert.deepEqual(effectiveMinimised(state, "futures"), []);
+  state = toggleMinimisedFor(state, "liquidation", "spot");
+  assert.deepEqual(effectiveMinimised(state, "spot"), []);
+  savePanelSizes(storage, state);
+  assert.equal(loadPanelSizes(storage).spotLiquidationOpen, true);
+  // On Futures the owner's own minimise choice applies.
+  state = toggleMinimisedFor(state, "liquidation", "futures");
+  assert.deepEqual(effectiveMinimised(state, "futures"), ["liquidation"]);
+  assert.deepEqual(effectiveMinimised(toggleMinimisedFor(state, "footprint", "spot"), "spot"), ["footprint"]);
 });

@@ -117,7 +117,7 @@ test("F6 panel sizes: dividers move share between neighbours, minimise, saved pe
   const store = new Map();
   const storage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
   let state = loadPanelSizes(storage);
-  assert.deepEqual(state, { sizes: { liquidation: 1, heatmap: 1, footprint: 1 }, minimised: [] });
+  assert.deepEqual(state, { sizes: { liquidation: 1, heatmap: 1, footprint: 1 }, minimised: [], spotLiquidationOpen: false });
   state = resizePanels(state, "heatmap", "footprint", 0.2);
   assert.ok(Math.abs(state.sizes.heatmap - 1.4) < 1e-9 && Math.abs(state.sizes.footprint - 0.6) < 1e-9);
   state = resizePanels(state, "heatmap", "footprint", 0.9);

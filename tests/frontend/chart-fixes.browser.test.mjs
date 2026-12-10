@@ -148,10 +148,12 @@ test("F3 + F6: layout changes reuse the running live connection; dividers and mi
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
     assert.equal(await divider.getAttribute("aria-valuenow"), "60");
-    await page.getByRole("button", { name: "Minimise Liquidation map" }).click();
+    // (#614 B7: on Spot the Futures-only Liquidation map starts minimised.)
     assert.equal(await page.locator('#of-panels [data-panel="liquidation"]').getAttribute("class"), "of-panel card is-minimised");
+    await page.getByRole("button", { name: "Minimise Footprint" }).click();
+    await page.getByRole("button", { name: "Expand Footprint" }).click();
     const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("spot-research.panel-sizes.v1")));
-    assert.deepEqual(saved.minimised, ["liquidation"]);
+    assert.deepEqual([saved.minimised, saved.spotLiquidationOpen], [[], false]);
     assert.ok(Math.abs(saved.sizes.heatmap / (saved.sizes.heatmap + saved.sizes.footprint) - 0.6) < 1e-9);
     assert.match(await page.locator("#of-panels").evaluate((node) => node.style.getPropertyValue("--panel-columns")), /^2\.6rem 8px minmax\(0, 1\.2fr\) 8px minmax\(0, 0\.8fr\)$/);
     assert.ok(requests.every((request) => request.method === "GET"), "the live view never writes to the backend");
