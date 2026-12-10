@@ -1,11 +1,14 @@
 """Local-only forward (prospective) stage API for protocol v2 candidates (E2f2).
 
 - ``POST /api/research/forward/verdicts`` imports one owner study report as a
-  C-109v1 verdict (digests checked, append-only, identical re-import returns
-  the stored record).
+  C-109v1/v2 verdict plus its C-109v3 hurdle rows (digests checked,
+  append-only; a re-import of the same bytes returns the stored verdict and
+  attaches its hurdles once; a different file for a stored study/candidate is
+  refused).
 - ``GET /api/research/forward/verdicts`` lists the imported verdicts: protocol
   v2 study verdicts (C-109v1) under ``items`` and carry / gold study verdicts
-  (C-109v2, RV1 #621) under ``protocol_verdicts``.
+  (C-109v2, RV1 #621) under ``protocol_verdicts``; each with ``hurdles`` or
+  ``hurdles_unavailable`` (FW1 item 3, #638).
 - ``GET /api/research/forward/{strategy_id}?version=1`` replays the frozen
   candidate over the persisted Spot snapshots from the prospective start and
   returns its SIMULATED signals, forward stats and stage status.
@@ -22,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
@@ -57,6 +61,11 @@ from trading_platform_api.research.study_verdict import (
     StudyVerdictRecord,
     verdict_record_from_report,
 )
+from trading_platform_api.research.verdict_hurdles import (
+    UNAVAILABLE_TEXT,
+    VerdictHurdlesRecord,
+    hurdles_record,
+)
 from trading_platform_api.research.walk_forward import V2_STRATEGIES
 from trading_platform_api.spot_research import SpotResearchError
 from trading_platform_api.spot_research_store import MAX_READ_CANDLES
@@ -77,10 +86,28 @@ def error(status: int, code: str, detail: str | None = None) -> StrategySignalAp
     )
 
 
-def view(record: StudyVerdictRecord | ProtocolStudyVerdictRecord) -> dict[str, Any]:
+Verdict = StudyVerdictRecord | ProtocolStudyVerdictRecord
+
+
+def view(record: Verdict) -> dict[str, Any]:
     served: dict[str, Any] = json.loads(canonical_json_dumps(record))
     if isinstance(record, ProtocolStudyVerdictRecord):
         served.update(served_scope(record))  # FW1 item 6 (#638)
+    return served
+
+
+def verdict_view(
+    record: Verdict, hurdles: VerdictHurdlesRecord | None
+) -> dict[str, Any]:
+    """FW1 item 3 (#638): the verdict with its report's hurdle rows, or the
+    reason they are missing (a verdict imported before C-109v3)."""
+    served = view(record)
+    if hurdles is None or hurdles.verdict_id != record.verdict_id:
+        served["hurdles"] = None
+        served["hurdles_unavailable"] = UNAVAILABLE_TEXT
+    else:
+        served["hurdles"] = json.loads(canonical_json_dumps(hurdles.rows))
+        served["hurdles_unavailable"] = None
     return served
 
 
@@ -112,6 +139,22 @@ class ForwardService:
             raise LineageError("Not a protocol study verdict.")
         return record
 
+    async def _read_v3(
+        self, store: SqlAlchemyLineageStore, record_id: str
+    ) -> VerdictHurdlesRecord:
+        key = LineageKey("C-109", record_id, "3")
+        record = (await store.resolve((key,)))[key]
+        if type(record) is not VerdictHurdlesRecord:
+            raise LineageError("Not a verdict hurdles record.")
+        return record
+
+    async def _read_verdict(
+        self, store: SqlAlchemyLineageStore, version: str, record_id: str
+    ) -> Verdict:
+        if version == "1":
+            return await self._read(store, record_id)
+        return await self._read_v2(store, record_id)
+
     async def _ids(self, session: AsyncSession, version: str = "1") -> list[str]:
         ids: list[str] = list(
             (
@@ -131,9 +174,14 @@ class ForwardService:
             raise ValueError("Too many study verdicts.")
         return ids
 
-    async def import_report(
-        self, body: bytes
-    ) -> StudyVerdictRecord | ProtocolStudyVerdictRecord:
+    async def import_report(self, body: bytes) -> tuple[Verdict, VerdictHurdlesRecord]:
+        """Store the verdict and its hurdles (C-109v3) of one report.
+
+        FW1 item 3 (owner decision on #638): keyed by the report SHA-256. A
+        re-import of the same bytes attaches the hurdles to the existing
+        verdict once and creates no second verdict; a different file for a
+        study and candidate that already has a verdict is refused.
+        """
         report_sha256 = sha256(body).hexdigest()
         try:
             report = json.loads(body)
@@ -141,74 +189,128 @@ class ForwardService:
             raise error(422, "FORWARD_REPORT_NOT_JSON") from exc
         if type(report) is not dict:
             raise error(422, "FORWARD_REPORT_NOT_JSON")
-        if report_kind(report) is not None:
-            return await self._import_protocol_report(report, report_sha256)
-        if report.get("report_type") != "LEAN_SPOT_WALK_FORWARD_STUDY":
-            raise error(
-                422,
-                "FORWARD_REPORT_UNKNOWN_TYPE",
-                "Not a recognised study report: accepted are protocol v2 "
-                "walk-forward studies, funding-carry-8h v1, gold-study v1 and "
-                "spot-candidate-tournament v1.",
-            )
+        recorded_at = self.clock()
+        record: Verdict
         try:
-            record = verdict_record_from_report(
-                report, report_sha256=report_sha256, recorded_at=self.clock()
-            )
+            if report_kind(report) is not None:
+                record = protocol_verdict_from_report(
+                    report, report_sha256=report_sha256, recorded_at=recorded_at
+                )
+            elif report.get("report_type") == "LEAN_SPOT_WALK_FORWARD_STUDY":
+                record = verdict_record_from_report(
+                    report, report_sha256=report_sha256, recorded_at=recorded_at
+                )
+            else:
+                raise error(
+                    422,
+                    "FORWARD_REPORT_UNKNOWN_TYPE",
+                    "Not a recognised study report: accepted are protocol v2 "
+                    "walk-forward studies, funding-carry-8h v1, gold-study v1 and "
+                    "spot-candidate-tournament v1.",
+                )
+            hurdles = hurdles_record(report, record, recorded_at=recorded_at)
         except ValueError as exc:
             raise error(422, "FORWARD_REPORT_REJECTED", str(exc)) from exc
-        async with self.sessions() as session:
-            async with session.begin():
-                await session.execute(
-                    select(
-                        func.pg_advisory_xact_lock(
-                            func.hashtextextended(
-                                "C-109:" + PROFILE + ":" + report_sha256, 0
-                            )
-                        )
-                    )
-                )
-                store = SqlAlchemyLineageStore(session)
-                if str(record.verdict_id) in await self._ids(session):
-                    saved = await self._read(store, str(record.verdict_id))
-                    if saved.report_sha256 != report_sha256:
-                        raise LineageError("Corrupt study verdict identity.")
-                    return saved
-                await store.append(record)
-                if await self._read(store, str(record.verdict_id)) != record:
-                    raise LineageError("Study verdict transaction readback failed.")
-            return record
+        return await self._store(record, hurdles)
 
-    async def _import_protocol_report(
-        self, report: dict[str, Any], report_sha256: str
-    ) -> ProtocolStudyVerdictRecord:
-        try:
-            record = protocol_verdict_from_report(
-                report, report_sha256=report_sha256, recorded_at=self.clock()
-            )
-        except ValueError as exc:
-            raise error(422, "FORWARD_REPORT_REJECTED", str(exc)) from exc
+    async def _same_study(
+        self, session: AsyncSession, store: SqlAlchemyLineageStore, record: Verdict
+    ) -> None:
+        """Refuse a different file for a study and candidate already stored."""
+        version = record.schema_version
+        for value in await self._ids(session, version):
+            saved = await self._read_verdict(store, version, value)
+            if saved.report_sha256 == record.report_sha256:
+                continue
+            clash: list[str] = []
+            if type(saved) is StudyVerdictRecord and type(record) is StudyVerdictRecord:
+                if (
+                    saved.protocol_id,
+                    saved.protocol_version,
+                    saved.strategy_id,
+                    saved.strategy_version,
+                ) == (
+                    record.protocol_id,
+                    record.protocol_version,
+                    record.strategy_id,
+                    record.strategy_version,
+                ):
+                    clash.append(f"{record.strategy_id} v{record.strategy_version}")
+            elif (
+                type(saved) is ProtocolStudyVerdictRecord
+                and type(record) is ProtocolStudyVerdictRecord
+                and (saved.protocol_id, saved.protocol_version)
+                == (record.protocol_id, record.protocol_version)
+            ):
+                stored = {item.candidate_id for item in saved.candidates}
+                clash = [
+                    item.candidate_id
+                    for item in record.candidates
+                    if item.candidate_id in stored
+                ]
+            if clash:
+                raise error(
+                    422,
+                    "FORWARD_REPORT_DIFFERENT_FILE_FOR_SAME_STUDY",
+                    f"{record.protocol_id} v{record.protocol_version} "
+                    f"({', '.join(clash)}) already has a verdict from report "
+                    f"sha256 {saved.report_sha256}; this file "
+                    f"({record.report_sha256}) is a different report for the "
+                    "same study and candidate and is refused. Re-import that "
+                    "exact file to attach its hurdles.",
+                )
+
+    async def _store(
+        self, record: Verdict, hurdles: VerdictHurdlesRecord
+    ) -> tuple[Verdict, VerdictHurdlesRecord]:
+        version = record.schema_version
         async with self.sessions() as session:
             async with session.begin():
+                # One lock for every C-109 import: the same-study check reads
+                # all stored verdicts, so imports are serialised.
                 await session.execute(
                     select(
                         func.pg_advisory_xact_lock(
-                            func.hashtextextended(
-                                "C-109:" + PROFILE + ":" + report_sha256, 0
-                            )
+                            func.hashtextextended("C-109:" + PROFILE + ":import", 0)
                         )
                     )
                 )
                 store = SqlAlchemyLineageStore(session)
-                if str(record.verdict_id) in await self._ids(session, "2"):
-                    saved = await self._read_v2(store, str(record.verdict_id))
-                    if saved.report_sha256 != report_sha256:
+                verdict_id = str(record.verdict_id)
+                if verdict_id in await self._ids(session, version):
+                    saved = await self._read_verdict(store, version, verdict_id)
+                    if saved.report_sha256 != record.report_sha256:
                         raise LineageError("Corrupt study verdict identity.")
-                    return saved
-                await store.append(record)
-                if await self._read_v2(store, str(record.verdict_id)) != record:
-                    raise LineageError("Study verdict transaction readback failed.")
-            return record
+                else:
+                    await self._same_study(session, store, record)
+                    await store.append(record)
+                    saved = await self._read_verdict(store, version, verdict_id)
+                    if saved != record:
+                        raise LineageError("Study verdict transaction readback failed.")
+                hurdles_id = str(hurdles.hurdles_id)
+                if hurdles_id in await self._ids(session, "3"):
+                    attached = await self._read_v3(store, hurdles_id)
+                    if (
+                        attached.report_sha256 != saved.report_sha256
+                        or attached.verdict_id != saved.verdict_id
+                    ):
+                        raise LineageError("Corrupt verdict hurdles identity.")
+                else:
+                    await store.append(hurdles)
+                    attached = await self._read_v3(store, hurdles_id)
+                    if attached != hurdles:
+                        raise LineageError("Hurdles transaction readback failed.")
+            return saved, attached
+
+    async def hurdles(self) -> dict[UUID, VerdictHurdlesRecord]:
+        """The C-109v3 hurdle rows by the verdict id they attach to."""
+        async with self.sessions() as session:
+            store = SqlAlchemyLineageStore(session)
+            result: dict[UUID, VerdictHurdlesRecord] = {}
+            for value in await self._ids(session, "3"):
+                item = await self._read_v3(store, value)
+                result[item.verdict_id] = item
+            return result
 
     async def protocol_verdicts(self) -> list[ProtocolStudyVerdictRecord]:
         async with self.sessions() as session:
@@ -445,7 +547,7 @@ def create_forward_router() -> APIRouter:
         forward = service(request)
 
         async def run() -> dict[str, Any]:
-            return view(await forward.import_report(bytes(body)))
+            return verdict_view(*await forward.import_report(bytes(body)))
 
         return await respond(run())
 
@@ -454,10 +556,15 @@ def create_forward_router() -> APIRouter:
         forward = service(request)
 
         async def run() -> dict[str, Any]:
+            hurdles = await forward.hurdles()
             return {
-                "items": [view(item) for item in await forward.verdicts()],
+                "items": [
+                    verdict_view(item, hurdles.get(item.verdict_id))
+                    for item in await forward.verdicts()
+                ],
                 "protocol_verdicts": [
-                    view(item) for item in await forward.protocol_verdicts()
+                    verdict_view(item, hurdles.get(item.verdict_id))
+                    for item in await forward.protocol_verdicts()
                 ],
             }
 
