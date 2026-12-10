@@ -2,7 +2,7 @@
 // input below is SYNTHETIC (labelled; not market data or real results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { axisLabel, MAX_WINDOW_MS, MIN_WINDOW_MS, panTime, priceProjection, zoomTime } from "../../apps/web/src/bookmap-view.mjs";
+import { axisLabel, MAX_WINDOW_MS, MIN_WINDOW_MS, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "../../apps/web/src/bookmap-view.mjs";
 
 test("K1 time zoom and pan: clamped to 10 s – 60 min; panning back to now follows live", () => {
   assert.equal(zoomTime(60_000, 0.8), 48_000);
@@ -27,4 +27,16 @@ test("K1 price scale: linear and log projections invert; % labels change from th
   assert.equal(axisLabel(101, { mode: "percent", base: 100, decimals: 0 }), "+1.00%");
   assert.equal(axisLabel(99.5, { mode: "percent", base: 100, decimals: 0 }), "-0.50%");
   assert.equal(axisLabel(47_550.4, { mode: "linear", base: 100, decimals: 0 }), "47550");
+});
+
+test("K2 mouse maths: wheel zooms time (Shift/Ctrl+wheel price); price-axis drag scales about the centre, never pans", () => {
+  assert.deepEqual(wheelZoom({ deltaY: 100 }), { target: "time", factor: 1.15 });
+  assert.deepEqual(wheelZoom({ deltaY: -100, ctrlKey: true }), { target: "price", factor: 1 / 1.15 });
+  assert.deepEqual(wheelZoom({ deltaY: 0, deltaX: 100, shiftKey: true }), { target: "price", factor: 1.15 }, "Shift+wheel as deltaX");
+  assert.equal(wheelZoom({ deltaY: 0 }), null);
+  const span = 360;
+  assert.equal(scaleSpanByDrag(span, 0, 400), span);
+  assert.ok(scaleSpanByDrag(span, 100, 400) > span, "drag down widens");
+  assert.ok(scaleSpanByDrag(span, -100, 400) < span, "drag up narrows");
+  assert.ok(Math.abs(scaleSpanByDrag(scaleSpanByDrag(span, 80, 400), -80, 400) - span) < 1e-9, "dragging back restores");
 });

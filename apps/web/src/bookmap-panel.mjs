@@ -9,7 +9,7 @@
 // view — not evidence: nothing is stored or sent.
 import { bookLevels } from "./live-feed.mjs";
 import { GROUPINGS, groupStep, ladderRows, shortSize } from "./bookmap-data.mjs";
-import { axisLabel, MIN_WINDOW_MS, panTime, priceProjection, zoomTime } from "./bookmap-view.mjs";
+import { axisLabel, MIN_WINDOW_MS, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
 
 export const PRESETS = Object.freeze([
   Object.freeze({ id: "scalp", label: "Scalp", minutes: 2 }),
@@ -100,7 +100,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   const canvas = node("canvas", "bm-canvas");
   canvas.tabIndex = 0;
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "Bookmap-style live view: resting book heatmap with the current book projected right of now, last-trade line, trade bubbles and volume. Live view — not evidence. Left and right arrows pan time, up and down move price, plus and minus zoom time, L follows live, C centers price.");
+  canvas.setAttribute("aria-label", "Bookmap-style live view: resting book heatmap with the current book projected right of now, last-trade line, trade bubbles and volume. Live view — not evidence. Wheel zooms time, Shift or Ctrl plus wheel zooms price, drag pans, drag the price axis to scale price, double-click resets. Left and right arrows pan time, up and down move price, plus and minus zoom time, L follows live, C centers price.");
   stage.append(canvas);
   body.append(stage);
   const note = node("p", "bm-note card-note");
@@ -644,17 +644,21 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     requestFrame(loop);
   };
 
-  // Pointer: drag pans time (stops following) and price (stops centring);
-  // wheel zooms price; double-click returns to live and centred.
+  // #644 K2 pointer: drag on the plot pans time (stops following) and price
+  // (Auto off); drag on the price axis scales price (Auto off); wheel zooms
+  // time, Shift/Ctrl+wheel zooms price; double-click resets.
   let drag = null;
+  const onAxis = (x) => view.geometry && x >= view.geometry.L.width - AXIS_W;
+  const localX = (event) => event.clientX - canvas.getBoundingClientRect().left;
   canvas.addEventListener("pointerdown", (event) => {
     if (!view.geometry) return;
     canvas.setPointerCapture?.(event.pointerId);
-    drag = { x: event.clientX, y: event.clientY, right: view.geometry.right, center: view.center, moved: false };
+    drag = { x: event.clientX, y: event.clientY, right: view.geometry.right, center: view.center, span: view.span, axis: onAxis(localX(event)), moved: false };
   });
   canvas.addEventListener("pointermove", (event) => {
     const rect = canvas.getBoundingClientRect();
     view.pointer = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    canvas.style.cursor = (drag?.axis ?? onAxis(view.pointer.x)) ? "ns-resize" : drag ? "grabbing" : "crosshair";
     dirty = true;
     const geometry = view.geometry;
     if (geometry && view.pointer.x < geometry.L.nowX) onCrosshair(Math.floor((geometry.right - (geometry.L.nowX - view.pointer.x) / geometry.pxPerMs) / 1000));
@@ -663,6 +667,13 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     const dy = event.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) < 3 && !drag.moved) return;
     drag.moved = true;
+    if (drag.axis) {
+      view.auto = false;
+      view.span = scaleSpanByDrag(drag.span, dy, geometry.L.heatH);
+      syncControls();
+      invalidate();
+      return;
+    }
     if (Math.abs(dx) > 2) {
       view.follow = false;
       view.rightTime = Math.min(now(), drag.right - dx / geometry.pxPerMs);
@@ -682,8 +693,12 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   canvas.addEventListener("pointerleave", () => { view.pointer = null; dirty = true; });
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
-    if (view.span) view.span *= event.deltaY > 0 ? 1.15 : 1 / 1.15;
-    dirty = true;
+    const zoom = wheelZoom(event);
+    if (!zoom) return;
+    if (zoom.target === "time") zoomBy(zoom.factor);
+    else if (view.span) { view.auto = false; view.span *= zoom.factor; }
+    syncControls();
+    invalidate();
   }, { passive: false });
   canvas.addEventListener("dblclick", act(reset));
   canvas.addEventListener("keydown", (event) => {

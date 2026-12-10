@@ -52,3 +52,18 @@ export function axisLabel(price, { mode, base, decimals }) {
   }
   return price.toFixed(decimals);
 }
+
+// K2 wheel: time zoom by default; Shift+wheel or Ctrl+wheel zooms price.
+// (Shift+wheel arrives as deltaX in some browsers.) Down/away = zoom out.
+export function wheelZoom({ deltaY = 0, deltaX = 0, shiftKey = false, ctrlKey = false }) {
+  const delta = deltaY || deltaX;
+  if (!delta) return null;
+  return { target: shiftKey || ctrlKey ? "price" : "time", factor: delta > 0 ? 1.15 : 1 / 1.15 };
+}
+
+// K2 price-axis drag scales the price range about its centre (like the
+// Footprint / chart axes): dragging down widens it, up narrows it.
+export function scaleSpanByDrag(span, dy, height) {
+  if (!Number.isFinite(span) || !Number.isFinite(dy) || !(height > 0)) return span;
+  return span * Math.exp((dy * 2) / height);
+}

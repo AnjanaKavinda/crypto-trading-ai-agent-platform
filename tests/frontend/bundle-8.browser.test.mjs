@@ -150,3 +150,41 @@ test("K1: Bookmap toolbar has +, −, ◀ ▶, Reset, Auto, Log and %; + / − z
     await page.close();
   }
 });
+
+test("K2: wheel zooms time; Shift+wheel zooms price; dragging the price axis scales price (centre kept, not a pan); double-click resets", async () => {
+  const { page, sockets } = await openDesk({ layout: "panels" });
+  try {
+    await liveBookmap(page, sockets);
+    const canvas = page.locator(`${BM} canvas`);
+    const box = await canvas.boundingBox();
+    const windowBefore = Number(await data(page, "windowMs"));
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4);
+    await page.mouse.wheel(0, 300);
+    await until(page, ([selector, value]) => Number(document.querySelector(selector).dataset.windowMs) > value, [BM, windowBefore]);
+    assert.equal(await data(page, "auto"), "true", "time zoom keeps the Auto price scale");
+    const spanBefore = Number(await data(page, "priceSpan"));
+    await page.keyboard.down("Shift");
+    await page.mouse.wheel(0, -300);
+    await page.keyboard.up("Shift");
+    await until(page, ([selector, value]) => Number(document.querySelector(selector).dataset.priceSpan) < value, [BM, spanBefore]);
+    assert.equal(await data(page, "auto"), "false", "price zoom turns Auto off");
+    // Drag down on the price axis: the range widens about the same centre.
+    const top = Number(await data(page, "priceTop"));
+    const bottom = Number(await data(page, "priceBottom"));
+    const axisX = box.x + box.width - 20;
+    await page.mouse.move(axisX, box.y + 120);
+    await page.mouse.down();
+    await page.mouse.move(axisX, box.y + 160, { steps: 4 });
+    await page.mouse.move(axisX, box.y + 200, { steps: 4 });
+    await page.mouse.up();
+    await until(page, ([selector, value]) => Number(document.querySelector(selector).dataset.priceSpan) > value * 1.2, [BM, top - bottom]);
+    const centre = (Number(await data(page, "priceTop")) + Number(await data(page, "priceBottom"))) / 2;
+    assert.ok(Math.abs(centre - (top + bottom) / 2) < 1e-6, `scaled about the centre (${centre} vs ${(top + bottom) / 2}), not panned`);
+    assert.equal(await data(page, "follow"), "true", "an axis drag does not pan time");
+    await page.mouse.dblclick(box.x + box.width * 0.4, box.y + box.height * 0.4);
+    await until(page, (selector) => document.querySelector(selector).dataset.auto === "true", BM);
+    assert.equal(await data(page, "follow"), "true");
+  } finally {
+    await page.close();
+  }
+});
