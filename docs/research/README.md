@@ -426,6 +426,63 @@ accessed and no claim is created. A failed/interrupted claimed holdout stays
 consumed; there is no automatic retry or claim deletion. Local owner-controlled
 files are not a tamper-proof external ledger. No PASS grants trading authority.
 
+## Intraday Futures study: `intraday-futures-v1` (IF1, simulation only)
+
+Implements the [owner-approved pre-registration](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7441185088)
+(`owner-answer:IF1`): rules I1 `breakout-atr`, I2 `trend-pullback` and I3
+`session-vwap-reversion` on 15m and 1h (6 tests), long and short, on the 13
+USDⓈ-M perpetuals, 1x isolated, 1,000 USDT, notional = equity / 13, taker fee
+5 bps and slippage 3 bps (BTC, ETH) or 5 bps per side, funding as settled, and
+every result again at 1.5x fees and slippage. No parameter can be changed; a
+change is a new version. Research only: no trading, promotion or live authority.
+
+**Inputs** (in `research-data/futures/um-futures`, from the chunked fetch
+above, starting at the fixed warm-up start 2020-06-01): for each symbol
+`klines` and `mark` at 15m and 1h, and its one funding file. Plus a margin
+file, `--margin-tiers`, in the carry-study format with tier-1 values for all
+13 symbols (carry Amendment 1 rule: Binance's current published values applied
+to the whole period; the owner supplies it with its source URL and retrieval
+time). Every file is validated before anything is evaluated; a missing,
+short or changed file stops the run with nothing evaluated.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research intraday-futures `
+  --protocol intraday-futures-v1 --data research-data/futures `
+  --margin-tiers research-data/futures/if1-margin-tiers.json `
+  --out research-output/intraday-futures --stage development
+# Review the development report; then, once:
+.venv\Scripts\python -m trading_platform_api.research intraday-futures `
+  --protocol intraday-futures-v1 --data research-data/futures `
+  --margin-tiers research-data/futures/if1-margin-tiers.json `
+  --out research-output/intraday-futures --stage holdout
+```
+
+- **Holdout lock:** development (2021-01-01 → 2026-06-04) reads no candle at
+  or after 2026-06-05. `--stage development` writes `intraday-futures-v1.json`
+  once (with its SHA256) and stops. `--stage holdout` re-validates the same
+  files, protocol and margin file against that frozen result (any difference:
+  refused, nothing claimed), creates the exclusive claim
+  `.intraday-futures-v1-holdout.claim.json` in the data directory, and only
+  then evaluates the holdout (2026-06-05 → 2026-12-04), once. A second holdout
+  run is refused; an interrupted one consumes the claim.
+- **Preflight (fails closed before any evaluation):** every file present and
+  valid, candles and marks through the holdout end, funding covering the whole
+  range, a traded perpetual bar and a mark at every funding settlement (both
+  timeframes), and margin tiers covering 0 → 4 × capital for every symbol over
+  the whole range (carry Amendment 1).
+- **Report:** per test, at 1x and 1.5x costs: trades, expectancy (net return
+  per trade on its notional), the bootstrap lower bound (20,000 resamples, seed
+  20261205, one-sided 5%/6), marked-to-market max drawdown, net return, the
+  four development windows, splits by symbol and side, exit reasons,
+  liquidations, capped entries, buy-and-hold and cash references; every
+  hurdle with its value and threshold; the verdict (PASS_TO_FORWARD /
+  INCONCLUSIVE / FAIL). The `assumptions` list records each interpretation the
+  pre-registration text left open, fixed in code before any result existed;
+  `exchange_events` lists accepted data events (e.g. the 2023-11-10 03:45 15m
+  mark gap).
+- **Run time and memory:** files are streamed bar by bar (not loaded whole);
+  expect minutes, not hours, on a laptop.
+
 ## Spot data integrity
 
 A candle file is rejected if it has a gap, a misaligned or unclosed candle,
