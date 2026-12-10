@@ -66,6 +66,14 @@ MAX_ROWS = 200_000
 FUNDING_SNAP_TOLERANCE_MS = 1_000
 # Amendment 3: the longest run of missing 1h candles accepted as a trading halt.
 MAX_HALT_HOURS = 3
+# owner-answer:xauusdt-funding-gap (#516, #629): for these symbols only, a
+# regular funding settlement missing from Binance's history is accepted as an
+# exchange event with no funding paid or received at that time (nothing is
+# interpolated). Fail closed above MAX_MISSING_SETTLEMENTS in the whole range,
+# or on 2 or more missing in a row.
+MISSING_SETTLEMENT_SYMBOLS = ("XAUUSDT",)
+MAX_MISSING_SETTLEMENTS = 3
+MAX_MISSING_IN_A_ROW = 1
 
 
 def interval_ms(interval: str) -> int:
@@ -123,6 +131,9 @@ def validate_rows(
     two regular settlements, are accepted unchanged and returned as events.
     Amendment 3: a run of at most ``MAX_HALT_HOURS`` missing 1h candles is
     accepted as a trading halt (the cross-market rule is checked by callers).
+    XAUUSDT funding-gap rule: a missing regular settlement followed by a later
+    one on the grid is an event (no funding at that time), within the limits
+    above. A settlement missing at the end of the range still fails closed.
     """
     candle_ms = interval_ms(interval)
     halt_limit = max_halt_candles(interval)
@@ -135,6 +146,7 @@ def validate_rows(
     events: list[str] = []
     previous = -1
     last_short = False
+    missing = 0
     for row in rows:
         try:
             at = int(row[0])
@@ -157,6 +169,34 @@ def validate_rows(
             events.append(f"{symbol} extra funding settlement {_stamp(at)}")
             previous = at
             continue
+        if (
+            dataset == "funding"
+            and symbol in MISSING_SETTLEMENT_SYMBOLS
+            and expected < at < end_ms
+            and (at - expected) % funding_ms == 0
+        ):
+            run = (at - expected) // funding_ms
+            if run > MAX_MISSING_IN_A_ROW:
+                _fail(
+                    symbol,
+                    expected,
+                    f"{run} regular funding settlements missing in a row",
+                )
+            missing += run
+            if missing > MAX_MISSING_SETTLEMENTS:
+                _fail(
+                    symbol,
+                    expected,
+                    f"more than {MAX_MISSING_SETTLEMENTS} regular funding"
+                    " settlements missing",
+                )
+            events += [
+                f"{symbol} missing funding settlement"
+                f" {_stamp(expected + k * funding_ms)}: none published by Binance;"
+                " no funding paid or received"
+                for k in range(run)
+            ]
+            expected = at
         if (
             dataset != "funding"
             and previous >= 0  # a halt needs a candle before it
