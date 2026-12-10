@@ -46,5 +46,6 @@ test("H1/H2/H3 per candidate: a protocol verdict's rows by candidate_id; no rows
   // A field the API does not serve at all says what it needs.
   assert.equal(candidateHurdles({}, null, []).note, "Unavailable: needs hurdles in GET /api/research/forward/verdicts");
   assert.equal(codeCommitText({}), "Unavailable: needs code_commit in GET /api/research/forward/verdicts");
-  assert.equal(codeCommitText({ code_commit: "0c4469c2facb866b095a4e971176ca1b3b30cdab" }), "code commit: 0c4469c2facb866b095a4e971176ca1b3b30cdab");
+  const commit = "1".repeat(40); // SYNTHETIC commit id
+  assert.equal(codeCommitText({ code_commit: commit }), `code commit: ${commit}`);
 });
