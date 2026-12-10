@@ -83,6 +83,7 @@ from trading_platform_api.research.protocol_verdict import (
 )
 from trading_platform_api.research.signal_record import SignalRecord
 from trading_platform_api.research.study_verdict import StudyVerdictRecord
+from trading_platform_api.research.verdict_hurdles import VerdictHurdlesRecord
 from trading_platform_api.strategy.contracts import (
     SignalCandidate,
     StrategyEligibility,
@@ -141,6 +142,7 @@ def _reference_content_sha256(record: object) -> str:
         or type(record) is OwnerTradeOutcome
         or type(record) is StudyVerdictRecord
         or type(record) is ProtocolStudyVerdictRecord
+        or type(record) is VerdictHurdlesRecord
         or type(record) is SignalRecord
     ):
         return record.content_sha256
@@ -219,6 +221,7 @@ def references(record: object) -> tuple[Reference, ...]:
         or type(record) is OwnerTradeOutcome
         or type(record) is StudyVerdictRecord
         or type(record) is ProtocolStudyVerdictRecord
+        or type(record) is VerdictHurdlesRecord
         or type(record) is SignalRecord
     ):
         return _typed_contract_references(record)

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -31,9 +32,42 @@ MAX_FILES = 64
 MAX_CANDIDATES = 20
 FUTURES_CARRY = "FUTURES_CARRY"
 GOLD_STUDY = "GOLD_STUDY"
+# FW1 item 5 (claude-correction:fw1-additions, #638): the Spot candidate
+# tournament v1 report. One entry per candidate (overall verdict, with each
+# set's hurdle result as a reason) plus one per candidate for the S5 gold check.
+TOURNAMENT = "SPOT_CANDIDATE_TOURNAMENT"
+# Each tournament row's role has its own statuses (Codex review on #640).
+TOURNAMENT_OVERALL = frozenset(
+    {"TOURNAMENT_PASS", "PROVISIONAL_PASS", "FAIL", "INCONCLUSIVE"}
+)
+TOURNAMENT_GOLD = frozenset(
+    {"GOLD_PASS", "GOLD_FAIL", "GOLD_INCONCLUSIVE", "UNAVAILABLE"}
+)
+# FW1 item 8 (claude-correction:fw1-spot-trend-holdout, #516): the protocol
+# v1 ``spot-trend-holdout`` report of ``ema-trend-atr-stop`` v1. The digests
+# are the frozen definitions the operator recomputed at f29ca2d; the report
+# records no code commit, and the record says so instead of inferring one.
+SPOT_TREND_HOLDOUT = "SPOT_TREND_HOLDOUT"
+SPOT_TREND_PROTOCOL_SHA256 = "4ab04210f174187f2a1aa2cafcd98182099ece64f0e6601161a36352c5a6bac5"  # pragma: allowlist secret
+SPOT_TREND_STRATEGY_SHA256 = "534253499a2fd5e5dc605b7c7c0f5dcac4a59c1a14ac11f75ac85bc169b05e9a"  # pragma: allowlist secret
+CODE_COMMIT_NOT_RECORDED = "code_commit: not recorded in report"
+SPOT_TREND_TIMEFRAME = "4h"
 CANDIDATE_STATUSES = {
     FUTURES_CARRY: frozenset({"PASS", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"}),
     GOLD_STUDY: frozenset({"GOLD_HIST_PASS", "FAIL", "INCONCLUSIVE"}),
+    SPOT_TREND_HOLDOUT: frozenset({"PASS", "FAIL", "INCONCLUSIVE"}),
+    TOURNAMENT: frozenset(
+        {
+            "TOURNAMENT_PASS",
+            "PROVISIONAL_PASS",
+            "FAIL",
+            "INCONCLUSIVE",
+            "GOLD_PASS",
+            "GOLD_FAIL",
+            "GOLD_INCONCLUSIVE",
+            "UNAVAILABLE",
+        }
+    ),
 }
 
 
@@ -118,6 +152,12 @@ class ProtocolStudyVerdictRecord:
             raise ValueError("Candidate ids must be unique.")
         allowed = CANDIDATE_STATUSES[self.report_kind]
         for item in candidates:
+            if self.report_kind == TOURNAMENT:
+                allowed = (
+                    TOURNAMENT_GOLD
+                    if item.candidate_id.endswith("-S5")
+                    else TOURNAMENT_OVERALL
+                )
             if item.status not in allowed:
                 raise ValueError(
                     f"Unknown {self.report_kind} verdict status {item.status!r}."
@@ -311,10 +351,327 @@ def _gold(
     )
 
 
+def _tournament(
+    report: dict[str, Any], report_sha256: str, recorded_at: datetime
+) -> ProtocolStudyVerdictRecord:
+    from trading_platform_api.research.report import _jsonable
+    from trading_platform_api.research.strategy import TOURNAMENT_CANDIDATES
+    from trading_platform_api.research.tournament import TournamentProtocol
+
+    protocol = TournamentProtocol()
+    frozen_protocol = _jsonable(
+        {**protocol.describe(), "content_sha256": protocol.content_sha256}
+    )
+    if report.get("protocol") != frozen_protocol:
+        raise ValueError(
+            "The tournament report's protocol is not the pre-registered v1 "
+            "(description or digest differs)."
+        )
+    expected = dict(TOURNAMENT_CANDIDATES)
+    rows = report.get("candidates")
+    if type(rows) is not list:
+        raise ValueError("The tournament report lists no candidates.")
+    candidates: list[CandidateVerdict] = []
+    for row in rows:
+        cid = row["candidate_id"]
+        strategy = expected.get(cid)
+        frozen = (
+            None
+            if strategy is None
+            else _jsonable(
+                {**strategy.describe(), "content_sha256": strategy.content_sha256}
+            )
+        )
+        if strategy is None or row["strategy"] != frozen:
+            raise ValueError(
+                f"Tournament candidate {cid!r} is not the pre-registered rule."
+            )
+        reasons = list(_reasons(row["verdict"]["reasons"]))
+        for name, label in (("S1", "H1"), ("S2", "H2"), ("S3", "H3")):
+            item = row["sets"].get(name)
+            hurdle = None if type(item) is not dict else item.get("hurdle")
+            if type(hurdle) is dict:
+                met = "PASS" if hurdle.get("met") is True else "FAIL"
+                detail = ", ".join(_reasons(hurdle.get("reasons")))
+                reasons.append(f"{name} {label} {met}: {detail}")
+            elif type(item) is dict:
+                reasons.append(f"{name} {item.get('status', 'UNAVAILABLE')}")
+        common = {
+            "strategy_id": strategy.strategy_id,
+            "strategy_version": str(strategy.version),
+            "strategy_sha256": strategy.content_sha256,
+        }
+        candidates.append(
+            CandidateVerdict(
+                candidate_id=cid,
+                status=str(row["verdict"]["status"]),
+                reasons=tuple(reasons),
+                **common,
+            )
+        )
+        gold = row["gold_verdict"]
+        candidates.append(
+            CandidateVerdict(
+                candidate_id=f"{cid}-S5",
+                status=str(gold["status"]),
+                reasons=_reasons(gold["reasons"]),
+                **common,
+            )
+        )
+    if sorted(
+        item.candidate_id for item in candidates if "-" not in item.candidate_id
+    ) != sorted(expected):
+        raise ValueError("The tournament report must list C1 to C9 exactly once.")
+    data = report.get("datasets")
+    if type(data) is not dict:
+        raise ValueError("The tournament report lacks its datasets.")
+    included = {
+        "S1": data["S1"],
+        "S2": data["S2"]["included"],
+        "S3": data["S3"]["included"],
+        "S5": data["S5"]["included"],
+    }
+    files = [
+        StudyFile(
+            name,
+            str(item["symbol"]),
+            f"spot_{item['timeframe']}",
+            str(item["content_sha256"]),
+        )
+        for name, items in included.items()
+        for item in items
+    ]
+    created = report.get("created_at")
+    if type(created) is not str:
+        raise ValueError("The tournament report lacks its creation time.")
+    return ProtocolStudyVerdictRecord(
+        report_sha256=report_sha256,
+        report_kind=TOURNAMENT,
+        report_created_at=datetime.fromisoformat(created.replace("Z", "+00:00")),
+        report_self_sha256=None,
+        protocol_id=protocol.protocol_id,
+        protocol_version=str(protocol.version),
+        protocol_sha256=protocol.content_sha256,
+        candidates=tuple(candidates),
+        files=tuple(files),
+        recorded_at=recorded_at,
+    )
+
+
+def _number(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    if type(value) is not str:
+        raise ValueError("A holdout figure in the report is not decimal text.")
+    try:
+        number = Decimal(value)
+    except InvalidOperation as exc:
+        raise ValueError("A holdout figure in the report is not a decimal.") from exc
+    if not number.is_finite():
+        raise ValueError("A holdout figure in the report is not finite.")
+    return number
+
+
+def _spot_trend_verdict(
+    report: dict[str, Any], protocol: Any
+) -> tuple[str, tuple[str, ...]]:
+    """``evaluation.decide`` re-applied to the report's own holdout figures.
+
+    The figures cannot be recomputed without the candle files; this proves the
+    stored verdict is the one the frozen rules give for the evidence the report
+    states (an edited status or reasons is refused). The file itself is bound
+    by its sha256, which the operator verified.
+    """
+    evidence = report["holdout_evidence"]
+    trades = evidence["pooled"]["trades"]
+    if type(trades) is not int or trades < 0:
+        raise ValueError("The report's holdout trade count is invalid.")
+    if trades < protocol.min_holdout_trades:
+        return "INCONCLUSIVE", (
+            f"INSUFFICIENT_SAMPLE: {trades} holdout trades < "
+            f"{protocol.min_holdout_trades}",
+        )
+    expectancy = _number(evidence["pooled"]["expectancy"])
+    total = _number(evidence["portfolio"]["total_return"])
+    drawdown = _number(evidence["portfolio"]["max_drawdown"])
+    ratio = _number(evidence["portfolio"]["return_to_drawdown"])
+    hold_total = _number(evidence["buy_and_hold_portfolio"]["total_return"])
+    hold_ratio = _number(evidence["buy_and_hold_portfolio"]["return_to_drawdown"])
+    if expectancy is None or total is None or drawdown is None or hold_total is None:
+        raise ValueError("The report's holdout evidence is incomplete.")
+    failures: list[str] = []
+    if expectancy <= 0:
+        failures.append("NON_POSITIVE_EXPECTANCY_AFTER_COSTS")
+    if total <= 0:
+        failures.append("DOES_NOT_BEAT_CASH")
+    if drawdown > protocol.max_portfolio_drawdown:
+        failures.append("PORTFOLIO_DRAWDOWN_LIMIT_EXCEEDED")
+    for item in report["datasets"]:
+        name = str(item["symbol"])
+        symbol_drawdown = _number(
+            report["per_symbol"][name]["holdout"]["strategy_curve"]["max_drawdown"]
+        )
+        if symbol_drawdown is None:
+            raise ValueError(f"The report lacks {name}'s holdout drawdown.")
+        if symbol_drawdown > protocol.max_symbol_drawdown:
+            failures.append(
+                f"SYMBOL_DRAWDOWN_LIMIT_EXCEEDED: {name} {(symbol_drawdown * 100):.2f}%"
+            )
+    if hold_ratio is not None and (
+        ratio is None
+        and total <= hold_total
+        or ratio is not None
+        and ratio < hold_ratio
+    ):
+        failures.append("DOES_NOT_BEAT_BUY_AND_HOLD_RISK_ADJUSTED")
+    if failures:
+        return "FAIL", tuple(failures)
+    weak: list[str] = []
+    factor = _number(evidence["pooled"]["profit_factor"])
+    if factor is not None and factor < protocol.min_profit_factor:
+        weak.append("PROFIT_FACTOR_BELOW_THRESHOLD")
+    lower = _number(evidence["bootstrap_lower_bound_mean_return"])
+    if lower is None or lower <= 0:
+        weak.append("EXPECTANCY_NOT_DISTINGUISHABLE_FROM_ZERO")
+    if weak:
+        return "INCONCLUSIVE", tuple(weak)
+    return "PASS", ("ALL_PREREGISTERED_CRITERIA_MET",)
+
+
+def _spot_trend(
+    report: dict[str, Any], report_sha256: str, recorded_at: datetime
+) -> ProtocolStudyVerdictRecord:
+    """``spot-trend-holdout`` v1 / ``ema-trend-atr-stop`` v1 (``report.run_study``)."""
+    from trading_platform_api.research.evaluation import EvaluationProtocol
+    from trading_platform_api.research.report import METHOD_VERSION
+    from trading_platform_api.research.strategy import EmaTrendAtrStop
+
+    protocol, strategy = EvaluationProtocol(), EmaTrendAtrStop()
+    # Both frozen digests must still be what the operator verified at f29ca2d.
+    if (
+        protocol.content_sha256 != SPOT_TREND_PROTOCOL_SHA256
+        or strategy.content_sha256 != SPOT_TREND_STRATEGY_SHA256
+    ):
+        raise ValueError("The frozen spot-trend-holdout v1 definitions changed.")
+    if report.get("method_version") != METHOD_VERSION:
+        raise ValueError(f"The report's method is not {METHOD_VERSION}.")
+    if report.get("protocol") != {
+        **protocol.describe(),
+        "content_sha256": SPOT_TREND_PROTOCOL_SHA256,
+    }:
+        raise ValueError(
+            "The report's protocol is not the frozen spot-trend-holdout v1."
+        )
+    if report.get("strategy") != {
+        **strategy.describe(),
+        "content_sha256": SPOT_TREND_STRATEGY_SHA256,
+    }:
+        raise ValueError(
+            "The report's strategy is not the frozen ema-trend-atr-stop v1."
+        )
+    verdict = report["verdict"]
+    status = verdict["status"]
+    if status not in CANDIDATE_STATUSES[SPOT_TREND_HOLDOUT]:
+        raise ValueError(f"Unknown spot-trend-holdout verdict status {status!r}.")
+    datasets = report["datasets"]
+    if type(datasets) is not list or not datasets:
+        raise ValueError("The report lists no datasets.")
+    # The CLI registers this strategy/protocol pair on 4h only (Codex, #645).
+    if any(str(item["timeframe"]) != SPOT_TREND_TIMEFRAME for item in datasets):
+        raise ValueError(
+            f"The report's datasets are not all {SPOT_TREND_TIMEFRAME}, the"
+            " registered timeframe of ema-trend-atr-stop v1."
+        )
+    expected = _spot_trend_verdict(report, protocol)
+    if (status, tuple(verdict["reasons"])) != expected:
+        raise ValueError(
+            "The report's verdict does not follow from its own holdout evidence"
+            f" under spot-trend-holdout v1 (expected {expected[0]}:"
+            f" {', '.join(expected[1])})."
+        )
+    files = [
+        StudyFile(
+            "development+holdout",
+            str(item["symbol"]),
+            f"spot_{item['timeframe']}",
+            str(item["content_sha256"]),
+        )
+        for item in datasets
+    ]
+    created = report.get("created_at")
+    if type(created) is not str:
+        raise ValueError("The report lacks its creation time.")
+    return ProtocolStudyVerdictRecord(
+        report_sha256=report_sha256,
+        report_kind=SPOT_TREND_HOLDOUT,
+        report_created_at=datetime.fromisoformat(created.replace("Z", "+00:00")),
+        report_self_sha256=None,
+        protocol_id=protocol.protocol_id,
+        protocol_version=str(protocol.version),
+        protocol_sha256=SPOT_TREND_PROTOCOL_SHA256,
+        candidates=(
+            CandidateVerdict(
+                candidate_id=strategy.strategy_id,
+                strategy_id=strategy.strategy_id,
+                strategy_version=str(strategy.version),
+                strategy_sha256=SPOT_TREND_STRATEGY_SHA256,
+                status=status,
+                reasons=_reasons(verdict["reasons"]) + (CODE_COMMIT_NOT_RECORDED,),
+            ),
+        ),
+        files=tuple(files),
+        recorded_at=recorded_at,
+    )
+
+
+# The judged data sets of each kind (informational sets such as gold's GI and
+# the carry margin binding are not instruments of the verdict).
+_JUDGED_SETS = {
+    FUTURES_CARRY: ("development", "holdout", "unseen"),
+    GOLD_STUDY: ("GU+GD",),
+    TOURNAMENT: ("S1", "S2", "S3", "S5"),
+    SPOT_TREND_HOLDOUT: ("development+holdout",),
+}
+
+
+def served_scope(record: ProtocolStudyVerdictRecord) -> dict[str, Any]:
+    """FW1 item 6 (claude-correction:fw1-additions): the verdict's timeframe
+    and the real symbols of each judged set, as stored; never "ALL"."""
+    sets = _JUDGED_SETS[record.report_kind]
+    by_set: dict[str, list[str]] = {}
+    for item in record.files:
+        if item.data_set in sets and item.symbol != "ALL":
+            symbols = by_set.setdefault(item.data_set, [])
+            if item.symbol not in symbols:
+                symbols.append(item.symbol)
+    if record.report_kind == FUTURES_CARRY:
+        # Carry trades on 1h data; decisions at the 00/08/16 UTC settlements.
+        timeframe: str | None = "1h"
+    else:
+        intervals = {
+            item.dataset.removeprefix("spot_")
+            for item in record.files
+            if item.data_set in sets and item.dataset.startswith("spot_")
+        }
+        timeframe = intervals.pop() if len(intervals) == 1 else None
+    instruments: list[str] = []
+    for symbols in by_set.values():
+        instruments.extend(s for s in symbols if s not in instruments)
+    return {
+        "timeframe": timeframe,
+        "instruments": instruments,
+        "instruments_by_set": by_set,
+    }
+
+
 def report_kind(report: dict[str, Any]) -> str | None:
-    """FUTURES_CARRY, GOLD_STUDY or None (not a schema-2 report)."""
+    """FUTURES_CARRY, GOLD_STUDY, TOURNAMENT, SPOT_TREND_HOLDOUT or None."""
+    if report.get("report_type") == "LEAN_SPOT_STRATEGY_STUDY":
+        return SPOT_TREND_HOLDOUT
     if report.get("report_type") == GOLD_STUDY:
         return GOLD_STUDY
+    if report.get("report_type") == TOURNAMENT:
+        return TOURNAMENT
     strategy = report.get("strategy")
     if (
         "report_type" not in report
@@ -336,6 +693,10 @@ def protocol_verdict_from_report(
             return _carry(report, report_sha256, recorded_at)
         if kind == GOLD_STUDY:
             return _gold(report, report_sha256, recorded_at)
+        if kind == TOURNAMENT:
+            return _tournament(report, report_sha256, recorded_at)
+        if kind == SPOT_TREND_HOLDOUT:
+            return _spot_trend(report, report_sha256, recorded_at)
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError(f"The {kind} report is incomplete or malformed.") from exc
     raise ValueError("Not a recognised study report.")
