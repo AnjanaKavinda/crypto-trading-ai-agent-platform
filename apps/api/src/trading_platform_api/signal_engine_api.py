@@ -156,28 +156,35 @@ async def paxg_stage(
     through the latest closed day cannot be read or verified.
     """
     try:
-        symbol, candles = await stitched_history(
-            spot,
-            PAXG_INSTRUMENT,
-            "1d",
-            start=PAXG_HISTORY_START,
-            step=timedelta(days=1),
-            correlation_id=correlation_id,
-        )
-        record = paxg_forward_record(
-            CandleSeries(
-                source=SOURCE_ID,
-                venue="BINANCE-SPOT",
-                symbol=symbol,
-                timeframe="1d",
-                fetched_at=now.astimezone(UTC),
-                candles=candles,
-                content_sha256=_candles_sha256(candles),
-            )
-        )
+        record = await paxg_record(spot, now=now, correlation_id=correlation_id)
     except (StrategySignalApiError, ValueError):
         return "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
     return str(record["stage"]), str(record["reason"])
+
+
+async def paxg_record(
+    spot: Any, *, now: datetime, correlation_id: str | None
+) -> dict[str, Any]:
+    """The E2v C2/PAXG record on the persisted PAXG 1d snapshots (raises)."""
+    symbol, candles = await stitched_history(
+        spot,
+        PAXG_INSTRUMENT,
+        "1d",
+        start=PAXG_HISTORY_START,
+        step=timedelta(days=1),
+        correlation_id=correlation_id,
+    )
+    return paxg_forward_record(
+        CandleSeries(
+            source=SOURCE_ID,
+            venue="BINANCE-SPOT",
+            symbol=symbol,
+            timeframe="1d",
+            fetched_at=now.astimezone(UTC),
+            candles=candles,
+            content_sha256=_candles_sha256(candles),
+        )
+    )
 
 
 def _costs(costs: CostAssumptions) -> dict[str, str]:
@@ -229,8 +236,12 @@ def xau_series() -> tuple[str, tuple[Candle, ...], str, str]:
     )
 
 
-def xau_stage(*, now: datetime) -> tuple[str, str]:
-    """R1 stage from the tracker on the daily check's files; fails closed."""
+class XauForwardUnavailable(Exception):
+    """The XAUUSDT forward files are missing, stale or invalid."""
+
+
+def xau_record(*, now: datetime) -> dict[str, Any]:
+    """The R1 XAUUSDT record from the daily check's files (raises)."""
     from trading_platform_api.futures_api import load_dataset
     from trading_platform_api.research.carry_inputs import load_margin_schedule
     from trading_platform_api.research.report import StudyError
@@ -241,7 +252,7 @@ def xau_stage(*, now: datetime) -> tuple[str, str]:
 
     root = xau_root()
     if root is None:
-        return "NOT_VALIDATED", "XAU_FORWARD_DATA_NOT_CONFIGURED"
+        raise XauForwardUnavailable("XAU_FORWARD_DATA_NOT_CONFIGURED")
     try:
         margin_path = root / XAU_MARGIN_FILE
         margins = (
@@ -249,7 +260,7 @@ def xau_stage(*, now: datetime) -> tuple[str, str]:
             if margin_path.is_file()
             else None
         )
-        record = xau_forward_record(
+        return xau_forward_record(
             load_dataset(root, XAU_INSTRUMENT, "klines", "1d"),
             load_dataset(root, XAU_INSTRUMENT, "mark", "1h"),
             load_dataset(root, XAU_INSTRUMENT, "funding"),
@@ -257,8 +268,23 @@ def xau_stage(*, now: datetime) -> tuple[str, str]:
             as_of=now,
             margins=margins,
         )
-    except (OSError, ValueError, KeyError, IndexError, ArithmeticError, StudyError):
-        return "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        ArithmeticError,
+        StudyError,
+    ) as exc:
+        raise XauForwardUnavailable("FORWARD_STAGE_UNVERIFIED") from exc
+
+
+def xau_stage(*, now: datetime) -> tuple[str, str]:
+    """R1 stage from the tracker on the daily check's files; fails closed."""
+    try:
+        record = xau_record(now=now)
+    except XauForwardUnavailable as exc:
+        return "NOT_VALIDATED", str(exc)
     return str(record["stage"]), str(record["reason"])
 
 

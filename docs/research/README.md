@@ -233,6 +233,17 @@ record). `GET /api/research/forward/trend-daily-regime` (or
 `range-reversion-4h`) then returns the SIMULATED forward signals, stats and
 stage.
 
+**Forward cards and C2 (FW1, #638).**
+- **Card on every forward response:** a `card` lists days and months in forward, closed trades against the required count, net result after costs, max drawdown, the last evaluated close and the review date.
+  - `review_rule` is `ANY` for the protocol v2 pair (trades or date) and `ALL` for C2 (date and trades).
+  - `estimated_review` is labelled `estimate`. It extrapolates the closed-trade rate since the prospective start, server-side and deterministically, and is never used to judge anything. With no closed trades it states `NO_CLOSED_TRADES_YET` instead.
+- **C2 `ema-cross-1d` v1:** `GET /api/research/forward/ema-cross-1d` returns its forward `records`, each with a card:
+  - **PAXGUSDT** (E2v, on the persisted PAXG 1d snapshots);
+  - **XAUUSDT** (R1 perpetual, on the daily check's `xau-forward` files).
+  
+  Each record fails closed on its own (`status: UNAVAILABLE` with a reason).
+- **Stale snapshots:** a forward read fails closed (`FORWARD_SNAPSHOT_NOT_VALID`) when a pair's latest 1d or 4h snapshot is not VALID and current. The candle-close scheduler refreshes all five pairs at every 4h and 1d close. If one stays stale, `GET /api/research/signal-engine/schedule` shows its `REFRESH_FAILED` gaps and their codes.
+
 **Carry and gold verdicts (RV1, #621).** The same command imports the
 `funding-carry-8h` v1 report and the `gold-study` v1 report:
 
