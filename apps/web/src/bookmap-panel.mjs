@@ -1,192 +1,700 @@
-// CE3 Bookmap-style panel (#598): the resting bid/ask size heatmap behind the
-// last-trade price line, trade bubbles sized by quantity (green buy, red
-// sell, labelled when large) and a volume strip, all from the public live
-// stream since connect, on a per-second time axis. Zoom and pan like the
-// main chart. Live view, not evidence: nothing is stored or sent.
-import { createDeskChart } from "./chart-engine.mjs";
-import { bucketSize } from "./panel-models.mjs";
-import { heatmapBuckets, tradeBubbles, tradeSeconds } from "./chart-series.mjs";
+// #614 B1 Bookmap v2: one persistent canvas drawn on requestAnimationFrame.
+// The resting book (250 ms columns from the full live book, typed arrays, 60
+// minutes) is a heatmap kept in an ImageData buffer: while the scale is steady
+// only new columns are painted and the rest is scrolled by copying pixels.
+// The current book is projected right of "now". The last-trade line, trade
+// bubbles, volume, axes and the DOM side ladder are drawn on the same canvas.
+// The window starts at the time since connect and grows to the preset; there
+// is no history before connect ("History needs the recorder (OF5)"). Live
+// view — not evidence: nothing is stored or sent.
+import { bookLevels } from "./live-feed.mjs";
+import { GROUPINGS, groupStep, ladderRows, shortSize } from "./bookmap-data.mjs";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-// #613 F4: the panel opens on a 10-minute window and follows the latest second.
-export const BOOKMAP_WINDOW_SECONDS = 600;
-// Heat ramp (low → high resting size): deep blue, cyan, yellow, orange, red.
-const RAMP = [[8, 20, 60], [22, 78, 160], [56, 189, 248], [250, 204, 21], [249, 115, 22], [220, 38, 38]];
+export const PRESETS = Object.freeze([
+  Object.freeze({ id: "scalp", label: "Scalp", minutes: 2 }),
+  Object.freeze({ id: "bookmap", label: "Bookmap", minutes: 15 }),
+  Object.freeze({ id: "swing", label: "Swing", minutes: 60 }),
+]);
+export const RAMPS = Object.freeze({
+  bookmap: [[8, 20, 60], [22, 78, 160], [56, 189, 248], [250, 204, 21], [249, 115, 22], [220, 38, 38]],
+  heat: [[10, 10, 14], [120, 20, 20], [220, 60, 20], [250, 190, 40], [255, 250, 220]],
+  mono: [[12, 16, 22], [235, 240, 245]],
+});
+const RAMP_NAMES = Object.freeze({ bookmap: "Bookmap (blue → red)", heat: "Heat (black → white)", mono: "Mono" });
+const SETTINGS_KEY = "spot-research.bookmap.v2";
+const BG = [11, 15, 20];
+const AXIS_W = 64;
+const VOLUME_H = 54;
+const TIME_H = 18;
+const MIN_WINDOW_MS = 10_000;
 
-export function heatColor(level) {
-  const t = Math.max(0, Math.min(1, level)) * (RAMP.length - 1);
+export function rampColor(ramp, level) {
+  const stops = RAMPS[ramp] ?? RAMPS.bookmap;
+  const t = Math.max(0, Math.min(1, level)) * (stops.length - 1);
   const low = Math.floor(t);
-  const high = Math.min(RAMP.length - 1, low + 1);
+  const high = Math.min(stops.length - 1, low + 1);
   const mix = t - low;
-  return RAMP[low].map((value, index) => Math.round(value + (RAMP[high][index] - value) * mix));
+  return stops[low].map((value, index) => Math.round(value + (stops[high][index] - value) * mix));
 }
 
-// Per-second last trade price from the first trade to the latest second: the
-// price stays at the last trade until the next one (no interpolation). At
-// most the kept window (30 minutes) before the latest second is drawn.
-export const BOOKMAP_KEEP_SECONDS = 1800;
-export function lastPriceSeconds(trades, untilSecond) {
-  const rows = tradeSeconds(trades);
-  if (!rows.length) return [];
-  const out = [];
-  const end = Math.max(rows.at(-1).time, untilSecond ?? 0);
-  const start = Math.max(rows[0].time, end - BOOKMAP_KEEP_SECONDS);
-  // The window starts on the last trade at or before it (rows[0].time <= start).
-  let index = 0;
-  let last = rows[0].last;
-  for (let time = start; time <= end; time += 1) {
-    while (index < rows.length && rows[index].time <= time) { last = rows[index].last; index += 1; }
-    out.push({ time, value: last });
+// 256-entry colour table (little-endian ABGR) with contrast and brightness.
+export function rampTable(ramp, contrast = 1, brightness = 0) {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    const level = Math.max(0, Math.min(1, (i / 255 - 0.5) * contrast + 0.5 + brightness));
+    const [r, g, b] = rampColor(ramp, level);
+    table[i] = ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
   }
-  return out;
+  return table;
 }
 
-export function renderBookmap(ctx, state, { document = globalThis.document, height = 420 } = {}) {
-  const target = ctx.target();
-  if (!target) return;
-  if (!state?.trades?.length) {
-    ctx.host?.destroy();
-    ctx.host = null;
-    target.replaceChildren(Object.assign(document.createElement("p"), { className: "empty-state", textContent: ctx.emptyText ?? "Waiting for live trades." }));
-    return;
-  }
-  if (!ctx.host || !target.contains(ctx.host.stage)) {
-    ctx.host?.destroy();
-    ctx.host = createDeskChart(target, {
-      compact: true,
-      onCrosshair: ({ time, user }) => { if (user && time) ctx.onInspectSecond?.(time); },
-      onRange: (range, logical) => {
-        if (!range) return;
-        // The user moved the view: follow only while the latest second is in it.
-        ctx.follow = Boolean(logical && logical.to >= (ctx.barCount ?? 0) - 1.5);
-        ctx.updateLive?.();
-        ctx.onRange?.(range);
-      },
-    });
-    target.replaceChildren(ctx.host.stage);
-    ctx.follow = true;
-    const jump = document.createElement("button");
-    jump.type = "button";
-    jump.className = "bookmap-live";
-    jump.dataset.control = "bookmap-live";
-    jump.textContent = "Live ▸";
-    jump.title = "Jump back to the latest second and follow it";
-    jump.setAttribute("aria-label", "Jump to live: show the latest 10 minutes and follow them");
-    jump.addEventListener("click", () => {
-      ctx.follow = true;
-      ctx.followLatest?.({ reset: true });
-      ctx.updateLive?.();
-    });
-    ctx.host.stage.append(jump);
-    ctx.updateLive = () => {
-      jump.hidden = ctx.follow;
-      target.dataset.follow = String(ctx.follow);
+// The visible time window: from connect, growing to the preset (ms).
+export function bookmapWindow({ now, connectedAt, presetMs }) {
+  const elapsed = Math.max(0, now - (connectedAt ?? now));
+  return Math.max(MIN_WINDOW_MS, Math.min(presetMs, elapsed));
+}
+
+function loadSettings(storage) {
+  try {
+    const saved = JSON.parse(storage?.getItem(SETTINGS_KEY)) ?? {};
+    return {
+      preset: PRESETS.some((item) => item.id === saved.preset) ? saved.preset : "bookmap",
+      grouping: GROUPINGS.includes(saved.grouping) ? saved.grouping : 1,
+      contrast: Number.isFinite(saved.contrast) ? Math.max(0.5, Math.min(3, saved.contrast)) : 1.2,
+      brightness: Number.isFinite(saved.brightness) ? Math.max(-0.5, Math.min(0.5, saved.brightness)) : 0,
+      ramp: Object.hasOwn(RAMPS, saved.ramp) ? saved.ramp : "bookmap",
+      tape: saved.tape !== false,
+      ladder: saved.ladder !== false,
     };
-    ctx.host.stage.setAttribute("aria-label", "Bookmap-style live view: resting book heatmap, last trade price line, trade bubbles and volume. Live view — not evidence.");
+  } catch {
+    return { preset: "bookmap", grouping: 1, contrast: 1.2, brightness: 0, ramp: "bookmap", tape: true, ladder: true };
   }
-  const host = ctx.host;
-  const now = Math.floor(Date.now() / 1000);
-  const bars = lastPriceSeconds(state.trades, now);
-  const seconds = tradeSeconds(state.trades);
-  const volume = seconds.map((row) => ({ time: row.time, value: row.buy + row.sell, color: row.buy >= row.sell ? "rgba(34,197,94,.7)" : "rgba(239,68,68,.7)" }));
-  const first = !ctx.rendered;
-  host.render({
-    structure: "bookmap", style: "line", scaleMode: "auto", bars, overlays: [],
-    panes: [{ id: "bookmap-volume", title: "Volume since connect", collapsed: false, series: [{ key: "bookmap-volume", className: "bookmap-volume", label: "Vol", type: "histogram", volume: true, color: "#64748b", data: volume }] }],
-    priceLines: [], height, transparent: true, secondsVisible: true, keepRange: !first, initialBars: BOOKMAP_WINDOW_SECONDS, padLeft: true,
-  });
-  ctx.rendered = true;
-  ctx.barCount = bars.length;
-  // Auto-follow: the window keeps its width and ends at the latest second.
-  ctx.followLatest = ({ reset = false } = {}) => {
-    const time = host.chart?.timeScale();
-    const range = time?.getVisibleLogicalRange();
-    if (!time || !range) return;
-    const span = reset ? BOOKMAP_WINDOW_SECONDS + 3 : range.to - range.from;
-    time.setVisibleLogicalRange({ from: bars.length - 1 + 3 - span, to: bars.length - 1 + 3 });
+}
+
+export function createBookmapView({ document, getState, height = 460, storage = globalThis.localStorage, now = () => Date.now(),
+  requestFrame = globalThis.requestAnimationFrame?.bind(globalThis), onRange = () => {}, onCrosshair = () => {}, extras = {} }) {
+  const settings = loadSettings(storage);
+  const save = () => { try { storage?.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* convenience only */ } };
+  const node = (tag, className, text) => {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
   };
-  if (ctx.follow && !first) ctx.followLatest();
-  ctx.updateLive?.();
-  const bubbles = tradeBubbles(state.trades);
-  host.setOverlay((g) => {
-    const time = g.chart.timeScale();
-    const xOf = (second) => time.timeToCoordinate(second);
-    const top = 0;
-    const bottom = g.paneHeight;
-    const priceMax = g.priceAt(top);
-    const priceMin = g.priceAt(bottom);
-    // Heatmap behind the line (canvas under the transparent chart).
-    const canvas = document.createElement("canvas");
-    canvas.className = "heatmap-layer bookmap-heatmap";
-    canvas.width = g.width;
-    canvas.height = g.height;
-    canvas.style.width = `${g.width}px`;
-    canvas.style.height = `${g.height}px`;
-    canvas.setAttribute("aria-hidden", "true");
-    const context = canvas.getContext?.("2d");
-    if (context && Number.isFinite(priceMax) && Number.isFinite(priceMin) && state.heatmap?.length) {
-      const priceStep = bucketSize(Math.max(1e-9, priceMax - priceMin), Math.max(20, Math.floor(bottom / 6)));
-      const timeStep = Math.max(1, Math.ceil(2 / Math.max(0.01, g.spacing)));
-      // Every stored level inside the visible seconds and price range.
-      const visible = time.getVisibleRange();
-      const cells = heatmapBuckets(state.heatmap, { priceStep, timeStep,
-        from: (visible?.from ?? -Infinity) - timeStep, to: (visible?.to ?? Infinity) + timeStep,
-        low: Math.min(priceMin, priceMax) - priceStep, high: Math.max(priceMin, priceMax) + priceStep });
-      const largest = Math.max(1e-12, ...cells.map((cell) => cell.bid + cell.ask));
-      context.save();
+  const button = (text, label, onClick, control) => {
+    const el = node("button", "bm-button", text);
+    el.type = "button";
+    el.setAttribute("aria-label", label);
+    el.title = label;
+    if (control) el.dataset.control = control;
+    el.addEventListener("click", onClick);
+    return el;
+  };
+
+  const root = node("div", "bookmap-v2");
+  const toolbar = node("div", "bm-toolbar");
+  toolbar.setAttribute("role", "toolbar");
+  toolbar.setAttribute("aria-label", "Bookmap view controls (display only)");
+  const body = node("div", "bm-body");
+  const stage = node("div", "bm-stage");
+  const canvas = node("canvas", "bm-canvas");
+  canvas.tabIndex = 0;
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "Bookmap-style live view: resting book heatmap with the current book projected right of now, last-trade line, trade bubbles and volume. Live view — not evidence. Arrows pan, plus and minus zoom price, L follows live, C centers price.");
+  stage.append(canvas);
+  body.append(stage);
+  const note = node("p", "bm-note card-note");
+  note.append(node("strong", undefined, "Live view — not evidence"), " · drawn from the public stream since connect; no history before connect. History needs the recorder (OF5).");
+  const summary = node("p", "bm-summary sr-only");
+  summary.setAttribute("aria-live", "polite");
+  // #614 B4: symbol tabs (approved research symbols only); a tab switches the
+  // desk's symbol, so the one live connection follows it.
+  const tabs = node("div", "bm-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Bookmap symbol (approved research symbols)");
+  let tabsKey = "";
+  function renderTabs() {
+    const list = extras.tabs?.symbols?.() ?? [];
+    const current = extras.tabs?.current?.() ?? null;
+    const key = `${list.map((item) => item.instrumentId).join(",")}|${current}`;
+    tabs.hidden = list.length < 2;
+    if (key === tabsKey) return;
+    tabsKey = key;
+    tabs.replaceChildren(...list.map((item) => {
+      const tab = node("button", "bm-tab", item.label);
+      tab.type = "button";
+      tab.setAttribute("role", "tab");
+      tab.dataset.control = `bookmap-tab-${item.instrumentId}`;
+      tab.setAttribute("aria-selected", String(item.instrumentId === current));
+      tab.tabIndex = item.instrumentId === current ? 0 : -1;
+      tab.addEventListener("click", () => extras.tabs.select(item.instrumentId));
+      tab.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+        event.preventDefault();
+        const index = list.findIndex((entry) => entry.instrumentId === item.instrumentId);
+        const next = list[(index + (event.key === "ArrowRight" ? 1 : -1) + list.length) % list.length];
+        extras.tabs.select(next.instrumentId);
+      });
+      return tab;
+    }));
+  }
+  root.append(tabs, toolbar, body, note, summary);
+  renderTabs();
+
+  // View state (time follows "now" until the user pans; price auto-centres).
+  const view = { follow: true, rightTime: null, autoCenter: true, center: null, span: null, pointer: null, syncedTime: null, geometry: null };
+  const presetMs = () => PRESETS.find((item) => item.id === settings.preset).minutes * 60_000;
+
+  // Rendering state.
+  let context = null;
+  let image = null;
+  let pixels = null;
+  let last = null;
+  let running = false;
+  let ref = 0;
+  let tableKey = "";
+  let table = null;
+  let groupSizes = new Float32Array(0);
+  let yToGroup = new Int32Array(0);
+  let frameMs = 0;
+  let frames = 0;
+  let lastSummary = 0;
+  let dirty = true;
+  const invalidate = () => { last = null; dirty = true; };
+
+  // Controls.
+  const presetButtons = PRESETS.map((item) => button(`${item.label} ${item.minutes}m`, `${item.label} window: ${item.minutes} minutes`, () => {
+    settings.preset = item.id;
+    save();
+    view.follow = true;
+    syncControls();
+    invalidate();
+  }, `bookmap-preset-${item.id}`));
+  const live = button("Live ▸", "Follow the latest time (live)", () => { view.follow = true; syncControls(); invalidate(); }, "bookmap-live");
+  const centre = button("Center", "Center the price on the last trade", () => { view.autoCenter = true; view.center = null; syncControls(); invalidate(); }, "bookmap-center");
+  const groupButtons = GROUPINGS.map((multiple) => button(`${multiple}×`, `Price grouping ${multiple}× the base step`, () => {
+    settings.grouping = multiple;
+    view.span = null;
+    save();
+    syncControls();
+    invalidate();
+  }, `bookmap-group-${multiple}`));
+  const slider = (label, key, min, max, step, control) => {
+    const wrap = node("label", "bm-slider");
+    wrap.append(node("span", undefined, label));
+    const input = node("input");
+    input.type = "range";
+    Object.assign(input, { min: String(min), max: String(max), step: String(step), value: String(settings[key]) });
+    input.dataset.control = control;
+    input.setAttribute("aria-label", label);
+    input.addEventListener("input", () => { settings[key] = Number(input.value); save(); invalidate(); });
+    wrap.append(input);
+    return wrap;
+  };
+  const rampSelect = node("select", "bm-ramp");
+  rampSelect.dataset.control = "bookmap-ramp";
+  rampSelect.setAttribute("aria-label", "Colour ramp");
+  for (const [id, name] of Object.entries(RAMP_NAMES)) {
+    const option = node("option", undefined, name);
+    option.value = id;
+    rampSelect.append(option);
+  }
+  rampSelect.value = settings.ramp;
+  rampSelect.addEventListener("change", () => { settings.ramp = rampSelect.value; save(); invalidate(); });
+  const groupLabel = node("span", "bm-group-label");
+  const presetGroup = node("span", "bm-group");
+  presetGroup.append(...presetButtons);
+  const priceGroup = node("span", "bm-group");
+  priceGroup.append(node("span", "bm-caption", "Group"), ...groupButtons, groupLabel);
+  toolbar.append(presetGroup, live, centre, priceGroup,
+    slider("Contrast", "contrast", 0.5, 3, 0.1, "bookmap-contrast"), slider("Brightness", "brightness", -0.5, 0.5, 0.05, "bookmap-brightness"), rampSelect);
+  for (const extra of Object.values(extras)) if (extra?.control) toolbar.append(extra.control);
+  if (extras.tape?.root) body.append(extras.tape.root);
+  // #614 B3: the DOM ladder follows the tool-rail toggle; its power box sits over the plot.
+  const ladderOn = () => extras.ladder?.on?.() ?? settings.ladder;
+  if (extras.ladder?.power) { extras.ladder.power.root.classList.add("bm-power"); stage.append(extras.ladder.power.root); }
+  let lastPower = 0;
+  let ladderCache = null;
+
+  function syncControls() {
+    dirty = true;
+    for (const [index, item] of PRESETS.entries()) presetButtons[index].setAttribute("aria-pressed", String(item.id === settings.preset));
+    for (const [index, multiple] of GROUPINGS.entries()) groupButtons[index].setAttribute("aria-pressed", String(multiple === settings.grouping));
+    live.setAttribute("aria-pressed", String(view.follow));
+    centre.setAttribute("aria-pressed", String(view.autoCenter));
+    root.dataset.follow = String(view.follow);
+    root.dataset.preset = settings.preset;
+    root.dataset.grouping = String(settings.grouping);
+  }
+  syncControls();
+
+  const resize = () => {
+    const width = Math.max(320, Math.round(stage.clientWidth || 640));
+    const tall = Math.max(260, Math.round(typeof height === "function" ? height() : height));
+    if (canvas.width !== width || canvas.height !== tall || !context) {
+      canvas.width = width;
+      canvas.height = tall;
+      canvas.style.height = `${tall}px`;
+      context = canvas.getContext?.("2d") ?? null;
+      image = null;
+      invalidate();
+    }
+  };
+
+  const layout = () => {
+    const width = canvas.width;
+    const heightPx = canvas.height;
+    const ladderW = ladderOn() ? Math.min(110, Math.round(width * 0.12)) : 0;
+    const plotRight = width - AXIS_W - ladderW;
+    const heatH = heightPx - VOLUME_H - TIME_H;
+    const nowX = Math.round(plotRight * 0.84);
+    return { width, height: heightPx, ladderW, plotRight, heatH, nowX };
+  };
+
+  // One heat column (pixel x) from a book column (or blank).
+  const paintColumn = (x, column, g, width) => {
+    if (column < 0) {
+      for (let y = 0; y < g.heatH; y += 1) pixels[y * width + x] = g.bg;
+      return;
+    }
+    const sizes = g.columns.groups(column, g.groupLow, g.groupCount, g.step, groupSizes);
+    // Square-root scale against the newest column's largest group: walls stand out, thin levels stay dark.
+    const scale = 1 / (ref || 1);
+    for (let y = 0; y < g.heatH; y += 1) {
+      const size = sizes[yToGroup[y]] ?? 0;
+      pixels[y * width + x] = size > 0 ? table[Math.min(255, Math.floor(Math.sqrt(size * scale) * 255))] : g.bg;
+    }
+  };
+  const copyColumn = (x, width, heatH) => {
+    for (let y = 0; y < heatH; y += 1) pixels[y * width + x] = pixels[y * width + x - 1];
+  };
+
+  const drawEmpty = (width, heightPx, text) => {
+    context.fillStyle = "#0b0f14";
+    context.fillRect(0, 0, width, heightPx);
+    context.fillStyle = "#9aa7b5";
+    context.font = "13px system-ui, sans-serif";
+    context.textAlign = "left";
+    context.fillText(text, 16, 28);
+    root.dataset.columns = "0";
+  };
+
+  const draw = () => {
+    resize();
+    if (!context) return;
+    const state = getState();
+    const columns = state?.columns;
+    const tape = state?.tape;
+    const L = layout();
+    const width = L.width;
+    if (!columns?.count || !columns.step) {
+      drawEmpty(width, L.height, state ? "Waiting for the live order book since connect…" : "Turn on the live view: the Bookmap is drawn from the public stream since connect.");
+      return;
+    }
+    const nowMs = now();
+    const windowMs = bookmapWindow({ now: nowMs, connectedAt: state.connectedAt, presetMs: presetMs() });
+    const right = view.follow ? nowMs : view.rightTime ?? nowMs;
+    const pxPerMs = L.nowX / windowMs;
+    const step = groupStep(columns.step, settings.grouping);
+    // Price: centred on the last trade (with hysteresis) unless the user moved it.
+    const latest = columns.latest();
+    const lastPrice = tape?.count ? tape.prices[tape.at(tape.count - 1)] : (columns.bidTop[latest] + columns.askTop[latest]) / 2;
+    view.span ??= step * 90;
+    if (view.autoCenter && (view.center === null || Math.abs(lastPrice - view.center) > view.span * 0.3)) view.center = lastPrice;
+    view.center ??= lastPrice;
+    const top = view.center + view.span / 2;
+    const perPx = view.span / L.heatH;
+    const priceToY = (price) => (top - price) / perPx;
+    const groupLow = Math.floor((top - view.span) / step) * step - step;
+    const groupCount = Math.ceil(view.span / step) + 3;
+    if (groupSizes.length !== groupCount) groupSizes = new Float32Array(groupCount);
+    // Intensity reference: the latest column's largest group (a change of more than ~25% repaints).
+    const newest = columns.groups(latest, groupLow, groupCount, step, groupSizes);
+    let peak = 0;
+    for (const value of newest) if (value > peak) peak = value;
+    if (!ref || peak > ref * 1.25 || peak < ref * 0.6) { ref = Math.max(peak, 1e-9); last = null; }
+    const key = `${width}|${L.height}|${L.ladderW}|${step}|${groupLow}|${view.span}|${settings.ramp}|${settings.contrast}|${settings.brightness}|${windowMs}|${view.follow}`;
+    if (`${settings.ramp}|${settings.contrast}|${settings.brightness}` !== tableKey) {
+      tableKey = `${settings.ramp}|${settings.contrast}|${settings.brightness}`;
+      table = rampTable(settings.ramp, settings.contrast, settings.brightness);
+    }
+    if (!image || image.width !== L.plotRight || image.height !== L.heatH) {
+      image = context.createImageData(L.plotRight, L.heatH);
+      pixels = new Uint32Array(image.data.buffer);
+      last = null;
+    }
+    if (yToGroup.length !== L.heatH || !last || last.key !== key) {
+      yToGroup = new Int32Array(L.heatH);
+      for (let y = 0; y < L.heatH; y += 1) yToGroup[y] = Math.floor((top - y * perPx - groupLow) / step);
+    }
+    const g = { columns, heatH: L.heatH, step, groupLow, groupCount, bg: ((255 << 24) | (BG[2] << 16) | (BG[1] << 8) | BG[0]) >>> 0 };
+    const columnAt = (x) => {
+      const time = right - (L.nowX - x) / pxPerMs;
+      return time < (state.connectedAt ?? -Infinity) ? -1 : columns.find(time);
+    };
+    // History (left of now): scroll and paint only new columns while the scale is steady.
+    const steady = last && last.key === key && last.right <= right;
+    let shift = steady ? Math.floor((right - last.right) * pxPerMs) : 0;
+    if (steady && shift < L.nowX) {
+      if (shift > 0) {
+        for (let y = 0; y < L.heatH; y += 1) pixels.copyWithin(y * L.plotRight, y * L.plotRight + shift, y * L.plotRight + L.nowX);
+        let previous = -2;
+        for (let x = L.nowX - shift; x < L.nowX; x += 1) {
+          const column = columnAt(x);
+          if (column !== previous) { paintColumn(x, column, g, L.plotRight); previous = column; } else copyColumn(x, L.plotRight, L.heatH);
+        }
+        last.right += shift / pxPerMs;
+      }
+      // The newest column keeps changing within its 250 ms slot.
+      paintColumn(L.nowX - 1, columnAt(L.nowX - 1), g, L.plotRight);
+    } else {
+      let previous = -2;
+      for (let x = 0; x < L.nowX; x += 1) {
+        const column = columnAt(x);
+        if (column !== previous || x === 0) { paintColumn(x, column, g, L.plotRight); previous = column; } else copyColumn(x, L.plotRight, L.heatH);
+      }
+      last = { key, right };
+      shift = -1;
+    }
+    // The current book projected right of now (the live book, not history).
+    paintColumn(L.nowX, latest, g, L.plotRight);
+    for (let y = 0; y < L.heatH; y += 1) pixels.fill(pixels[y * L.plotRight + L.nowX], y * L.plotRight + L.nowX + 1, (y + 1) * L.plotRight);
+    context.putImageData(image, 0, 0);
+    context.fillStyle = "rgba(11,15,20,0.28)";
+    context.fillRect(L.nowX, 0, L.plotRight - L.nowX, L.heatH);
+
+    const left = right - windowMs;
+    const timeToX = (time) => L.nowX - (right - time) * pxPerMs;
+    context.save();
+    context.beginPath();
+    context.rect(0, 0, L.plotRight, L.heatH);
+    context.clip();
+    // Before connect: nothing exists to draw.
+    if (state.connectedAt && state.connectedAt > left) {
+      const x = timeToX(state.connectedAt);
+      context.strokeStyle = "#5eead4";
+      context.setLineDash([3, 3]);
       context.beginPath();
-      context.rect(0, top, g.plotWidth, bottom - top);
-      context.clip();
-      for (const cell of cells) {
-        const x = xOf(cell.time);
-        const y1 = g.priceY(cell.price + priceStep);
-        const y2 = g.priceY(cell.price);
-        if (x === null || y1 === null || y2 === null) continue;
-        const [r, gr, b] = heatColor(Math.log1p(cell.bid + cell.ask) / Math.log1p(largest));
-        context.fillStyle = `rgb(${r},${gr},${b})`;
-        context.fillRect(x - g.spacing * timeStep / 2, Math.min(y1, y2), Math.max(1, g.spacing * timeStep), Math.max(1, Math.abs(y2 - y1)));
-      }
-      context.restore();
-      host.under.append(canvas);
-      target.dataset.heatCells = String(cells.length);
-    }
-    // Trade bubbles above the line.
-    const svg = host.overlay;
-    const group = document.createElementNS(SVG_NS, "g");
-    group.setAttribute("class", "trade-bubbles");
-    for (const bubble of bubbles) {
-      const x = xOf(bubble.time);
-      const y = g.priceY(bubble.price);
-      if (x === null || y === null || y < top || y > bottom || x < 0 || x > g.plotWidth) continue;
-      const circle = document.createElementNS(SVG_NS, "circle");
-      circle.setAttribute("cx", String(x));
-      circle.setAttribute("cy", String(y));
-      circle.setAttribute("r", String(2.5 + bubble.size * 16));
-      circle.setAttribute("class", `trade-bubble trade-${bubble.side}`);
-      circle.dataset.quantity = String(bubble.quantity);
-      group.append(circle);
-      if (bubble.label) {
-        const label = document.createElementNS(SVG_NS, "text");
-        label.setAttribute("x", String(x));
-        label.setAttribute("y", String(y + 3));
-        label.setAttribute("text-anchor", "middle");
-        label.setAttribute("class", "trade-bubble-label");
-        label.textContent = bubble.quantity >= 100 ? bubble.quantity.toFixed(0) : bubble.quantity >= 1 ? bubble.quantity.toFixed(1) : bubble.quantity.toFixed(3);
-        group.append(label);
+      context.moveTo(x, 0);
+      context.lineTo(x, L.heatH);
+      context.stroke();
+      context.setLineDash([]);
+      if (x > 200) {
+        context.fillStyle = "#9aa7b5";
+        context.font = "12px system-ui, sans-serif";
+        context.textAlign = "right";
+        context.fillText("History needs the recorder (OF5)", x - 8, 18);
       }
     }
-    svg.append(group);
-    target.dataset.bubbles = String(group.childElementCount);
-    // Nothing exists before the connection.
-    if (state.connectedAt) {
-      const x = xOf(Math.floor(state.connectedAt / 1000)) ?? xOf(bars[0]?.time);
-      if (x !== null && x !== undefined) {
-        const line = document.createElementNS(SVG_NS, "line");
-        for (const [key, value] of Object.entries({ x1: x, x2: x, y1: top, y2: bottom, class: "since-connect-line" })) line.setAttribute(key, String(value));
-        svg.append(line);
+    // Last-trade line and bubbles (per 4 px bin and side) from the tape.
+    let bubbles = 0;
+    if (tape?.count) {
+      const bin = 4;
+      const bins = new Map();
+      context.strokeStyle = "#f8fafc";
+      context.lineWidth = 1.5;
+      context.beginPath();
+      let lastY = null;
+      for (let i = tape.from(left); i < tape.count; i += 1) {
+        const index = tape.at(i);
+        const time = tape.times[index];
+        if (time > right) break;
+        const x = timeToX(time);
+        const y = priceToY(tape.prices[index]);
+        if (lastY === null) context.moveTo(x, y); else { context.lineTo(x, lastY); context.lineTo(x, y); }
+        lastY = y;
+        const binX = Math.floor(x / bin);
+        const keyBin = binX * 2 + tape.sides[index];
+        const entry = bins.get(keyBin) ?? { x: binX * bin + bin / 2, side: tape.sides[index], quantity: 0, notional: 0 };
+        entry.quantity += tape.quantities[index];
+        entry.notional += tape.quantities[index] * tape.prices[index];
+        bins.set(keyBin, entry);
+      }
+      if (lastY !== null && view.follow) context.lineTo(L.nowX, lastY);
+      context.stroke();
+      let largest = 1e-12;
+      for (const item of bins.values()) if (item.quantity > largest) largest = item.quantity;
+      for (const item of bins.values()) {
+        const y = priceToY(item.notional / item.quantity);
+        const radius = 2 + Math.sqrt(item.quantity / largest) * 14;
+        context.fillStyle = item.side ? "rgba(34,197,94,0.55)" : "rgba(239,68,68,0.55)";
+        context.strokeStyle = item.side ? "#86efac" : "#fca5a5";
+        context.lineWidth = 1;
+        context.beginPath();
+        context.arc(item.x, y, radius, 0, Math.PI * 2);
+        context.fill();
+        context.stroke();
+        if (item.quantity >= largest * 0.3 && radius > 7) {
+          context.fillStyle = "#f8fafc";
+          context.font = "bold 10px system-ui, sans-serif";
+          context.textAlign = "center";
+          context.fillText(shortSize(item.quantity), item.x, y + 3);
+        }
+        bubbles += 1;
       }
     }
+    // Now line.
+    context.strokeStyle = "#e2e8f0";
+    context.setLineDash([4, 4]);
+    context.beginPath();
+    context.moveTo(L.nowX + 0.5, 0);
+    context.lineTo(L.nowX + 0.5, L.heatH);
+    context.stroke();
+    context.setLineDash([]);
+    context.fillStyle = "#cbd5e1";
+    context.font = "11px system-ui, sans-serif";
+    context.textAlign = "left";
+    context.fillText("book now →", L.nowX + 5, 14);
+    if (view.syncedTime !== null) {
+      const x = timeToX(view.syncedTime);
+      context.strokeStyle = "rgba(148,163,184,0.7)";
+      context.beginPath();
+      context.moveTo(x, 0);
+      context.lineTo(x, L.heatH);
+      context.stroke();
+    }
+    context.restore();
+
+    // Volume strip (buy green / sell red, stacked) under the heatmap.
+    context.fillStyle = "#0b0f14";
+    context.fillRect(0, L.heatH, width, L.height - L.heatH);
+    if (tape?.count) {
+      const bin = 3;
+      const volume = new Map();
+      for (let i = tape.from(left); i < tape.count; i += 1) {
+        const index = tape.at(i);
+        if (tape.times[index] > right) break;
+        const x = Math.floor(timeToX(tape.times[index]) / bin);
+        const entry = volume.get(x) ?? [0, 0];
+        entry[tape.sides[index] ? 0 : 1] += tape.quantities[index];
+        volume.set(x, entry);
+      }
+      let largest = 1e-12;
+      for (const [buy, sell] of volume.values()) if (buy + sell > largest) largest = buy + sell;
+      for (const [x, [buy, sell]] of volume) {
+        const total = ((buy + sell) / largest) * (VOLUME_H - 6);
+        const buyHeight = (buy / largest) * (VOLUME_H - 6);
+        context.fillStyle = "rgba(34,197,94,0.75)";
+        context.fillRect(x * bin, L.heatH + VOLUME_H - total, bin - 1, buyHeight);
+        context.fillStyle = "rgba(239,68,68,0.75)";
+        context.fillRect(x * bin, L.heatH + VOLUME_H - total + buyHeight, bin - 1, total - buyHeight);
+      }
+    }
+    // Time labels.
+    context.fillStyle = "#9aa7b5";
+    context.font = "11px system-ui, sans-serif";
+    context.textAlign = "center";
+    const every = Math.max(1, Math.ceil(windowMs / 1000 / Math.max(1, L.nowX / 110)));
+    const nice = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800].find((value) => value >= every) ?? 1800;
+    for (let t = Math.ceil(left / 1000 / nice) * nice; t * 1000 <= right; t += nice) {
+      const x = timeToX(t * 1000);
+      if (x < 20 || x > L.nowX - 20) continue;
+      context.fillText(new Date(t * 1000).toISOString().slice(11, nice >= 60 ? 16 : 19), x, L.height - 5);
+    }
+    // Price axis (right) with the last price.
+    const axisX = width - AXIS_W;
+    context.fillStyle = "#0b0f14";
+    context.fillRect(axisX, 0, AXIS_W, L.heatH);
+    context.strokeStyle = "#2a3441";
+    context.beginPath();
+    context.moveTo(axisX + 0.5, 0);
+    context.lineTo(axisX + 0.5, L.heatH);
+    context.stroke();
+    const decimals = step >= 1 ? 0 : Math.min(6, Math.ceil(-Math.log10(step)));
+    const tickStep = step * Math.max(1, Math.ceil(36 * perPx / step));
+    context.textAlign = "left";
+    context.fillStyle = "#9aa7b5";
+    for (let price = Math.ceil((top - view.span) / tickStep) * tickStep; price <= top; price += tickStep) {
+      const y = priceToY(price);
+      if (y < 8 || y > L.heatH - 4) continue;
+      context.fillText(price.toFixed(decimals), axisX + 6, y + 4);
+    }
+    if (Number.isFinite(lastPrice)) {
+      const y = priceToY(lastPrice);
+      context.fillStyle = "#f8fafc";
+      context.fillRect(axisX + 1, y - 8, AXIS_W - 2, 16);
+      context.fillStyle = "#0b0f14";
+      context.fillText(lastPrice.toFixed(Math.max(decimals, 2)), axisX + 4, y + 4);
+    }
+    // DOM side ladder (B3) between the plot and the price axis.
+    let ladder = [];
+    if (L.ladderW && state.book) {
+      // Book rows refresh at most ~10 times a second (or when the price scale moves).
+      const scaleKey = `${top}|${perPx}|${step}|${L.ladderW}`;
+      if (!ladderCache || ladderCache.key !== scaleKey || nowMs - ladderCache.at > 100) ladderCache = { key: scaleKey, at: nowMs, rows: ladderRows({ ...bookLevels(state.book), step, priceToY, width: L.ladderW - 4, top: 0, bottom: L.heatH }) };
+      ladder = ladderCache.rows;
+      extras.ladder?.drawRows?.(context, ladder, { x: L.plotRight, width: L.ladderW, height: L.heatH });
+    }
+    // Crosshair readout at the pointer.
+    if (view.pointer && view.pointer.x < L.plotRight && view.pointer.y < L.heatH) {
+      const { x, y } = view.pointer;
+      context.strokeStyle = "rgba(226,232,240,0.6)";
+      context.beginPath();
+      context.moveTo(x, 0); context.lineTo(x, L.heatH);
+      context.moveTo(0, y); context.lineTo(L.plotRight, y);
+      context.stroke();
+      const price = top - y * perPx;
+      const time = right - (L.nowX - x) / pxPerMs;
+      const column = x >= L.nowX ? latest : columnAt(x);
+      const size = column >= 0 ? columns.groups(column, groupLow, groupCount, step, groupSizes)[Math.floor((price - groupLow) / step)] ?? 0 : 0;
+      const text = `${price.toFixed(Math.max(decimals, 2))} · ${x >= L.nowX ? "book now" : `${new Date(time).toISOString().slice(11, 19)} UTC`} · resting ${shortSize(size)}`;
+      context.font = "12px system-ui, sans-serif";
+      context.fillStyle = "rgba(11,15,20,0.85)";
+      context.fillRect(8, L.heatH - 26, context.measureText(text).width + 12, 20);
+      context.fillStyle = "#f8fafc";
+      context.textAlign = "left";
+      context.fillText(text, 14, L.heatH - 12);
+    }
+    // Readers and tests.
+    root.dataset.columns = String(columns.count);
+    root.dataset.bubbles = String(bubbles);
+    root.dataset.windowSeconds = String(Math.round(windowMs / 1000));
+    root.dataset.step = String(step);
+    root.dataset.redraw = shift === -1 ? "full" : "incremental";
+    root.dataset.ladderRows = String(ladder.length);
+    root.dataset.visibleFrom = String(Math.floor(left / 1000));
+    root.dataset.visibleTo = String(Math.floor(right / 1000));
+    groupLabel.textContent = `${shortSize(step)} USDT`;
+    view.geometry = { L, top, perPx, right, pxPerMs, priceToY, step };
+    extras.tape?.update?.();
+    const power = extras.ladder?.power;
+    if (power) {
+      power.root.hidden = !L.ladderW;
+      power.root.style.right = `${AXIS_W + L.ladderW + 6}px`;
+      if (L.ladderW && nowMs - lastPower > 100) { lastPower = nowMs; power.update({ book: state.book, tape }); }
+    }
+    if (nowMs - lastSummary > 1000) {
+      lastSummary = nowMs;
+      summary.textContent = `Live view — not evidence. Last ${Number.isFinite(lastPrice) ? lastPrice : "—"}; window ${Math.round(windowMs / 1000)} s; grouping ${step} USDT.`;
+    }
+  };
+
+  // A frame is drawn only when something changed: new book or trade data, a
+  // view change, a resize, or "now" moving at least a pixel while following.
+  let lastSignature = "";
+  let lastDrawAt = 0;
+  let ticks = 0;
+  let resized = 0;
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => { resized += 1; }).observe(stage);
+  const changed = () => {
+    const state = getState();
+    const signature = `${state?.status}|${state?.bookVersion}|${state?.tape?.count}|${state?.tape?.head}|${state?.columns?.count}|${resized}|${typeof height === "function" ? height() : height}|${dirty}`;
+    const moved = view.follow && view.geometry && (now() - lastDrawAt) * view.geometry.pxPerMs >= 1;
+    if (signature === lastSignature && !moved && !dirty) return false;
+    lastSignature = signature;
+    return true;
+  };
+  const loop = () => {
+    if (!root.isConnected) { running = false; return; }
+    ticks += 1;
+    root.dataset.ticks = String(ticks);
+    if (!changed()) {
+      // Idle without a live book: stop until the next update() (no frame loop at all).
+      const state = getState();
+      if (!state || state.status === "OFF") { running = false; return; }
+      requestFrame(loop);
+      return;
+    }
+    dirty = false;
+    lastDrawAt = now();
+    const started = globalThis.performance?.now?.() ?? Date.now();
+    draw();
+    const spent = (globalThis.performance?.now?.() ?? Date.now()) - started;
+    frameMs = frames ? frameMs * 0.9 + spent * 0.1 : spent;
+    frames += 1;
+    root.dataset.frameMs = frameMs.toFixed(2);
+    root.dataset.frames = String(frames);
+    requestFrame(loop);
+  };
+  const start = () => {
+    if (running || !requestFrame) return;
+    running = true;
+    requestFrame(loop);
+  };
+
+  // Pointer: drag pans time (stops following) and price (stops centring);
+  // wheel zooms price; double-click returns to live and centred.
+  let drag = null;
+  canvas.addEventListener("pointerdown", (event) => {
+    if (!view.geometry) return;
+    canvas.setPointerCapture?.(event.pointerId);
+    drag = { x: event.clientX, y: event.clientY, right: view.geometry.right, center: view.center, moved: false };
   });
-  host.redraw();
-  ctx.showSecond = (second) => host.showTime(second);
+  canvas.addEventListener("pointermove", (event) => {
+    const rect = canvas.getBoundingClientRect();
+    view.pointer = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    dirty = true;
+    const geometry = view.geometry;
+    if (geometry && view.pointer.x < geometry.L.nowX) onCrosshair(Math.floor((geometry.right - (geometry.L.nowX - view.pointer.x) / geometry.pxPerMs) / 1000));
+    if (!drag || !geometry) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) < 3 && !drag.moved) return;
+    drag.moved = true;
+    if (Math.abs(dx) > 2) {
+      view.follow = false;
+      view.rightTime = Math.min(now(), drag.right - dx / geometry.pxPerMs);
+    }
+    if (Math.abs(dy) > 2) {
+      view.autoCenter = false;
+      view.center = drag.center + dy * geometry.perPx;
+    }
+    syncControls();
+    const windowMs = geometry.L.nowX / geometry.pxPerMs;
+    const rightTime = view.rightTime ?? now();
+    onRange({ from: Math.floor((rightTime - windowMs) / 1000), to: Math.floor(rightTime / 1000) });
+  });
+  const endDrag = () => { drag = null; };
+  canvas.addEventListener("pointerup", endDrag);
+  canvas.addEventListener("pointercancel", endDrag);
+  canvas.addEventListener("pointerleave", () => { view.pointer = null; dirty = true; });
+  canvas.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    if (view.span) view.span *= event.deltaY > 0 ? 1.15 : 1 / 1.15;
+    dirty = true;
+  }, { passive: false });
+  canvas.addEventListener("dblclick", () => { view.follow = true; view.autoCenter = true; view.center = null; syncControls(); });
+  canvas.addEventListener("keydown", (event) => {
+    const geometry = view.geometry;
+    if (!geometry) return;
+    const windowMs = geometry.L.nowX / geometry.pxPerMs;
+    const toLive = () => { view.follow = true; };
+    const toCentre = () => { view.autoCenter = true; view.center = null; };
+    const actions = {
+      ArrowLeft: () => { view.follow = false; view.rightTime = (view.rightTime ?? now()) - windowMs * 0.1; },
+      ArrowRight: () => { view.rightTime = (view.rightTime ?? now()) + windowMs * 0.1; if (view.rightTime >= now()) view.follow = true; },
+      ArrowUp: () => { view.autoCenter = false; view.center += view.span * 0.1; },
+      ArrowDown: () => { view.autoCenter = false; view.center -= view.span * 0.1; },
+      "+": () => { view.span /= 1.25; }, "=": () => { view.span /= 1.25; },
+      "-": () => { view.span *= 1.25; }, _: () => { view.span *= 1.25; },
+      l: toLive, L: toLive, c: toCentre, C: toCentre,
+    };
+    if (!actions[event.key]) return;
+    event.preventDefault();
+    actions[event.key]();
+    syncControls();
+  });
+
+  return {
+    root,
+    canvas,
+    settings,
+    update() { renderTabs(); start(); },
+    // Other panels: the same time window (stops following unless it reaches now).
+    setVisibleRange(range) {
+      if (!range) return;
+      view.rightTime = range.to * 1000;
+      view.follow = view.rightTime >= now() - 2000;
+      root.dataset.syncedFrom = String(range.from);
+      syncControls();
+    },
+    showTime(second) {
+      view.syncedTime = second * 1000;
+      dirty = true;
+      root.dataset.crosshairTime = String(second);
+    },
+    geometry: () => view.geometry,
+    redraw: () => { invalidate(); start(); },
+    destroy() { running = false; root.remove(); },
+  };
 }

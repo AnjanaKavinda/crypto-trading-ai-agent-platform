@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  barData, currentLevels, footprintCandle, heatmapBuckets, histogramData, lineData, tradeBubbles, tradeSeconds, volumeData,
+  barData, currentLevels, footprintCandle, histogramData, lineData, volumeData,
 } from "../../apps/web/src/chart-series.mjs";
-import { heatColor, lastPriceSeconds } from "../../apps/web/src/bookmap-panel.mjs";
+import { rampColor } from "../../apps/web/src/bookmap-panel.mjs";
 import { browserStudy } from "../../apps/web/src/study-series.mjs";
 
 const H = 3_600_000;
@@ -53,35 +53,10 @@ test("previous day/week levels: exactly four labelled current lines by default; 
   assert.deepEqual(currentLevels({ dayHigh: [null, { value: 5 }], dayLow: [], weekHigh: [], weekLow: [] }), [{ title: "PDH", price: 5, color: "#4ade80" }]);
 });
 
-test("Bookmap heatmap: resting size bucketed by time and price, averaged over the sampled seconds", () => {
-  const columns = [
-    { second: 100, bids: [{ price: 99.95, quantity: 2 }], asks: [{ price: 100.12, quantity: 4 }] },
-    { second: 101, bids: [{ price: 99.91, quantity: 4 }], asks: [] },
-  ];
-  const cells = heatmapBuckets(columns, { priceStep: 0.5, timeStep: 2 });
-  const bid = cells.find((cell) => cell.price === 99.5);
-  assert.deepEqual([bid.time, bid.bid, bid.ask], [100, 3, 0], "(2 + 4) / 2 seconds");
-  // #613 F4: columns hold every level near the price, so a second without an
-  // ask level in a bucket counts as zero resting size: 4 / 2 sampled seconds.
-  assert.equal(cells.find((cell) => cell.price === 100).ask, 2);
-  assert.deepEqual(heatColor(0), [8, 20, 60]);
-  assert.deepEqual(heatColor(1), [220, 38, 38]);
-});
-
-test("Bookmap trades: last price per second carried until the next trade; bubbles sized by quantity, large ones labelled", () => {
-  const trades = [
-    { time: 1_000, price: 100, quantity: 1, side: "buy" },
-    { time: 1_500, price: 101, quantity: 2, side: "buy" },
-    { time: 3_200, price: 99, quantity: 10, side: "sell" },
-  ];
-  assert.deepEqual(tradeSeconds(trades).map((row) => [row.time, row.last, row.buy, row.sell]), [[1, 101, 3, 0], [3, 99, 0, 10]]);
-  assert.deepEqual(lastPriceSeconds(trades, 4), [{ time: 1, value: 101 }, { time: 2, value: 101 }, { time: 3, value: 99 }, { time: 4, value: 99 }]);
-  const bubbles = tradeBubbles(trades);
-  const sell = bubbles.find((bubble) => bubble.side === "sell");
-  assert.equal(sell.size, 1);
-  assert.equal(sell.label, true);
-  assert.ok(bubbles.find((bubble) => bubble.side === "buy").size < 1);
-  assert.ok(Math.abs(bubbles.find((bubble) => bubble.side === "buy").price - 302 / 3) < 1e-9, "volume-weighted price of the second");
+// (#614 B1: the Bookmap's column bucketing and trade buffer are tested in bundle-5b.test.mjs.)
+test("Bookmap colour ramp: low resting size is deep blue, high is red", () => {
+  assert.deepEqual(rampColor("bookmap", 0), [8, 20, 60]);
+  assert.deepEqual(rampColor("bookmap", 1), [220, 38, 38]);
 });
 
 test("footprint: bid × ask per tick step, 3:1 imbalances, the POC row, delta and volume", () => {

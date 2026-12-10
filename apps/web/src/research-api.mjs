@@ -4,14 +4,29 @@ export const MAX_CANDLES = 501;
 export const MAX_REFRESH_SECONDS = 90 * 24 * 60 * 60;
 export const REFRESH_DEADLINE_MS = 60_000;
 const CORRELATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Every Binance interval the snapshot path can serve (TF1, #614 B0b). The
+// readiness API says which are served; 1M (calendar months) is not here.
 export const TIMEFRAME_SECONDS = Object.freeze({
   "1m": 60,
+  "3m": 180,
   "5m": 300,
   "15m": 900,
+  "30m": 1800,
   "1h": 3600,
+  "2h": 7200,
   "4h": 14400,
+  "6h": 21600,
+  "8h": 28800,
+  "12h": 43200,
   "1d": 86400,
+  "3d": 259200,
+  "1w": 604800,
 });
+// Candle grid anchors (the API's timeframes.py): 3d candles open on epoch + 1
+// day and weekly ones on Mondays (epoch + 4 days); the others on the epoch.
+export function timeframeAnchorMs(seconds) {
+  return seconds === 259200 ? 86_400_000 : seconds === 604800 ? 4 * 86_400_000 : 0;
+}
 
 function apiError(status, code, selector) {
   const oversized = status === 422 && code === "SPOT_CANDLE_LIMIT_EXCEEDED" && selector;
@@ -168,6 +183,18 @@ async function request(fetcher, path, options = {}, selector, policy = {}) {
   }
 }
 
+// #614 B0b: which intervals the stored, validated snapshot path serves.
+export async function readReadiness(fetcher = globalThis.fetch) {
+  let response;
+  try {
+    response = await fetcher(`${API_ORIGIN}/api/research/readiness`, { credentials: "omit", cache: "no-store", headers: { Accept: "application/json" } });
+  } catch {
+    throw new Error("The local research API is unreachable.");
+  }
+  if (!response.ok) throw new Error(`Readiness read failed (HTTP ${response.status}).`);
+  return response.json();
+}
+
 export function listSupportedSymbols(fetcher = globalThis.fetch) {
   return request(fetcher, "/symbols");
 }
@@ -220,7 +247,8 @@ export function refreshSnapshot(fetcher, {
     throw new Error(`Refresh exceeds the API window limit; select ${maximum} or fewer candles for ${timeframe}.`);
   }
   const intervalMs = seconds * 1000;
-  const endMs = Math.floor(now / intervalMs) * intervalMs;
+  const anchorMs = timeframeAnchorMs(seconds);
+  const endMs = Math.floor((now - anchorMs) / intervalMs) * intervalMs + anchorMs;
   const startMs = endMs - limit * intervalMs;
   const resolvedCorrelationId = validCorrelationId(correlationId)
     ? correlationId

@@ -1,0 +1,175 @@
+// #614 B3 DOM side ladder (claude-correction:614-dom-side-ladder): the live
+// book drawn as price-aligned bars in a strip between the plot and the price
+// axis, sharing the chart's price scale — asks red above the last price,
+// bids green below, the size labelled when the row is tall enough — with
+// "Near-book power" and "Aggressive power" bars (totals, %, adjustable N) and
+// a T&S button. Redrawn at most ~10 times a second. Live view — not
+// evidence: never stored, never sent to the backend.
+import { bookLevels } from "./live-feed.mjs";
+import { aggressivePower, bookTick, ladderRows, nearBookPower, shortSize } from "./bookmap-data.mjs";
+
+export const LADDER_STRIP = 96;
+export const LADDER_KEY = "spot-research.dom-ladder.v1";
+const MIN_INTERVAL_MS = 100;
+
+export function loadLadderOn(storage) {
+  try { return storage?.getItem(LADDER_KEY) !== "off"; } catch { return true; }
+}
+export function saveLadderOn(storage, on) {
+  try { storage?.setItem(LADDER_KEY, on ? "on" : "off"); } catch { /* convenience only */ }
+}
+
+// Bars drawn on a 2D context in the strip [x, x + width): each row spans
+// exactly the price group's [y(low + step), y(low)] on the chart's scale.
+export function drawLadderRows(context, rows, { x, width, height }) {
+  context.save();
+  context.beginPath();
+  context.rect(x, 0, width, height);
+  context.clip();
+  context.fillStyle = "rgba(11,15,20,0.82)";
+  context.fillRect(x, 0, width, height);
+  context.font = "10px system-ui, sans-serif";
+  context.textBaseline = "middle";
+  for (const row of rows) {
+    const h = Math.max(1, row.height - (row.height > 4 ? 1 : 0));
+    context.fillStyle = row.side === "ask" ? "rgba(239,68,68,0.72)" : "rgba(34,197,94,0.72)";
+    context.fillRect(x + width - row.length, row.y, row.length, h);
+    if (row.height >= 11) {
+      context.fillStyle = "#f8fafc";
+      context.textAlign = "left";
+      context.fillText(shortSize(row.size), x + 3, row.y + row.height / 2);
+    }
+  }
+  context.restore();
+}
+
+// The power box: two bars with totals and %, the N inputs and a T&S button.
+export function createPowerBox({ document, onTape = null, ticks = 10, seconds = 30 }) {
+  const node = (tag, className, text) => {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  };
+  const root = node("div", "dom-power");
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", "DOM power. Live view — not evidence.");
+  const bar = (title, control, value, unit, min, max) => {
+    const row = node("div", "power-row");
+    const label = node("label", "power-label");
+    const input = node("input", "power-n");
+    input.type = "number";
+    Object.assign(input, { min: String(min), max: String(max), step: "1", value: String(value) });
+    input.dataset.control = control;
+    input.setAttribute("aria-label", `${title}: N (${unit})`);
+    label.append(`${title} ±`, input, ` ${unit}`);
+    const meter = node("div", "power-meter");
+    const bid = node("span", "power-bid");
+    const ask = node("span", "power-ask");
+    meter.append(bid, ask);
+    const text = node("span", "power-text", "—");
+    text.setAttribute("aria-live", "polite");
+    row.append(label, meter, text);
+    root.append(row);
+    return { input, bid, ask, text, row };
+  };
+  const near = bar("Near-book power", "power-ticks", ticks, "ticks", 1, 500);
+  const aggressive = bar("Aggressive power", "power-seconds", seconds, "s", 1, 600);
+  aggressive.row.querySelector("label").firstChild.textContent = "Aggressive power ";
+  if (onTape) {
+    const tape = node("button", "bm-button power-tape", "T&S");
+    tape.type = "button";
+    tape.dataset.control = "ladder-tape";
+    tape.setAttribute("aria-label", "Open Time & Sales");
+    tape.addEventListener("click", onTape);
+    root.append(tape);
+  }
+  root.append(node("span", "power-tag", "Live view — not evidence"));
+  const show = (target, percent, left, right, leftLabel, rightLabel) => {
+    if (!percent) {
+      target.bid.style.width = "50%";
+      target.ask.style.width = "50%";
+      target.text.textContent = "—";
+      target.row.dataset.bid = "";
+      target.row.dataset.ask = "";
+      return;
+    }
+    target.bid.style.width = `${percent.bid}%`;
+    target.ask.style.width = `${percent.ask}%`;
+    target.text.textContent = `${leftLabel} ${shortSize(left)} ${percent.bid}% · ${rightLabel} ${shortSize(right)} ${percent.ask}%`;
+    target.row.dataset.bid = String(percent.bid);
+    target.row.dataset.ask = String(percent.ask);
+  };
+  return {
+    root,
+    ticks: () => Math.max(1, Math.round(Number(near.input.value) || ticks)),
+    seconds: () => Math.max(1, Math.round(Number(aggressive.input.value) || seconds)),
+    update({ book, tape, now = Date.now() }) {
+      if (!book) return;
+      const levels = bookLevels(book);
+      const bestBid = Math.max(...levels.bids.map(([price]) => price), -Infinity);
+      const bestAsk = Math.min(...levels.asks.map(([price]) => price), Infinity);
+      const mid = Number.isFinite(bestBid) && Number.isFinite(bestAsk) ? (bestBid + bestAsk) / 2 : NaN;
+      if (Number.isFinite(mid)) {
+        // ±N exchange ticks (from the book's price strings), not the chart's price grouping.
+        const power = nearBookPower(levels.bids, levels.asks, { mid, tick: bookTick(book), ticks: this.ticks() });
+        show(near, power.percent, power.bid, power.ask, "bid", "ask");
+      }
+      if (tape) {
+        // The last N seconds of wall-clock time: with no new trades the window still moves on.
+        const power = aggressivePower(tape, { now, seconds: this.seconds() });
+        show(aggressive, power.percent, power.buy, power.sell, "buy", "sell");
+      }
+    },
+  };
+}
+
+// The ladder on a Lightweight Charts host: a canvas over the strip the chart
+// keeps free (rightOffsetPixels) next to the price axis, plus the power box.
+export function attachDomLadder(host, { document, onTape }) {
+  const canvas = document.createElement("canvas");
+  canvas.className = "dom-ladder-strip";
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "DOM side ladder: resting asks (red, above) and bids (green, below) at their prices. Live view — not evidence.");
+  const power = createPowerBox({ document, onTape });
+  host.stage.append(canvas, power.root);
+  let lastDraw = 0;
+  let pending = null;
+  const ladder = {
+    canvas,
+    power,
+    rows: [],
+    // state: the live feed state; step: the price grouping; strip: px.
+    update(state, { step, strip = LADDER_STRIP } = {}) {
+      const nowMs = Date.now();
+      if (nowMs - lastDraw < MIN_INTERVAL_MS) {
+        pending ??= setTimeout(() => { pending = null; ladder.update(state, { step, strip }); }, MIN_INTERVAL_MS);
+        return;
+      }
+      lastDraw = nowMs;
+      const g = host.helpers?.();
+      const visible = Boolean(state?.book && state.book.status === "LIVE" && g && step > 0);
+      canvas.hidden = !visible;
+      power.root.hidden = !visible;
+      if (!visible) { ladder.rows = []; return; }
+      const width = strip;
+      const height = Math.round(g.paneHeight);
+      canvas.width = width;
+      canvas.height = height;
+      canvas.style.left = `${Math.round(g.plotWidth - strip)}px`;
+      canvas.style.top = "0px";
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      power.root.style.right = `${Math.round(g.width - g.plotWidth + (g.strip || strip) + 6)}px`;
+      const context = canvas.getContext?.("2d");
+      const rows = ladderRows({ ...bookLevels(state.book), step, priceToY: g.priceY, width: width - 4, top: 0, bottom: height });
+      ladder.rows = rows;
+      canvas.ladder = ladder;
+      canvas.dataset.rows = String(rows.length);
+      if (context) drawLadderRows(context, rows, { x: 0, width, height });
+      power.update({ book: state.book, tape: state.tape });
+    },
+    destroy() { canvas.remove(); power.root.remove(); },
+  };
+  return ladder;
+}

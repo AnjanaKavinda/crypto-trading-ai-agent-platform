@@ -288,23 +288,25 @@ test("#590 review: drawing icons, live main chart (forming candle, boundary) and
     send({ e: "aggTrade", p: "103.2", q: "2", T: Date.now(), m: false });
     send({ e: "aggTrade", p: "102.9", q: "0.5", T: Date.now(), m: true });
     await page.locator("#panel-chart-footprint .footprint-cell").first().waitFor();
-    await page.locator("#panel-chart-heatmap canvas.bookmap-heatmap").waitFor();
-    await page.locator("#panel-chart-heatmap .trade-bubble").first().waitFor();
-    assert.equal(await page.locator("#panel-chart-heatmap .since-connect-line").count(), 1);
-    for (const id of ["heatmap", "footprint"]) {
-      assert.ok(await barCount(page, `#panel-chart-${id}`) > 0, `${id} draws on the chart engine`);
-      assert.ok(await page.locator(`#panel-chart-${id}`).getAttribute("data-engine"), `${id} engine`);
-    }
+    // #614 B1: the heatmap is the Bookmap v2 canvas (columns and bubbles drawn on it).
+    await page.waitForFunction(() => Number(document.querySelector("#panel-chart-heatmap .bookmap-v2")?.dataset.columns ?? 0) > 0
+      && Number(document.querySelector("#panel-chart-heatmap .bookmap-v2").dataset.bubbles) > 0);
+    assert.equal(await page.locator("#panel-chart-heatmap canvas.bm-canvas").count(), 1);
+    assert.ok(await barCount(page, "#panel-chart-footprint") > 0, "footprint draws on the chart engine");
+    assert.ok(await page.locator("#panel-chart-footprint").getAttribute("data-engine"), "footprint engine");
     assert.equal(await page.locator('#panel-chart-footprint [data-chart-action="zoom-in"]').count(), 1);
-    // Zooming the footprint moves the heatmap's time range too.
-    // (The heatmap only has data since connect, so the engine may clamp the range it shows.)
+    // Zooming the footprint moves the Bookmap's time window too.
     await page.locator('#panel-chart-footprint [data-chart-action="zoom-out"]').click();
-    await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap").dataset.syncedFrom);
-    assert.equal(await page.locator("#panel-chart-heatmap").getAttribute("data-synced-from"), await page.locator("#panel-chart-footprint").getAttribute("data-visible-from"));
-    // The crosshair over the footprint shows on the heatmap at the same time.
+    await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap .bookmap-v2").dataset.syncedFrom);
+    assert.equal(await page.locator("#panel-chart-heatmap .bookmap-v2").getAttribute("data-synced-from"), await page.locator("#panel-chart-footprint").getAttribute("data-visible-from"));
+    // The crosshair over the footprint shows on the Bookmap at the same time.
     const box = await page.locator("#panel-chart-footprint .lw-stage").boundingBox();
-    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3);
-    await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap").dataset.crosshairTime);
+    // (Over the candles; the right of the panel is the DOM ladder strip, #614 B3.)
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.3);
+    await page.waitForFunction(() => document.querySelector("#panel-chart-heatmap .bookmap-v2").dataset.crosshairTime);
+    // #614 B7: on Spot the Futures-only Liquidation map is minimised; expanding it shows why.
+    assert.match(await page.locator('[data-panel="liquidation"]').getAttribute("class"), /is-minimised/);
+    await page.getByRole("button", { name: "Expand Liquidation map" }).click();
     assert.match(await page.locator('[data-panel="liquidation"]').innerText(), /Futures only/);
     const small = (await page.locator("#panel-chart-footprint .lw-stage").boundingBox()).height;
     await page.getByRole("button", { name: "Maximise Footprint" }).click();

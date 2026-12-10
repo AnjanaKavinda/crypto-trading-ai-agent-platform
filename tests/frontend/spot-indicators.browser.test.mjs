@@ -1382,12 +1382,12 @@ test("UR1: Beginner|Pro switch — 7 pills, 6 tools and a plain reading in Begin
       ["Moving average", "Bollinger Bands", "RSI", "Volume", "VWAP", "Previous day / week high-low", "ATR"]);
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#pro-signals").isVisible(), true, "SIGNALS stays reachable in Beginner");
-    assert.equal(await page.locator("#drawing-tools .drawing-tool").count(), 6);
+    assert.equal(await page.locator("#drawing-tools .drawing-tool[data-drawing-tool]").count(), 6);
     assert.match(await page.locator("#plain-reading").innerText(), /Trend: [\s\S]*Momentum: RSI[\s\S]*Volatility: ATR[\s\S]*Not a signal/);
     assert.equal(await page.locator("#indicator-details").isHidden(), true);
     await page.getByRole("button", { name: "Pro", exact: true }).click();
     assert.equal(await page.locator("#indicators-button").isVisible(), true);
-    assert.equal(await page.locator("#drawing-tools .drawing-tool").count(), 11);
+    assert.equal(await page.locator("#drawing-tools .drawing-tool[data-drawing-tool]").count(), 11);
     assert.equal(await page.locator("#indicator-details").isHidden(), false);
     await page.reload();
     await waitForLoadedSnapshot(page);

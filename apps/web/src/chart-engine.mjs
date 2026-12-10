@@ -72,7 +72,11 @@ export function createDeskChart(target, { document = globalThis.document, compac
     const count = model.bars.length;
     // padLeft: a fixed window (e.g. 10 minutes) even before that much data exists.
     const from = model.initialBars && !all ? (model.padLeft ? count - model.initialBars : Math.max(0, count - model.initialBars)) : 0;
-    chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: count - 0.5 + 3 });
+    // #614: a right strip (DOM ladder, volume profile) stays free of candles.
+    const strip = model.rightStrip ?? 0;
+    const plot = chart.timeScale().width();
+    const span = (count + 3 - from) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0));
+    chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: from - 0.5 + span });
   };
   for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) stage.addEventListener(type, touched, { passive: true, capture: true });
   stage.addEventListener("pointermove", (event) => { if (event.buttons) touched(); }, { passive: true, capture: true });
@@ -88,7 +92,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
       },
       grid: { vertLines: { color: "#161d27" }, horzLines: { color: "#161d27" } },
       rightPriceScale: { borderColor: "#2a3441", minimumWidth: 70 },
-      timeScale: { borderColor: "#2a3441", timeVisible: true, secondsVisible: Boolean(next.secondsVisible), rightOffset: 3, shiftVisibleRangeOnNewBar: true },
+      timeScale: { borderColor: "#2a3441", timeVisible: true, secondsVisible: Boolean(next.secondsVisible), rightOffset: 3, shiftVisibleRangeOnNewBar: true,
+        ...(next.rightStrip > 0 ? { rightOffsetPixels: next.rightStrip + 24 } : {}) },
       crosshair: { mode: CrosshairMode.Normal },
       handleScroll: true,
       handleScale: { axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true }, mouseWheel: true, pinch: true },
@@ -208,6 +213,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
       };
       target.dataset.chartStyle = next.style;
       target.dataset.engine = `${ENGINE.name} ${ENGINE.version}`;
+      // The price scale (the axis's own mapping) for overlays, readers and tests.
+      target.priceToY = (price) => host.helpers().priceY(price);
       requestAnimationFrame?.(() => { if (pendingFit && root.clientWidth > 0) { pendingFit = false; applyFit(); } redrawOverlay(); host.layoutPanes(); onLayout(); });
       redrawOverlay();
       return rebuilt;
@@ -240,7 +247,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
         return y === null || y === undefined || !Number.isFinite(y) ? null : y;
       };
       return {
-        chart, main, bars, plotWidth, paneHeight, spacing, range, width: root.clientWidth, height: root.clientHeight,
+        chart, main, bars, plotWidth, paneHeight, spacing, range, width: root.clientWidth, height: root.clientHeight, strip: model?.rightStrip ?? 0,
         xOfIndex, priceY,
         priceAt: (y) => main?.coordinateToPrice(y) ?? null,
         indexAt: (x) => {

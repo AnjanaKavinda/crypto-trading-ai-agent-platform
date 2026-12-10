@@ -851,3 +851,57 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .timeframe-mismatch { margin: .35rem 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; color: #fde68a; font-weight: 600; }
 .timeframe-mismatch .ghost-button { min-height: 1.7rem; font-size: .76rem; }
 #chart-signal-banner .chart-banner-title { display: block; }
+/* #614 B1 Bookmap v2: one canvas, toolbar of presets and view controls. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.bookmap-v2 { display: grid; gap: .4rem; min-width: 0; }
+.bm-toolbar { display: flex; flex-wrap: wrap; gap: .35rem .6rem; align-items: center; font-size: .76rem; }
+.bm-group { display: inline-flex; gap: .2rem; align-items: center; }
+.bm-caption, .bm-group-label { color: var(--muted); }
+.bm-button { min-height: 1.75rem; padding: 0 .55rem; font-size: .76rem; border-radius: .35rem; border: 1px solid var(--border-strong); background: #111823; color: #c3ccd6; cursor: pointer; }
+.bm-button[aria-pressed="true"] { background: #0b2730; border-color: #22d3ee; color: #cffafe; }
+.bm-button:focus-visible, .bm-canvas:focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }
+.bm-slider { display: inline-flex; gap: .3rem; align-items: center; color: var(--muted); }
+.bm-slider input { width: 84px; }
+.bm-ramp { font-size: .76rem; }
+.bm-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; min-width: 0; }
+.bm-stage { position: relative; min-width: 0; }
+.bm-canvas { display: block; width: 100%; border: 1px solid var(--border); border-radius: .4rem; background: #0b0f14; touch-action: none; cursor: crosshair; }
+.bm-note { margin: 0; font-size: .76rem; }
+/* #614 B2 Time & Sales. */
+.tape-panel { display: grid; gap: .3rem; align-content: start; width: 230px; max-height: 520px; padding: .45rem; border: 1px solid var(--border); border-radius: .4rem; background: #0d131b; font-size: .76rem; min-width: 0; }
+.tape-panel[hidden] { display: none; }
+.tape-head { display: flex; flex-wrap: wrap; gap: .3rem; align-items: baseline; }
+.tape-tag { color: #67e8f9; font-size: .7rem; }
+.tape-filter { display: flex; gap: .3rem; align-items: center; color: var(--muted); }
+.tape-filter input { width: 6rem; font-size: .76rem; }
+.tape-state { color: #e9c46a; min-height: 1em; }
+.tape-list { list-style: none; margin: 0; padding: 0; overflow: auto; max-height: 420px; font-family: var(--mono); }
+.tape-row { display: grid; grid-template-columns: 7.2em 1fr auto; gap: .4rem; padding: .05rem .2rem; border-radius: .2rem; }
+.tape-buy { color: #86efac; }
+.tape-sell { color: #fca5a5; }
+.tape-large { font-weight: 700; background: #1f2937; outline: 1px solid currentColor; }
+.tape-empty { color: var(--muted); }
+#ladder-slot .tape-panel { width: auto; margin-top: .5rem; }
+/* #614 B3 DOM side ladder: a strip between the plot and the price axis. */
+.dom-ladder-strip { position: absolute; z-index: 3; pointer-events: none; }
+.dom-ladder-strip[hidden], .dom-power[hidden] { display: none; }
+.dom-power { position: absolute; top: 4px; z-index: 5; display: grid; grid-template-columns: 1fr auto; gap: .15rem .35rem; width: 196px; padding: .25rem .35rem; border: 1px solid #1f2a37; border-radius: .35rem; background: rgba(11,15,20,.82); font-size: .62rem; line-height: 1.25; color: #cbd5e1; }
+.power-row { grid-column: 1 / -1; display: grid; gap: .1rem; }
+.power-label { display: inline-flex; align-items: center; gap: .15rem; color: var(--muted); white-space: nowrap; }
+.power-n { width: 2.6rem; font-size: .62rem; padding: 0 .15rem; min-height: 0; height: 1.1rem; }
+.power-meter { display: flex; height: 5px; border-radius: 3px; overflow: hidden; background: #1f2937; }
+.power-bid { background: #22c55e; }
+.power-ask { background: #ef4444; }
+.power-text { grid-column: 1 / -1; font-family: var(--mono); white-space: nowrap; }
+.power-tape { min-height: 1.15rem; padding: 0 .4rem; font-size: .62rem; }
+.power-tag { color: #67e8f9; align-self: center; }
+.bm-stage .dom-power { top: 6px; }
+/* #614 B4 Bookmap symbol tabs. */
+.bm-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--border); padding-bottom: .3rem; }
+.bm-tabs[hidden] { display: none; }
+.bm-tab { min-height: 1.75rem; padding: 0 .7rem; font-size: .78rem; border: 1px solid transparent; border-radius: .35rem .35rem 0 0; background: transparent; color: var(--muted); cursor: pointer; font-weight: 600; }
+.bm-tab[aria-selected="true"] { color: #e6edf3; border-color: var(--border-strong); background: #111823; }
+.bm-tab:focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }
+/* The power box never blocks the chart's crosshair; only its inputs and button take the pointer. */
+.dom-power { pointer-events: none; }
+.dom-power input, .dom-power button { pointer-events: auto; }

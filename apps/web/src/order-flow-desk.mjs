@@ -5,13 +5,13 @@
 // decision) and the status bar. Real API data only; no order path anywhere.
 import { badgeFor, READINESS, READINESS_STATUSES, readinessFor } from "./readiness.mjs";
 import { filterRows, GOLD_PENDING, PERP_PENDING, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
-import { loadLayout, loadPanelSizes, MIN_PANEL_SHARE, panelColumns, PANELS, panelState, resizePanels, saveLayout, savePanelSizes, toggleMinimised } from "./desk-layout.mjs";
+import { effectiveMinimised, loadLayout, loadPanelSizes, MIN_PANEL_SHARE, panelColumns, PANELS, panelState, resizePanels, saveLayout, savePanelSizes, toggleMinimisedFor } from "./desk-layout.mjs";
 import { statusItems } from "./status-bar.mjs";
 import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.mjs";
 import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 
-export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, storage = globalThis.localStorage }) {
+export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -246,12 +246,13 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
   }
   // #613 F6: draggable dividers and per-pane minimise, saved per browser.
   let sizes = loadPanelSizes(storage);
+  const panelMarket = () => (view() === "futures" ? "futures" : "spot");
   const setSizes = (next, { save = true } = {}) => {
     sizes = next;
     if (save) savePanelSizes(storage, sizes);
     const container = $("#of-panels");
     const shown = PANELS.filter((panel) => !layout.maximised || layout.maximised === panel.id).map((panel) => panel.id);
-    if (layout.maximised) container.style.removeProperty("--panel-columns"); else container.style.setProperty("--panel-columns", panelColumns(sizes, shown));
+    if (layout.maximised) container.style.removeProperty("--panel-columns"); else container.style.setProperty("--panel-columns", panelColumns({ ...sizes, minimised: effectiveMinimised(sizes, panelMarket()) }, shown));
     for (const divider of container.querySelectorAll(".of-divider")) {
       const { left, right } = divider.dataset;
       divider.setAttribute("aria-valuenow", String(Math.round((100 * sizes.sizes[left]) / (sizes.sizes[left] + sizes.sizes[right]))));
@@ -303,7 +304,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     container.dataset.maximised = layout.maximised ?? "";
     const cards = PANELS.map((panel) => {
       const info = panelState(panel, view() === "futures" ? "futures" : "spot");
-      const minimised = !layout.maximised && sizes.minimised.includes(panel.id);
+      const minimised = !layout.maximised && effectiveMinimised(sizes, panelMarket()).includes(panel.id);
       const card = node("section", undefined, `of-panel card${minimised ? " is-minimised" : ""}`);
       card.dataset.panel = panel.id;
       card.hidden = Boolean(layout.maximised) && layout.maximised !== panel.id;
@@ -317,7 +318,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
         mini.setAttribute("aria-label", `${minimised ? "Expand" : "Minimise"} ${panel.title}`);
         mini.title = `${minimised ? "Expand" : "Minimise"} ${panel.title}`;
         mini.addEventListener("click", () => {
-          setSizes(toggleMinimised(sizes, panel.id));
+          setSizes(toggleMinimisedFor(sizes, panel.id, panelMarket()));
           renderPanels();
           redraw();
           $(`[data-minimise="${panel.id}"]`)?.focus();
@@ -463,7 +464,8 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       const tag = node("span", "Live view", "readiness-badge");
       tag.dataset.tone = "live-view";
       head.append(tag);
-      slot.replaceChildren(head, node("p", `Validated history: ${badgeFor(tool.status)}.`, "card-note"), live.ladderBody());
+      // #614 B2: Time & Sales under the ladder (the depth ladder itself is on the chart, B3).
+      slot.replaceChildren(head, node("p", `Validated history: ${badgeFor(tool.status)}.`, "card-note"), live.ladderBody(), ...(slotExtra ? [slotExtra()] : []));
       return;
     }
     slot.replaceChildren(head, node("p", `Not available yet. Needs: ${tool.needs}. No bid/ask sizes are shown until that data exists.`, "card-note"));
