@@ -9,7 +9,7 @@
 // view — not evidence: nothing is stored or sent.
 import { bookLevels } from "./live-feed.mjs";
 import { GROUPINGS, groupStep, ladderRows, shortSize } from "./bookmap-data.mjs";
-import { autoPriceRange, axisLabel, MIN_WINDOW_MS, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
+import { autoPriceRange, axisLabel, BUBBLE_MIN_NOTIONALS, bubbleDiameter, LABEL_PERCENTILE, mergeSmallBubbles, MIN_WINDOW_MS, percentileRanks, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
 
 export const PRESETS = Object.freeze([
   Object.freeze({ id: "scalp", label: "Scalp", minutes: 2 }),
@@ -65,9 +65,11 @@ function loadSettings(storage) {
       ramp: Object.hasOwn(RAMPS, saved.ramp) ? saved.ramp : "bookmap",
       tape: saved.tape !== false,
       ladder: saved.ladder !== false,
+      bubbleMin: BUBBLE_MIN_NOTIONALS.includes(saved.bubbleMin) ? saved.bubbleMin : 0,
+      bubbleScale: Number.isFinite(saved.bubbleScale) ? Math.max(0.5, Math.min(2, saved.bubbleScale)) : 1,
     };
   } catch {
-    return { preset: "bookmap", grouping: 1, contrast: 1.2, brightness: 0, ramp: "bookmap", tape: true, ladder: true };
+    return { preset: "bookmap", grouping: 1, contrast: 1.2, brightness: 0, ramp: "bookmap", tape: true, ladder: true, bubbleMin: 0, bubbleScale: 1 };
   }
 }
 
@@ -222,13 +224,26 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   }
   rampSelect.value = settings.ramp;
   rampSelect.addEventListener("change", () => { settings.ramp = rampSelect.value; save(); invalidate(); });
+  // #644 K4: bubble "min size" filter (small prints join the next bubble) and size scale.
+  const bubbleMinSelect = node("select", "bm-bubble-min");
+  bubbleMinSelect.dataset.control = "bookmap-bubble-min";
+  bubbleMinSelect.setAttribute("aria-label", "Bubble min size: smaller prints join the next bubble on their side");
+  bubbleMinSelect.title = "Bubble min size (notional, USDT): smaller prints join the next bubble on their side";
+  for (const value of BUBBLE_MIN_NOTIONALS) {
+    const option = node("option", undefined, value ? `Min ${shortSize(value)} USDT` : "Min size: all");
+    option.value = String(value);
+    bubbleMinSelect.append(option);
+  }
+  bubbleMinSelect.value = String(settings.bubbleMin);
+  bubbleMinSelect.addEventListener("change", () => { settings.bubbleMin = Number(bubbleMinSelect.value); save(); invalidate(); });
   const groupLabel = node("span", "bm-group-label");
   const presetGroup = node("span", "bm-group");
   presetGroup.append(...presetButtons);
   const priceGroup = node("span", "bm-group");
   priceGroup.append(node("span", "bm-caption", "Group"), ...groupButtons, groupLabel);
   toolbar.append(presetGroup, viewGroup, live, centre, priceGroup,
-    slider("Contrast", "contrast", 0.5, 3, 0.1, "bookmap-contrast"), slider("Brightness", "brightness", -0.5, 0.5, 0.05, "bookmap-brightness"), rampSelect);
+    slider("Contrast", "contrast", 0.5, 3, 0.1, "bookmap-contrast"), slider("Brightness", "brightness", -0.5, 0.5, 0.05, "bookmap-brightness"), rampSelect,
+    bubbleMinSelect, slider("Bubble size", "bubbleScale", 0.5, 2, 0.1, "bookmap-bubble-scale"));
   for (const extra of Object.values(extras)) if (extra?.control) toolbar.append(extra.control);
   if (extras.tape?.root) body.append(extras.tape.root);
   // #614 B3: the DOM ladder follows the tool-rail toggle; its power box sits over the plot.
@@ -454,11 +469,17 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       }
       if (lastY !== null && view.follow) context.lineTo(L.nowX, lastY);
       context.stroke();
-      let largest = 1e-12;
-      for (const item of bins.values()) if (item.quantity > largest) largest = item.quantity;
-      for (const item of bins.values()) {
+      // #644 K4: percentile sizing within the visible window; labels on large prints only.
+      const shown = mergeSmallBubbles([...bins.values()], settings.bubbleMin);
+      const ranks = percentileRanks(shown.map((item) => item.quantity));
+      let smallest = Infinity;
+      let biggest = 0;
+      for (const [k, item] of shown.entries()) {
         const y = priceToY(item.notional / item.quantity);
-        const radius = 2 + Math.sqrt(item.quantity / largest) * 14;
+        const diameter = bubbleDiameter(ranks[k], settings.bubbleScale);
+        const radius = diameter / 2;
+        smallest = Math.min(smallest, diameter);
+        biggest = Math.max(biggest, diameter);
         context.fillStyle = item.side ? "rgba(34,197,94,0.55)" : "rgba(239,68,68,0.55)";
         context.strokeStyle = item.side ? "#86efac" : "#fca5a5";
         context.lineWidth = 1;
@@ -466,7 +487,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
         context.arc(item.x, y, radius, 0, Math.PI * 2);
         context.fill();
         context.stroke();
-        if (item.quantity >= largest * 0.3 && radius > 7) {
+        if (ranks[k] >= LABEL_PERCENTILE && diameter >= 18) {
           context.fillStyle = "#f8fafc";
           context.font = "bold 10px system-ui, sans-serif";
           context.textAlign = "center";
@@ -474,6 +495,8 @@ export function createBookmapView({ document, getState, height = 460, storage = 
         }
         bubbles += 1;
       }
+      root.dataset.bubbleMinPx = bubbles ? smallest.toFixed(1) : "";
+      root.dataset.bubbleMaxPx = bubbles ? biggest.toFixed(1) : "";
     }
     // Now line.
     context.strokeStyle = "#e2e8f0";

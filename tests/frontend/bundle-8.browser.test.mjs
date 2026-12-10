@@ -216,3 +216,30 @@ test("K3: by default the price axis fits the visible trades and book with a marg
     await page.close();
   }
 });
+
+test("K4: in a quiet SYNTHETIC burst every bubble is at least 6 px; the min-size filter merges small prints; the size slider scales them", async () => {
+  const { page, sockets } = await openDesk({ layout: "panels" });
+  try {
+    // Quiet: 12 tiny prints (0.001–0.004 at about 100 USDT).
+    const { send } = await liveBookmap(page, sockets, { trades: 12, quantity: (k) => 0.001 + (k % 4) / 1000 });
+    await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbles) >= 6, BM);
+    assert.ok(Number(await data(page, "bubbleMinPx")) >= 6, `smallest bubble ${await data(page, "bubbleMinPx")} px`);
+    assert.ok(Number(await data(page, "bubbleMaxPx")) >= 20, "the largest prints in the window are drawn large (equal sizes share a rank)");
+    // Bigger SYNTHETIC prints (8 × 100 = 800 USDT each), one bubble apart.
+    for (let k = 0; k < 8; k += 1) {
+      send({ e: "aggTrade", p: "100.01", q: "8", T: Date.now(), m: false });
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    await page.waitForTimeout(200);
+    const all = Number(await data(page, "bubbles"));
+    await page.locator('[data-control="bookmap-bubble-min"]').selectOption("1000");
+    await until(page, ([selector, count]) => Number(document.querySelector(selector).dataset.bubbles) < count, [BM, all]);
+    assert.ok(Number(await data(page, "bubbles")) > 0, "merged prints still show");
+    await page.locator('[data-control="bookmap-bubble-min"]').selectOption("0");
+    await page.locator('[data-control="bookmap-bubble-scale"]').fill("2");
+    await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbleMaxPx) > 50, BM);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("spot-research.bookmap.v2")).bubbleScale), 2, "remembered");
+  } finally {
+    await page.close();
+  }
+});

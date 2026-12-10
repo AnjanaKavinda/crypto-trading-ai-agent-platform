@@ -2,7 +2,7 @@
 // input below is SYNTHETIC (labelled; not market data or real results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { autoPriceRange, axisLabel, MAX_WINDOW_MS, needsRefit, MIN_WINDOW_MS, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "../../apps/web/src/bookmap-view.mjs";
+import { autoPriceRange, axisLabel, BUBBLE_MAX_PX, BUBBLE_MIN_PX, bubbleDiameter, mergeSmallBubbles, percentileRanks, MAX_WINDOW_MS, needsRefit, MIN_WINDOW_MS, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "../../apps/web/src/bookmap-view.mjs";
 
 test("K1 time zoom and pan: clamped to 10 s – 60 min; panning back to now follows live", () => {
   assert.equal(zoomTime(60_000, 0.8), 48_000);
@@ -59,4 +59,23 @@ test("K3 Auto price range: fits the visible trades and last price with a margin 
   assert.equal(needsRefit(current, autoPriceRange({ prices: [90_200], last: 90_200, step: 1 })), true);
   assert.equal(needsRefit({ low: 89_000, high: 91_000 }, fitted), true, "a much wider view refits");
   assert.equal(needsRefit(null, fitted), true);
+});
+
+test("K4 bubbles: percentile sizing within the window (6–28 px, scaled, never below 6); small prints join the next bubble on their side", () => {
+  // SYNTHETIC quiet minute: tiny prints of nearly equal size still span the full range.
+  const quantities = [0.0011, 0.0012, 0.0013, 0.0012, 0.0050];
+  const ranks = percentileRanks(quantities);
+  assert.deepEqual(ranks, [0, 0.375, 0.75, 0.375, 1], "ties share their mean rank");
+  assert.equal(bubbleDiameter(0), BUBBLE_MIN_PX);
+  assert.equal(bubbleDiameter(1), BUBBLE_MAX_PX);
+  assert.equal(bubbleDiameter(0.5), 17);
+  assert.equal(bubbleDiameter(0, 0.5), BUBBLE_MIN_PX, "the size scale never goes below 6 px");
+  assert.equal(bubbleDiameter(1, 2), 56);
+  assert.deepEqual(percentileRanks([3]), [1]);
+  assert.deepEqual(percentileRanks([]), []);
+  // Min size 1,000 USDT: buys of 400 + 400 + 400 become one bubble of 1,200 at the third one's place.
+  const bubble = (x, side, notional) => ({ x, side, quantity: notional / 100, notional });
+  const merged = mergeSmallBubbles([bubble(1, 1, 400), bubble(2, 0, 2_000), bubble(3, 1, 400), bubble(4, 1, 400), bubble(5, 0, 300)], 1_000);
+  assert.deepEqual(merged.map((item) => [item.x, item.side, item.notional]), [[2, 0, 2_000], [4, 1, 1_200]], "the trailing small sell waits for the next print");
+  assert.equal(mergeSmallBubbles(quantities, 0), quantities, "off: unchanged");
 });

@@ -101,3 +101,49 @@ export function needsRefit(current, fitted) {
   return fitted.data.low < current.low + inner || fitted.data.high > current.high - inner
     || current.high - current.low > fitted.span * 1.5;
 }
+
+// K4 bubbles: the size is the quantity's percentile within the visible
+// window (6–28 px across, times the size-scale slider, never below 6 px), so
+// a quiet minute still shows readable bubbles. Colour and opacity unchanged.
+export const BUBBLE_MIN_PX = 6;
+export const BUBBLE_MAX_PX = 28;
+export const BUBBLE_MIN_NOTIONALS = Object.freeze([0, 1_000, 5_000, 10_000, 50_000, 100_000]);
+export const LABEL_PERCENTILE = 0.9;
+
+// Percentile rank of each value in [0, 1]; equal values share their mean rank.
+export function percentileRanks(values) {
+  const n = values.length;
+  if (n === 0) return [];
+  if (n === 1) return [1];
+  const order = values.map((value, index) => [value, index]).sort((a, b) => a[0] - b[0]);
+  const ranks = new Array(n);
+  for (let start = 0; start < n;) {
+    let end = start;
+    while (end + 1 < n && order[end + 1][0] === order[start][0]) end += 1;
+    const rank = (start + end) / 2 / (n - 1);
+    for (let k = start; k <= end; k += 1) ranks[order[k][1]] = rank;
+    start = end + 1;
+  }
+  return ranks;
+}
+
+export function bubbleDiameter(percentile, scale = 1) {
+  const p = Math.max(0, Math.min(1, Number.isFinite(percentile) ? percentile : 0));
+  const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  return Math.max(BUBBLE_MIN_PX, (BUBBLE_MIN_PX + p * (BUBBLE_MAX_PX - BUBBLE_MIN_PX)) * factor);
+}
+
+// "Min size" filter: bubbles (in time order) below the notional are carried
+// into the next bubble on the same side, at that bubble's place; prints still
+// waiting at the end are not drawn until a later print joins them.
+export function mergeSmallBubbles(bubbles, minNotional = 0) {
+  if (!(minNotional > 0)) return bubbles;
+  const carry = new Map();
+  const kept = [];
+  for (const bubble of bubbles) {
+    const held = carry.get(bubble.side);
+    const merged = held ? { ...bubble, quantity: bubble.quantity + held.quantity, notional: bubble.notional + held.notional } : bubble;
+    if (merged.notional >= minNotional) { kept.push(merged); carry.delete(bubble.side); } else carry.set(bubble.side, merged);
+  }
+  return kept;
+}
