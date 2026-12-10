@@ -7,6 +7,7 @@ import { nextRefreshAt } from "../../apps/web/src/auto-refresh.mjs";
 import { COLUMN_MS, createColumnBuffer, createTradeBuffer, defaultPriceStep, groupStep, niceStep } from "../../apps/web/src/bookmap-data.mjs";
 import { bookmapWindow } from "../../apps/web/src/bookmap-panel.mjs";
 import { tapeRows } from "../../apps/web/src/time-and-sales.mjs";
+import { aggressivePower, ladderRows, nearBookPower, powerPercent } from "../../apps/web/src/bookmap-data.mjs";
 
 test("B0b served-timeframe mapping: every served interval is validated; live-only only where unserved", () => {
   const readiness = { served_intervals: { spot: ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w"], futures: ["1h"] } };
@@ -93,4 +94,34 @@ test("B2 Time & Sales: newest first, minimum-size filter, large prints highlight
   assert.equal(rows[1].large, false);
   assert.deepEqual(tapeRows(tape, { minSize: 2 }).map((row) => row.size), [9]);
   assert.deepEqual(tapeRows(null), []);
+});
+
+test("B3 power %: near-book (±N ticks) and aggressive (last N s) always add up to 100", () => {
+  assert.deepEqual(powerPercent(3, 1), { bid: 75, ask: 25, total: 4 });
+  assert.deepEqual(powerPercent(1, 2), { bid: 33, ask: 67, total: 3 }, "rounded, still 100");
+  assert.equal(powerPercent(0, 0), null, "no data: no percentage");
+  const bids = [[99.99, 2], [99.95, 3], [99.5, 50]];
+  const asks = [[100.01, 1], [100.04, 4], [100.6, 50]];
+  const near = nearBookPower(bids, asks, { mid: 100, tick: 0.01, ticks: 5 });
+  assert.deepEqual([near.bid, near.ask, near.percent.bid + near.percent.ask], [5, 5, 100], "levels beyond ±5 ticks are left out");
+  const tape = createTradeBuffer(20);
+  const T = 3_000_000_000;
+  tape.push(T - 40_000, 100, 9, "sell"); // outside the last 30 s
+  tape.push(T - 20_000, 100, 3, "buy");
+  tape.push(T - 1_000, 100, 1, "sell");
+  const aggressive = aggressivePower(tape, { now: T, seconds: 30 });
+  assert.deepEqual([aggressive.buy, aggressive.sell, aggressive.percent.bid, aggressive.percent.ask], [3, 1, 75, 25]);
+});
+
+test("B3 DOM bar y-alignment: a level's bar spans exactly y(P + step)…y(P) of the chart's price scale", () => {
+  const priceToY = (price) => (101 - price) * 400; // SYNTHETIC scale: 1 USDT = 400 px
+  const rows = ladderRows({ bids: [[99.98, 2], [99.97, 1]], asks: [[100.02, 4]], step: 0.01, priceToY, width: 80 });
+  const bid = rows.find((row) => row.side === "bid" && row.low === 99.98);
+  assert.ok(Math.abs(bid.y - priceToY(99.99)) < 1e-6 && Math.abs(bid.y + bid.height - priceToY(99.98)) < 1e-6);
+  assert.deepEqual(rows.map((row) => [row.side, row.low]), [["ask", 100.02], ["bid", 99.98], ["bid", 99.97]], "asks above, bids below");
+  assert.equal(rows.find((row) => row.side === "ask").length, 80, "the largest size fills the strip");
+  assert.equal(bid.length, 40);
+  // Grouped by the price grouping (5 ticks): the two bids share one bar.
+  const grouped = ladderRows({ bids: [[99.98, 2], [99.97, 1]], asks: [], step: 0.05, priceToY, width: 80 });
+  assert.deepEqual(grouped.map((row) => [row.low, row.size]), [[99.95, 3]]);
 });

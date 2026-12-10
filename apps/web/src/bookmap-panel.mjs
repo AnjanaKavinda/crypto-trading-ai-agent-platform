@@ -177,6 +177,11 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     slider("Contrast", "contrast", 0.5, 3, 0.1, "bookmap-contrast"), slider("Brightness", "brightness", -0.5, 0.5, 0.05, "bookmap-brightness"), rampSelect);
   for (const extra of Object.values(extras)) if (extra?.control) toolbar.append(extra.control);
   if (extras.tape?.root) body.append(extras.tape.root);
+  // #614 B3: the DOM ladder follows the tool-rail toggle; its power box sits over the plot.
+  const ladderOn = () => extras.ladder?.on?.() ?? settings.ladder;
+  if (extras.ladder?.power) { extras.ladder.power.root.classList.add("bm-power"); stage.append(extras.ladder.power.root); }
+  let lastPower = 0;
+  let ladderCache = null;
 
   function syncControls() {
     for (const [index, item] of PRESETS.entries()) presetButtons[index].setAttribute("aria-pressed", String(item.id === settings.preset));
@@ -205,7 +210,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   const layout = () => {
     const width = canvas.width;
     const heightPx = canvas.height;
-    const ladderW = settings.ladder ? Math.min(110, Math.round(width * 0.12)) : 0;
+    const ladderW = ladderOn() ? Math.min(110, Math.round(width * 0.12)) : 0;
     const plotRight = width - AXIS_W - ladderW;
     const heatH = heightPx - VOLUME_H - TIME_H;
     const nowX = Math.round(plotRight * 0.84);
@@ -274,7 +279,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     let peak = 0;
     for (const value of newest) if (value > peak) peak = value;
     if (!ref || peak > ref * 1.25 || peak < ref * 0.6) { ref = Math.max(peak, 1e-9); last = null; }
-    const key = `${width}|${L.height}|${settings.ladder}|${step}|${groupLow}|${view.span}|${settings.ramp}|${settings.contrast}|${settings.brightness}|${windowMs}|${view.follow}`;
+    const key = `${width}|${L.height}|${L.ladderW}|${step}|${groupLow}|${view.span}|${settings.ramp}|${settings.contrast}|${settings.brightness}|${windowMs}|${view.follow}`;
     if (`${settings.ramp}|${settings.contrast}|${settings.brightness}` !== tableKey) {
       tableKey = `${settings.ramp}|${settings.contrast}|${settings.brightness}`;
       table = rampTable(settings.ramp, settings.contrast, settings.brightness);
@@ -479,8 +484,11 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     }
     // DOM side ladder (B3) between the plot and the price axis.
     let ladder = [];
-    if (settings.ladder && L.ladderW && state.book) {
-      ladder = ladderRows({ ...bookLevels(state.book), step, priceToY, width: L.ladderW - 4, top: 0, bottom: L.heatH });
+    if (L.ladderW && state.book) {
+      // Book rows refresh at most ~10 times a second (or when the price scale moves).
+      const scaleKey = `${top}|${perPx}|${step}|${L.ladderW}`;
+      if (!ladderCache || ladderCache.key !== scaleKey || nowMs - ladderCache.at > 100) ladderCache = { key: scaleKey, at: nowMs, rows: ladderRows({ ...bookLevels(state.book), step, priceToY, width: L.ladderW - 4, top: 0, bottom: L.heatH }) };
+      ladder = ladderCache.rows;
       extras.ladder?.drawRows?.(context, ladder, { x: L.plotRight, width: L.ladderW, height: L.heatH });
     }
     // Crosshair readout at the pointer.
@@ -515,6 +523,12 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     groupLabel.textContent = `${shortSize(step)} USDT`;
     view.geometry = { L, top, perPx, right, pxPerMs, priceToY, step };
     extras.tape?.update?.();
+    const power = extras.ladder?.power;
+    if (power) {
+      power.root.hidden = !L.ladderW;
+      power.root.style.right = `${AXIS_W + L.ladderW + 6}px`;
+      if (L.ladderW && nowMs - lastPower > 100) { lastPower = nowMs; power.update({ book: state.book, tape, tick: step }); }
+    }
     if (nowMs - lastSummary > 1000) {
       lastSummary = nowMs;
       summary.textContent = `Live view — not evidence. Last ${Number.isFinite(lastPrice) ? lastPrice : "—"}; window ${Math.round(windowMs / 1000)} s; grouping ${step} USDT.`;

@@ -169,3 +169,56 @@ test("B1: Bookmap v2 keeps frames under 33 ms (≥ 30 fps) during a SYNTHETIC me
     await page.close();
   }
 });
+
+test("B3: the DOM bar at price P is drawn at the price axis's y for P; power % adds up to 100; tool-rail toggle", async () => {
+  const { page, sockets, requests } = await openDesk({ count: 60 });
+  try {
+    await page.locator("#chart-container[data-engine] .lw-root canvas").first().waitFor();
+    await page.locator("#live-chip").click();
+    await page.waitForFunction(() => ["SYNCING", "LIVE"].includes(document.querySelector("#live-chip").dataset.state));
+    const main = () => sockets.find((item) => /@depth@100ms/.test(item.url)).ws;
+    const send = (data) => main().send(JSON.stringify({ stream: "synthetic", data }));
+    // SYNTHETIC book and trades around the fixture's prices (about 100).
+    send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.98", "2"], ["99.97", "1"]], a: [["100.02", "4"]] });
+    send({ e: "aggTrade", p: "100.01", q: "3", T: Date.now(), m: false });
+    send({ e: "aggTrade", p: "99.99", q: "1", T: Date.now(), m: true });
+    await page.waitForFunction(() => (document.querySelector("#chart-container .dom-ladder-strip")?.ladder?.rows?.length ?? 0) >= 3, null, { timeout: 15000 });
+    const check = await page.evaluate(() => {
+      const target = document.querySelector("#chart-container");
+      const canvas = target.querySelector(".dom-ladder-strip");
+      const { rows } = canvas.ladder;
+      const bid = rows.find((row) => row.side === "bid" && Math.abs(row.low - 99.98) < 1e-9);
+      const stage = target.querySelector(".lw-stage").getBoundingClientRect();
+      const pane = target.querySelector(".lw-root").getBoundingClientRect();
+      return {
+        barTop: bid.y, barBottom: bid.y + bid.height,
+        axisTop: target.priceToY(99.99), axisBottom: target.priceToY(99.98),
+        canvasTop: canvas.getBoundingClientRect().top - pane.top,
+        canvasRight: canvas.getBoundingClientRect().right - stage.left,
+        sides: rows.map((row) => row.side),
+      };
+    });
+    assert.ok(Math.abs(check.barTop - check.axisTop) < 0.01 && Math.abs(check.barBottom - check.axisBottom) < 0.01, JSON.stringify(check));
+    assert.ok(Math.abs(check.canvasTop) < 1, "the strip shares the price pane's top");
+    assert.deepEqual([...new Set(check.sides)], ["ask", "bid"], "asks above, bids below");
+    // Power bars: totals and % that add up to 100, N shown and adjustable.
+    const power = page.locator("#chart-container .dom-power");
+    await page.waitForFunction(() => document.querySelector("#chart-container .dom-power .power-row")?.dataset.bid);
+    for (const row of await power.locator(".power-row").all()) {
+      assert.equal(Number(await row.getAttribute("data-bid")) + Number(await row.getAttribute("data-ask")), 100);
+    }
+    assert.match(await power.innerText(), /Near-book power[\s\S]*bid[\s\S]*%[\s\S]*Aggressive power[\s\S]*buy 3\.0 75%[\s\S]*sell 1\.0 25%/);
+    assert.equal(await power.locator('[data-control="power-ticks"]').inputValue(), "10");
+    assert.equal(await power.locator('[data-control="ladder-tape"]').count(), 1, "a T&S button");
+    // The tool-rail toggle hides it (remembered) and frees the strip.
+    const toggle = page.locator('#drawing-tools [data-control="toggle-dom-ladder"]');
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    await toggle.click();
+    await page.waitForFunction(() => !document.querySelector("#chart-container .dom-ladder-strip"));
+    assert.equal(await page.evaluate(() => localStorage.getItem("spot-research.dom-ladder.v1")), "off");
+    assert.ok(requests.every((request) => request.method === "GET"), "nothing is sent to the backend");
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});

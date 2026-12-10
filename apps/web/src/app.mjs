@@ -19,6 +19,8 @@ import { barData, footprintBars, histogramData, lineData, seconds, TICK_STEPS, v
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
+import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
+import { defaultPriceStep } from "./bookmap-data.mjs";
 import { MODEL_LABEL } from "./panel-models.mjs";
 import { LIVE_STUDY_IDS } from "./indicator-catalog.mjs";
 import { mountSignalsPanel } from "./signals-panel.mjs";
@@ -719,6 +721,8 @@ const layoutState = { fullscreen: false };
 let refreshChartMenus = () => {};
 // Set by mountCharts: pane collapse/move actions.
 let chartHandlers = { onPane: () => {}, onStudy: () => {} };
+// #614 B3: the DOM side ladder toggle in the tool rail (set by mountCharts).
+let ladderToggle = null;
 
 // U4: the owner's own annotations (browser-only, never evidence or API data).
 const drawingState = { tool: "cursor", pending: [] };
@@ -1144,6 +1148,23 @@ function renderDrawingTools(mode, onChange, onClear) {
     });
     nav.append(button);
   }
+  // #614 B3: show or hide the DOM side ladder (live book) on every chart.
+  if (ladderToggle) {
+    const button = element("button", undefined, "drawing-tool rail-toggle");
+    const icon = svgNode("svg", { viewBox: "0 0 24 24", width: 20, height: 20, "aria-hidden": "true", focusable: "false", class: "drawing-icon" });
+    icon.append(svgNode("path", { d: "M14 5h6M11 9h9M15 13h5M9 17h11M4 3v18", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round" }));
+    button.append(icon);
+    button.type = "button";
+    button.dataset.control = "toggle-dom-ladder";
+    button.setAttribute("aria-pressed", String(ladderToggle.on()));
+    button.title = "DOM side ladder (live book at its prices) — Live view, not evidence";
+    button.setAttribute("aria-label", button.title);
+    button.addEventListener("click", () => {
+      ladderToggle.toggle();
+      button.setAttribute("aria-pressed", String(ladderToggle.on()));
+    });
+    nav.append(button);
+  }
   const status = $("#drawing-status");
   if (status) status.textContent = drawingStatusText();
   const note = $("#drawing-note-label");
@@ -1310,12 +1331,16 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     target.replaceChildren(ctx.notes, ctx.inspector, ctx.host.stage, ctx.toolbar);
   }
   const host = ctx.host;
+  // #614 B3: the DOM side ladder keeps a strip free next to the price axis
+  // while the live book of this chart's symbol is on screen.
+  const ladderState = ctx.ladderBook?.(snapshot) ?? null;
+  const rightStrip = ladderState ? LADDER_STRIP : 0;
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
   const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
-    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : ""].join("#");
+    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : "", `strip${rightStrip}`].join("#");
   const sameSnapshot = ctx.lastSnapshot === `${snapshot.snapshot_id}|${snapshot.timeframe}`;
   ctx.lastSnapshot = `${snapshot.snapshot_id}|${snapshot.timeframe}`;
   const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
@@ -1331,8 +1356,20 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines],
     height: priceHeight + panesHeight + 30,
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
-    keepRange: sameSnapshot, initialBars: ctx.initialBars,
+    keepRange: sameSnapshot, initialBars: ctx.initialBars, rightStrip,
   });
+  if (ladderState) {
+    if (!ctx.ladder || ctx.ladder.host !== host) {
+      ctx.ladder?.destroy();
+      ctx.ladder = attachDomLadder(host, { document, onTape: () => ctx.onTape?.() });
+      ctx.ladder.host = host;
+    }
+    ctx.ladderStep = defaultPriceStep(Number(lastCandle.values.close.numeric));
+    ctx.ladder.update(ladderState, { step: ctx.ladderStep, strip: rightStrip });
+  } else if (ctx.ladder) {
+    ctx.ladder.destroy();
+    ctx.ladder = null;
+  }
 
   // Overlay SVG (above the candles): clip, live boundary, gap, SMC shapes,
   // volume profile, drawings and strategy markers; then the panel layer.
@@ -1857,6 +1894,28 @@ export async function mountCharts({ desk }) {
   MAIN_CHART.liveCandles = () => liveDisplayCandles("spot", liveTimeframe ? selectedSymbol() : snapshot?.symbol, chartTimeframe());
   MAIN_CHART.offerLive = () => live.setEnabled(true);
   MAIN_CHART.liveError = () => live.state()?.klineError ?? null;
+  // #614 B3: the DOM side ladder (tool-rail toggle, remembered per browser):
+  // the live book when it is this chart's market and symbol.
+  let ladderOn = loadLadderOn(localStorage);
+  const ladderBook = (market) => (shown) => {
+    if (!ladderOn || !live.enabled()) return null;
+    const state = live.state();
+    return state && state.market === market() && state.symbol === shown?.symbol ? state : null;
+  };
+  const openTape = () => {
+    singleTape.open();
+    $("#ladder-slot")?.scrollIntoView({ block: "nearest" });
+  };
+  MAIN_CHART.ladderBook = ladderBook(() => "spot");
+  MAIN_CHART.onTape = openTape;
+  ladderToggle = {
+    on: () => ladderOn,
+    toggle: () => {
+      ladderOn = !ladderOn;
+      saveLadderOn(localStorage, ladderOn);
+      redrawChart();
+    },
+  };
 
   // The three desk panels: the same chart component, one shared time window
   // and a shared crosshair.
@@ -1925,10 +1984,13 @@ export async function mountCharts({ desk }) {
   const singleTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: true });
   const bookmapTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: false });
   // Bookmap add-ons (Time & Sales, DOM side ladder): #614 B2 and B3.
-  const bookmapExtras = () => ({ tape: bookmapTape });
+  const bookmapPower = createPowerBox({ document, onTape: () => bookmapTape.open() });
+  const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn } });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
     id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? 10 : 24,
     barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
+    ladderBook: id === "heatmap" ? undefined : ladderBook(panelMarket),
+    onTape: openTape,
     target: () => panelHosts[id]?.chart,
     liveCandles: () => liveDisplayCandles(panelMarket(), panelMarket() === "futures" ? live.target().symbol : snapshot?.symbol, panelInterval()),
     layer: (geometry) => {
@@ -2000,6 +2062,8 @@ export async function mountCharts({ desk }) {
   let panelTimer = null;
   onLiveFrame = () => {
     singleTape.update();
+    // #614 B3: the DOM ladders follow the live book (the ladder throttles to ~10/s).
+    for (const chartCtx of [MAIN_CHART, panelCtx.footprint]) if (chartCtx.ladder && chartCtx.ladderStep) chartCtx.ladder.update(live.state(), { step: chartCtx.ladderStep, strip: LADDER_STRIP });
     const state = live.state();
     const version = state?.candleVersion ?? -1;
     if ((snapshot || liveTimeframe) && workspace.dataset.layout === "single" && version !== liveCandleVersion) renderChart(snapshot, preferences);
