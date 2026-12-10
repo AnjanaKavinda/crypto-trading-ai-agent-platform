@@ -15,10 +15,11 @@ from urllib.parse import urlsplit
 from trading_platform_api.research.candles import CSV_HEADER, Candle, parse_candle_csv
 from trading_platform_api.research.futures_data import (
     FUNDING_SNAP_TOLERANCE_MS,
-    GOLD_SYMBOLS,
     HOUR_MS,
+    LISTED_SYMBOLS,
     MAX_HALT_HOURS,
     SYMBOLS,
+    interval_ms,
     validate_rows,
 )
 from trading_platform_api.research.report import StudyError
@@ -140,12 +141,17 @@ class CarryData:
     events: tuple[str, ...] = ()
 
 
-# EX2 (#609): provenance keys a gold perpetual file carries (listing check).
+# EX2 (#609) / EX5 (#623): provenance keys a listed perpetual's file carries
+# (listing check: listing time, first candle, funding interval source).
 GOLD_KEYS = frozenset({"listed_at", "first_candle", "funding_interval_source"})
 
 
 def _futures_rows(
-    path: Path, symbol: str, dataset: str, funding_interval: str = "8h"
+    path: Path,
+    symbol: str,
+    dataset: str,
+    funding_interval: str = "8h",
+    kline_interval: str = "1h",
 ) -> tuple[list[list[str]], str]:
     raw = path.read_bytes()
     document = raw.decode("utf-8")
@@ -166,7 +172,7 @@ def _futures_rows(
         "interval",
         "fetched_at",
     }
-    if symbol in GOLD_SYMBOLS:
+    if symbol in LISTED_SYMBOLS:
         if not GOLD_KEYS <= extra:
             raise StudyError(f"{path.name}: provenance mismatch")
         extra = extra - GOLD_KEYS
@@ -180,12 +186,13 @@ def _futures_rows(
     if (
         not header.startswith("# ")
         or len(meta)
-        != 6 + len(extra) + (len(GOLD_KEYS) if symbol in GOLD_SYMBOLS else 0)
+        != 6 + len(extra) + (len(GOLD_KEYS) if symbol in LISTED_SYMBOLS else 0)
         or meta["venue"] != "BINANCE-USDM"
         or meta["symbol"] != symbol
         or meta["dataset"] != dataset
         or not meta["source"]
-        or meta["interval"] != (funding_interval if dataset == "funding" else "1h")
+        or meta["interval"]
+        != (funding_interval if dataset == "funding" else kline_interval)
     ):
         raise StudyError(f"{path.name}: provenance mismatch")
     fetched = utc(meta["fetched_at"])
@@ -201,7 +208,7 @@ def _futures_rows(
         raise StudyError(f"{path.name}: empty data")
     # Validate the whole supplied file, including its closure and stated grid.
     start_ms, last_ms = int(rows[0][0]), int(rows[-1][0])
-    end_ms = last_ms + (1 if dataset == "funding" else HOUR_MS)
+    end_ms = last_ms + (1 if dataset == "funding" else interval_ms(kline_interval))
     if end_ms > int(fetched.timestamp() * 1000):
         raise StudyError(f"{path.name}: unsettled or unclosed data")
     hours = funding_interval.removesuffix("h")
@@ -214,6 +221,7 @@ def _futures_rows(
         start_ms=start_ms,
         end_ms=end_ms,
         funding_ms=int(hours) * HOUR_MS,
+        interval=kline_interval,
     )
     return rows, sha256(raw).hexdigest()
 
