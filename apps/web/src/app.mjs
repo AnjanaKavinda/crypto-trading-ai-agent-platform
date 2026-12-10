@@ -75,8 +75,9 @@ import {
   SPOT_ANALYSIS_IDS,
   validateSnapshot,
 } from "./workspace-state.mjs";
-import { DESK_TIMEFRAMES, timeframeLabel } from "./desk-state.mjs";
-import { intervalSeconds, LIVE_ONLY_REASON, LIVE_ONLY_TIMEFRAMES } from "./timeframes.mjs";
+import { timeframeLabel } from "./desk-state.mjs";
+import { intervalSeconds, LIVE_ONLY_REASON } from "./timeframes.mjs";
+import { liveOnlyTimeframes } from "./served-timeframes.mjs";
 import { change24h } from "./today-state.mjs";
 import { markerStrategyOptions, parseStrategyKey, timeframeMismatch, verdictBanner } from "./strategy-studies.mjs";
 import { movePane, niceTicks, orderedPanes, PANE_DEFINITIONS, paneRange } from "./chart-panes.mjs";
@@ -165,7 +166,7 @@ const EDUCATION = Object.freeze({
   },
 });
 
-const TIMEFRAMES = DESK_TIMEFRAMES;
+// #614 B0b: the validated timeframes come from the readiness API (desk.served()).
 const PRICE_UNIT_INDICATORS = new Set([
   "ema-20", "ema-50", "ema-500", "bollinger-bands-20", "atr-14", "macd-12-26-9",
 ]);
@@ -1603,7 +1604,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     const note = element("p", undefined, "live-only-note");
     note.id = "chart-live-only";
     note.append(element("strong", "Live view — not evidence"),
-      ` · ${timeframeLabel(snapshot.timeframe)} candles from the public Binance stream (REST history + kline stream). Indicators, plain reading, strategy markers and Record my decision need a validated snapshot (1h, 4h, 1D) and are off here.`);
+      ` · ${timeframeLabel(snapshot.timeframe)} candles from the public Binance stream (REST history + kline stream). Indicators, plain reading, strategy markers and Record my decision need a validated snapshot (a served timeframe) and are off here.`);
     ctx.notes.append(note);
   }
   if (main && ctx.offerLive && !live.length && snapshot.data_quality?.status === "STALE") {
@@ -2040,7 +2041,7 @@ export async function mountCharts({ desk }) {
   };
   // F7: on a live-only timeframe the validated-only features say why they are off.
   const applyLiveOnlyGates = () => {
-    const reason = liveTimeframe ? `Off on ${timeframeLabel(liveTimeframe)}: ${LIVE_ONLY_REASON}. Choose 1h, 4h or 1D for validated research.` : null;
+    const reason = liveTimeframe ? `Off on ${timeframeLabel(liveTimeframe)}: ${LIVE_ONLY_REASON}. Choose a validated (served) timeframe for research.` : null;
     workspace.dataset.liveOnly = String(Boolean(liveTimeframe));
     const signalsButton = $("#pro-signals");
     if (signalsButton) {
@@ -2084,7 +2085,7 @@ export async function mountCharts({ desk }) {
   // live-only ones stay on this chart (and turn the live view on).
   const chooseTimeframe = (choice) => {
     const id = choice?.timeframe;
-    if (LIVE_ONLY_TIMEFRAMES.includes(id) && !TIMEFRAMES.includes(id)) {
+    if (liveOnlyTimeframes(desk.served()).includes(id)) {
       if (liveTimeframe === id) return;
       liveTimeframe = id;
       if (!live.enabled()) live.setEnabled(true);
@@ -2289,7 +2290,7 @@ export async function mountCharts({ desk }) {
       return;
     }
     const selectedSymbol = symbols.find((item) => item.instrument_id === instrumentId).symbol;
-    if (!TIMEFRAMES.includes(selectedTimeframe)) {
+    if (!desk.served().includes(selectedTimeframe)) {
       showFailure(new Error("This timeframe is not supported by the local research API."), sequence);
       return;
     }
@@ -2363,7 +2364,8 @@ export async function mountCharts({ desk }) {
       const selection = await desk.selection();
       selected.instrumentId = symbols.some((item) => item.instrument_id === selection.instrumentId)
         ? selection.instrumentId : symbols[0].instrument_id;
-      selected.timeframe = TIMEFRAMES.includes(selection.timeframe) ? selection.timeframe : TIMEFRAMES[0];
+      const served = desk.served();
+      selected.timeframe = served.includes(selection.timeframe) ? selection.timeframe : served.includes("4h") ? "4h" : served[0];
       syncSelectionLists();
       updateRefreshAvailability();
       renderPreferences();
@@ -2468,7 +2470,7 @@ export async function mountCharts({ desk }) {
   const refreshTimeframesAndStyles = mountChartToolbar({ document,
     state: () => ({ snapshot, preferences, selected, symbols, chartTimeframe: liveTimeframe }),
     update: setPreferences, select: chooseTimeframe, signals: setSignals,
-    served: () => TIMEFRAMES, live: () => LIVE_ONLY_TIMEFRAMES,
+    served: () => desk.served(), live: () => liveOnlyTimeframes(desk.served()),
   });
   indicatorDialog = mountIndicatorDialog({ document,
     state: () => ({ snapshot, preferences }),

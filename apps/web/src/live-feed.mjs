@@ -60,7 +60,7 @@ export function intervalOpen(time, interval) {
   const match = /^(\d+)([mhdw])$/.exec(String(interval ?? ""));
   if (!match) return null;
   const size = Number(match[1]) * UNIT_MS[match[2]];
-  const offset = match[2] === "w" ? 4 * UNIT_MS.d : 0; // 1970-01-05 was a Monday
+  const offset = match[2] === "w" ? 4 * UNIT_MS.d : match[2] === "d" && match[1] === "3" ? UNIT_MS.d : 0; // Mondays; 3d on epoch + 1 day (the API's grid)
   return Math.floor((time - offset) / size) * size + offset;
 }
 

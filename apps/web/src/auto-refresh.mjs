@@ -1,3 +1,4 @@
+import { timeframeAnchorMs } from "./research-api.mjs";
 // CE6 auto-refresh while viewing (#598 "598-ce6"). While the desk is visible,
 // one validated refresh (the Refresh button's path) runs about 5 s after each
 // candle close of the timeframe on screen. Busy or rate-limited: wait and
@@ -10,11 +11,13 @@ export const RETRY_CODES = Object.freeze(["REFRESH_ALREADY_RUNNING", "REFRESH_RA
 export const RETRY_DELAYS_MS = Object.freeze([1500, 3000]);
 export const AUTO_REFRESH_KEY = "spot-research.auto-refresh.v1";
 
-// UTC candle closes are multiples of the timeframe (1h, 4h, 1d all align).
+// UTC candle closes are multiples of the timeframe from its grid anchor (the
+// epoch; 3d: epoch + 1 day; weekly: Mondays, epoch + 4 days).
 export function nextRefreshAt(nowMs, timeframeSeconds, delayMs = CLOSE_DELAY_MS) {
   const length = timeframeSeconds * 1000;
   if (!(length > 0)) return null;
-  const close = Math.floor((nowMs - delayMs) / length) * length + length;
+  const offset = timeframeAnchorMs(timeframeSeconds);
+  const close = Math.floor((nowMs - delayMs - offset) / length) * length + length + offset;
   return close + delayMs;
 }
 
