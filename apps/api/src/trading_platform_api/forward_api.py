@@ -51,6 +51,7 @@ from trading_platform_api.research.forward_history import (
     merge_windows,
 )
 from trading_platform_api.research.protocol_verdict import (
+    SPOT_TREND_HOLDOUT,
     ProtocolStudyVerdictRecord,
     protocol_verdict_from_report,
     report_kind,
@@ -93,6 +94,10 @@ def view(record: Verdict) -> dict[str, Any]:
     served: dict[str, Any] = json.loads(canonical_json_dumps(record))
     if isinstance(record, ProtocolStudyVerdictRecord):
         served.update(served_scope(record))  # FW1 item 6 (#638)
+        if record.report_kind == SPOT_TREND_HOLDOUT:
+            # FW1 item 8: the report records no commit; none is inferred.
+            served["code_commit"] = None
+            served["code_commit_note"] = "not recorded in report"
     return served
 
 
@@ -205,8 +210,9 @@ class ForwardService:
                     422,
                     "FORWARD_REPORT_UNKNOWN_TYPE",
                     "Not a recognised study report: accepted are protocol v2 "
-                    "walk-forward studies, funding-carry-8h v1, gold-study v1 and "
-                    "spot-candidate-tournament v1.",
+                    "walk-forward studies, spot-trend-holdout v1 "
+                    "(ema-trend-atr-stop v1), funding-carry-8h v1, gold-study v1 "
+                    "and spot-candidate-tournament v1.",
                 )
             hurdles = hurdles_record(report, record, recorded_at=recorded_at)
         except ValueError as exc:
