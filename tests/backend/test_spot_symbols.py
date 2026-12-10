@@ -9,6 +9,7 @@ from trading_platform_api.readiness_api import readiness
 from trading_platform_api.research.engine_registry import (
     ENGINE_REGISTRY,
     PAXG_FORWARD_E2V,
+    XAU_FORWARD_R1,
 )
 from trading_platform_api.spot_research import ApprovedInstrument, Instrument
 from trading_platform_api.spot_symbols import (
@@ -44,6 +45,8 @@ def test_research_symbols_never_borrow_an_approved_stage() -> None:
     for entry in ENGINE_REGISTRY:
         if entry.stage_source == PAXG_FORWARD_E2V:
             assert entry.instruments == ("PAXG-USDT-SPOT",)
+        elif entry.stage_source == XAU_FORWARD_R1:  # its own perp tracker (#633)
+            assert entry.market == "usdm" and entry.instruments == ("XAUUSDT",)
         else:
             assert set(entry.instruments) <= APPROVED_INSTRUMENTS
 

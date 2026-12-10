@@ -395,3 +395,87 @@ def test_daily_check_writes_nothing_when_a_fetch_fails(tmp_path) -> None:
     )
     assert not result.ready and "unavailable" in result.detail
     assert not (tmp_path / "um-futures").exists()
+
+
+def test_engine_evaluates_r1_from_the_daily_check_files(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR 2 (#633, owner-answer:xau-r1-engine): the daily check writes the
+    validated files and the tier file under <root>/xau-forward; the engine
+    reads them and stores a usdm research record (SYNTHETIC responses)."""
+    import asyncio
+    from pathlib import Path
+
+    from test_signal_engine import FakeStore
+    from trading_platform_api import signal_engine_api
+    from trading_platform_api.futures_api import ROOT_ENV
+    from trading_platform_api.research import daily_check
+    from trading_platform_api.research.futures_data import fetch_futures_data
+    from trading_platform_api.research.xau_forward import (
+        XAU_HISTORY_START,
+        XAU_START,
+    )
+
+    now = XAU_START + 3 * DAY + 10 * timedelta(minutes=1)
+    client = _binance(XAU_HISTORY_START, now)
+
+    def futures_fetch(**kwargs):
+        return fetch_futures_data(client=client, pause_seconds=0, **kwargs)
+
+    margin = Path(__file__).parents[2] / "docs/research/data/xau-margin-tiers.json"
+    folder = tmp_path / signal_engine_api.XAU_FOLDER
+    assert daily_check._xau_forward_check(
+        now, folder, margin, futures_fetch, _paxg_fetch
+    ).ready
+    assert (folder / signal_engine_api.XAU_MARGIN_FILE).read_bytes() == (
+        margin.read_bytes()
+    )
+    monkeypatch.setenv(ROOT_ENV, str(tmp_path))
+    assert signal_engine_api.xau_stage(now=now) == (
+        "FORWARD_TESTING",
+        "REVIEW_POINT_NOT_REACHED",
+    )
+    store = FakeStore()
+    result = asyncio.run(
+        signal_engine_api.run_signal_engine(
+            object(),
+            object(),  # type: ignore[arg-type]
+            store,  # type: ignore[arg-type]
+            now=now,
+            targets=frozenset({("1d", "XAUUSDT")}),
+        )
+    )
+    (item,) = result["items"]
+    assert item["status"] == "STORED", item
+    assert item["market"] == "usdm" and item["symbol"] == "XAUUSDT"
+    assert item["validation_stage"] == "FORWARD_TESTING"
+    assert item["actionable"] is False and item["data_fresh"] is True
+    assert item["side"] != "SELL"
+    # Codex review on #636: the perp costs are stated per item and per market.
+    assert item["costs"]["fee_bps_per_side"] == "5"
+    assert item["costs"]["slippage_bps_per_side"] == "5"
+    assert result["costs_by_market"]["usdm"] == item["costs"]
+    assert result["costs"]["market"] == "spot"
+    (record,) = store.saved.values()
+    assert record.snapshot_id.startswith("usdm-file-sha256:")
+
+    # A stale or missing file fails closed: nothing recorded, stage unverified.
+    later = now + 2 * DAY
+    assert signal_engine_api.xau_stage(now=later)[0] == "NOT_VALIDATED"
+    monkeypatch.setenv(ROOT_ENV, str(tmp_path / "elsewhere"))
+    gone = asyncio.run(
+        signal_engine_api.run_signal_engine(
+            object(),
+            object(),  # type: ignore[arg-type]
+            FakeStore(),  # type: ignore[arg-type]
+            now=now,
+            targets=frozenset({("1d", "XAUUSDT")}),
+        )
+    )
+    assert gone["items"][0]["reason_codes"] == ["XAU_FORWARD_DATA_UNAVAILABLE"]
+
+
+def test_scheduler_refreshes_spot_only() -> None:
+    from trading_platform_api.signal_scheduler import engine_instruments
+
+    assert all("XAUUSDT" not in items for items in engine_instruments().values())
