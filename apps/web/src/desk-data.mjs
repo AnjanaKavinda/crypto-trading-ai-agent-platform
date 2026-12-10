@@ -17,6 +17,7 @@ export function createDesk({ fetcher = globalThis.fetch, storage = null, search 
   const listeners = new Set();
   let selection = null;
   let forwardStages = null;
+  const forwardStageReads = new Map();
   let forwardVerdicts = null;
   // #614 B0b: the validated intervals the API serves (readiness), read once.
   let served = [...DESK_TIMEFRAMES];
@@ -99,8 +100,10 @@ export function createDesk({ fetcher = globalThis.fetch, storage = null, search 
     },
     // Forward-stage records and imported verdicts, read once per page and shared
     // by the Signal Center, the desk's evidence tab and the Strategy menu.
-    forwardStages() {
-      forwardStages ??= Promise.all(FORWARD_CANDIDATES.map(async (candidate) => {
+    // #635 C6: one shared read per strategy, so a view can show each record
+    // as it arrives (each takes about 30 s to build on the server).
+    forwardStage(candidate) {
+      if (!forwardStageReads.has(candidate.strategy)) forwardStageReads.set(candidate.strategy, (async () => {
         try {
           const record = await readForwardStage(fetcher, candidate.strategy, candidate.version);
           const invalid = forwardRecordError(record, candidate);
@@ -108,11 +111,19 @@ export function createDesk({ fetcher = globalThis.fetch, storage = null, search 
         } catch (error) {
           return { candidate, record: null, error: error.message };
         }
-      }));
+      })());
+      return forwardStageReads.get(candidate.strategy);
+    },
+    forwardCandidates() {
+      return FORWARD_CANDIDATES;
+    },
+    forwardStages() {
+      forwardStages ??= Promise.all(FORWARD_CANDIDATES.map((candidate) => desk.forwardStage(candidate)));
       return forwardStages;
     },
     reloadForwardStages() {
       forwardStages = null;
+      forwardStageReads.clear();
       return desk.forwardStages();
     },
     forwardVerdicts() {

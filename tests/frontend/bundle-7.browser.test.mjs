@@ -225,3 +225,40 @@ test("C5: long 'Key hurdles' wrap inside their cell: no truncation, no sideways 
     }
   }
 });
+
+const FORWARD_RECORD = {
+  label: "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER", strategy: { strategy_id: "trend-daily-regime", version: 1 }, stage: "FAIL", reason: "HISTORICAL_FAIL",
+  signals: { BTCUSDT: [] }, protocol: { prospective_start: "2026-11-25T00:00:00Z" },
+  forward: { closed_trades: 3, expectancy: "-0.0123", max_drawdown: "0.084", review_point: { trades: 20, date: "2027-05-25T00:00:00Z", reached: false } },
+  authority: { qualification_authorized: false, approval_authorized: false, execution_authorized: false },
+};
+
+test("C6: each forward card shows its own progress ('building… N s') until its record arrives (synthetic, held response)", async () => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const research = (url, json) => {
+    if (url.pathname === "/api/research/forward/trend-daily-regime") return held.then(() => json(FORWARD_RECORD));
+    if (url.pathname === "/api/research/forward/range-reversion-4h") return json({ code: "FORWARD_SNAPSHOT_NOT_VALID" }, 422);
+    return null;
+  };
+  const { page } = await openDesk({ hash: "#research-results", research });
+  try {
+    // The fast strategy's card is final while the other one is still building.
+    const failed = page.locator('#research-forward .forward-card[data-strategy="range-reversion-4h"]');
+    await page.waitForFunction(() => document.querySelector('#research-forward .forward-card[data-strategy="range-reversion-4h"]')?.dataset.state === "failed");
+    assert.match(await failed.innerText(), /FORWARD_SNAPSHOT_NOT_VALID/);
+    const building = page.locator('#research-forward .forward-card[data-strategy="trend-daily-regime"]');
+    assert.equal(await building.getAttribute("data-state"), "building");
+    assert.equal(await building.getAttribute("aria-busy"), "true");
+    await page.waitForFunction(() => /building… [2-9] s/.test(document.querySelector('[data-control="research-forward-progress-trend-daily-regime"]')?.textContent ?? ""));
+    assert.equal(await page.locator('[data-control="research-forward-reload"]').isDisabled(), true, "no second read while building");
+    release();
+    await page.waitForFunction(() => document.querySelector('#research-forward .forward-card[data-strategy="trend-daily-regime"]')?.dataset.stage === "FAIL");
+    assert.match(await building.innerText(), /Trades\s+3 of 20 required/);
+    assert.equal(await page.locator("#research-forward .forward-building").count(), 0);
+    assert.equal(await page.locator('[data-control="research-forward-reload"]').isDisabled(), false);
+  } finally {
+    release();
+    await page.close();
+  }
+});

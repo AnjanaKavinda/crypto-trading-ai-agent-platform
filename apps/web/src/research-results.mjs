@@ -157,7 +157,25 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     );
     return box;
   };
+  // #635 C6: a card per strategy shows its own progress while the server
+  // builds its forward record ("building… 12 s"), then the record.
+  const buildingCard = (candidate) => {
+    const box = node("article", undefined, "forward-card forward-building");
+    box.dataset.strategy = candidate.strategy;
+    box.dataset.state = "building";
+    box.setAttribute("aria-busy", "true");
+    const started = Date.now();
+    const progress = node("p", "building… 0 s", "forward-progress");
+    progress.dataset.control = `research-forward-progress-${candidate.strategy}`;
+    box.append(node("h3", `${candidate.strategy} v${candidate.version}`), node("p", "SIMULATED research evidence — not an order", "forward-tag"),
+      progress, node("p", "The server builds each forward record from the stored candles (about 30 s per strategy).", "card-note"));
+    const tick = () => { progress.textContent = `building… ${Math.round((Date.now() - started) / 1000)} s`; };
+    const timer = setInterval(tick, 1000);
+    return { box, stop: () => clearInterval(timer) };
+  };
+  let forwardRun = 0;
   const loadForward = async (again = false) => {
+    const run = ++forwardRun;
     const cards = node("div", undefined, "forward-cards");
     // C2 on PAXGUSDT is tracked by the signal engine; the forward API does not serve it.
     const c2 = drawCard({ strategy: `${C2_PAXG.strategy} v${C2_PAXG.version}`, failed: `${unavailable(`GET /api/research/forward/${C2_PAXG.strategy}`)} — C2 on ${C2_PAXG.instruments} is tracked by the signal engine; the forward API does not serve it yet.` }, { strategy: C2_PAXG.strategy, label: C2_PAXG.instruments });
@@ -165,15 +183,21 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     reload.type = "button";
     reload.dataset.control = "research-forward-reload";
     reload.addEventListener("click", () => { void loadForward(true); });
-    forward.body.replaceChildren(node("p", "Reading forward records (about 30 s per strategy)…", "card-note"), cards);
+    reload.disabled = true;
+    forward.body.replaceChildren(cards, reload);
     cards.append(c2);
-    const stages = await (again ? desk.reloadForwardStages() : desk.forwardStages());
-    for (const entry of stages) {
+    if (again) void desk.reloadForwardStages();
+    await Promise.all(desk.forwardCandidates().map(async (candidate) => {
+      const building = buildingCard(candidate);
+      cards.append(building.box);
+      const entry = await desk.forwardStage(candidate);
+      building.stop();
+      if (run !== forwardRun) return;
       const invalid = entry.record ? forwardRecordError(entry.record, entry.candidate) : null;
       const card = forwardCard({ candidate: entry.candidate, record: invalid ? null : entry.record, error: entry.error ?? invalid });
-      cards.append(drawCard(card, entry.candidate));
-    }
-    forward.body.replaceChildren(cards, reload);
+      building.box.replaceWith(drawCard(card, entry.candidate));
+    }));
+    if (run === forwardRun) reload.disabled = false;
   };
 
   // ---- R3 research signals ----
