@@ -17,9 +17,12 @@ no qualification/approval/execution authority.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -47,6 +50,9 @@ from trading_platform_api.research.engine_registry import (
     TOURNAMENT_V1_REASON,
     TOURNAMENT_V1_SHADOW,
     TOURNAMENT_V1_VERDICT,
+    XAU_FORWARD_EVIDENCE,
+    XAU_FORWARD_R1,
+    XAU_INSTRUMENT,
     EngineEntry,
 )
 from trading_platform_api.research.evaluation import WalkForwardProtocol
@@ -72,6 +78,15 @@ from trading_platform_api.spot_research_store import MAX_READ_CANDLES
 from trading_platform_api.strategy_api import StrategySignalApiError
 
 LABEL = "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER"
+# R1 on the XAUUSDT perpetual (#633): the folder the daily check writes inside
+# the Futures research root, and the margin file it copies there.
+XAU_FOLDER = "xau-forward"
+XAU_MARGIN_FILE = "xau-margin-tiers.json"
+PERP_COSTS = CostAssumptions(
+    fee_bps_per_side=Decimal(5),
+    slippage_bps_per_side=Decimal(5),
+    basis="R1 XAUUSDT perpetual: 5 bps taker fee plus 5 bps slippage (EX3)",
+)
 
 
 def error(status: int, code: str) -> StrategySignalApiError:
@@ -165,6 +180,80 @@ async def paxg_stage(
     return str(record["stage"]), str(record["reason"])
 
 
+def xau_root() -> Path | None:
+    """``<Futures research root>/xau-forward``, or None when not configured."""
+    from trading_platform_api.futures_api import ROOT_ENV
+
+    raw = os.environ.get(ROOT_ENV)
+    return None if not raw else Path(raw) / XAU_FOLDER
+
+
+def _xau_unavailable(detail: str) -> SpotResearchError:
+    return SpotResearchError(
+        status=503,
+        code="XAU_FORWARD_DATA_UNAVAILABLE",
+        title="XAUUSDT forward data unavailable",
+        detail=detail,
+    )
+
+
+def xau_series() -> tuple[str, tuple[Candle, ...], str, str]:
+    """(symbol, candles, quality, snapshot id) from the validated 1d file.
+
+    The OF2 loader re-validates the whole file on every read, so a readable
+    file is VALID; anything else raises (fail closed, nothing recorded).
+    """
+    from trading_platform_api.futures_api import load_dataset
+    from trading_platform_api.research.xau_forward import candles_from
+
+    root = xau_root()
+    if root is None:
+        raise _xau_unavailable("The Futures research root is not configured.")
+    try:
+        dataset = load_dataset(root, XAU_INSTRUMENT, "klines", "1d")
+    except (OSError, ValueError, KeyError, IndexError) as exc:
+        raise _xau_unavailable(f"{type(exc).__name__}") from exc
+    return (
+        XAU_INSTRUMENT,
+        candles_from(dataset),
+        "VALID",
+        f"usdm-file-sha256:{dataset.sha256}",
+    )
+
+
+def xau_stage(*, now: datetime) -> tuple[str, str]:
+    """R1 stage from the tracker on the daily check's files; fails closed."""
+    from trading_platform_api.futures_api import load_dataset
+    from trading_platform_api.research.carry_inputs import load_margin_schedule
+    from trading_platform_api.research.report import StudyError
+    from trading_platform_api.research.xau_forward import (
+        XAU_START,
+        xau_forward_record,
+    )
+
+    root = xau_root()
+    if root is None:
+        return "NOT_VALIDATED", "XAU_FORWARD_DATA_NOT_CONFIGURED"
+    try:
+        margin_path = root / XAU_MARGIN_FILE
+        margins = (
+            load_margin_schedule(margin_path, (XAU_INSTRUMENT,))
+            if margin_path.is_file()
+            else None
+        )
+        record = xau_forward_record(
+            load_dataset(root, XAU_INSTRUMENT, "klines", "1d"),
+            load_dataset(root, XAU_INSTRUMENT, "mark", "1h"),
+            load_dataset(root, XAU_INSTRUMENT, "funding"),
+            start=XAU_START,
+            as_of=now,
+            margins=margins,
+        )
+    except (OSError, ValueError, KeyError, IndexError, ArithmeticError, StudyError):
+        return "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
+    return str(record["stage"]), str(record["reason"])
+
+
 async def entry_stage(
     entry: EngineEntry,
     spot: Any,
@@ -179,6 +268,8 @@ async def entry_stage(
     """
     if entry.stage_source == TOURNAMENT_V1_SHADOW:
         return TOURNAMENT_V1_VERDICT, TOURNAMENT_V1_REASON
+    if entry.stage_source == XAU_FORWARD_R1:
+        return xau_stage(now=now)
     if spot is None or (entry.stage_source != PAXG_FORWARD_E2V and forward is None):
         return "NOT_VALIDATED", "FORWARD_STAGE_UNVERIFIED"
     if entry.stage_source == PAXG_FORWARD_E2V:
@@ -210,7 +301,10 @@ async def run_signal_engine(
     """
     costs = CostAssumptions()
     items: list[dict[str, Any]] = []
-    snapshots: dict[tuple[str, str], dict[str, Any] | SpotResearchError] = {}
+    snapshots: dict[
+        tuple[str, str],
+        tuple[str, tuple[Candle, ...], str, str] | SpotResearchError,
+    ] = {}
     for entry in ENGINE_REGISTRY:
         strategy = entry.strategy
         strategy_id = strategy.strategy_id
@@ -240,30 +334,39 @@ async def run_signal_engine(
                 cached = snapshots.get((instrument, timeframe))
                 if cached is None:
                     try:
-                        cached = await spot.read(
-                            instrument_id=instrument,
-                            timeframe=timeframe,
-                            as_of=None,
-                            limit=MAX_READ_CANDLES,
-                            correlation_id=correlation_id,
-                        )
+                        if entry.market == "usdm":
+                            cached = xau_series()
+                        else:
+                            served = await spot.read(
+                                instrument_id=instrument,
+                                timeframe=timeframe,
+                                as_of=None,
+                                limit=MAX_READ_CANDLES,
+                                correlation_id=correlation_id,
+                            )
+                            cached = (
+                                str(served["symbol"]),
+                                research_candles(served),
+                                str(served["data_quality"]["status"]),
+                                str(served["snapshot_id"]),
+                            )
                     except SpotResearchError as exc:
                         cached = exc
                     snapshots[(instrument, timeframe)] = cached
                 if isinstance(cached, SpotResearchError):
                     raise cached
-                served = cached
+                symbol, candles, quality, snapshot_id = cached
                 record = evaluate_latest(
                     strategy,
                     market=entry.market,
-                    symbol=str(served["symbol"]),
+                    symbol=symbol,
                     timeframe=timeframe,
-                    candles=research_candles(served),
-                    data_quality_status=str(served["data_quality"]["status"]),
-                    snapshot_id=str(served["snapshot_id"]),
+                    candles=candles,
+                    data_quality_status=quality,
+                    snapshot_id=snapshot_id,
                     stage=stage,
                     stage_reason=stage_reason,
-                    costs=costs,
+                    costs=PERP_COSTS if entry.market == "usdm" else costs,
                     now=now,
                 )
             except SpotResearchError as exc:
@@ -365,6 +468,8 @@ def create_signal_engine_router(
                 described["stage_evidence"] = TOURNAMENT_V1_EVIDENCE
             elif entry.stage_source == PAXG_FORWARD_E2V:
                 described["stage_evidence"] = PAXG_FORWARD_EVIDENCE
+            elif entry.stage_source == XAU_FORWARD_R1:
+                described["stage_evidence"] = XAU_FORWARD_EVIDENCE
             try:
                 stage, reason = await entry_stage(
                     entry,

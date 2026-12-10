@@ -145,6 +145,13 @@ the PAXG record above is unchanged.
 - **Source:** owner-supplied from Binance's public leverage-and-margin page (contract XAUUSDT Perpetual), retrieved 2026-12-10, "Rules Last Update Time" 2026-01-26 12:59.
 - **Validity:** applied from the start for one year. Before `effective_until` (2027-12-06), re-read the page and update the file, or the liquidation check fails closed.
 
+**Signal engine (PR 2):** R1 is registered as `XAU_FORWARD_R1` (market `usdm`, `XAUUSDT`, 1d).
+- **Data:** the engine reads `<Futures research root>/xau-forward/` (`TRADING_PLATFORM_FUTURES_RESEARCH_ROOT`; in the Docker stack `./research-data` is mounted there, so the daily check's default `--xau-data research-data/xau-forward` matches). If you set `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR` to another folder, pass `--xau-data <that folder>/xau-forward`.
+- **Validation and stage:** candles are re-validated on every read. The stage is the tracker's own; the daily check copies the tier file there as `xau-margin-tiers.json`.
+- **Evaluation:** the candle-close scheduler refreshes Spot only, so R1 is evaluated by the daily check's engine run, straight after the files are written.
+- **Fails closed:** missing or stale files mean the record is `UNAVAILABLE` (`XAU_FORWARD_DATA_UNAVAILABLE`) or the stage is `NOT_VALIDATED`, and nothing is recorded.
+- **Research only:** records are research and are never actionable before FORWARD_PASS.
+
 At 1× a long's balance at the mark low equals its notional, so in practice only funding drain can trigger a liquidation; the check still runs.
 
 ## Audit simulated Spot trades

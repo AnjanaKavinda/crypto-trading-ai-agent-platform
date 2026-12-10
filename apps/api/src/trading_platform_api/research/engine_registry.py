@@ -23,6 +23,11 @@ source of its validation stage:
   never actionable before FORWARD_PASS (C-110). It shares the C2 shadow
   entry's strategy identity but not its instruments, so it is kept as its own
   entry.
+- ``XAU_FORWARD_R1`` (#633, ``owner-answer:xau-r1-engine``): C2 ``ema-cross-1d``
+  v1 on the XAUUSDT USD-M perpetual (market ``usdm``), 1d. Its candles and stage
+  come from the validated files the daily check writes to the Futures research
+  folder (``xau-forward/``); the candle-close scheduler refreshes Spot only, so
+  this entry is evaluated by the daily check's engine run.
 Research evidence only: no order path, no exchange keys, no authority.
 """
 
@@ -40,6 +45,13 @@ from trading_platform_api.spot_symbols import BY_SYMBOL
 PROTOCOL_V2 = "PROTOCOL_V2"
 TOURNAMENT_V1_SHADOW = "TOURNAMENT_V1_SHADOW"
 PAXG_FORWARD_E2V = "PAXG_FORWARD_E2V"
+XAU_FORWARD_R1 = "XAU_FORWARD_R1"
+XAU_INSTRUMENT = "XAUUSDT"
+XAU_FORWARD_EVIDENCE = (
+    "R1 forward tracker (xau_forward.xau_forward_record): C2 ema-cross-1d v1 on "
+    "the XAUUSDT perpetual, 1x isolated, prospective start 2026-12-06, "
+    "claude-question:EX3 on #516"
+)
 PAXG_INSTRUMENT = BY_SYMBOL["PAXGUSDT"].instrument_id
 PAXG_FORWARD_EVIDENCE = (
     "E2v forward tracker (paxg_forward_record): C2 ema-cross-1d v1 on PAXGUSDT "
@@ -132,6 +144,16 @@ def build_registry() -> tuple[EngineEntry, ...]:
             instruments=(PAXG_INSTRUMENT,),
             timeframe="1d",
             stage_source=PAXG_FORWARD_E2V,
+            candidate_id="C2",
+        )
+    )
+    entries.append(
+        EngineEntry(
+            strategy=dict(TOURNAMENT_CANDIDATES)["C2"],
+            market="usdm",
+            instruments=(XAU_INSTRUMENT,),
+            timeframe="1d",
+            stage_source=XAU_FORWARD_R1,
             candidate_id="C2",
         )
     )

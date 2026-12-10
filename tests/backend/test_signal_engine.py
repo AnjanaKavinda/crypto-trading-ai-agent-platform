@@ -224,7 +224,12 @@ class FakeStore:
         return old, False
 
 
-def test_runner_evaluates_every_strategy_and_pair_and_fails_closed() -> None:
+def test_runner_evaluates_every_strategy_and_pair_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from trading_platform_api.futures_api import ROOT_ENV
+
+    monkeypatch.delenv(ROOT_ENV, raising=False)  # no XAUUSDT files: fail closed
     spot, store = FakeSpot(), FakeStore()
     result = asyncio.run(run_signal_engine(spot, FakeForward(), store, now=NOW))  # type: ignore[arg-type]
     items = result["items"]
@@ -235,7 +240,8 @@ def test_runner_evaluates_every_strategy_and_pair_and_fails_closed() -> None:
     )
     # 2 protocol v2 + 8 tournament shadow entries (C9 = trend-daily-regime) x 5,
     # plus C2 on PAXGUSDT (SE-G1).
-    assert len(items) == 51 and len(store.saved) == 41
+    # ... plus R1 on the XAUUSDT perpetual (#633), UNAVAILABLE without its files.
+    assert len(items) == 52 and len(store.saved) == 41
     assert {
         (i["strategy_id"], i["timeframe"]) for i in items if not i["candidate_id"]
     } == {
@@ -243,8 +249,16 @@ def test_runner_evaluates_every_strategy_and_pair_and_fails_closed() -> None:
         ("trend-daily-regime", "1d"),
     }
     missing = [i for i in items if i["status"] == "UNAVAILABLE"]
-    assert {i["instrument_id"] for i in missing} == {"XRP-USDT-SPOT"}
-    assert all(i["reason_codes"] == ["SPOT_SNAPSHOT_NOT_FOUND"] for i in missing)
+    assert {i["instrument_id"] for i in missing} == {"XRP-USDT-SPOT", "XAUUSDT"}
+    assert all(
+        i["reason_codes"]
+        == (
+            ["XAU_FORWARD_DATA_UNAVAILABLE"]
+            if i["market"] == "usdm"
+            else ["SPOT_SNAPSHOT_NOT_FOUND"]
+        )
+        for i in missing
+    )
     # One snapshot read per (pair, timeframe) per run, shared by the entries;
     # PAXG is read once more for its E2v stage history.
     assert len(set(spot.reads)) == 11
@@ -288,11 +302,11 @@ def test_run_endpoint_is_local_origin_bound_and_fails_closed_without_storage() -
         ran = client.post(path, headers={"origin": origin})
         assert ran.status_code == 200, ran.text
         assert ran.headers["cache-control"] == "no-store"
-        assert len(ran.json()["items"]) == 51
+        assert len(ran.json()["items"]) == 52
         registry = client.get("/api/research/signal-engine/registry")
         assert registry.status_code == 200, registry.text
         entries = registry.json()["entries"]
-        assert len(entries) == 11
+        assert len(entries) == 12
         assert all(not e["actionable_possible"] for e in entries)
         assert {e["candidate_id"] for e in entries} == {
             None,
@@ -325,7 +339,7 @@ def test_registry_lists_v2_and_tournament_shadow_once() -> None:
     from trading_platform_api.research.strategy import TOURNAMENT_CANDIDATES
 
     keys = [(entry.key, entry.instruments) for entry in ENGINE_REGISTRY]
-    assert len(keys) == len(set(keys)) == 11
+    assert len(keys) == len(set(keys)) == 12
     shadow = [e for e in ENGINE_REGISTRY if e.stage_source == TOURNAMENT_V1_SHADOW]
     assert [e.candidate_id for e in shadow] == [f"C{n}" for n in range(1, 9)]
     c9 = dict(TOURNAMENT_CANDIDATES)["C9"]
@@ -335,7 +349,7 @@ def test_registry_lists_v2_and_tournament_shadow_once() -> None:
     assert all(
         len(e.instruments) == 5
         for e in ENGINE_REGISTRY
-        if e.stage_source != "PAXG_FORWARD_E2V"
+        if e.stage_source not in ("PAXG_FORWARD_E2V", "XAU_FORWARD_R1")
     )
 
 

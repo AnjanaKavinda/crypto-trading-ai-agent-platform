@@ -84,10 +84,15 @@ def engine_timeframes() -> tuple[str, ...]:
 
 
 def engine_instruments() -> dict[str, tuple[str, ...]]:
-    """Per timeframe, every instrument a registry entry of it evaluates."""
+    """Per timeframe, every Spot instrument a registry entry of it evaluates.
+
+    Only Spot snapshots are refreshed here; the R1 XAUUSDT perpetual entry is
+    evaluated from the daily check's validated files (#633).
+    """
     result: dict[str, set[str]] = {}
     for entry in ENGINE_REGISTRY:
-        result.setdefault(entry.timeframe, set()).update(entry.instruments)
+        if entry.market == "spot":
+            result.setdefault(entry.timeframe, set()).update(entry.instruments)
     return {timeframe: tuple(sorted(items)) for timeframe, items in result.items()}
 
 

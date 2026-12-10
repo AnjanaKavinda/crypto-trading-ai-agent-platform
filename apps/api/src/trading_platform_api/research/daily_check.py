@@ -362,6 +362,9 @@ def _xau_forward_check(
         folder.mkdir(parents=True, exist_ok=True)
         for filename, document in sorted(documents.items()):
             (folder / filename).write_text(document, encoding="utf-8", newline="\n")
+        if margin_path is not None:
+            # The engine (API) reads the same tier file next to the data (#633).
+            (root / "xau-margin-tiers.json").write_bytes(margin_path.read_bytes())
         record = xau_forward_record(
             load_dataset(root, XAU_SYMBOL, "klines", "1d"),
             load_dataset(root, XAU_SYMBOL, "mark", "1h"),
