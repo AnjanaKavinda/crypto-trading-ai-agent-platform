@@ -1,0 +1,23 @@
+{
+  "source": "https://www.binance.com/en/futures/trading-rules/perpetual/leverage-margin",
+  "retrieved_at": "2026-12-10T00:00:00Z",
+  "provenance": {
+    "supplied_by": "owner (Anjana), read from Binance's public leverage and margin page, contract selector XAUUSDT Perpetual (USDⓈ-M)",
+    "recorded_in": "owner-answer:xau-r1-tracker on #516 (2026-12-10)",
+    "retrieved_date_only": "2026-12-10 (no time of day supplied; 00:00 UTC used)",
+    "binance_rules_last_update_time": "2026-01-26 12:59 (as shown on the page; time zone not stated)",
+    "tier_1_max_leverage": "100x",
+    "validity": "Current published tier-1 values applied from the R1 forward start for one year; re-read the page and update this file before effective_until, else the liquidation check fails closed."
+  },
+  "tiers": [
+    {
+      "symbol": "XAUUSDT",
+      "effective_from": "2026-12-06T00:00:00Z",
+      "effective_until": "2027-12-06T00:00:00Z",
+      "notional_floor": "0",
+      "notional_cap": "50000",
+      "maintenance_rate": "0.005",
+      "maintenance_amount": "0"
+    }
+  ]
+}

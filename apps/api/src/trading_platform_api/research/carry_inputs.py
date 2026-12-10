@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -81,7 +82,11 @@ class MarginSchedule:
         return required
 
 
-def load_margin_schedule(path: Path) -> MarginSchedule:
+def load_margin_schedule(
+    path: Path, symbols: Sequence[str] = SYMBOLS
+) -> MarginSchedule:
+    """Load a sourced tier table; ``symbols`` are the ones it may cover (the
+    carry symbols by default; the R1 XAUUSDT tracker passes its own)."""
     raw = path.read_bytes()
     body = json.loads(raw)
     source = body["source"]
@@ -109,7 +114,7 @@ def load_margin_schedule(path: Path) -> MarginSchedule:
         raise StudyError("Empty maintenance-margin schedule.")
     for i, tier in enumerate(tiers):
         if (
-            tier.symbol not in SYMBOLS
+            tier.symbol not in symbols
             or tier.start >= tier.end
             or not Decimal(0) <= tier.floor < tier.cap
             or not Decimal(0) < tier.rate < Decimal(1)

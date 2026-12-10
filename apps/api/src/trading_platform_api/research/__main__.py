@@ -166,6 +166,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     check.add_argument("--base-url", default=daily_check.DEFAULT_BASE_URL)
     check.add_argument("--out", default="research-output", type=Path)
+    check.add_argument(
+        "--xau-data",
+        default=Path("research-data/xau-forward"),
+        type=Path,
+        help="Folder for the validated XAUUSDT R1 forward files (um-futures/ inside).",
+    )
+    check.add_argument(
+        "--xau-margin-tiers",
+        default=Path("docs/research/data/xau-margin-tiers.json"),
+        type=Path,
+        help="Sourced XAUUSDT maintenance-margin file (carry-study format; "
+        "owner-supplied values, owner-answer:xau-r1-tracker).",
+    )
 
     engine = commands.add_parser(
         "signal-engine",
@@ -323,7 +336,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if all(item.ready for item in results) else 1
     if args.command == "daily-check":
         generated_at = datetime.now(UTC)
-        results = daily_check.run_daily_check(base_url=args.base_url)
+        results = daily_check.run_daily_check(
+            base_url=args.base_url,
+            xau_data=args.xau_data,
+            xau_margin_tiers=args.xau_margin_tiers,
+        )
         path = daily_check.write_report(
             results, out=args.out, generated_at=generated_at, base_url=args.base_url
         )
