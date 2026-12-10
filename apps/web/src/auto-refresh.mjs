@@ -21,10 +21,12 @@ export function nextRefreshAt(nowMs, timeframeSeconds, delayMs = CLOSE_DELAY_MS)
   return close + delayMs;
 }
 
-// A close happened between two instants (only one refresh is due for it).
+// A close between the two moments, on the timeframe's own grid (weekly and
+// 3-day candles are anchored like nextRefreshAt; #628 review).
 export function closeMissed(sinceMs, nowMs, timeframeSeconds) {
   const length = timeframeSeconds * 1000;
-  return length > 0 && Math.floor(nowMs / length) > Math.floor(sinceMs / length);
+  const offset = timeframeAnchorMs(timeframeSeconds);
+  return length > 0 && Math.floor((nowMs - offset) / length) > Math.floor((sinceMs - offset) / length);
 }
 
 const clock = (ms) => new Date(ms).toISOString().slice(11, 19);

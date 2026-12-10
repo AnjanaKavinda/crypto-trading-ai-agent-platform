@@ -6,7 +6,7 @@
 // a T&S button. Redrawn at most ~10 times a second. Live view — not
 // evidence: never stored, never sent to the backend.
 import { bookLevels } from "./live-feed.mjs";
-import { aggressivePower, ladderRows, nearBookPower, shortSize } from "./bookmap-data.mjs";
+import { aggressivePower, bookTick, ladderRows, nearBookPower, shortSize } from "./bookmap-data.mjs";
 
 export const LADDER_STRIP = 96;
 export const LADDER_KEY = "spot-research.dom-ladder.v1";
@@ -104,18 +104,20 @@ export function createPowerBox({ document, onTape = null, ticks = 10, seconds = 
     root,
     ticks: () => Math.max(1, Math.round(Number(near.input.value) || ticks)),
     seconds: () => Math.max(1, Math.round(Number(aggressive.input.value) || seconds)),
-    update({ book, tape, tick, now = Date.now() }) {
+    update({ book, tape, now = Date.now() }) {
       if (!book) return;
       const levels = bookLevels(book);
       const bestBid = Math.max(...levels.bids.map(([price]) => price), -Infinity);
       const bestAsk = Math.min(...levels.asks.map(([price]) => price), Infinity);
       const mid = Number.isFinite(bestBid) && Number.isFinite(bestAsk) ? (bestBid + bestAsk) / 2 : NaN;
       if (Number.isFinite(mid)) {
-        const power = nearBookPower(levels.bids, levels.asks, { mid, tick, ticks: this.ticks() });
+        // ±N exchange ticks (from the book's price strings), not the chart's price grouping.
+        const power = nearBookPower(levels.bids, levels.asks, { mid, tick: bookTick(book), ticks: this.ticks() });
         show(near, power.percent, power.bid, power.ask, "bid", "ask");
       }
       if (tape) {
-        const power = aggressivePower(tape, { now: tape.count ? tape.times[tape.at(tape.count - 1)] : now, seconds: this.seconds() });
+        // The last N seconds of wall-clock time: with no new trades the window still moves on.
+        const power = aggressivePower(tape, { now, seconds: this.seconds() });
         show(aggressive, power.percent, power.buy, power.sell, "buy", "sell");
       }
     },
@@ -165,7 +167,7 @@ export function attachDomLadder(host, { document, onTape }) {
       canvas.ladder = ladder;
       canvas.dataset.rows = String(rows.length);
       if (context) drawLadderRows(context, rows, { x: 0, width, height });
-      power.update({ book: state.book, tape: state.tape, tick: step });
+      power.update({ book: state.book, tape: state.tape });
     },
     destroy() { canvas.remove(); power.root.remove(); },
   };

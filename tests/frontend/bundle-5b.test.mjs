@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { liveOnlyTimeframes, servedTimeframes, timeframeMode } from "../../apps/web/src/served-timeframes.mjs";
-import { nextRefreshAt } from "../../apps/web/src/auto-refresh.mjs";
+import { closeMissed, nextRefreshAt } from "../../apps/web/src/auto-refresh.mjs";
 import { COLUMN_MS, createColumnBuffer, createTradeBuffer, defaultPriceStep, groupStep, niceStep } from "../../apps/web/src/bookmap-data.mjs";
 import { bookmapWindow } from "../../apps/web/src/bookmap-panel.mjs";
 import { tapeRows } from "../../apps/web/src/time-and-sales.mjs";
@@ -12,7 +12,7 @@ import { rebucketMinuteCells } from "../../apps/web/src/live-feed.mjs";
 import { candleVolumeProfile, volumeProfileGeometry, VP_STRIP } from "../../apps/web/src/chart-series.mjs";
 import { studySettings } from "../../apps/web/src/indicator-catalog.mjs";
 import { effectiveMinimised, loadPanelSizes, savePanelSizes, toggleMinimisedFor } from "../../apps/web/src/desk-layout.mjs";
-import { aggressivePower, ladderRows, nearBookPower, powerPercent } from "../../apps/web/src/bookmap-data.mjs";
+import { aggressivePower, bookTick, ladderRows, nearBookPower, powerPercent } from "../../apps/web/src/bookmap-data.mjs";
 
 test("B0b served-timeframe mapping: every served interval is validated; live-only only where unserved", () => {
   const readiness = { served_intervals: { spot: ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w"], futures: ["1h"] } };
@@ -204,4 +204,19 @@ test("B7 Liquidation map: auto-minimised on Spot, restored on Futures; opening i
   state = toggleMinimisedFor(state, "liquidation", "futures");
   assert.deepEqual(effectiveMinimised(state, "futures"), ["liquidation"]);
   assert.deepEqual(effectiveMinimised(toggleMinimisedFor(state, "footprint", "spot"), "spot"), ["footprint"]);
+});
+
+test("#628 review: missed weekly closes use the Monday grid; near-book uses exchange ticks; aggressive power uses wall-clock time", () => {
+  // Hidden from Sunday to Monday 00:30 UTC: the weekly close at Monday 00:00 was missed.
+  assert.equal(closeMissed(Date.UTC(2026, 11, 13, 20), Date.UTC(2026, 11, 14, 0, 30), 604800), true);
+  // Wednesday to Thursday crosses the epoch-week boundary but no Monday close.
+  assert.equal(closeMissed(Date.UTC(2026, 11, 9, 20), Date.UTC(2026, 11, 10, 2), 604800), false);
+  // SYNTHETIC book: the tick is the finest step of its exact price strings.
+  const book = { bids: new Map([["48769.25", "1"], ["48769.2", "2"]]), asks: new Map([["48769.26", "1"]]) };
+  assert.equal(bookTick(book), 0.01);
+  assert.equal(bookTick({ bids: new Map([["100", "1"]]), asks: new Map() }), 1);
+  // With no trade in the last N seconds of wall-clock time, aggressive power is empty (not stale).
+  const tape = createTradeBuffer(5);
+  tape.push(1_000_000, 100, 2, "buy");
+  assert.equal(aggressivePower(tape, { now: 1_000_000 + 60_000, seconds: 30 }).percent, null);
 });

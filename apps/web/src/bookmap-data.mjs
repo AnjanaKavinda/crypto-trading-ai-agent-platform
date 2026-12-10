@@ -209,3 +209,20 @@ export function shortSize(value) {
   if (number >= 1) return value.toFixed(1);
   return value.toFixed(3);
 }
+
+// The exchange tick size seen in the live book: the finest price step of
+// its exact price strings (e.g. "48769.25" → 0.01). Near-book power counts
+// ±N of these ticks, independent of the chart's price grouping (#628 review).
+export function bookTick(book, sample = 200) {
+  let decimals = 0;
+  let seen = 0;
+  for (const side of [book?.bids, book?.asks]) {
+    for (const price of side?.keys?.() ?? []) {
+      const text = String(price);
+      const dot = text.indexOf(".");
+      if (dot >= 0) decimals = Math.max(decimals, text.replace(/0+$/, "").length - dot - 1);
+      if (++seen >= sample) break;
+    }
+  }
+  return Number((10 ** -decimals).toFixed(decimals));
+}

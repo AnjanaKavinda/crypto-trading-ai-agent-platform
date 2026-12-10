@@ -561,7 +561,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     if (power) {
       power.root.hidden = !L.ladderW;
       power.root.style.right = `${AXIS_W + L.ladderW + 6}px`;
-      if (L.ladderW && nowMs - lastPower > 100) { lastPower = nowMs; power.update({ book: state.book, tape, tick: step }); }
+      if (L.ladderW && nowMs - lastPower > 100) { lastPower = nowMs; power.update({ book: state.book, tape }); }
     }
     if (nowMs - lastSummary > 1000) {
       lastSummary = nowMs;
