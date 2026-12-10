@@ -612,7 +612,8 @@ Read-only, local research mode only. Set the folder that holds the E11a files
 $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
 ```
 
-- `GET /api/research/futures/symbols`: the E11a research symbols.
+- `GET /api/research/futures/symbols`: the Futures research symbols and
+  intervals (EX2, EX5).
 - `GET /api/research/futures/{symbol}?limit=500` (2–1000): the latest `limit`
   perpetual 1h candles, the premium index (the exchange's basis measure) and
   mark candles for the same hours, and the funding settlements in that window,
@@ -727,6 +728,47 @@ Futures fetch and the OF2 API. It is **not** a `funding-carry-8h` symbol.
   mark and funding pass the same fail-closed checks as the E11a symbols.
 - `GET /api/research/futures/XAUUSDT` serves it with the recorded interval
   (`funding_interval_ms`) and the listing fields in `provenance`.
+
+### Research perpetuals and Futures intervals (EX5)
+
+The eight research coins' USDⓈ-M perpetuals (`DOGEUSDT`, `ADAUSDT`,
+`AVAXUSDT`, `LINKUSDT`, `LTCUSDT`, `DOTUSDT`, `TRXUSDT`, `BCHUSDT`) are research
+data symbols of the Futures fetch and the OF2 API, like XAUUSDT. They are not
+`funding-carry-8h` symbols, and nothing here enables trading. Their Spot
+candles come through the EX1/TF1 snapshot path.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
+  --symbols DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT,DOTUSDT,TRXUSDT,BCHUSDT `
+  --timeframe 15m --start 2019-01-01 --include-mark
+```
+
+- **Every TF1 interval:** `--timeframe` takes any of the 14 fixed intervals
+  (1m … 1w), for every Futures data symbol. The perpetual, premium-index and
+  mark candles use that interval on Binance's grid (3d and 1w on Binance's
+  anchors), and the file name carries it (`<SYMBOL>_klines_15m.csv`). Funding
+  is always the settlement history. Only candles closed before fetch time are
+  requested. A trading halt is accepted only up to 3 hours, counted in candles
+  of the interval (12 at 15m; none at 4h and longer).
+- **Listing check and first candle:** as for XAUUSDT. Data starts at the first
+  full candle after `onboardDate`, and the files record `listed_at` and
+  `first_candle` as Binance reports them; no date is assumed.
+- **Funding interval** (`owner-answer:EX5-funding-default` on #516): taken from
+  `/fapi/v1/fundingInfo` when Binance lists the symbol there. Binance lists
+  only perpetuals whose interval was changed from the default, so an unlisted
+  research perpetual is validated on Binance's documented default 8h and the
+  file records `funding_interval_source=binance-default-unlisted`. Only E11b
+  Amendment 2 extra settlements exactly on the hour are accepted; any other
+  history fails closed (`--scan-only` lists off-grid settlements). XAUUSDT
+  keeps its strict EX2 rule.
+- **Carry symbols off 1h:** BTC, ETH, BNB, SOL and XRP can be fetched at any
+  interval too. The carry Spot leg and the common-halt rule apply at 1h only,
+  so at other intervals the perpetual files are fetched alone.
+- **API:** `GET /api/research/futures/symbols` lists `intervals`.
+  `GET /api/research/futures/{symbol}?interval=15m` serves that interval's
+  files (default `1h`); an unsupported interval returns 422
+  `FUTURES_INTERVAL_UNSUPPORTED`, and an interval that was not fetched returns
+  404 `FUTURES_DATA_NOT_FOUND`.
 
 ### Signals API (SE3)
 

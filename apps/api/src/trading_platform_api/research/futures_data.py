@@ -413,7 +413,9 @@ def gold_listing(http: httpx.Client, symbol: str) -> tuple[int, int | None]:
     The listing must be a TRADING USDT-margined perpetual whose contract type
     is in ``ACCEPTED_CONTRACT_TYPES`` for the symbol. The interval comes
     from ``/fapi/v1/fundingInfo``; a symbol it does not list has no reported
-    interval (None), which fails closed in the caller: 8h is never assumed.
+    interval (None). The caller fails closed on None for the gold perpetual;
+    for an EX5 research perpetual it records Binance's documented default 8h
+    as ``binance-default-unlisted`` (owner-answer:EX5-funding-default).
     """
     response = http.get(f"{BASE_URL}/fapi/v1/exchangeInfo")
     response.raise_for_status()
