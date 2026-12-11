@@ -107,8 +107,20 @@ def provenance(
     }
 
 
+def _digest_map(value: object, name: str) -> None:
+    if not isinstance(value, Mapping) or not value:
+        raise ProvenanceError(f"The report's {name} digests are missing.")
+    for key, digest in value.items():
+        if type(key) is not str or type(digest) is not str:
+            raise ProvenanceError(f"The report's {name} digests are malformed.")
+        if not DIGEST.fullmatch(digest):
+            raise ProvenanceError(f"The report's {name} digests are malformed.")
+
+
 def check_report_provenance(report: Mapping[str, Any]) -> None:
-    """Import rule for V2 reports: a valid commit and a clean tree, or refuse."""
+    """Import rule for V2 reports: every provenance field present and
+    well-formed (a valid commit, a clean tree, the protocol, strategy, input
+    and ledger digests and N), or refuse."""
     block = report.get("provenance")
     if not isinstance(block, Mapping):
         raise ProvenanceError("The report has no provenance block.")
@@ -117,3 +129,12 @@ def check_report_provenance(report: Mapping[str, Any]) -> None:
         raise ProvenanceError("The report records no valid code commit.")
     if block.get("dirty") is not False:
         raise ProvenanceError("The report was produced from a modified tree.")
+    for name in ("protocol_sha256", "ledger_sha256"):
+        value = block.get(name)
+        if type(value) is not str or not DIGEST.fullmatch(value):
+            raise ProvenanceError(f"The report's {name} is missing or malformed.")
+    _digest_map(block.get("strategy_sha256"), "strategy")
+    _digest_map(block.get("inputs"), "input file")
+    count = block.get("ledger_n")
+    if type(count) is not int or count < 1:
+        raise ProvenanceError("The report's ledger_n is missing or invalid.")

@@ -271,6 +271,12 @@ def test_provenance_records_commit_and_inputs_and_fails_closed(tmp_path: Path) -
         {},
         {"provenance": {**block, "code_commit": None}},
         {"provenance": {**block, "dirty": True}},
+        # Codex on #661: every provenance field is checked on import.
+        {"provenance": {k: v for k, v in block.items() if k != "protocol_sha256"}},
+        {"provenance": {**block, "ledger_sha256": "short"}},
+        {"provenance": {**block, "strategy_sha256": {}}},
+        {"provenance": {**block, "inputs": {"klines": "not-a-digest"}}},
+        {"provenance": {**block, "ledger_n": 0}},
     ):
         with pytest.raises(pv.ProvenanceError):
             pv.check_report_provenance(report)
