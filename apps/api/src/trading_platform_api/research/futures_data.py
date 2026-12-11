@@ -667,6 +667,7 @@ def fetch_futures_data(
     include_mark: bool = False,
     scan: list[str] | None = None,
     interval: str = "1h",
+    perp_only: bool = False,
 ) -> dict[str, str]:
     """Validate Spot + all three Futures datasets before the caller writes any file.
 
@@ -679,6 +680,10 @@ def fetch_futures_data(
     Premium-index OHLC can legitimately be negative or zero (it is a rate).
     With ``scan`` (a list), nothing fails: every anomaly and every validation
     failure is appended to it instead, and the caller writes nothing.
+    ``perp_only`` (IF1, claude-correction:if1-perp-only-fetch on #516) drops
+    the Spot leg and the cross-market halt rule for the carry symbols too:
+    studies that read no Spot are not failed by Spot data. Every perpetual,
+    premium, mark and funding check is unchanged.
     """
     if start.tzinfo is None or (now is not None and now.tzinfo is None):
         raise CandleDataError("Research fetch requires timezone-aware timestamps.")
@@ -751,7 +756,7 @@ def fetch_futures_data(
         }
     funding_ms = funding_hours * HOUR_MS
 
-    carry_leg = not listed and interval == "1h"
+    carry_leg = not listed and interval == "1h" and not perp_only
     # Open (settlement) times per dataset, kept only for the 1h cross-market rule.
     times: dict[str, set[int]] = {}
 

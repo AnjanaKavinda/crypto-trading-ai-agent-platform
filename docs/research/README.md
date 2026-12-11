@@ -945,13 +945,28 @@ candles come through the EX1/TF1 snapshot path.
   the file and its `content_sha256` are identical to an unchunked fetch. Every
   dataset (klines, premium, mark, funding, and the carry Spot leg) is
   stream-parsed without whole-text copies; `--scan-only` uses the same path.
-  For IF1 data:
+  For IF1 data (15m and 1h, into the folder the study reads), always with
+  `--perp-only`:
 
   ```powershell
-  .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures `
+  .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --perp-only `
     --symbols BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT,DOTUSDT,TRXUSDT,BCHUSDT `
-    --timeframe 15m --start 2020-06-01 --include-mark
+    --timeframe 15m --start 2020-06-01 --include-mark --data research-data/futures
+  .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --perp-only `
+    --symbols BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT,DOTUSDT,TRXUSDT,BCHUSDT `
+    --timeframe 1h --start 2020-06-01 --include-mark --data research-data/futures
   ```
+
+- **`--perp-only` (IF1, claude-correction:if1-perp-only-fetch):** IF1 reads
+  only perpetual klines, mark and funding, never Spot. Without the flag, a
+  carry symbol (BTC, ETH, BNB, SOL, XRP) at 1h also fetches the carry Spot
+  leg and applies the carry cross-market halt rule, so a Spot-only event
+  (for example the 2020-12-21 Spot halt) would fail a perpetual that IF1
+  never reads. With the flag no Spot leg is fetched, written or checked, and
+  every perpetual, premium, mark and funding check is unchanged: the five
+  carry symbols are then fetched exactly like the eight research perpetuals.
+  Without the flag the carry fetch is unchanged. Use it with `--scan-only`
+  too. `--perp-only` requires `--market um-futures`.
 
   The eight listed research perpetuals start at their first full candle after
   listing automatically. The five carry symbols do not: a carry symbol whose
