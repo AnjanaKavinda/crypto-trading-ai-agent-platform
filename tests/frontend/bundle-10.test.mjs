@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { atr, bollinger, ema, rsi, trueRange } from "../../apps/web/src/indicator-studies.mjs";
 import { MIN_VISIBLE_BARS, ZOOM_STEP, zoomedRange } from "../../apps/web/src/chart-engine.mjs";
-import { FOOTPRINT_AUTO_ROWS, FOOTPRINT_MAX_ROWS, footprintAutoStep } from "../../apps/web/src/panel-layers.mjs";
+import { FOOTPRINT_MAX_ROWS, FOOTPRINT_MIN_ROW_PX, footprintAutoStep } from "../../apps/web/src/panel-layers.mjs";
 import { percentText, plainFacts, plainResearchLabel, utcText } from "../../apps/web/src/futures-data.mjs";
 import { researchIndicators, RESEARCH_INDICATOR_IDS } from "../../apps/web/src/research-indicators.mjs";
 import { flowPanelRows } from "../../apps/web/src/flow-panels.mjs";
@@ -47,18 +47,17 @@ test("B4: the panels' live depth strip has its own narrow gutter width", () => {
   assert.ok(PANEL_LADDER_STRIP > 0 && PANEL_LADDER_STRIP <= 64);
 });
 
-test("B5: footprint Auto rows come from the candles' own range: about 20–40 rows, at most 60", () => {
-  assert.equal(FOOTPRINT_AUTO_ROWS, 30);
-  // A 4h candle that moved 958 USDT while the visible range is 6,000 USDT.
-  const step = footprintAutoStep([958, 410], 6000);
-  const rows = 958 / step;
-  assert.ok(rows >= 20 && rows <= 40, `${rows} rows of ${step}`);
-  assert.ok(footprintAutoStep([958], 6000) < 6000 / 24, "finer than the old visible-range step");
+// #667 M8 replaced the B5 target (20–40 rows regardless of pixels): rows are
+// at least FOOTPRINT_MIN_ROW_PX tall, and at most FOOTPRINT_MAX_ROWS per candle.
+test("B5 (as amended by #667 M8): footprint Auto rows are readable and at most 40 per candle", () => {
+  // A 4h candle that moved 958 USDT; 6,000 USDT over 400 px.
+  const step = footprintAutoStep([958, 410], 6000, 400 / 6000);
+  assert.ok(step * (400 / 6000) >= FOOTPRINT_MIN_ROW_PX, `${step}`);
   for (const range of [0.37, 3.2, 47, 958, 12_345]) {
-    const rowsFor = range / footprintAutoStep([range], range * 10);
-    assert.ok(rowsFor >= 12 && rowsFor <= FOOTPRINT_MAX_ROWS, `${range}: ${rowsFor} rows`);
+    const rowsFor = range / footprintAutoStep([range], range * 10, 4000 / range);
+    assert.ok(rowsFor <= FOOTPRINT_MAX_ROWS, `${range}: ${rowsFor} rows`);
   }
-  assert.ok(footprintAutoStep([], 600) > 0, "no traded candle: the visible range decides");
+  assert.ok(footprintAutoStep([], 600) > 0, "no traded candle and no pixels: the visible range decides");
 });
 
 test("A3: plain funding / basis words with exact values on hover; times as YYYY-MM-DD HH:MM UTC", () => {

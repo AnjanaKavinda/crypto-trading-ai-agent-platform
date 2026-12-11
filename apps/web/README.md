@@ -90,7 +90,10 @@ plot drag pans time, a price-axis drag scales price and switches Auto off (the
 toolbar says "manual (Auto off)"), double-click resets, and "+" / "−" are a
 fixed ×1.25 step (at least 5 candles). The panels' live book depth sits in its
 own strip right of the price axis; the footprint opens and resets to about 12
-candles, and its Auto rows give a candle about 20–40 rows. The page never
+candles, and its Auto rows are the finest step at least 14 px tall at the
+current zoom (at most 40 rows on a candle), so bid × ask numbers show on every
+row when the cells are wide enough (at 1170 px and maximised; three panels side
+by side at 1570 px leave the cells too narrow for numbers). The page never
 scrolls sideways; below about 1400 px the DOM ladder and Time & Sales wrap
 under the panels, and each panel fits the window (the Bookmap's display
 controls fold behind "Display" in a narrow panel). The legend, the pane headers
@@ -104,13 +107,28 @@ Bookmap readability (#663): the time window is the preset from the moment of
 connecting (the area before connect is blank and labelled), so the heatmap
 scrolls at a constant speed and only new columns are painted. The book is kept
 in fine rows (about 1/50 000 of price: 1 USDT on BTC; 800 rows × 14 400
-columns ≈ 46 MB), and 1× / 5× / 10× group them. Trades and the book share one
+columns ≈ 46 MB). Grouping is Auto by default (whole rows grouped so a row is
+2–4 px at the price range on screen; 1× / 5× / 10× stay manual), and colours
+are scaled to about the 95th percentile of the visible cells (smoothed), not
+the single largest wall (#667). Trades and the book share one
 clock (this PC's receive time); Time & Sales shows the exchange's trade time,
 and one chip says whether the clock is in sync or how far it is off (over 1 s).
-Bubbles are sized by trade value against a stable reference (8–40 px), with a
-dark outline and a light inner ring. With the live view on, an indicator that
-has no value at the live candle shows its last validated (or research) value in
-the legend, named with its candle; its axis tag shows the same value.
+Bubbles are sized by trade value against a stable reference (8 px up to 5% of
+the plot height, never above 40 px), with a dark outline and a light inner
+ring; neighbours on the same side that would overlap by more than half merge
+into one bubble with the summed value, and only the top 10% by value are
+labelled (#667). With the live view on, the display indicators include the
+live candles: the served EMA 20/50/500, Bollinger 20, RSI 14, ATR 14, MACD
+12-26-9, Stochastic 14-3, CCI 20 and realized volatility 20 are continued with
+the backend's formulas, and VWAP, the volume profile and the other browser
+studies are computed on every candle shown. One note, "incl. live candles —
+display only", appears only when a drawn indicator received live points (one
+that did not, e.g. with too few candles, is named there and keeps its last
+value); the values on validated / research candles are
+unchanged, and evidence (strategy markers, signals, the journal, studies) never
+uses live candles. A series that still has no value at the live candle shows its last value with
+one "at … UTC" note per indicator (its axis tag shows the same value);
+exact-only series such as Ichimoku Lagging show "—".
 
 Order-flow Tools shares the same VWAP instance as Indicators in Pro. This is
 the backend's snapshot-anchored candle approximation, not session/trade VWAP.

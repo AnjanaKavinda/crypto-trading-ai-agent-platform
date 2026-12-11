@@ -8,8 +8,8 @@
 // is no history before connect ("History needs the recorder (OF5)"). Live
 // view — not evidence: nothing is stored or sent.
 import { bookLevels } from "./live-feed.mjs";
-import { GROUPINGS, groupStep, ladderRows, shortSize } from "./bookmap-data.mjs";
-import { autoPriceRange, axisLabel, BUBBLE_MIN_NOTIONALS, bubbleSize, nextBubbleReference, LABEL_PERCENTILE, mergeSmallBubbles, MIN_WINDOW_MS, percentileRanks, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
+import { autoGroupMultiple, GROUPINGS, groupStep, heatReference, ladderRows, nextHeatReference, shortSize } from "./bookmap-data.mjs";
+import { autoPriceRange, axisLabel, BUBBLE_MIN_NOTIONALS, bubbleMaxPx, bubbleSize, nextBubbleReference, LABEL_PERCENTILE, mergeOverlappingBubbles, mergeSmallBubbles, MIN_WINDOW_MS, percentileRanks, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
 
 export const PRESETS = Object.freeze([
   Object.freeze({ id: "scalp", label: "Scalp", minutes: 2 }),
@@ -70,13 +70,42 @@ export function rampTable(ramp, contrast = 1, brightness = 0) {
 export function bookmapWindow({ presetMs }) {
   return Math.max(MIN_WINDOW_MS, presetMs);
 }
+// #667 M3: the "before connect" label in a blank area x px wide: "across"
+// (with "no history" under it when that fits too), "upright", or "none"
+// (narrower than one text line).
+export const BEFORE_CONNECT_TEXT = "before connect";
+export function beforeConnectLabel(context, x, heatH) {
+  context.fillStyle = "#9aa7b5";
+  context.font = "14px system-ui, sans-serif";
+  context.textAlign = "center";
+  if (x >= context.measureText(BEFORE_CONNECT_TEXT).width + 12) {
+    context.fillText(BEFORE_CONNECT_TEXT, x / 2, heatH / 2);
+    context.font = "12px system-ui, sans-serif";
+    if (x >= context.measureText("no history (needs the recorder)").width + 12) {
+      context.fillStyle = "#64748b";
+      context.fillText("no history (needs the recorder)", x / 2, heatH / 2 + 20);
+    }
+    return "across";
+  }
+  context.font = "12px system-ui, sans-serif";
+  if (x < 16 || heatH < context.measureText(BEFORE_CONNECT_TEXT).width + 8) return "none";
+  context.save();
+  context.translate(x / 2 + 4, heatH / 2);
+  context.rotate(-Math.PI / 2);
+  context.fillText(BEFORE_CONNECT_TEXT, 0, 0);
+  context.restore();
+  return "upright";
+}
 
 function loadSettings(storage) {
   try {
     const saved = JSON.parse(storage?.getItem(SETTINGS_KEY)) ?? {};
     return {
       preset: PRESETS.some((item) => item.id === saved.preset) ? saved.preset : "bookmap",
-      grouping: GROUPINGS.includes(saved.grouping) ? saved.grouping : 1,
+      // #667 M1: Auto by default; a manual 1× / 5× / 10× choice is kept (1× was
+      // the saved default before Auto existed, so it is kept only when chosen).
+      grouping: GROUPINGS.includes(saved.grouping) && (saved.grouping !== 1 || saved.groupingManual) ? saved.grouping : "auto",
+      groupingManual: GROUPINGS.includes(saved.grouping) && (saved.grouping !== 1 || saved.groupingManual),
       contrast: Number.isFinite(saved.contrast) ? Math.max(0.5, Math.min(3, saved.contrast)) : 1.2,
       brightness: Number.isFinite(saved.brightness) ? Math.max(-0.5, Math.min(0.5, saved.brightness)) : 0,
       ramp: Object.hasOwn(RAMPS, saved.ramp) ? saved.ramp : "bookmap",
@@ -86,7 +115,7 @@ function loadSettings(storage) {
       bubbleScale: Number.isFinite(saved.bubbleScale) ? Math.max(0.5, Math.min(2, saved.bubbleScale)) : 1,
     };
   } catch {
-    return { preset: "bookmap", grouping: 1, contrast: 1.2, brightness: 0, ramp: "bookmap", tape: true, ladder: true, bubbleMin: 0, bubbleScale: 1 };
+    return { preset: "bookmap", grouping: "auto", groupingManual: false, contrast: 1.2, brightness: 0, ramp: "bookmap", tape: true, ladder: true, bubbleMin: 0, bubbleScale: 1 };
   }
 }
 
@@ -176,6 +205,9 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   let last = null;
   let running = false;
   let ref = 0;
+  let heatTarget = null;
+  let heatSampledAt = -Infinity;
+  let heatScratch = new Float32Array(0);
   let bubbleReference = null;
   let tableKey = "";
   let table = null;
@@ -217,13 +249,15 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   viewGroup.setAttribute("role", "group");
   viewGroup.setAttribute("aria-label", "Zoom, pan and price scale");
   viewGroup.append(zoomIn, zoomOut, panLeft, panRight, resetButton, autoButton, logButton, percentButton);
-  const groupButtons = GROUPINGS.map((multiple) => button(`${multiple}×`, `Price grouping ${multiple}× the base step`, () => {
-    settings.grouping = multiple;
-    view.span = null;
-    save();
-    syncControls();
-    invalidate();
-  }, `bookmap-group-${multiple}`));
+  const groupButtons = ["auto", ...GROUPINGS].map((multiple) => button(multiple === "auto" ? "Auto" : `${multiple}×`,
+    multiple === "auto" ? "Price grouping Auto: rows of about 2–4 px at the current price range" : `Price grouping ${multiple}× the base step`, () => {
+      settings.grouping = multiple;
+      settings.groupingManual = multiple !== "auto";
+      view.span = null;
+      save();
+      syncControls();
+      invalidate();
+    }, `bookmap-group-${multiple}`));
   const slider = (label, key, min, max, step, control) => {
     const wrap = node("label", "bm-slider");
     wrap.append(node("span", undefined, label));
@@ -296,7 +330,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   function syncControls() {
     dirty = true;
     for (const [index, item] of PRESETS.entries()) presetButtons[index].setAttribute("aria-pressed", String(item.id === settings.preset));
-    for (const [index, multiple] of GROUPINGS.entries()) groupButtons[index].setAttribute("aria-pressed", String(multiple === settings.grouping));
+    for (const [index, multiple] of ["auto", ...GROUPINGS].entries()) groupButtons[index].setAttribute("aria-pressed", String(multiple === settings.grouping));
     live.setAttribute("aria-pressed", String(view.follow));
     autoButton.setAttribute("aria-pressed", String(view.auto));
     logButton.setAttribute("aria-pressed", String(view.scale === "log"));
@@ -379,7 +413,9 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     clock.hidden = !chip;
     if (chip && clock.textContent !== chip.text) { clock.textContent = chip.text; clock.dataset.state = chip.state; clock.title = chip.title; }
     const pxPerMs = L.nowX / windowMs;
-    const step = groupStep(columns.step, settings.grouping);
+    // #667 M1: the Auto price range is fitted on the base step (as 1× was);
+    // Auto grouping then follows the range on screen.
+    const fitStep = settings.grouping === "auto" ? columns.step : groupStep(columns.step, settings.grouping);
     const latest = columns.latest();
     const lastPrice = tape?.count ? tape.prices[tape.at(tape.count - 1)] : (columns.bidTop[latest] + columns.askTop[latest]) / 2;
     // #644 K3 Auto: fit the visible trades, last price and best bid / ask
@@ -393,12 +429,13 @@ export function createBookmapView({ document, getState, height = 460, storage = 
           prices.push(tape.prices[index]);
         }
       }
-      const fitted = autoPriceRange({ prices, last: lastPrice, step });
+      const fitted = autoPriceRange({ prices, last: lastPrice, step: fitStep });
       const current = view.span === null || view.center === null ? null : { low: view.center - view.span / 2, high: view.center + view.span / 2 };
       if (needsRefit(current, fitted)) { view.center = fitted.center; view.span = fitted.span; }
     }
-    view.span ??= step * 90;
+    view.span ??= fitStep * 90;
     view.center ??= lastPrice;
+    const step = settings.grouping === "auto" ? Number((columns.step * autoGroupMultiple(columns.step, view.span, L.heatH)).toPrecision(12)) : fitStep;
     const projection = priceProjection({ center: view.center, span: view.span, height: L.heatH, mode: view.scale });
     const { top, priceToY, yToPrice } = projection;
     const perPx = view.span / L.heatH;
@@ -408,11 +445,6 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     const firstVisible = tape?.count ? tape.from(right - windowMs) : -1;
     const base = firstVisible >= 0 && firstVisible < tape.count ? tape.prices[tape.at(firstVisible)] : lastPrice;
     if (groupSizes.length !== groupCount) groupSizes = new Float32Array(groupCount);
-    // Intensity reference: the latest column's largest group (a change of more than ~25% repaints).
-    const newest = columns.groups(latest, groupLow, groupCount, step, groupSizes);
-    let peak = 0;
-    for (const value of newest) if (value > peak) peak = value;
-    if (!ref || peak > ref * 1.25 || peak < ref * 0.6) { ref = Math.max(peak, 1e-9); last = null; }
     const key = `${width}|${L.height}|${L.ladderW}|${step}|${groupLow}|${view.span}|${view.center}|${projection.effective}|${settings.ramp}|${settings.contrast}|${settings.brightness}|${windowMs}|${view.follow}`;
     if (`${settings.ramp}|${settings.contrast}|${settings.brightness}` !== tableKey) {
       tableKey = `${settings.ramp}|${settings.contrast}|${settings.brightness}`;
@@ -432,6 +464,25 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       const time = right - (L.nowX - x) / pxPerMs;
       return time < (state.connectedAt ?? -Infinity) ? -1 : columns.find(time);
     };
+    // #667 M1 intensity reference: about the 95th percentile of the non-zero
+    // visible cells (24 columns across the window plus the newest), sampled
+    // twice a second and smoothed; a change of more than ~25% repaints.
+    if (nowMs - heatSampledAt >= 500 || heatTarget === null) {
+      heatSampledAt = nowMs;
+      if (heatScratch.length !== groupCount) heatScratch = new Float32Array(groupCount);
+      const values = [];
+      const seen = new Set();
+      for (let k = 0; k <= 24; k += 1) {
+        const column = k === 24 ? latest : columnAt(Math.floor(((k + 0.5) * L.nowX) / 24));
+        if (column < 0 || seen.has(column)) continue;
+        seen.add(column);
+        for (const value of columns.groups(column, groupLow, groupCount, step, heatScratch)) if (value > 0) values.push(value);
+      }
+      heatTarget = nextHeatReference(heatTarget, heatReference(values));
+    }
+    if (heatTarget > 0 && (!ref || heatTarget > ref * 1.25 || heatTarget < ref * 0.8)) { ref = heatTarget; last = null; }
+    root.dataset.heatReference = String(Number(ref.toPrecision(4)));
+    root.dataset.rowPx = (L.heatH / (view.span / step)).toFixed(2);
     // History (left of now): scroll and paint only new columns while the scale is steady.
     const steady = last && last.key === key && last.right <= right;
     let shift = steady ? Math.floor((right - last.right) * pxPerMs) : 0;
@@ -471,6 +522,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     context.clip();
     // #663 K12: before connect nothing exists: blank, hatched and labelled.
     root.dataset.beforeConnect = "0";
+    root.dataset.beforeConnectLabel = "none";
     if (state.connectedAt && state.connectedAt > left) {
       const x = Math.min(L.nowX, timeToX(state.connectedAt));
       root.dataset.beforeConnect = String(Math.round(x));
@@ -509,15 +561,10 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       context.fillStyle = "#5eead4";
       context.textAlign = "left";
       context.fillText(connected, x + 7, chipTop + 12);
-      if (x > 150) {
-        context.textAlign = "center";
-        context.fillStyle = "#9aa7b5";
-        context.font = "14px system-ui, sans-serif";
-        context.fillText("before connect", x / 2, L.heatH / 2);
-        context.font = "12px system-ui, sans-serif";
-        context.fillStyle = "#64748b";
-        context.fillText("no history (needs the recorder)", x / 2, L.heatH / 2 + 20);
-      }
+      // #667 M3: labelled whenever the blank area is there (it was only drawn
+      // wider than 150 px, so in Scalp 2m or a narrow panel it vanished):
+      // across when the words fit, else upright along the blank strip.
+      root.dataset.beforeConnectLabel = beforeConnectLabel(context, x, L.heatH);
     }
     // Last-trade line and bubbles (per 4 px bin and side) from the tape.
     let bubbles = 0;
@@ -546,16 +593,25 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       if (lastY !== null && view.follow) context.lineTo(L.nowX, lastY);
       context.stroke();
       // #644 K4: percentile sizing within the visible window; labels on large prints only.
-      const shown = mergeSmallBubbles([...bins.values()], settings.bubbleMin);
-      const ranks = percentileRanks(shown.map((item) => item.quantity));
+      const filtered = mergeSmallBubbles([...bins.values()], settings.bubbleMin);
       // #663 K10: sized by value against a stable reference; outlined and filled to stand out on the heatmap.
-      bubbleReference = nextBubbleReference(bubbleReference, shown.map((item) => item.notional));
+      bubbleReference = nextBubbleReference(bubbleReference, filtered.map((item) => item.notional));
       root.dataset.bubbleReference = String(Math.round(bubbleReference ?? 0));
+      // #667 M2: at most 5% of the plot height (≤ 40 px); neighbours that would
+      // overlap by more than half become one bubble with the summed value.
+      const maxPx = bubbleMaxPx(L.heatH);
+      const shown = mergeOverlappingBubbles(filtered, (item) => ({ x: item.x, y: priceToY(item.notional / item.quantity),
+        d: bubbleSize({ notional: item.notional, reference: bubbleReference, percentile: 0, scale: settings.bubbleScale, max: maxPx }) }));
+      const ranks = percentileRanks(shown.map((item) => item.quantity));
+      const valueRanks = percentileRanks(shown.map((item) => item.notional));
+      root.dataset.bubbleLimitPx = maxPx.toFixed(1);
+      root.dataset.bubblesMerged = String(filtered.length - shown.length);
+      let labels = 0;
       let smallest = Infinity;
       let biggest = 0;
       for (const [k, item] of shown.entries()) {
         const y = priceToY(item.notional / item.quantity);
-        const diameter = bubbleSize({ notional: item.notional, reference: bubbleReference, percentile: ranks[k], scale: settings.bubbleScale });
+        const diameter = bubbleSize({ notional: item.notional, reference: bubbleReference, percentile: ranks[k], scale: settings.bubbleScale, max: maxPx });
         const radius = diameter / 2;
         smallest = Math.min(smallest, diameter);
         biggest = Math.max(biggest, diameter);
@@ -573,14 +629,24 @@ export function createBookmapView({ document, getState, height = 460, storage = 
           context.arc(item.x, y, radius - 2, 0, Math.PI * 2);
           context.stroke();
         }
-        if (ranks[k] >= LABEL_PERCENTILE && diameter >= 18) {
-          context.fillStyle = "#f8fafc";
+        // #667 M2: labels on the top 10% by value only; inside when it fits, else just above.
+        if (shown.length > 1 ? valueRanks[k] >= LABEL_PERCENTILE : true) {
           context.font = "bold 10px system-ui, sans-serif";
           context.textAlign = "center";
-          context.fillText(shortSize(item.quantity), item.x, y + 3);
+          const text = shortSize(item.quantity);
+          const inside = diameter >= 18;
+          if (!inside) {
+            context.fillStyle = "rgba(11,15,20,0.8)";
+            const w = context.measureText(text).width + 4;
+            context.fillRect(item.x - w / 2, y - radius - 13, w, 12);
+          }
+          context.fillStyle = "#f8fafc";
+          context.fillText(text, item.x, inside ? y + 3 : y - radius - 4);
+          labels += 1;
         }
         bubbles += 1;
       }
+      root.dataset.bubbleLabels = String(labels);
       root.dataset.bubbleMinPx = bubbles ? smallest.toFixed(1) : "";
       root.dataset.bubbleMaxPx = bubbles ? biggest.toFixed(1) : "";
     }
@@ -710,7 +776,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     root.dataset.ladderRows = String(ladder.length);
     root.dataset.visibleFrom = String(Math.floor(left / 1000));
     root.dataset.visibleTo = String(Math.floor(right / 1000));
-    groupLabel.textContent = `${shortSize(step)} USDT`;
+    groupLabel.textContent = `${settings.grouping === "auto" ? "Auto · " : ""}${shortSize(step)} USDT`;
     root.dataset.windowMs = String(Math.round(windowMs));
     root.dataset.priceSpan = String(view.span);
     root.dataset.priceTop = String(top);

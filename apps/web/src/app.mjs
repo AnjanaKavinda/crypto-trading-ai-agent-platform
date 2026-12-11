@@ -12,7 +12,7 @@ import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { symbolButtonLabel } from "./desk-symbols.mjs";
-import { RESEARCH_LABEL_TEXT, researchIndicators } from "./research-indicators.mjs";
+import { liveIndicatorExtension, liveLegendNote, RESEARCH_LABEL_TEXT, researchIndicators } from "./research-indicators.mjs";
 import { FUTURES_LIMIT, futuresChip, futuresSource, markPoints, plainFacts, plainResearchLabel, readFutures } from "./futures-data.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
@@ -1279,7 +1279,22 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     const indicator = snapshot.indicators?.[id];
     return indicator?.status === "AVAILABLE" && !indicatorBindingError(snapshot, id, indicator) && indicator.result;
   };
-  const indicatorPoints = (id, field) => (research ? research[id]?.[field] ?? [] : plotValues(snapshot.indicators[id].result, field));
+  // #667 M6: while live candles are shown the indicators continue over them
+  // (display only): the served points stay as they are on the validated /
+  // research candles; only the points after the last one are appended.
+  // Computed once per render, only when a drawn indicator asks for it.
+  let liveExtension;
+  const extension = () => (liveExtension ??= live.length && validated.length ? liveIndicatorExtension(allCandles, TIMEFRAME_SECONDS[snapshot.timeframe]) : null);
+  const lastValidatedEnd = validated.length ? Date.parse(validated.at(-1).source.close_time) : -Infinity;
+  const servedPoints = (id, field) => (research ? research[id]?.[field] ?? [] : plotValues(snapshot.indicators[id].result, field));
+  // Served indicators that actually received live points (for the legend note).
+  const extendedIds = new Set();
+  const indicatorPoints = (id, field) => {
+    const served = servedPoints(id, field);
+    const extra = (extension()?.[id]?.[field] ?? []).filter((point) => Date.parse(point.candleEnd) > lastValidatedEnd);
+    if (extra.length) extendedIds.add(id);
+    return extra.length ? [...served, ...extra] : served;
+  };
   const studyData = qualityValid || Boolean(research);
   const priceDecimals = displayDecimals(allCandles.at(-1).values.close.exact);
   const formatPrice = (value) => formatDisplayNumber(value, priceDecimals);
@@ -1387,9 +1402,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // #644 K6: "Visible range" (default) re-profiles the validated candles on
   // screen whenever the time range changes; "Whole snapshot" keeps all of them.
   const vpSettings = studySettings("volume-profile", preferences.studySettings?.["volume-profile"]);
-  const wholeProfile = enabled.includes("volume-profile") && studyData && !ctx.compact ? candleVolumeProfile(validated, { rows: vpSettings.rows }) : null;
+  // #667 M6: the profile includes the live candles too while they are shown (display only).
+  const wholeProfile = enabled.includes("volume-profile") && studyData && !ctx.compact ? candleVolumeProfile(allCandles, { rows: vpSettings.rows }) : null;
   const profileFor = (range) => (wholeProfile && vpSettings.range === "Visible range"
-    ? candleVolumeProfile(profileCandles({ validated, range, mode: vpSettings.range }), { rows: vpSettings.rows })
+    ? candleVolumeProfile(profileCandles({ validated: allCandles, range, mode: vpSettings.range }), { rows: vpSettings.rows })
     : wholeProfile);
   const profile = wholeProfile ? profileFor(host.chart?.timeScale().getVisibleLogicalRange() ?? null) : null;
   const vpStrip = vpStripWidth((host.stage.clientWidth || target.clientWidth || 0) - 70);
@@ -1643,7 +1659,17 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     body.append(group);
   }
   if (studyShapes.length) body.append(element("span", "SMC · visual aid, not evidence", "legend-label legend-smc"));
-  if (live.length && studies.length) body.append(element("span", "Indicators include live, unvalidated candles", "legend-label legend-live-note"));
+  // #667 M6 (review): one note, only when a drawn indicator received live
+  // points; a drawn served indicator without live points is named (it keeps its
+  // "at … (last …)" value note). Browser studies and the profile are computed on
+  // every candle shown, live ones included; indicators not drawn are not counted.
+  if (live.length) {
+    const drawnIds = (row) => row.ids.filter((id) => enabled.includes(id) && (BROWSER_STUDY_IDS.includes(id) || overlayModels.some((item) => item.id === id) || paneModels.some((pane) => pane.id === id)));
+    const liveRow = (row) => row.kind !== "backend" || (row.id === "volume-profile" ? Boolean(wholeProfile) : drawnIds(row).every((id) => BROWSER_STUDY_IDS.includes(id) || extendedIds.has(id)));
+    const drawnRows = rowsActive.filter((row) => row.kind !== "candles" && (drawn(row) || (row.kind === "browser" && studyData)));
+    const note = liveLegendNote({ live: drawnRows.filter(liveRow).map((row) => row.name), stale: drawnRows.filter((row) => !liveRow(row)).map((row) => row.name) });
+    if (note) body.append(element("span", note, "legend-label legend-live-note"));
+  }
   if (rowsActive.length) legendLine.append(toggle, body);
   setOpen(ctx.legendOpen);
   // #660 C9: which candle the legend, pane headers and axis tags describe, and
@@ -1741,6 +1767,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       supertrendLegend.span.style.color = (up ? supertrendLegend.upColor : supertrendLegend.downColor) ?? "";
       if (active) exactReadouts.push(`supertrend-${up ? "up" : "down"}: ${active.value}`);
     }
+    const earlier = new Map();
     for (const node of host.stage.querySelectorAll(".legend-value[data-series]")) {
       const data = valueAt.get(node.dataset.series);
       // #663 X1: nothing hovered and no value at this candle (the indicator stops
@@ -1756,14 +1783,27 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         if (point) {
           const iso = new Date(point.time * 1000).toISOString();
           const when = iso.slice(0, 10) === candle.source.open_time.slice(0, 10) ? iso.slice(11, 16) : iso.slice(0, 16).replace("T", " ");
-          at = ` · at ${when} UTC (${snapshot.futures ? "last research candle" : "last validated"})`;
+          at = `at ${when} UTC (${snapshot.futures ? "last research candle" : "last validated"})`;
         }
       }
       const meta = seriesKeys.find((item) => item.key === node.dataset.series);
       const decimals = meta?.decimals ?? 2;
-      node.textContent = point ? `${meta?.percent ? `${(point.value * 100).toFixed(1)}%` : formatDisplayNumber(String(point.value), decimals)}${at}` : "—";
+      // #667 M6: the "at … (last research candle)" note once per indicator, after its values.
+      node.textContent = point ? (meta?.percent ? `${(point.value * 100).toFixed(1)}%` : formatDisplayNumber(String(point.value), decimals)) : "—";
       node.dataset.at = at ? "earlier" : "";
+      const study = node.closest(".legend-study, .indicator-pane");
+      if (at && study && !earlier.has(study)) earlier.set(study, at);
       if (point) exactReadouts.push(`${node.dataset.series}: ${point.value}`);
+    }
+    for (const study of host.stage.querySelectorAll(".legend-study, .indicator-pane")) {
+      let note = study.querySelector(":scope > .legend-earlier");
+      const text = earlier.get(study);
+      if (!text) { note?.remove(); continue; }
+      if (!note) {
+        note = element("span", "", "legend-label legend-earlier");
+        study.insertBefore(note, study.querySelector(":scope > .legend-remove, :scope > .pane-tools"));
+      }
+      note.textContent = `· ${text}`;
     }
     const values = candle.values;
     const at = allCandles.indexOf(candle);
