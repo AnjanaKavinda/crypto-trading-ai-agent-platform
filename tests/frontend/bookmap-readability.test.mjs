@@ -45,8 +45,42 @@ test("K11: trades sit on the receive time (the book's clock); Time & Sales keeps
   assert.equal(tape.times[tape.at(0)], 1_000_000, "placed on receive time");
   assert.equal(tape.exchangeTimes[tape.at(0)], 1_002_200);
   assert.equal(tapeRows(tape)[0].time, 1_002_200, "Time & Sales shows the exchange time");
-  assert.deepEqual(clockChip(-2_200), { state: "offset", text: "PC clock 2.2 s behind · trades placed on receive time", title: clockChip(-2_200).title });
-  assert.equal(clockChip(1_500).text, "PC clock 1.5 s ahead · trades placed on receive time");
-  assert.equal(clockChip(120).text, "Clock in sync · offset 0.1 s");
+  // Review: receive − T mixes clock skew and network delay, so the chip names neither as the cause.
+  assert.deepEqual(clockChip(-2_200), { state: "offset", text: "Exchange time 2.2 s ahead of this PC (clock or network delay) · trades placed on receive time", title: clockChip(-2_200).title });
+  assert.equal(clockChip(1_500).text, "Exchange time 1.5 s behind this PC (clock or network delay) · trades placed on receive time");
+  assert.equal(clockChip(120).text, "Clock in sync · offset 0.1 s (incl. network delay)");
   assert.equal(clockChip(null), null);
+});
+
+const { createLiveFeed, LIVE_STATUS } = await import("../../apps/web/src/live-feed.mjs");
+test("K11 (review): book columns and trades both sit on this PC's receive time, whatever the exchange stamps (E, T); the offset is receive − T", async () => {
+  // SYNTHETIC feed: a fake socket and REST snapshot, no network.
+  const sockets = [];
+  class FakeSocket {
+    constructor(url) { this.url = url; sockets.push(this); }
+    close() {}
+    send() {}
+    deliver(data) { this.onmessage?.({ data: JSON.stringify({ stream: "synthetic", data }) }); }
+  }
+  let resolveSnapshot;
+  const fetcher = () => new Promise((resolve) => { resolveSnapshot = (body) => resolve({ ok: true, status: 200, json: async () => body }); });
+  const clock = 1_000_000;
+  const feed = createLiveFeed({ market: "spot", symbol: "BTCUSDT", WebSocket: FakeSocket, fetch: fetcher, now: () => clock,
+    setTimeout: () => 0, clearTimeout: () => {}, onChange: () => {} });
+  feed.start();
+  sockets[0].onopen();
+  sockets[0].deliver({ e: "depthUpdate", E: clock, U: 10, u: 12, b: [["50", "1"]], a: [] });
+  resolveSnapshot({ lastUpdateId: 10, bids: [], asks: [["51", "2"]] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(feed.state.status, LIVE_STATUS.LIVE);
+  // The exchange stamps the book 60 s and the trade 2.2 s ahead of this PC.
+  sockets[0].deliver({ e: "depthUpdate", E: clock + 60_000, U: 13, u: 14, b: [["50", "3"]], a: [] });
+  sockets[0].deliver({ e: "aggTrade", p: "50.5", q: "2", T: clock + 2_200, m: false });
+  const columns = feed.state.columns;
+  assert.equal(columns.times[columns.latest()], Math.floor(clock / 250) * 250, "the book column is on receive time, not E");
+  const tape = feed.state.tape;
+  assert.equal(tape.times[tape.at(tape.count - 1)], clock, "the trade is on receive time");
+  assert.equal(tape.exchangeTimes[tape.at(tape.count - 1)], clock + 2_200, "its exchange time is kept for Time & Sales");
+  assert.equal(feed.state.clockOffsetMs, -2_200);
+  feed.stop();
 });

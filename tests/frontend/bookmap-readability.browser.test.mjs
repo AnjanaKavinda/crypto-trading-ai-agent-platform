@@ -174,7 +174,7 @@ test("K12 + K7 + K10 + K11: from the moment of connecting the window is the pres
     const chip = page.locator(`${BM} .bm-clock`);
     assert.equal(await chip.count(), 1);
     // (Smoothed: the earlier in-sync SYNTHETIC trades pull it below 2.2 s.)
-    assert.match(await chip.innerText(), /^PC clock [12]\.\d s behind · trades placed on receive time$/);
+    assert.match(await chip.innerText(), /^Exchange time [12]\.\d s ahead of this PC \(clock or network delay\) · trades placed on receive time$/);
     // Time & Sales still shows the exchange's time (2.2 s ahead of this PC).
     assert.ok(requests.every((request) => request.method === "GET"), "nothing is sent");
     await page.locator("#live-chip").click();

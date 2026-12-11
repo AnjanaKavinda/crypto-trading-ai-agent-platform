@@ -35,11 +35,12 @@ export const CLOCK_WARN_MS = 1000;
 export function clockChip(offsetMs) {
   if (!Number.isFinite(offsetMs)) return null;
   const seconds = Math.abs(offsetMs / 1000).toFixed(1);
+  // receive − exchange time mixes PC clock skew and network delay, so neither is named as the cause.
   if (Math.abs(offsetMs) <= CLOCK_WARN_MS) {
-    return { state: "sync", text: `Clock in sync · offset ${seconds} s`, title: "Trades and the book are placed on this PC's receive time; Time & Sales shows the exchange's trade time." };
+    return { state: "sync", text: `Clock in sync · offset ${seconds} s (incl. network delay)`, title: "Trades and the book are placed on this PC's receive time; Time & Sales shows the exchange's trade time." };
   }
-  return { state: "offset", text: `PC clock ${seconds} s ${offsetMs < 0 ? "behind" : "ahead"} · trades placed on receive time`,
-    title: "Trades and the book are placed on this PC's receive time (one time base); Time & Sales shows the exchange's trade time. Includes network delay." };
+  return { state: "offset", text: `Exchange time ${seconds} s ${offsetMs < 0 ? "ahead of" : "behind"} this PC (clock or network delay) · trades placed on receive time`,
+    title: "Trades and the book are placed on this PC's receive time (one time base); Time & Sales shows the exchange's trade time. The offset is receive time minus exchange time: PC clock skew plus network delay." };
 }
 
 export function rampColor(ramp, level) {

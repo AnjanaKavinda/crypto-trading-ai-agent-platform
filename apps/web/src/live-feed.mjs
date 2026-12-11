@@ -293,7 +293,9 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     if (data?.e === "depthUpdate") {
       bookDiff(state.book, data);
       afterBook();
-      sampleBook(Number(data.E) || now());
+      // #663 K11 (review): the book columns use this PC's receive time, as the
+      // trades do, so book, trades and the "now" edge share one clock.
+      sampleBook(now());
     } else if (data?.e === "aggTrade") {
       onTrade(data);
     } else if (data?.e === "kline" && data.k) {
