@@ -45,6 +45,7 @@ from trading_platform_api.learning.decision_journal import (
     ResearchDecisionJournalEntry,
     SnapshotDecisionJournalEntry,
 )
+from trading_platform_api.learning.signal_link import DecisionSignalLink
 from trading_platform_api.learning.trade_outcome import OwnerTradeOutcome
 from trading_platform_api.lineage.archive_storage import ImmutableObjectStore
 from trading_platform_api.lineage.codec import (
@@ -144,6 +145,7 @@ def _reference_content_sha256(record: object) -> str:
         or type(record) is ProtocolStudyVerdictRecord
         or type(record) is VerdictHurdlesRecord
         or type(record) is SignalRecord
+        or type(record) is DecisionSignalLink
     ):
         return record.content_sha256
     if type(record) is AnalysisSnapshotV4:
@@ -223,6 +225,7 @@ def references(record: object) -> tuple[Reference, ...]:
         or type(record) is ProtocolStudyVerdictRecord
         or type(record) is VerdictHurdlesRecord
         or type(record) is SignalRecord
+        or type(record) is DecisionSignalLink
     ):
         return _typed_contract_references(record)
     if type(record) is ValidationFreshnessAssessmentV1:

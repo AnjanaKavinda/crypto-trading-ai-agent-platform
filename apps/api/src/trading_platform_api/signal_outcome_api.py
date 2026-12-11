@@ -52,6 +52,7 @@ from trading_platform_api.research.signal_outcome import (
 )
 from trading_platform_api.research.signal_record import SignalRecord
 from trading_platform_api.research.signal_scoreboard import scoreboard
+from trading_platform_api.signal_link_api import current
 from trading_platform_api.signal_store import SignalStore
 from trading_platform_api.spot_research import SpotResearchError
 from trading_platform_api.spot_research_store import MAX_READ_CANDLES
@@ -503,10 +504,14 @@ def create_signal_outcome_router(
         """LM1b (#650): per strategy x instrument x timeframe, from C-111."""
         local(request)
         _, outcomes = stores(request)
+        link_store = getattr(request.app.state, "signal_link_store", None)
         try:
             items = await outcomes.all()
+            # LM1c: the owner's current decision links (None when not stored).
+            links = current(await link_store.all()) if link_store else None
         except LineageError as exc:
             raise error(422, "SIGNAL_OUTCOMES_EVIDENCE_INVALID") from exc
+        with_outcome = {item.signal_id for item in items}
         chosen = [
             item
             for item in items
@@ -524,7 +529,19 @@ def create_signal_outcome_router(
                         "actionable. Only a pre-registered forward pass does."
                     ),
                     "outcomes": len(chosen),
-                    "groups": scoreboard(chosen),
+                    "decision_links": (
+                        None
+                        if links is None
+                        else {
+                            "current": len(links),
+                            "pending_outcome": sum(
+                                1
+                                for link in links
+                                if link.signal.artifact_id not in with_outcome
+                            ),
+                        }
+                    ),
+                    "groups": scoreboard(chosen, links),
                 }
             ),
             headers={"Cache-Control": "no-store"},

@@ -1392,3 +1392,19 @@ and the LM2 Learning view consume it.
   - A signal whose candles have not closed stays pending and is tried on the next run.
   - **Older history:** a signal older than the latest snapshot window is computed on history stitched from the persisted snapshots, as the forward trackers do. A BUY gets the engine's 501-candle window; every signal gets 386 days of daily history for the regime tag. When older snapshots don't cover it, the signal stays pending and is never guessed.
 - **Labels and authority:** every record carries `evidence_label` `RESEARCH_NOT_PROVEN`. A C-111 outcome never makes a signal actionable; only a pre-registered forward pass does. Qualification, approval and execution flags are fixed false. All money and return values are `Decimal`.
+
+## C-112 — Decision–signal link (LM1c, #650)
+
+C-112 schema 1 `DecisionSignalLink` records that one owner decision (C-107 schema 1 or 2) considered one engine signal (C-110). It follows `owner-answer:LM1c` on #516: a separate append-only record, so journal entries and their digests are never changed.
+- **Endpoints:** `POST /api/research/decision-journal/{entry_id}/signal-links` (`{"signal_id": …}`, exact Origin) appends a link. `GET` on the same path lists the decision's current links. The LM1b scoreboard consumes them.
+- **What the server checks:** it reads both records and refuses a signal created after the decision was recorded (`SIGNAL_AFTER_DECISION`; no hindsight links). It stores the decision's declared action, the signal's side and both timestamps next to the two digest-bound references.
+- **Classification** (owner's table; C-107 records no direction):
+
+  | Signal side | ABSTAIN | EXTERNAL_TRADE_INTENT |
+  |---|---|---|
+  | BUY | SKIPPED | FOLLOWED |
+  | NO_TRADE / EXIT | FOLLOWED | ACTED_AGAINST |
+  | SELL (Futures short) | SKIPPED | DIRECTION_NOT_RECORDED (counted, never compared) |
+
+- **Identity and corrections:** the link id derives from the content digest. A repeat of the same decision and signal returns the stored link. A correction is a new link naming the link it supersedes (`supersedes_link_id` and `correction_reason`). Only a current link may be superseded (`SIGNAL_LINK_NOT_CURRENT`). A plain retry for a signal that was corrected away is refused (`SIGNAL_LINK_SUPERSEDED`), so a decision is never counted twice. Migration 0021 only extends the contract allowlist.
+- **Labels and authority:** `evidence_label` `RESEARCH_NOT_PROVEN`; qualification, approval and execution flags are fixed false. A link never makes a signal actionable.

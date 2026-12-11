@@ -42,6 +42,7 @@ ORIGINLESS_GET_PATTERNS = tuple(
         r"/api/research/spot/[A-Za-z0-9._:-]+/(candles|strategy-markers)",
         rf"/api/research/strategy-signals/C-[0-9]{{3}}/{_UUID}(/evidence)?",
         rf"/api/research/(decision-journal|owner-outcomes)/(requests/)?{_UUID}",
+        rf"/api/research/decision-journal/{_UUID}/signal-links",
         r"/api/research/forward/(trend-daily-regime|range-reversion-4h|ema-cross-1d)",
         rf"/api/signals/{_UUID}",
         rf"/api/research/signal-outcomes(/{_UUID}|/scoreboard)?",

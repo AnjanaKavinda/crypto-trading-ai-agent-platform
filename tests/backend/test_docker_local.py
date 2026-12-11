@@ -81,6 +81,7 @@ READ_ID = "00000000-0000-4000-8000-000000000001"
         "/api/research/decision-journal",
         f"/api/research/decision-journal/{READ_ID}",
         f"/api/research/decision-journal/requests/{READ_ID}",
+        f"/api/research/decision-journal/{READ_ID}/signal-links",
         "/api/research/owner-outcomes",
         f"/api/research/owner-outcomes/{READ_ID}",
         f"/api/research/owner-outcomes/requests/{READ_ID}",
@@ -123,6 +124,7 @@ def test_research_record_reads_pass_without_origin(docker_environment, path):
     "path",
     [
         "/api/research/decision-journal",
+        f"/api/research/decision-journal/{READ_ID}/signal-links",
         "/api/research/owner-outcomes",
         "/api/research/forward/verdicts",
     ],
