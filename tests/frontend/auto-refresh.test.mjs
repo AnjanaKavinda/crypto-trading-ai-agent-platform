@@ -66,17 +66,25 @@ test("hidden tab pauses; on return only one refresh for the missed closes", asyn
   assert.equal(calls.length, 1, "one refresh, not one per missed close");
 });
 
-test("busy or rate-limited: at most two retries with backoff; other failures keep the reason", async () => {
+test("rate-limited: at most two retries with backoff; already running (#667 M5): one retry; other failures keep the reason", async () => {
   let attempts = 0;
-  const busy = harness({ refresh: async () => { attempts += 1; throw Object.assign(new Error("busy"), { code: "REFRESH_ALREADY_RUNNING" }); } });
+  const limited = harness({ refresh: async () => { attempts += 1; throw Object.assign(new Error("limited"), { code: "REFRESH_RATE_LIMITED" }); } });
+  limited.auto.schedule();
+  await limited.advance(7_000);
+  await limited.advance(1_499);
+  assert.equal(attempts, 1, "waits at least 1.5 s");
+  await limited.advance(1);
+  await limited.advance(3_000);
+  assert.equal(attempts, 3, "first try + two retries");
+  assert.match(limited.statuses.at(-1).text, /^Auto-refresh failed: REFRESH_RATE_LIMITED · next 14:00:05 UTC$/);
+  let busyAttempts = 0;
+  const busy = harness({ refresh: async () => { busyAttempts += 1; throw Object.assign(new Error("busy"), { code: "REFRESH_ALREADY_RUNNING" }); } });
   busy.auto.schedule();
   await busy.advance(7_000);
-  await busy.advance(1_499);
-  assert.equal(attempts, 1, "waits at least 1.5 s");
-  await busy.advance(1);
-  await busy.advance(3_000);
-  assert.equal(attempts, 3, "first try + two retries");
-  assert.match(busy.statuses.at(-1).text, /^Auto-refresh failed: REFRESH_ALREADY_RUNNING · next 14:00:05 UTC$/);
+  await busy.advance(5_000);
+  await busy.advance(10_000);
+  assert.equal(busyAttempts, 2, "first try + one retry");
+  assert.match(busy.statuses.at(-1).text, /^Auto-refresh failed: refresh still in progress elsewhere · next 14:00:05 UTC$/);
   const failing = harness({ refresh: async () => { throw new Error("The local research API is unreachable."); } });
   failing.auto.schedule();
   await failing.advance(7_000);

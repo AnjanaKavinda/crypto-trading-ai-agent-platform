@@ -25,3 +25,34 @@ export function researchIndicators(candles) {
     "atr-14": { value: points(atr(candles, 14)) },
   };
 }
+
+// #667 M6 (owner-answer:M6-live-indicators, "Include live"): while the live
+// view is on, the display indicators continue over the live candles (display
+// only, labelled once "incl. live candles — display only"); evidence never
+// uses them. The chart keeps the served points on validated / research
+// candles and appends only the points after them from this (the same
+// functions as above, on validated + live candles), plus realized volatility
+// as the backend computes it (sample stdev of close log returns × √candles per
+// 365-day year).
+export const LIVE_INDICATOR_NOTE = "incl. live candles — display only";
+export function realizedVolatility(closes, period, timeframeSeconds) {
+  const out = new Array(closes.length).fill(null);
+  const perYear = Math.max(1, Math.floor((365 * 86400) / timeframeSeconds));
+  if (!(timeframeSeconds > 0)) return out;
+  const returns = closes.slice(1).map((close, index) => Math.log(close) - Math.log(closes[index]));
+  for (let end = period; end <= returns.length; end += 1) {
+    const window = returns.slice(end - period, end);
+    const mean = window.reduce((sum, value) => sum + value, 0) / period;
+    const variance = window.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (period - 1);
+    out[end] = Math.sqrt(variance) * Math.sqrt(perYear);
+  }
+  return out;
+}
+export function liveIndicatorExtension(candles, timeframeSeconds) {
+  const ends = candles.map(({ source }) => source.close_time);
+  const rv = realizedVolatility(candles.map(({ values }) => values.close.numeric), 20, timeframeSeconds);
+  return {
+    ...researchIndicators(candles),
+    "realized-volatility-20": { value: rv.flatMap((value, index) => (value === null || !Number.isFinite(value) ? [] : [{ candleEnd: ends[index], value: String(value) }])) },
+  };
+}

@@ -47,26 +47,28 @@ function connectLine(document, g, state) {
 // CE4 ATAS-style footprint: per live candle since connect, bid × ask at each
 // price row (tick step selectable), 3:1 imbalances, the POC box, and the
 // candle's delta and volume under it. Earlier candles stay plain.
-// #660 B5: "Auto" gives a candle's own range about FOOTPRINT_AUTO_ROWS rows
-// (a 1-2-2.5-5 step, so 20–40 in practice; at most FOOTPRINT_MAX_ROWS), from
-// the widest candle with trades on screen. Without one, the visible range.
-export const FOOTPRINT_AUTO_ROWS = 30;
-export const FOOTPRINT_MAX_ROWS = 60;
-export function footprintAutoStep(ranges, fallbackRange) {
+// #667 M8 (fixes #660 B5, which aimed at 20–40 rows per candle with no pixel
+// check: about 30 rows of 2–4 px, too thin for numbers): "Auto" is the finest
+// 1-2-2.5-5 step whose row is at least FOOTPRINT_MIN_ROW_PX tall at the
+// current price zoom (zoom in: finer rows; zoom out: coarser), never more
+// than FOOTPRINT_MAX_ROWS rows on the widest candle with trades on screen
+// (an upper bound, not a target).
+export const FOOTPRINT_MIN_ROW_PX = 14;
+export const FOOTPRINT_MAX_ROWS = 40;
+const niceUp = (value) => {
+  const power = 10 ** Math.floor(Math.log10(value));
+  return [1, 2, 2.5, 5, 10].map((unit) => unit * power).find((step) => step >= value * (1 - 1e-9));
+};
+export function footprintAutoStep(ranges, fallbackRange, pxPerPrice = 0) {
   const widest = Math.max(0, ...ranges.filter((value) => Number.isFinite(value) && value > 0));
-  if (!(widest > 0)) return bucketSize(Math.max(1e-9, fallbackRange), FOOTPRINT_AUTO_ROWS);
-  // The largest 1-2-2.5-5 step giving at least 20 rows; neighbouring steps
-  // differ by at most ×2, so this is always 20–40 rows.
-  const target = widest / 20;
-  const power = 10 ** Math.floor(Math.log10(target));
-  let step = [5, 2.5, 2, 1].map((unit) => unit * power).find((value) => value <= target * (1 + 1e-9)) ?? power;
-  while (widest / step > FOOTPRINT_MAX_ROWS) step *= 2;
-  return step;
+  const byPixels = pxPerPrice > 0 ? FOOTPRINT_MIN_ROW_PX / pxPerPrice : bucketSize(Math.max(1e-9, fallbackRange), 24);
+  return niceUp(Math.max(byPixels, widest / FOOTPRINT_MAX_ROWS, 1e-9));
 }
 export function footprintStep(choice, g, footprint = null) {
   if (choice && choice !== "auto" && Number(choice) > 0) return Number(choice);
   const traded = footprint ? g.candles.filter(({ source }) => footprint.get(Date.parse(source.open_time))?.size) : [];
-  return footprintAutoStep(traded.map(({ values }) => values.high.numeric - values.low.numeric), g.priceMax - g.priceMin);
+  const range = g.priceMax - g.priceMin;
+  return footprintAutoStep(traded.map(({ values }) => values.high.numeric - values.low.numeric), range, range > 0 ? g.priceHeight / range : 0);
 }
 
 // #613 F5: each candle with trades since connect is a thin wick and a narrow
@@ -201,7 +203,8 @@ export function drawLiquidation(document, g, state) {
   for (const item of state?.liquidations ?? []) {
     const x = g.timeX(item.time);
     const y = g.priceY(Number(item.price));
-    if (y === null || !(x >= g.left && x <= rightEdge(g))) continue;
+    // #667 M4: inside the price plot on all four sides.
+    if (y === null || !(x >= g.left && x <= rightEdge(g)) || !(y >= g.priceTop && y <= g.priceTop + g.priceHeight)) continue;
     g.svg.append(svg(document, "circle", { cx: x, cy: y, r: 4, class: `forced-order forced-${item.side === "SELL" ? "long" : "short"}` }));
   }
   connectLine(document, g, state);

@@ -189,7 +189,10 @@ export function createDeskChart(target, { document = globalThis.document, compac
     if (event.target.closest?.(".html-legend, .pane-headers")) return;
     host.reset();
   });
-  if (typeof ResizeObserver === "function") new ResizeObserver(() => { if (autoFit) applyFit(); redrawOverlay(); host.layoutPanes(); }).observe(stage);
+  // #667 M7: pane headers are placed again a frame later, once the chart has
+  // laid out its panes for the new size (placed earlier, they sat at the top,
+  // over the legend's "N indicators" button).
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => { if (autoFit) applyFit(); redrawOverlay(); host.layoutPanes(); requestAnimationFrame?.(() => host.layoutPanes()); }).observe(stage);
 
   // #660 C9: price-pane axis tags show the value at the last candle on screen
   // (Lightweight Charts' last visible value). A tag whose value is outside the

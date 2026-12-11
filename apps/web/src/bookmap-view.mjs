@@ -131,18 +131,53 @@ export function percentileRanks(values) {
   return ranks;
 }
 
-export function bubbleDiameter(percentile, scale = 1) {
+export function bubbleDiameter(percentile, scale = 1, max = BUBBLE_MAX_PX) {
   const p = Math.max(0, Math.min(1, Number.isFinite(percentile) ? percentile : 0));
   const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
-  return Math.max(BUBBLE_MIN_PX, (BUBBLE_MIN_PX + p * (BUBBLE_FLOOR_MAX_PX - BUBBLE_MIN_PX)) * factor);
+  const top = Math.max(BUBBLE_MIN_PX, Math.min(BUBBLE_FLOOR_MAX_PX, max));
+  return Math.min(Math.max(BUBBLE_MIN_PX, max), Math.max(BUBBLE_MIN_PX, (BUBBLE_MIN_PX + p * (top - BUBBLE_MIN_PX)) * factor));
 }
 // #663 K10: by value: sqrt(notional / reference) of the 8–40 px range,
 // never below the percentile floor, times the size slider, at least 8 px.
-export function bubbleSize({ notional, reference, percentile, scale = 1 }) {
+// #667 M2: never above `max` (bubbleMaxPx: 5% of the plot height, ≤ 40 px).
+export function bubbleSize({ notional, reference, percentile, scale = 1, max = BUBBLE_MAX_PX }) {
   const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const limit = Math.max(BUBBLE_MIN_PX, Math.min(BUBBLE_MAX_PX, max));
   const share = reference > 0 && notional > 0 ? Math.min(1, Math.sqrt(notional / reference)) : 0;
-  const byValue = BUBBLE_MIN_PX + share * (BUBBLE_MAX_PX - BUBBLE_MIN_PX);
-  return Math.max(BUBBLE_MIN_PX, Math.max(byValue * factor, bubbleDiameter(percentile, scale)));
+  const byValue = BUBBLE_MIN_PX + share * (limit - BUBBLE_MIN_PX);
+  return Math.min(limit, Math.max(BUBBLE_MIN_PX, Math.max(byValue * factor, bubbleDiameter(percentile, scale, limit))));
+}
+export const BUBBLE_MAX_FRACTION = 0.05;
+export function bubbleMaxPx(plotHeight) {
+  return Math.max(BUBBLE_MIN_PX, Math.min(BUBBLE_MAX_PX, (Number(plotHeight) || 0) * BUBBLE_MAX_FRACTION));
+}
+// #667 M2: bubbles (in time order) whose circles would overlap by more than
+// half of the smaller one, same side, next to each other in time, become one
+// bubble with the summed size and value at their value-weighted place.
+// `at(bubble)` gives { x, y, d } (centre and diameter in px).
+export const BUBBLE_MERGE_OVERLAP = 0.5;
+export function mergeOverlappingBubbles(bubbles, at) {
+  const kept = [];
+  const lastBySide = new Map();
+  for (const bubble of bubbles) {
+    const index = lastBySide.get(bubble.side);
+    const previous = index === undefined ? null : kept[index];
+    if (previous) {
+      const a = at(previous);
+      const b = at(bubble);
+      const overlap = (a.d / 2 + b.d / 2 - Math.hypot(a.x - b.x, a.y - b.y)) / Math.min(a.d, b.d);
+      if (overlap > BUBBLE_MERGE_OVERLAP) {
+        const notional = previous.notional + bubble.notional;
+        const merged = { ...previous, quantity: previous.quantity + bubble.quantity, notional,
+          x: (previous.x * previous.notional + bubble.x * bubble.notional) / (notional || 1), merged: (previous.merged ?? 1) + 1 };
+        kept[index] = merged;
+        continue;
+      }
+    }
+    lastBySide.set(bubble.side, kept.length);
+    kept.push(bubble);
+  }
+  return kept;
 }
 // The stable reference: the 95th percentile of the window's bubble values,
 // moved only 10% of the way per frame (one large print does not resize all).

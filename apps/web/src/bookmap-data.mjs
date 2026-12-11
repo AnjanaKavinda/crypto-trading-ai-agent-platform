@@ -36,6 +36,29 @@ export function bookBaseStep(mid) {
 export function groupStep(baseStep, multiple = 1) {
   return round(baseStep * (GROUPINGS.includes(multiple) ? multiple : 1));
 }
+// #667 M1: at the Auto range a 1 USDT row was about 1.3 px (not the 2–5 px
+// #663 K7 assumed), so the heat was mostly the darkest step. "Auto" grouping
+// (the default) groups whole base rows so that a row is AUTO_ROW_PX px or
+// more (2–4 px) at the current price range; 1× / 5× / 10× stay manual.
+export const AUTO_ROW_PX = 2;
+export function autoGroupMultiple(baseStep, span, heightPx) {
+  if (!(baseStep > 0) || !(span > 0) || !(heightPx > 0)) return 1;
+  const basePx = (baseStep * heightPx) / span;
+  return Math.max(1, Math.ceil(AUTO_ROW_PX / basePx - 1e-9));
+}
+// #667 M1: the colour reference is about the 95th percentile of the non-zero
+// visible cells (not the newest column's single largest group, a wall that
+// left every other row dark), smoothed so one wall does not flash the map.
+export const HEAT_REFERENCE_PERCENTILE = 0.95;
+export function heatReference(values) {
+  const sorted = [...values].filter((value) => value > 0).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * HEAT_REFERENCE_PERCENTILE))];
+}
+export function nextHeatReference(previous, sample) {
+  if (!(sample > 0)) return previous ?? null;
+  return previous > 0 ? previous * 0.7 + sample * 0.3 : sample;
+}
 
 // 250 ms book columns in a ring: each column holds the resting size (bids and
 // asks) per base price step within COLUMN_ROWS rows around that moment's mid.

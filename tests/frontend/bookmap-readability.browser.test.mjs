@@ -137,7 +137,8 @@ async function liveOn(page, sockets) {
   await page.waitForFunction(() => true);
   for (let wait = 0; wait < 50 && !ws(); wait += 1) await new Promise((resolve) => setTimeout(resolve, 100));
   const send = (data) => ws().send(JSON.stringify({ stream: "synthetic", data }));
-  send({ e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.98", "2"], ["99.97", "1"], ["98.2", "1"]], a: [["100.02", "4"], ["101.8", "1"]] });
+  // The first update covers the snapshot (100) for Spot and Futures; later ones chain pu.
+  send({ e: "depthUpdate", E: Date.now(), U: 99, u: 102, pu: 98, b: [["99.98", "2"], ["99.97", "1"], ["98.2", "1"]], a: [["100.02", "4"], ["101.8", "1"]] });
   for (let k = 0; k < 6; k += 1) send({ e: "aggTrade", p: (100 + (k % 3) * 0.01).toFixed(2), q: String(0.5 + k / 10), T: Date.now(), m: k % 2 === 0 });
   return send;
 }
@@ -183,27 +184,145 @@ test("K12 + K7 + K10 + K11: from the moment of connecting the window is the pres
   }
 });
 
-test("X1: live view on, nothing hovered: an indicator without a value at the live candle shows its last research value, named with its candle", async () => {
+// #667 M6 (owner-answer:M6-live-indicators, "Include live") replaces X1 for
+// indicators that can continue: they include the live candles, labelled once.
+test("M6 (was X1): live view on: indicators continue over the live candles (display only, one note); research values unchanged", async () => {
   const futures = (url, json) => json(futuresBody(url.pathname.split("/").at(-1), url.searchParams.get("interval"), 120));
   const { page, sockets } = await openDesk({ market: "futures", timeframe: "1h", futures, preferences: { mode: "pro", visible: ["ema-20"], volume: false, signals: false } });
   try {
     await page.waitForFunction(() => document.querySelector("#chart-container")?.chartModel?.bars?.length === 120);
+    const emaOf = () => page.evaluate(() => document.querySelector("#chart-container").chartModel.overlays.find((o) => o.className === "ema-20").data.filter((point) => "value" in point));
+    const before = await emaOf();
     await liveOn(page, sockets);
     await page.waitForFunction(() => (document.querySelector("#chart-container")?.chartModel?.bars?.length ?? 0) > 120, null, { timeout: 15000 });
     await page.mouse.move(2, 2);
-    await page.waitForFunction(() => /last research candle/.test(document.querySelector('.legend-value[data-series="ema-20"]')?.textContent ?? ""));
-    const legend = await page.evaluate(() => {
-      const target = document.querySelector("#chart-container");
-      const model = target.chartModel;
-      const ema = model.overlays.find((o) => o.className === "ema-20").data;
-      const last = [...ema].reverse().find((point) => "value" in point);
-      return { text: document.querySelector('.legend-value[data-series="ema-20"]').textContent, value: last.value, time: new Date(last.time * 1000).toISOString().slice(11, 16), at: document.querySelector("#chart-legend-at").textContent };
-    });
-    assert.match(legend.text, new RegExp(`^[\\d,.]+ · at ${legend.time} UTC \\(last research candle\\)$`));
-    assert.equal(Number(legend.text.split(" ")[0].replace(/,/g, "")).toFixed(2), Number(legend.value).toFixed(2), "the value its axis tag shows");
+    await page.waitForFunction(() => document.querySelector(".legend-live-note"));
+    const after = await emaOf();
+    const legend = await page.evaluate(() => ({
+      text: document.querySelector('.legend-value[data-series="ema-20"]').textContent,
+      bars: document.querySelector("#chart-container").chartModel.bars.map((bar) => bar.time),
+      notes: [...document.querySelectorAll(".legend-live-note")].map((node) => node.textContent),
+      earlier: document.querySelectorAll(".legend-earlier").length,
+      at: document.querySelector("#chart-legend-at").textContent,
+    }));
+    assert.deepEqual(after.slice(0, before.length), before, "values on the research candles unchanged");
+    assert.equal(after.at(-1).time, legend.bars.at(-1), "EMA reaches the live candle");
+    assert.equal(Number(legend.text.replace(/,/g, "")).toFixed(2), Number(after.at(-1).value).toFixed(2), "the legend shows the live value (as its axis tag)");
+    assert.deepEqual(legend.notes, ["incl. live candles — display only"], "labelled once");
+    assert.equal(legend.earlier, 0, "no 'last research candle' note where a value exists");
     assert.match(legend.at, /· latest$/, "the legend's candle is the live latest one");
     await page.locator("#live-chip").click();
   } finally {
     await page.close();
+  }
+});
+
+// ---------- #667 UI Bundle 11 ----------
+// SYNTHETIC trades and book updates spread over a few seconds.
+async function trade(send, n = 30, spread = 0.03) {
+  for (let k = 0; k < n; k += 1) {
+    send({ e: "aggTrade", p: (100 + Math.sin(k) * spread).toFixed(2), q: String(0.2 + (k % 5) * 0.4), T: Date.now(), m: k % 2 === 0 });
+    send({ e: "depthUpdate", E: Date.now(), U: 103 + 2 * k, u: 104 + 2 * k, pu: 102 + 2 * k, b: [["99.98", String(2 + (k % 3))], ["99.9", "0.5"], ["99.5", "1.5"], ["99.2", "2"]], a: [["100.02", String(4 + (k % 2))], ["100.1", "0.7"], ["100.5", "1.2"], ["100.8", "2"]] });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+}
+
+test("#667 M1 + M2 + M3: Bookmap Auto grouping (2–4 px rows), p95 reference, bubbles ≤ 5% of the plot height, before-connect labelled", async () => {
+  const { page, sockets } = await openDesk({ layout: "panels", width: 1570 });
+  try {
+    await page.locator('#of-panels [data-panel="heatmap"]').waitFor();
+    await page.locator('[data-control="bookmap-preset-scalp"]').click();
+    const send = await liveOn(page, sockets);
+    await trade(send);
+    await page.waitForFunction((selector) => Number(document.querySelector(selector)?.dataset.bubbles) > 0, BM);
+    const s = await bm(page);
+    assert.equal(s.grouping, "auto", "Auto grouping by default");
+    assert.equal(await page.locator('[data-control="bookmap-group-auto"]').getAttribute("aria-pressed"), "true");
+    const rowPx = Number(s.rowPx);
+    assert.ok(rowPx >= 2 && (rowPx < 4 || Number(s.step) === 0.002), `row ${rowPx} px at step ${s.step}`);
+    assert.ok(Number(s.heatReference) > 0, "a heat reference from the visible cells");
+    const heatH = s.height - 72;
+    assert.ok(Number(s.bubbleMaxPx) <= Math.max(8, Math.min(40, heatH * 0.05)) + 1e-6, `bubbles ≤ 5% of ${heatH} px: ${s.bubbleMaxPx}`);
+    assert.ok(Number(s.beforeConnect) > 16 && s.beforeConnectLabel !== "none", `before connect labelled: ${s.beforeConnectLabel} at ${s.beforeConnect} px`);
+    // Manual 1× stays a choice.
+    await page.locator('[data-control="bookmap-group-1"]').click();
+    await page.waitForFunction((selector) => document.querySelector(selector).dataset.grouping === "1", BM);
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});
+
+// At 1170 px the panels are stacked full width (the footprint's default ~12 candles
+// leave room for numbers) and the depth strip sits outside the axis.
+test("#667 M4 + M8: panel overlays are exactly the chart root's box (bands clipped on all four sides); footprint numbers on every row, cells in their slot", async () => {
+  const { page, sockets } = await openDesk({ layout: "panels", width: 1170, market: "futures", timeframe: "1h", futures: futuresApi, preferences: { mode: "pro", visible: ["ema-20"], volume: false, signals: false } });
+  try {
+    await page.locator('#of-panels [data-panel="footprint"]').waitFor();
+    const send = await liveOn(page, sockets);
+    await trade(send, 40, 0.3);
+    await page.waitForFunction(() => document.querySelectorAll("#panel-chart-footprint .footprint-cell").length > 0, null, { timeout: 15000 });
+    const geometry = await page.evaluate(() => Object.fromEntries(["liquidation", "footprint"].map((id) => {
+      const target = document.querySelector(`#panel-chart-${id}`);
+      const box = (node) => { const r = node.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
+      const root = target.querySelector(".lw-root");
+      const under = target.querySelector(".liquidation-under");
+      const bands = [...target.querySelectorAll(".liq-band")];
+      const plot = target.querySelector(".liquidation-model")?.dataset.plot?.split(",").map(Number);
+      return [id, { root: box(root), overlay: box(target.querySelector(".chart-overlay")), under: under ? box(under) : null, gutter: root.style.right, bands: bands.length, plot,
+        cells: [...target.querySelectorAll(".footprint-cell")].map((n) => [Number(n.getAttribute("x")), Number(n.getAttribute("width")), Number(n.getAttribute("height"))]),
+        texts: target.querySelectorAll(".footprint-text").length, wicks: [...target.querySelectorAll(".footprint-wick")].map((n) => Number(n.getAttribute("x1"))),
+        spacing: target.querySelector(".footprint-layer") ? null : null }];
+    })));
+    for (const id of ["liquidation", "footprint"]) {
+      const g = geometry[id];
+      assert.ok(g.gutter, `${id}: the depth strip is outside the axis (the case that stretched the layers)`);
+      assert.deepEqual(g.overlay, g.root, `${id}: the overlay is the root's box, not stretched over the depth strip`);
+    }
+    const liq = geometry.liquidation;
+    assert.ok(liq.bands > 0, "bands drawn");
+    assert.deepEqual(liq.under, liq.root, "the band layer is the root's box");
+    assert.ok(liq.plot[2] <= liq.root[2] && liq.plot[3] <= liq.root[3], "clipped to the price plot inside it");
+    const fp = geometry.footprint;
+    assert.ok(fp.cells.length > 0);
+    assert.equal(fp.texts, fp.cells.length, "bid × ask on every row");
+    assert.ok(fp.cells.every(([, , h]) => h >= 12), `rows tall enough: ${fp.cells.map((c) => c[2].toFixed(1))}`);
+    // The cell block starts just right of its candle's wick and ends within the slot (spacing ≥ the footprint's minimum).
+    const wick = fp.wicks.at(-1);
+    const [x, w] = fp.cells.at(-1);
+    assert.ok(x > wick && x + w - wick < 90, `cells ${x}–${x + w} beside the wick at ${wick}`);
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});
+
+test("#667 M7: Futures Single at 1170 px: pane headers never sit on the legend's 'N indicators' button; Time & Sales in the right column has no cut column", async () => {
+  const { page } = await openDesk({ market: "futures", timeframe: "1h", futures: futuresApi, width: 1170, preferences: { mode: "pro", visible: ["ema-20", "rsi-14"], volume: true, signals: false } });
+  try {
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container .indicator-pane").length >= 2);
+    await page.waitForTimeout(500);
+    const overlap = await page.evaluate(() => {
+      const toggle = document.querySelector("#chart-container .legend-toggle").getBoundingClientRect();
+      return [...document.querySelectorAll("#chart-container .indicator-pane")].filter((node) => {
+        const r = node.getBoundingClientRect();
+        return r.left < toggle.right && toggle.left < r.right && r.top < toggle.bottom && toggle.top < r.bottom;
+      }).map((node) => node.textContent);
+    });
+    assert.deepEqual(overlap, []);
+  } finally {
+    await page.close();
+  }
+  const { page: wide, sockets } = await openDesk({ layout: "panels", width: 1570 });
+  try {
+    await wide.locator('#of-panels [data-panel="heatmap"]').waitFor();
+    const send = await liveOn(wide, sockets);
+    await trade(send, 12);
+    await wide.waitForFunction(() => document.querySelectorAll(".ladder-slot .tape-row").length > 0);
+    const list = await wide.evaluate(() => { const node = document.querySelector(".ladder-slot .tape-list"); return { sw: node.scrollWidth, cw: node.clientWidth }; });
+    assert.ok(list.sw <= list.cw, `no inner sideways scroll: ${list.sw} > ${list.cw}`);
+    await wide.locator("#live-chip").click();
+  } finally {
+    await wide.close();
   }
 });

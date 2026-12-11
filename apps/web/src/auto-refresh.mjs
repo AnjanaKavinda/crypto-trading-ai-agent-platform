@@ -9,6 +9,10 @@ import { timeframeAnchorMs } from "./research-api.mjs";
 export const CLOSE_DELAY_MS = 5000;
 export const RETRY_CODES = Object.freeze(["REFRESH_ALREADY_RUNNING", "REFRESH_RATE_LIMITED"]);
 export const RETRY_DELAYS_MS = Object.freeze([1500, 3000]);
+// #667 M5: another refresh already running (e.g. the owner's own) is not a
+// failure: "Refresh already in progress, retrying" and one retry a few seconds later.
+export const ALREADY_RUNNING_RETRY_MS = 5000;
+export const ALREADY_RUNNING_TEXT = "Refresh already in progress, retrying";
 export const AUTO_REFRESH_KEY = "spot-research.auto-refresh.v1";
 
 // UTC candle closes are multiples of the timeframe from its grid anchor (the
@@ -54,6 +58,9 @@ export function createAutoRefresh({
 
   async function run(attempt = 0) {
     if (running || !enabled()) return;
+    // #667 M5: not where it does not apply (Futures research data, a cutoff):
+    // the state for the market on screen instead of a Spot refresh's error.
+    if (!timeframeSeconds()) { schedule(); return; }
     running = true;
     status("running", "Auto-refresh: refreshing…");
     try {
@@ -62,15 +69,24 @@ export function createAutoRefresh({
       schedule();
     } catch (error) {
       running = false;
-      if (RETRY_CODES.includes(error?.code) && attempt < RETRY_DELAYS_MS.length) {
+      if (error?.code === "REFRESH_ALREADY_RUNNING") {
+        if (attempt < 1 && timeframeSeconds()) {
+          status("waiting", ALREADY_RUNNING_TEXT);
+          timer = later(() => { timer = null; void run(attempt + 1); }, ALREADY_RUNNING_RETRY_MS);
+          return;
+        }
+      } else if (RETRY_CODES.includes(error?.code) && attempt < RETRY_DELAYS_MS.length) {
         status("waiting", `Auto-refresh: ${error.code}, retrying`);
         timer = later(() => { timer = null; void run(attempt + 1); }, RETRY_DELAYS_MS[attempt]);
         return;
       }
       const seconds = timeframeSeconds();
-      const at = seconds ? nextRefreshAt(now(), seconds) : null;
-      status("failed", `Auto-refresh failed: ${error?.code ?? error?.message ?? "unknown error"}${at ? ` · next ${clock(at)} UTC` : ""}`);
-      if (at) timer = later(() => { timer = null; void run(); }, Math.max(0, at - now()));
+      // Switched away from Spot meanwhile: the state for the market on screen.
+      if (!seconds) { schedule(); return; }
+      const at = nextRefreshAt(now(), seconds);
+      const reason = error?.code === "REFRESH_ALREADY_RUNNING" ? "refresh still in progress elsewhere" : error?.code ?? error?.message ?? "unknown error";
+      status("failed", `Auto-refresh failed: ${reason} · next ${clock(at)} UTC`);
+      timer = later(() => { timer = null; void run(); }, Math.max(0, at - now()));
     }
   }
 

@@ -1011,7 +1011,14 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .order-flow-desk[data-view="futures"] #plain-reading, .order-flow-desk[data-view="futures"] #chart-signal-banner, .order-flow-desk[data-view="futures"] #live-studies { display: none !important; }
 /* #652 L2: the liquidation panel's chart is transparent over its bands (under layer). */
 #panel-chart-liquidation .lw-stage { background: #0b0f14; }
-.chart-under .liquidation-under { position: absolute; inset: 0; }
+/* #667 M4 / M8: the overlay and the liquidation band layer are exactly the
+   chart root's size (their width/height attributes), at its top-left. Since
+   #660 B4 put the panel depth strip outside the axis the stage is wider than
+   the root, and ".chart-container svg { width: 100% }" stretched both over it
+   (×1.056 at 1170 px): bands leaked past the plot and footprint cells sat
+   half a slot right of their candle. */
+.chart-under .liquidation-under { position: absolute; left: 0; top: 0; }
+.chart-container .chart-overlay, .chart-container .liquidation-under { width: auto; height: auto; }
 
 /* #660 C9: an axis tag whose value is outside the visible price range. */
 .chart-over .edge-tag { position: absolute; padding: 0 .3rem; border: 1px dashed currentColor; border-radius: .2rem; background: rgba(11,15,20,.88); font: 600 10px/16px var(--mono, monospace); white-space: nowrap; }
@@ -1064,3 +1071,11 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .bm-clock { display: inline-flex; align-items: center; padding: .1rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 600; border: 1px solid currentColor; }
 .bm-clock[data-state="sync"] { color: #86efac; }
 .bm-clock[data-state="offset"] { color: #fbbf24; }
+/* #667 M7: in the narrow right column (above 1400 px) a Time & Sales row needs
+   ~200 px on one line but has ~150 px: the time goes on its own line above
+   price and size, so no column is cut and the list does not scroll sideways. */
+@media (min-width: 1401px) {
+  .order-flow-desk .ladder-slot .tape-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+  .order-flow-desk .ladder-slot .tape-time { grid-column: 1 / -1; font-size: .68rem; opacity: .8; }
+  .order-flow-desk .ladder-slot .tape-list { overflow-x: hidden; }
+}

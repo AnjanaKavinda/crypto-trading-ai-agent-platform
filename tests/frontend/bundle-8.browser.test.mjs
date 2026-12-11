@@ -226,7 +226,10 @@ test("K4: in a quiet SYNTHETIC burst every bubble is at least 6 px; the min-size
     const { send } = await liveBookmap(page, sockets, { trades: 12, quantity: (k) => 0.001 + (k % 4) / 1000 });
     await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbles) >= 6, BM);
     assert.ok(Number(await data(page, "bubbleMinPx")) >= 6, `smallest bubble ${await data(page, "bubbleMinPx")} px`);
-    assert.ok(Number(await data(page, "bubbleMaxPx")) >= 20, "the largest prints in the window are drawn large (equal sizes share a rank)");
+    // #667 M2: bubbles are capped at 5% of the plot height (≤ 40 px).
+    const limit = Number(await data(page, "bubbleLimitPx"));
+    const largest = Number(await data(page, "bubbleMaxPx"));
+    assert.ok(largest >= 8 + 0.8 * (Math.min(20, limit) - 8) - 1e-9 && largest <= limit + 1e-9, `the largest prints in the window are drawn large, up to the cap (equal sizes share a rank): ${largest} of ${limit} px`);
     // Bigger SYNTHETIC prints (8 × 100 = 800 USDT each), one bubble apart.
     for (let k = 0; k < 8; k += 1) {
       send({ e: "aggTrade", p: "100.01", q: "8", T: Date.now(), m: false });
@@ -241,7 +244,9 @@ test("K4: in a quiet SYNTHETIC burst every bubble is at least 6 px; the min-size
     assert.ok(Number(await data(page, "bubbles")) > 0, "merged prints still show");
     await page.locator('[data-control="bookmap-bubble-min"]').selectOption("0");
     await page.locator('[data-control="bookmap-bubble-scale"]').fill("2");
-    await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbleMaxPx) > 50, BM);
+    // #667 M2: the slider scales them up to the cap, never past it.
+    await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbleMaxPx) >= Number(document.querySelector(selector).dataset.bubbleLimitPx) - 1e-9, BM);
+    assert.ok(Number(await data(page, "bubbleMaxPx")) <= Number(await data(page, "bubbleLimitPx")) + 1e-9);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("spot-research.bookmap.v2")).bubbleScale), 2, "remembered");
   } finally {
     await page.close();
