@@ -34,17 +34,18 @@ def outcome(
     vol: str = "MID",
     stage: str = "FAIL",
     symbol: str = "BTCUSDT",
+    market: str = "spot",
 ) -> SignalOutcomeRecord:
     """A SYNTHETIC C-111 outcome."""
     close = T0 + DAY * day
-    trade = side == "BUY"
+    trade = side in {"BUY", "SELL"}
     return SignalOutcomeRecord(
         signal_id=uuid4(),
         signal_content_sha256="a" * 64,
         strategy_id="synthetic-strategy",
         strategy_version="1",
         strategy_sha256="b" * 64,
-        market="spot",
+        market=market,
         symbol=symbol,
         timeframe="1d",
         signal_close_time=close,
@@ -105,7 +106,7 @@ def test_groups_regimes_horizons_and_labels() -> None:
     btc = rows["BTCUSDT"]
     assert btc["label"] == NOT_PROVEN and btc["latest_validation_stage"] == "FAIL"
     assert btc["signals"] == 4
-    assert btc["signals_by_side"] == {"BUY": 2, "EXIT": 1, "NO_TRADE": 1}
+    assert btc["signals_by_side"] == {"BUY": 2, "SELL": 0, "EXIT": 1, "NO_TRADE": 1}
     assert btc["trades"]["trades"] == 2
     assert btc["by_btc_trend"]["ABOVE_200D"]["expectancy"] == D("0.04")
     assert btc["by_btc_trend"]["BELOW_200D"]["expectancy"] == D("-0.02")
@@ -115,6 +116,18 @@ def test_groups_regimes_horizons_and_labels() -> None:
     assert btc["no_trade_horizons"]["mean_return_20"] == D("-0.03")
     assert (btc["first_signal_close"], btc["last_signal_close"]) == (T0, T0 + DAY * 3)
     assert rows["ETHUSDT"]["label"] == FORWARD_PASS
+
+
+def test_futures_sell_outcomes_count_as_trades() -> None:
+    """SYNTHETIC: a Futures short (SELL) is a trade and is counted by side."""
+    items = [
+        outcome(0, net="0.03", market="usdm"),
+        outcome(1, side="SELL", net="-0.01", market="usdm"),
+    ]
+    (row,) = scoreboard(items)
+    assert row["signals_by_side"] == {"BUY": 1, "SELL": 1, "EXIT": 0, "NO_TRADE": 0}
+    assert row["trades"]["trades"] == 2
+    assert row["trades"]["expectancy"] == D("0.01")
 
 
 class FakeOutcomes:

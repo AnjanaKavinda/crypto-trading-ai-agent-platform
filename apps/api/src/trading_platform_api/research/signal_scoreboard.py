@@ -5,7 +5,7 @@ instrument x timeframe, from the stored C-111 outcomes only (nothing is
 recomputed or estimated):
 
 - **signals**: every outcome in the group, by side;
-- **trades** (BUY outcomes), all after the signal's costs and funding:
+- **trades** (BUY and SELL outcomes; SELL only on Futures), all after the signal's costs and funding:
   count, wins, win rate, average win, average loss, expectancy (mean net
   return per trade), profit factor (sum of wins / |sum of losses|) and the
   max drawdown of the trades compounded in exit order;
@@ -42,7 +42,7 @@ def _mean(values: Sequence[Decimal]) -> Decimal | None:
 
 
 def trade_stats(trades: Sequence[SignalOutcomeRecord]) -> dict[str, Any]:
-    """Figures for BUY outcomes in exit order (all after costs and funding)."""
+    """Figures for TRADE outcomes in exit order (all after costs and funding)."""
     ordered = sorted(trades, key=lambda t: (t.exit_time, t.outcome_id))
     returns = [t.net_return for t in ordered if t.net_return is not None]
     wins = [r for r in returns if r > 0]
@@ -109,7 +109,7 @@ def scoreboard(outcomes: Iterable[SignalOutcomeRecord]) -> list[dict[str, Any]]:
                 "signals": len(items),
                 "signals_by_side": {
                     side: sum(1 for i in items if i.side == side)
-                    for side in ("BUY", "EXIT", "NO_TRADE")
+                    for side in ("BUY", "SELL", "EXIT", "NO_TRADE")
                 },
                 "trades": trade_stats(trades),
                 "by_btc_trend": {
