@@ -988,3 +988,15 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .verdict-table .verdict-chip.verdict-provisional-pass, .verdict-table .verdict-chip.verdict-gold-pass, .verdict-table .verdict-chip.verdict-gold-fail, .verdict-table .verdict-chip.verdict-gold-inconclusive { white-space: normal; overflow-wrap: normal; }
 .verdict-note { display: block; margin-top: .2rem; font-size: .7rem; color: var(--muted); line-height: 1.25; }
 .verdict-table td[data-sets] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+
+/* #648 H1–H3: served hurdle rows (failed first), fallback note and code commit. */
+.hurdle-rows { list-style: none; padding-left: 0; }
+.hurdle-rows .hurdle-row { padding-left: 1.1rem; text-indent: -1.1rem; }
+.hurdle-mark { display: inline-block; width: 1.1rem; text-indent: 0; font-weight: 700; }
+.hurdle-failed .hurdle-mark, .hurdle-failed .hurdle-state { color: #fca5a5; }
+.hurdle-met .hurdle-mark, .hurdle-met .hurdle-state { color: #86efac; }
+.hurdle-not-evaluated .hurdle-mark, .hurdle-not-evaluated .hurdle-state { color: var(--muted); }
+.hurdle-more summary { cursor: pointer; color: #93c5fd; font-size: .78rem; margin-top: .2rem; }
+.hurdle-more summary:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+.hurdle-note { margin: .2rem 0 0; font-size: .75rem; color: var(--muted); }
+.verdict-table .code-commit { display: block; margin-top: .3rem; font-size: .7rem; color: var(--muted); overflow-wrap: anywhere; }

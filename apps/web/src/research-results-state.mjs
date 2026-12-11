@@ -58,6 +58,8 @@ export function verdictRows({ items = [], protocolVerdicts = [] } = {}) {
       timeframe: unique(datasets.map((dataset) => dataset?.timeframe)).join(", ") || "Unavailable",
       verdict: verdictWord(item.verdict_status),
       hurdles: [...(Array.isArray(item.verdict_reasons) ? item.verdict_reasons : []), ...(drawdown ? [drawdown] : [])],
+      structured: candidateHurdles(item, null, [...(Array.isArray(item.verdict_reasons) ? item.verdict_reasons : []), ...(drawdown ? [drawdown] : [])]),
+      codeCommit: codeCommitText(item),
       reportSha: HEX64.test(item.report_sha256 ?? "") ? item.report_sha256 : null,
       recorded: time(item.recorded_at),
     });
@@ -82,6 +84,8 @@ export function verdictRows({ items = [], protocolVerdicts = [] } = {}) {
         timeframe: typeof verdict.timeframe === "string" && verdict.timeframe ? verdict.timeframe : "Unavailable",
         verdict: verdictWord(candidate.status),
         hurdles: Array.isArray(candidate.reasons) ? candidate.reasons : [],
+        structured: candidateHurdles(verdict, candidate.candidate_id ?? null, Array.isArray(candidate.reasons) ? candidate.reasons : []),
+        codeCommit: codeCommitText(verdict),
         reportSha: HEX64.test(verdict.report_sha256 ?? "") ? verdict.report_sha256 : null,
         recorded: time(verdict.recorded_at),
       });
@@ -122,4 +126,44 @@ export function forwardCard({ candidate, record, error }) {
     lastClose: unavailable(`the last evaluated close in ${api}`),
     estimate: unavailable(`a trade rate or review estimate in ${api}`),
   };
+}
+
+// #648 H1–H3: structured hurdles (C-109 schema 3) and the code commit, as
+// served. Nothing is computed or filled in: a null value or threshold reads
+// "not reported", a null `met` reads "not evaluated".
+export const HURDLES_NOT_RECORDED = "Hurdles not recorded in this report";
+export const CODE_COMMIT_NOT_RECORDED = "code commit: not recorded in report";
+export const HURDLES_SHOWN = 5;
+const served = (value) => (value === null || value === undefined ? "not reported" : String(value));
+const metState = (met) => (met === true ? "met" : met === false ? "failed" : "not evaluated");
+const RANK = { failed: 0, "not evaluated": 1, met: 2 };
+
+// One display row per served hurdle row; failed first, then not evaluated,
+// then met (served order kept within each group).
+export function hurdleRows(rows) {
+  return rows
+    .filter((row) => row && typeof row === "object")
+    .map((row, index) => {
+      const state = metState(row.met);
+      const name = `${served(row.hurdle)}${row.data_set ? ` (${row.data_set})` : ""}`;
+      const test = `${served(row.comparator)} ${served(row.threshold)}`;
+      const value = served(row.value);
+      return { name, test, value, state, index, text: `${name} · ${test} · ${value} · ${state}` };
+    })
+    .sort((a, b) => RANK[a.state] - RANK[b.state] || a.index - b.index);
+}
+
+// The hurdles of one candidate: { rows } when served, else the fallback
+// (the reason codes plus HURDLES_NOT_RECORDED), or "Unavailable: needs …"
+// when the API does not serve the field at all.
+export function candidateHurdles(source, candidateId, reasons = []) {
+  if (!source || !Object.hasOwn(source, "hurdles")) return { rows: null, reasons, note: unavailable(`hurdles in ${VERDICTS_API}`) };
+  const all = Array.isArray(source.hurdles) ? source.hurdles : [];
+  const mine = candidateId === null ? all : all.filter((row) => row?.candidate_id === candidateId);
+  return mine.length ? { rows: hurdleRows(mine), reasons, note: null } : { rows: null, reasons, note: HURDLES_NOT_RECORDED };
+}
+
+export function codeCommitText(source) {
+  if (!source || !Object.hasOwn(source, "code_commit")) return unavailable(`code_commit in ${VERDICTS_API}`);
+  return typeof source.code_commit === "string" && source.code_commit ? `code commit: ${source.code_commit}` : CODE_COMMIT_NOT_RECORDED;
 }

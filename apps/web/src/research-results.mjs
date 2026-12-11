@@ -7,7 +7,7 @@ import { readSignals } from "./signals-api.mjs";
 import { signalsView } from "./signals-view.mjs";
 import { forwardRecordError, stageText } from "./signal-center-state.mjs";
 import {
-  C2_PAXG, dateText, filterVerdicts, forwardCard, RESEARCH_LABEL, shortSha, SIGNALS_API, unavailable, VERDICT_NOTES, VERDICTS, VERDICTS_API, verdictRows, verdictSlug,
+  C2_PAXG, dateText, filterVerdicts, forwardCard, HURDLES_SHOWN, RESEARCH_LABEL, shortSha, SIGNALS_API, unavailable, VERDICT_NOTES, VERDICTS, VERDICTS_API, verdictRows, verdictSlug,
 } from "./research-results-state.mjs";
 
 export async function mountResearchResults({ document, desk, fetcher = globalThis.fetch, root = document.getElementById("research-results") }) {
@@ -71,6 +71,48 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     });
     return item;
   };
+  // #648 H1: one served hurdle row: ✓ met, ✗ failed, – not evaluated.
+  const MARKS = { met: "✓", failed: "✗", "not evaluated": "–" };
+  const hurdleRowItem = (row) => {
+    const item = hurdleItem(`${row.name} · ${row.test} · ${row.value}`);
+    item.className = `hurdle-row hurdle-${row.state.replace(" ", "-")}`;
+    item.dataset.state = row.state;
+    const mark = node("span", MARKS[row.state], "hurdle-mark");
+    mark.setAttribute("aria-hidden", "true");
+    item.prepend(mark, " ");
+    item.append(" · ", node("span", row.state, "hurdle-state"));
+    return item;
+  };
+  // H1 / H2: the served hurdle rows (first five, the rest behind "Show all"),
+  // or the reason codes with "Hurdles not recorded in this report".
+  const hurdleCell = (row) => {
+    const cell = node("td", undefined, "hurdle-cell");
+    const { rows: served, reasons, note } = row.structured;
+    if (served) {
+      cell.dataset.hurdles = String(served.length);
+      const list = node("ul", undefined, "hurdle-list hurdle-rows");
+      for (const item of served.slice(0, HURDLES_SHOWN)) list.append(hurdleRowItem(item));
+      cell.append(list);
+      if (served.length > HURDLES_SHOWN) {
+        const more = node("details", undefined, "hurdle-more");
+        const summary = node("summary", `Show all ${served.length} hurdles`);
+        summary.dataset.control = "hurdles-show-all";
+        const rest = node("ul", undefined, "hurdle-list hurdle-rows");
+        for (const item of served.slice(HURDLES_SHOWN)) rest.append(hurdleRowItem(item));
+        more.append(summary, rest);
+        cell.append(more);
+      }
+      cell.title = served.map((item) => item.text).join("\n");
+      return cell;
+    }
+    cell.dataset.hurdles = "0";
+    const list = node("ul", undefined, "hurdle-list");
+    for (const reason of reasons) list.append(hurdleItem(reason));
+    if (reasons.length) cell.append(list);
+    cell.append(node("p", note, "hurdle-note"));
+    cell.title = [...reasons, note].join("\n");
+    return cell;
+  };
   // #642 T2: the per-set symbols (as served) on hover.
   const instrumentCell = (row) => {
     const cell = node("td", `${row.market} · ${row.instruments}`);
@@ -90,7 +132,7 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
     // #635 C5: fixed column widths, so long hurdles wrap inside their cell.
     const columns = node("colgroup");
     for (const name of ["study", "candidate", "market", "timeframe", "verdict", "hurdles", "sha", "recorded"]) columns.append(node("col", undefined, `col-${name}`));
-    for (const title of ["Study / protocol", "Candidate", "Market · instrument", "Timeframe", "Verdict", "Key hurdles (as reported)", "Report sha256", "Recorded"]) head.append(node("th", title));
+    for (const title of ["Study / protocol", "Candidate", "Market · instrument", "Timeframe", "Verdict", "Hurdles (as served)", "Report sha256 · code commit", "Recorded"]) head.append(node("th", title));
     const thead = node("thead");
     thead.append(head);
     const tbody = node("tbody");
@@ -106,12 +148,7 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
         chip.title = VERDICT_NOTES[row.verdict];
         verdictCell.append(node("span", VERDICT_NOTES[row.verdict], "verdict-note"));
       }
-      const hurdles = node("td", undefined, "hurdle-cell");
-      const list = node("ul", undefined, "hurdle-list");
-      const hurdleTexts = row.hurdles.length ? row.hurdles : [unavailable(`hurdle values in ${VERDICTS_API}`)];
-      for (const hurdle of hurdleTexts) list.append(hurdleItem(hurdle));
-      hurdles.title = hurdleTexts.join("\n");
-      hurdles.append(list);
+      const hurdles = hurdleCell(row);
       const sha = node("td");
       if (row.reportSha) {
         const button = node("button", shortSha(row.reportSha), "sha-copy");
@@ -122,6 +159,8 @@ export async function mountResearchResults({ document, desk, fetcher = globalThi
         button.addEventListener("click", () => copy(row.reportSha, button));
         sha.append(button);
       } else sha.append("Unavailable");
+      // #648 H3: the report's code commit as served (or why it is missing).
+      sha.append(node("span", row.codeCommit, "code-commit"));
       tr.append(node("td", row.study), node("td", row.candidate), instrumentCell(row), node("td", row.timeframe), verdictCell, hurdles, sha, node("td", dateText(row.recorded)));
       tbody.append(tr);
     }
