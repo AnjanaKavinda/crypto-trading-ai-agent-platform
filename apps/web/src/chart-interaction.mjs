@@ -261,3 +261,11 @@ export function volumeReferenceLine(analysis) {
       : []);
   return points.length > 1 ? { lookback: result.lookback, points } : null;
 }
+
+// #652 L4: a chart keeps its visible range across a redraw only for the same
+// bars: same instrument (market and symbol), snapshot and timeframe. A live
+// source's id ("live-1h") is the same for every symbol and market, so without
+// the instrument a switch re-applied another bar list's range.
+export function chartRangeKey(snapshot) {
+  return `${snapshot?.instrument_id ?? ""}|${snapshot?.venue_id ?? ""}|${snapshot?.snapshot_id ?? ""}|${snapshot?.timeframe ?? ""}`;
+}

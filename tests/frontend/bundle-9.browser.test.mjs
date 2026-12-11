@@ -81,7 +81,8 @@ async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#ch
   });
   // SYNTHETIC Binance public streams and REST.
   await page.routeWebSocket(/stream\.binance\.com/, (ws) => { sockets.push({ ws, url: ws.url() }); });
-  await page.route("https://api.binance.com/**", (route) => {
+  // SYNTHETIC Spot and Futures REST (api. and fapi.binance.com): no network.
+  await page.route(/^https:\/\/f?api\.binance\.com\//, (route) => {
     const url = new URL(route.request().url());
     binance.push(url.pathname + url.search);
     const json = (body) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
@@ -174,3 +175,43 @@ for (const [status, code] of [[503, "FUTURES_DATA_NOT_CONFIGURED"], [404, "FUTUR
     }
   });
 }
+
+test("L1/L2/L3/L5: Futures liquidation panel: bands clipped to the plot under the candles (≤ 0.35), an accurate footer, no indicator chips on live panels", async () => {
+  const futures = (url, json) => json(futuresBody(url.pathname.split("/").at(-1), url.searchParams.get("interval")));
+  const { page, sockets } = await openDesk({ market: "futures", layout: "panels", futures, preferences: { mode: "pro", visible: ["ema-20", "ema-50", "rsi-14"], signals: false } });
+  try {
+    const external = [];
+    page.on("request", (request) => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:)/.test(request.url()) && !/binance\.com/.test(request.url())) external.push(request.url()); });
+    await page.locator('#of-panels [data-panel="liquidation"]').waitFor();
+    await page.locator("#live-chip").click();
+    await page.waitForFunction(() => ["SYNCING", "LIVE"].includes(document.querySelector("#live-chip").dataset.state));
+    // The SYNTHETIC REST history (20 live candles) draws the model.
+    await page.waitForFunction(() => document.querySelector("#panel-chart-liquidation .chart-under .liquidation-model rect"));
+    const check = await page.evaluate(() => {
+      const panel = document.querySelector("#panel-chart-liquidation");
+      const group = panel.querySelector(".chart-under .liquidation-model");
+      const clip = panel.querySelector(`.chart-under clipPath#${group.getAttribute("clip-path").slice(5, -1)} rect`);
+      const opacities = [...group.querySelectorAll("rect")].map((rect) => Number(rect.getAttribute("opacity")));
+      return {
+        clip: ["x", "y", "width", "height"].map((key) => Number(clip.getAttribute(key))), plot: group.dataset.plot.split(",").map(Number),
+        max: Math.max(...opacities), overBands: panel.querySelectorAll(".chart-overlay .liq-band").length,
+        legend: panel.querySelector(".overlay-legend")?.textContent ?? "",
+        chips: panel.querySelectorAll(".overlay-legend .legend-study").length,
+      };
+    });
+    assert.deepEqual(check.clip, check.plot, "clipped to the price plot");
+    assert.ok(check.max <= 0.35 + 1e-9, `opacity ${check.max}`);
+    assert.equal(check.overBands, 0, "no band in the overlay above the candles");
+    assert.equal(check.chips, 0, "no indicator chips on a live panel");
+    assert.match(check.legend, /3 indicators not drawn on live panels/);
+    const footer = await page.locator("#panel-chart-liquidation").locator("xpath=ancestor::*[contains(@class,'panel-chart-host')]").locator(".live-block, [data-kind='liquidations']").first().innerText().catch(() => "");
+    const text = footer || (await page.locator('#of-panels [data-panel="liquidation"]').innerText());
+    assert.match(text, /model estimate drawn from live candles since connect; forced-order dots are observed since connect; no history before connect \(needs a recorder\)/);
+    assert.doesNotMatch(text, /not built/);
+    assert.ok(await page.evaluate(() => Number(document.querySelector("#panel-chart-liquidation")?.dataset.lastPrice) < 1000), "SYNTHETIC REST candles (about 100), not a real market");
+    assert.deepEqual(external, [], "no other network");
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});

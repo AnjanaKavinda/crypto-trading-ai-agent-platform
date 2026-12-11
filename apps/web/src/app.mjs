@@ -49,6 +49,7 @@ import {
   axisTimeLabel,
   chartIndexAtPointer,
   candleInspectorText,
+  chartRangeKey,
   displayDecimals,
   formatDisplayNumber,
   lastPriceTag,
@@ -1374,8 +1375,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
     ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : "", `strip${rightStrip}`].join("#");
-  const sameSnapshot = ctx.lastSnapshot === `${snapshot.snapshot_id}|${snapshot.timeframe}`;
-  ctx.lastSnapshot = `${snapshot.snapshot_id}|${snapshot.timeframe}`;
+  const sameSnapshot = ctx.lastSnapshot === chartRangeKey(snapshot);
+  ctx.lastSnapshot = chartRangeKey(snapshot);
   const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
   const priceHeight = layoutState.fullscreen && main
     ? Math.max(280, window.innerHeight - 230 - panesHeight)
@@ -1534,7 +1535,14 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const seriesKeys = [];
   const legendLine = host.legend;
   legendLine.replaceChildren();
-  const rowsActive = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
+  const rowsChosen = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
+  // #652 L5: on live-only panels (and Futures research data) indicators are not
+  // drawn, so their chips are not listed; one line says so instead.
+  const drawnOnly = liveOnly || Boolean(futures);
+  const drawn = (row) => overlayModels.some((item) => row.ids.includes(item.id)) || paneModels.some((pane) => row.ids.includes(pane.id) || row.id === pane.id)
+    || (row.id === "volume-profile" && Boolean(wholeProfile)) || (row.id === "prev-hl" && priceLines.length > 0);
+  const rowsActive = drawnOnly ? rowsChosen.filter(drawn) : rowsChosen;
+  const notDrawn = rowsChosen.length - rowsActive.length;
   const toggle = element("button", "", "legend-toggle");
   toggle.type = "button";
   ctx.legendOpen ??= loadLegendOpen(globalThis.localStorage);
@@ -1593,7 +1601,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   if (live.length && studies.length) body.append(element("span", "Indicators include live, unvalidated candles", "legend-label legend-live-note"));
   if (rowsActive.length) legendLine.append(toggle, body);
   setOpen(ctx.legendOpen);
-  legendLine.hidden = !rowsActive.length;
+  if (notDrawn) {
+    const note = element("span", `${notDrawn} indicator${notDrawn === 1 ? "" : "s"} not drawn on ${futures ? "Futures research data" : "live panels"}`, "legend-label legend-not-drawn");
+    note.title = futures ? "Indicators are computed for validated Spot snapshots only." : "Indicators need a validated snapshot; live-only candles are display only.";
+    legendLine.append(note);
+  }
+  legendLine.hidden = !rowsActive.length && !notDrawn;
 
   // Pane headers: title, values and tools (collapse, move) on each sub-pane.
   host.paneHeaders = [];
@@ -2124,6 +2137,8 @@ export async function mountCharts({ desk }) {
   const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn }, tabs: bookmapTabs });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
     id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? FOOTPRINT_INITIAL_BARS : 24,
+    // #652 L2: the liquidation bands sit under the candles (transparent chart over them).
+    transparent: id === "liquidation",
     barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
     ladderBook: id === "heatmap" ? undefined : ladderBook(panelMarket),
     onTape: openTape,
