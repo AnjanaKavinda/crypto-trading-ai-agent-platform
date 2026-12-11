@@ -1406,5 +1406,5 @@ C-112 schema 1 `DecisionSignalLink` records that one owner decision (C-107 schem
   | NO_TRADE / EXIT | FOLLOWED | ACTED_AGAINST |
   | SELL (Futures short) | SKIPPED | DIRECTION_NOT_RECORDED (counted, never compared) |
 
-- **Identity and corrections:** the link id derives from the content digest. A repeat of the same decision and signal returns the stored link. A correction is a new link naming the link it supersedes (`supersedes_link_id` and `correction_reason`). Only a current link may be superseded (`SIGNAL_LINK_NOT_CURRENT`). Migration 0021 only extends the contract allowlist.
+- **Identity and corrections:** the link id derives from the content digest. A repeat of the same decision and signal returns the stored link. A correction is a new link naming the link it supersedes (`supersedes_link_id` and `correction_reason`). Only a current link may be superseded (`SIGNAL_LINK_NOT_CURRENT`). A plain retry for a signal that was corrected away is refused (`SIGNAL_LINK_SUPERSEDED`), so a decision is never counted twice. Migration 0021 only extends the contract allowlist.
 - **Labels and authority:** `evidence_label` `RESEARCH_NOT_PROVEN`; qualification, approval and execution flags are fixed false. A link never makes a signal actionable.

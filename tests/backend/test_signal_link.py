@@ -205,6 +205,7 @@ def test_store_links_a_real_decision_to_a_stored_signal(persisted_service) -> No
     symbol = f"T{uuid4().hex[:8].upper()}USDT"
     bars = walk(60)
     before = signal_at(FakeStrategy(), bars, 30, symbol=symbol)  # created 2024
+    other = signal_at(FakeStrategy(), bars, 29, symbol=symbol)  # also before
     after = signal_at(
         FakeStrategy(), bars, 31, symbol=symbol, now=now + timedelta(days=1)
     )
@@ -228,7 +229,7 @@ def test_store_links_a_real_decision_to_a_stored_signal(persisted_service) -> No
                 }
             )
         )
-        for record in (before, after):
+        for record in (before, other, after):
             await signals.append(record)
         stored = await signals.get(str(before.signal_id))
         body = LinkBody(signal_id=stored.signal_id)
@@ -258,13 +259,20 @@ def test_store_links_a_real_decision_to_a_stored_signal(persisted_service) -> No
             "SIGNAL_LINK_NOT_CURRENT",
         )
         fix = LinkBody(
-            signal_id=stored.signal_id,
+            signal_id=other.signal_id,
             note="re-linked (synthetic)",
             supersedes_link_id=first.link_id,
             correction_reason="synthetic correction",
         )
         second, created = await links.link(decision.entry_id, fix)
         assert created and second.supersedes is not None
+        assert current(await links.for_decision(decision.entry_id)) == [second]
+        # Codex on #658: a delayed retry of the corrected-away link is refused,
+        # so the decision is never counted twice.
+        assert await rejected(decision.entry_id, body) == (
+            409,
+            "SIGNAL_LINK_SUPERSEDED",
+        )
         assert current(await links.for_decision(decision.entry_id)) == [second]
 
     asyncio.run(check())

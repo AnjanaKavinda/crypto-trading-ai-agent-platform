@@ -161,11 +161,12 @@ class SignalLinkStore:
                     raise LineageError("Not a signal record.")
                 if signal.created_at > decision.recorded_at:
                     raise error(422, "SIGNAL_AFTER_DECISION")
-                mine = current(
+                history = [
                     item
                     for item in await self._links(session)
                     if item.decision.artifact_id == entry_id
-                )
+                ]
+                mine = current(history)
                 same = [
                     item for item in mine if item.signal.artifact_id == signal.signal_id
                 ]
@@ -175,6 +176,12 @@ class SignalLinkStore:
                         raise error(422, "SIGNAL_LINK_REQUEST_INVALID")
                     if same:
                         return same[0], False
+                    # A link to this signal was corrected away: a delayed retry
+                    # must not bring it back as a second current link.
+                    if any(
+                        item.signal.artifact_id == signal.signal_id for item in history
+                    ):
+                        raise error(409, "SIGNAL_LINK_SUPERSEDED")
                 else:
                     matches = [
                         item for item in mine if item.link_id == body.supersedes_link_id
