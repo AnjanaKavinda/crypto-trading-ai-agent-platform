@@ -75,6 +75,9 @@ D = Decimal
 REPORT_NAME = "futures-xs-trend-v1"
 CLAIM_NAME = ".futures-xs-trend-v1-holdout.claim.json"
 STAGES = ("development", "holdout")
+# owner-answer:fxs-build-details (b): F-XS is not run until IF1's result has
+# been recorded in the trial ledger by a merged pull request.
+REQUIRED_LEDGER_STUDIES = ("intraday-futures-v1",)
 DATASETS = ("klines_1d", "klines_1h", "mark_1h", "funding")
 LABEL = "RESEARCH_SIMULATION_ONLY - NO TRADING AUTHORITY"
 LIMITATIONS = (
@@ -301,6 +304,8 @@ def summarise(
         "mean_daily_net_return": stats.mean,
         "annualised_sharpe": stats.annualised_sharpe,
         "max_drawdown": _max_drawdown(daily),
+        # owner-answer:fxs-build-details (a): information only, never a hurdle.
+        "max_drawdown_1h_mark_information_only": result.max_drawdown_1h_mark,
         "yearly_net_return": _yearly(daily),
         "liquidations": result.liquidations,
         "liquidation_unchecked_bars": result.unchecked_bars,
@@ -490,6 +495,14 @@ def bind(
     """V2 provenance and ledger, before any computation (fails closed)."""
     ledger = trial_ledger.require(ledger_path, p.ledger_minimum_n)
     rows, _ = trial_ledger.load(ledger_path)
+    recorded = {row.protocol_id for row in rows if row.counts_toward_n}
+    missing = [study for study in REQUIRED_LEDGER_STUDIES if study not in recorded]
+    if missing:
+        raise trial_ledger.LedgerError(
+            f"{', '.join(missing)} is not recorded in the trial ledger; F-XS is"
+            " not run until a merged pull request adds it"
+            " (owner-answer:fxs-build-details)."
+        )
     own = {(c.strategy_id, str(c.version)) for c in CANDIDATES}
     counted = {row.version_key for row in rows if row.counts_toward_n}
     inputs = {

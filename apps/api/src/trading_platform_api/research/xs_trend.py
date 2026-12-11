@@ -161,7 +161,8 @@ BUILD_DETAILS = (
     "that leaves is closed, a coin that enters is opened; costs on the traded "
     "notional only.",
     "3. Max drawdown and every return use the daily 00:00 UTC equity, marked "
-    "on the mark close of the 23:00 bar before it.",
+    "on the mark close of the 23:00 bar before it. The report also shows the "
+    "max drawdown on every 1h mark, as information only (no hurdle).",
     "4. Liquidation is checked every 1h bar on the mark low (longs) or high "
     "(shorts) against the 13-symbol margin file (carry Amendment 1 rule); it "
     "loses the position's margin and the funding left in it. A liquidated "
@@ -181,8 +182,10 @@ BUILD_DETAILS = (
     "9. The equal-weight basket (information only) is 100% long the eligible "
     "coins, rebalanced at the same fills with the same costs and funding.",
     "10. The 1.5x run multiplies fees and slippage by 1.5; funding unchanged.",
-    "11. Deflated-Sharpe N = distinct strategy versions in the trial ledger "
-    "plus F-XS's three; the ledger must count at least 15 and chain intact.",
+    "11. Deflated-Sharpe N = distinct strategy versions in the trial ledger at "
+    "run time plus F-XS's three, never hard-coded; the ledger must count at "
+    "least 15, its chain must be intact, and IF1's result must be recorded in "
+    "it (owner-answer:fxs-build-details). The report states the N used.",
 )
 
 
@@ -419,6 +422,8 @@ class SetResult:
     unchecked_bars: int
     ledger: Ledger
     selections: list[dict[str, Any]]
+    # owner-answer:fxs-build-details (a): information only, never a hurdle.
+    max_drawdown_1h_mark: Decimal = D(0)
 
 
 def _targets_xs(
@@ -480,6 +485,7 @@ def run_set(
     daily = [(start_ms, book.cash)]
     selections: list[dict[str, Any]] = []
     pending: dict[str, Decimal] | None = None  # targets waiting for a halted open
+    peak, hourly_drawdown = book.cash, D(0)
     for at in range(start_ms, end_ms, HOUR_MS):
         bars = {s: klines[s].take(at) for s in sorted(feeds)}
         mark_bars = {s: marks[s].take(at) for s in sorted(feeds)}
@@ -511,17 +517,23 @@ def run_set(
                 last_close[symbol] = bar.close
             if (mark := mark_bars[symbol]) is not None:
                 last_mark[symbol] = mark.close
+        marked = {
+            s: last_mark.get(s, last_close.get(s, pos.entry))
+            for s, pos in book.positions.items()
+        }
+        equity = book.equity(marked)
+        peak = max(peak, equity)
+        if peak > 0:
+            hourly_drawdown = max(hourly_drawdown, (peak - equity) / peak)
         if (at + HOUR_MS) % DAY_MS == 0 and at + HOUR_MS < end_ms:
-            marked = {
-                s: last_mark.get(s, last_close.get(s, pos.entry))
-                for s, pos in book.positions.items()
-            }
-            daily.append((at + HOUR_MS, book.equity(marked)))
+            daily.append((at + HOUR_MS, equity))
     missing = [s for s in book.positions if s not in last_close]
     if missing:
         raise StudyError(f"No close to end the set for {', '.join(missing)}.")
     book.close_all(last_close, end_ms)
     daily.append((end_ms, book.cash))
+    peak = max(peak, book.cash)
+    hourly_drawdown = max(hourly_drawdown, (peak - book.cash) / peak)
     return SetResult(
         daily_equity=daily,
         rebalances=len(selections),
@@ -529,6 +541,7 @@ def run_set(
         unchecked_bars=book.unchecked_bars,
         ledger=book.ledger,
         selections=selections,
+        max_drawdown_1h_mark=hourly_drawdown,
     )
 
 

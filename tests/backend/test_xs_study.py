@@ -162,8 +162,45 @@ def setup(tmp_path: Path, **kwargs) -> tuple[Path, Path, Path]:
     return data, out, write_margins(tmp_path / "tiers.json")
 
 
+def ledger_with_if1(folder: Path) -> Path:
+    """The shipped ledger plus six SYNTHETIC IF1 rows (not IF1's result), so
+    the owner's gate (IF1 recorded before F-XS runs) is satisfied."""
+    from trading_platform_api.research import trial_ledger
+
+    rows, _ = trial_ledger.load()
+    for rule in ("I1", "I2", "I3"):
+        for interval in ("15m", "1h"):
+            rows.append(
+                trial_ledger.next_row(
+                    rows,
+                    study_id="intraday-futures-v1-synthetic",
+                    protocol_id="intraday-futures-v1",
+                    protocol_version="1",
+                    candidate=f"{rule}-{interval}",
+                    strategy_id=f"synthetic-{rule.lower()}-{interval}",
+                    strategy_version="1",
+                    strategy_sha256=None,
+                    market="usdm",
+                    timeframe=interval,
+                    data_set="SYNTHETIC test row",
+                    run_date="2026-12-11",
+                    verdict="FAIL",
+                    report_sha256=None,
+                    code_commit=None,
+                    counts_toward_n=True,
+                    source="https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7441185088",
+                    note="SYNTHETIC test row, not an IF1 result.",
+                )
+            )
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "ledger.jsonl"
+    path.write_text(trial_ledger.render(rows), encoding="ascii")
+    return path
+
+
 def run(data: Path, out: Path, tiers: Path, stage: str, **kwargs):
     kwargs.setdefault("git", git())
+    kwargs.setdefault("ledger_path", ledger_with_if1(data.parent / "ledger"))
     return study.run_xs_study(
         data, out, tiers, repo=Path("."), stage=stage, p=P, **kwargs
     )
@@ -179,11 +216,14 @@ def test_development_then_one_claimed_holdout(tmp_path: Path) -> None:
     block = dev["provenance"]
     assert block["code_commit"] == COMMIT and block["dirty"] is False
     assert len(block["inputs"]) == len(SYMBOLS) * 4 + 1  # 4 files each + margins
-    assert (block["ledger_n"], dev["deflated_sharpe_trials"]) == (15, 18)
+    # N read from the ledger at run time: 15 shipped + 6 IF1 rows, plus F-XS's 3.
+    assert (block["ledger_n"], dev["deflated_sharpe_trials"]) == (21, 24)
     assert set(dev["development"]["candidates"]) == {"XS-28", "XS-84", "XS-28v"}
     sample = dev["development"]["candidates"]["XS-28"]["costs_1x"]
     assert sample["rebalances"] == 5 and sample["days"] == 35
     assert "bootstrap_lower_bound" in sample and "deflated_sharpe" in sample
+    # owner-answer:fxs-build-details (a): shown, information only, never a hurdle.
+    assert sample["max_drawdown_1h_mark_information_only"] >= sample["max_drawdown"]
     assert (out / "futures-xs-trend-v1.md").exists()
     with pytest.raises(StudyError, match="written once"):
         run(data, out, tiers, "development")
@@ -222,10 +262,24 @@ def test_fails_closed_before_anything_is_computed(tmp_path: Path) -> None:
             repo=Path("."),
             stage="development",
             git=git(),
+            ledger_path=ledger_with_if1(tmp_path / "l99"),
             p=replace(P, ledger_minimum_n=99),
         )
+    # owner-answer:fxs-build-details (b): the shipped ledger has no IF1 result.
+    with pytest.raises(LedgerError, match="intraday-futures-v1 is not recorded"):
+        study.run_xs_study(
+            data, out, tiers, repo=Path("."), stage="development", git=git(), p=P
+        )
     with pytest.raises(ProvenanceError, match="not running from the given repository"):
-        study.run_xs_study(data, out, tiers, repo=tmp_path, stage="development", p=P)
+        study.run_xs_study(
+            data,
+            out,
+            tiers,
+            repo=tmp_path,
+            stage="development",
+            p=P,
+            ledger_path=ledger_with_if1(tmp_path / "lrepo"),
+        )
     (data / "um-futures" / "SOLUSDT_klines_1d.csv").unlink()
     with pytest.raises(StudyError, match="Input preflight failed"):
         run(data, out, tiers, "development")

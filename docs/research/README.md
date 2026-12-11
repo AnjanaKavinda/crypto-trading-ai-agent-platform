@@ -1106,6 +1106,8 @@ No parameter can be changed; a change is a new version. Research only: no tradin
   --out research-data/futures-xs/if1-margin-tiers.json
 ```
 
+**Before running (owner-answer:fxs-build-details):** F-XS is **not run until IF1's result (its 6 strategy versions) has been recorded in the trial ledger** (`apps/api/src/trading_platform_api/research/data/trial-ledger.jsonl`) by a merged pull request. Until then the runner refuses with "intraday-futures-v1 is not recorded in the trial ledger". The deflated-Sharpe N is read from the ledger at run time plus F-XS's 3 (24 once IF1 is recorded), never hard-coded. The runner prints the N it used and records it in the report (`provenance.ledger_n`, `deflated_sharpe_trials`).
+
 **Run** from a clean checkout of the commit to be recorded, with the package installed editable from that checkout (`pip install -e .`). The run refuses an installed copy that is not this checkout.
 
 ```powershell
@@ -1125,15 +1127,15 @@ No parameter can be changed; a change is a new version. Research only: no tradin
   - a settlement without a 1h bar and a mark;
   - margin tiers not covering 0 → 4 × capital;
   - provenance: a modified tracked file, an untracked file under `apps/api/src`, missing git, or a commit that is not a full 40-hex SHA;
-  - the trial ledger: a broken chain or edited line, or N below 15.
+  - the trial ledger: a broken chain or edited line, N below 15, or no IF1 result recorded in it.
 - **Holdout lock and claim file:**
   - Development (2021-01-01 → 2024-12-31) reads no candle at or after 2025-01-01. `--stage development` writes `futures-xs-trend-v1.json` and `.md` once; a second development run is refused.
   - `--stage holdout` re-checks the commit, ledger, protocol, margin file, every input digest and the frozen development result. Any difference: refused, nothing claimed.
   - It then creates the exclusive claim file `research-data/futures-xs/.futures-xs-trend-v1-holdout.claim.json`, and only then evaluates the holdout (2025-01-01 → 2026-12-04), once.
   - A second holdout run is refused, even from another output folder. An interrupted run consumes the claim; there is no retry and no claim deletion.
 - **Report:**
-  - `provenance` (code commit, `dirty: false`, protocol and strategy digests, the sha256 of every input file and of the margin file, the ledger's sha256 and N), the deflated-Sharpe trial count (ledger versions plus F-XS's three: 18 today) and the design numbers (T, z_gate, MDS80, target Sharpe 1.0);
-  - per candidate and set, at 1x and 1.5x costs: daily equity, net return, mean daily net return, annualised Sharpe, max drawdown, yearly returns, liquidations, contributions (long/short legs, per coin, funding, fees), turnover and BTC 200-day regime splits. On D also the block-bootstrap lower bound and the deflated Sharpe;
+  - `provenance` (code commit, `dirty: false`, protocol and strategy digests, the sha256 of every input file and of the margin file, the ledger's sha256 and N), the deflated-Sharpe trial count (ledger versions at run time plus F-XS's three) and the design numbers (T, z_gate, MDS80, target Sharpe 1.0);
+  - per candidate and set, at 1x and 1.5x costs: daily equity, net return, mean daily net return, annualised Sharpe, max drawdown (daily 00:00 equity: the hurdle), the max drawdown on every 1h mark (information only, never a hurdle), yearly returns, liquidations, contributions (long/short legs, per coin, funding, fees), turnover and BTC 200-day regime splits. On D also the block-bootstrap lower bound and the deflated Sharpe;
   - the equal-weight basket and cash (information only), the build details, the Limitations, and after the holdout the verdicts with every hurdle.
 - **Verdicts** (Amendment 1 order):
   - **UNDERPOWERED** if D has fewer than 500 days or 150 rebalances.

@@ -448,6 +448,10 @@ def main(argv: list[str] | None = None) -> int:
         except (StudyError, ProvenanceError, LedgerError) as exc:
             print(f"F-XS not run or stopped (fail closed): {exc}", file=sys.stderr)
             return 1
+        print(
+            f"F-XS trial ledger N = {report['provenance']['ledger_n']}; deflated-"
+            f"Sharpe N used = {report['deflated_sharpe_trials']} (ledger + F-XS's 3)"
+        )
         if args.stage == "development":
             print("F-XS development written; review it, then run --stage holdout once.")
         for candidate_id, item in report["verdicts"].items():

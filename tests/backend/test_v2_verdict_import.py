@@ -71,8 +71,8 @@ def test_record_rules_round_trip_and_hurdles(final_report: dict) -> None:
     )
     assert record.schema_version == "4" and key_for(record).version == "4"
     assert decode(encode(record)) == record
-    assert record.code_commit == "a" * 40 and record.ledger_n == 15
-    assert record.deflated_sharpe_trials == 18
+    assert record.code_commit == "a" * 40 and record.ledger_n == 21
+    assert record.deflated_sharpe_trials == 24
     assert {c.candidate_id for c in record.candidates} == {"XS-28", "XS-84", "XS-28v"}
     assert not record.actionable and not record.execution_authorized
     rows = hurdles_record(final_report, record, recorded_at=NOW).rows
