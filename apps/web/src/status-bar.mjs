@@ -1,14 +1,15 @@
 // Order-flow desk status bar (UF2). PRICE, BAR VOL and DATA come from the
 // loaded validated snapshot; BAR Δ, CVD and SPREAD show their readiness until
-// their data exists; in Futures, FUNDING and BASIS wait for OF2. No values are
+// their data exists; in Futures, PRICE, BAR VOL, FUNDING, BASIS and DATA come
+// from the OF2 research API (#652), labelled research data. No values are
 // ever invented. No network or DOM here.
 import { displayDecimals, formatDisplayNumber } from "./chart-interaction.mjs";
 import { badgeFor, STATUS_READINESS } from "./readiness.mjs";
-import { PERP_PENDING } from "./desk-symbols.mjs";
+import { PERP_NOTE } from "./desk-symbols.mjs";
 
-const pending = (key, label) => {
+const pending = (key, label, title = null) => {
   const readiness = STATUS_READINESS[key];
-  return { key, label, value: badgeFor(readiness.status), state: "pending", title: `Needs: ${readiness.needs}` };
+  return { key, label, value: badgeFor(readiness.status), state: "pending", title: title ?? `Needs: ${readiness.needs}` };
 };
 
 // The one data status (header chip and status bar): quality and freshness
@@ -42,21 +43,57 @@ function liveItems(live) {
   ];
 }
 
-export function statusItems({ snapshot = null, market = "spot", live = null } = {}) {
+// #652 F1: Futures readings from the OF2 research API state
+// { loading, error: { code, reason }, asOf, body }, values as served.
+function futuresItems(futures) {
+  if (!futures || futures.loading) {
+    const note = "Reading the Futures research data";
+    return [pending("funding", "FUNDING", note), pending("basis", "BASIS", note), { key: "data", label: "DATA", value: "loading", state: "pending", title: note }];
+  }
+  if (futures.error) {
+    const title = `${futures.error.code ?? `HTTP ${futures.error.status}`}: ${futures.error.reason}`;
+    return [
+      { key: "funding", label: "FUNDING", value: "—", state: "error", title },
+      { key: "basis", label: "BASIS", value: "—", state: "error", title },
+      { key: "data", label: "DATA", value: futures.error.code ?? "unavailable", state: "error", title },
+    ];
+  }
+  const funding = Array.isArray(futures.body?.funding) ? futures.body.funding.at(-1) : null;
+  const premium = Array.isArray(futures.body?.premium_index) ? futures.body.premium_index.at(-1) : null;
+  const research = `RESEARCH DATA, as of ${futures.asOf}, not current market data.`;
+  return [
+    funding ? { key: "funding", label: "FUNDING", value: funding.funding_rate, state: "research", title: `${research} Last settled funding rate at ${funding.funding_time}.` }
+      : { key: "funding", label: "FUNDING", value: "—", state: "pending", title: `${research} No settlement in this window.` },
+    premium ? { key: "basis", label: "BASIS", value: premium.close, state: "research", title: `${research} Premium index close for ${premium.open_time}.` }
+      : { key: "basis", label: "BASIS", value: "—", state: "pending", title: `${research} No premium index in this window.` },
+    { key: "data", label: "DATA", value: `RESEARCH · as of ${String(futures.asOf).slice(0, 16).replace("T", " ")}`, state: "research", title: research },
+  ];
+}
+
+export function statusItems({ snapshot = null, market = "spot", live = null, futures = null } = {}) {
   if (live?.candle && market !== "gold") {
-    return [...liveItems(live), market === "futures"
-      ? { key: "data", label: "DATA", value: "LIVE · not validated", state: "live", title: LIVE_TITLE }
-      : dataItem(snapshot)];
+    return market === "futures"
+      ? [...liveItems(live), ...futuresItems(futures).filter((item) => item.key !== "data"), { key: "data", label: "DATA", value: "LIVE · not validated", state: "live", title: LIVE_TITLE }]
+      : [...liveItems(live), dataItem(snapshot)];
+  }
+  if (market === "futures") {
+    const last = !futures?.error && Array.isArray(futures?.body?.perp_candles) ? futures.body.perp_candles.at(-1) : null;
+    const note = last ? `RESEARCH DATA, as of ${futures.asOf}, not current market data. Last perpetual candle ${last.open_time}.` : PERP_NOTE;
+    return [
+      last ? { key: "price", label: "PRICE", value: formatDisplayNumber(last.close, displayDecimals(last.close)), state: "research", title: `${note} Exact close ${last.close}.` }
+        : { key: "price", label: "PRICE", value: "—", state: "pending", title: note },
+      last ? { key: "bar-vol", label: "BAR VOL", value: formatDisplayNumber(last.volume, displayDecimals(last.volume)), state: "research", title: `${note} Exact volume ${last.volume}.` }
+        : { key: "bar-vol", label: "BAR VOL", value: "—", state: "pending", title: note },
+      ...futuresItems(futures),
+    ];
   }
   if (market !== "spot") {
-    const note = market === "futures" ? PERP_PENDING : "No snapshot API serves PAXG yet";
-    const items = [
+    const note = "No snapshot API serves PAXG yet";
+    return [
       { key: "price", label: "PRICE", value: "—", state: "pending", title: note },
       { key: "bar-vol", label: "BAR VOL", value: "—", state: "pending", title: note },
+      { key: "data", label: "DATA", value: "research only", state: "pending", title: note },
     ];
-    if (market === "futures") items.push(pending("funding", "FUNDING"), pending("basis", "BASIS"));
-    items.push({ key: "data", label: "DATA", value: market === "futures" ? "API pending (OF2)" : "research only", state: "pending", title: note });
-    return items;
   }
   const last = snapshot?.candles?.at(-1);
   const close = last?.metrics?.close;

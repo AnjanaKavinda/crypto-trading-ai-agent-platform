@@ -11,6 +11,7 @@ import { browserStudy } from "./study-series.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
+import { FUTURES_LIMIT, fundingBasis, futuresChip, futuresSource, markPoints, readFutures } from "./futures-data.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
@@ -1196,6 +1197,20 @@ const VOLUME_PROFILE_COLOR = "#f59e0b";
 function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const target = ctx.target();
   if (!target) return;
+  // #652 F1: Futures fails closed: while its research data is loading or the
+  // API answered with an error, nothing is drawn and no old candles are kept.
+  ctx.beforeRender?.();
+  const blocked = ctx.blockedText?.();
+  if (blocked) {
+    ctx.host?.destroy();
+    ctx.host = null;
+    const text = element("p", blocked, "empty-state futures-blocked");
+    text.setAttribute("role", "status");
+    target.replaceChildren(text);
+    target.dataset.futures = "blocked";
+    return;
+  }
+  delete target.dataset.futures;
   // F7: on a live-only timeframe the main chart draws the public stream only.
   const override = ctx.liveOverride?.();
   if (override) snapshot = override;
@@ -1251,6 +1266,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     if (!enabled.includes(id) || !available(id)) continue;
     for (const series of OVERLAY_SERIES[id]) overlays.push({ ...series, id, points: plotValues(snapshot.indicators[id].result, series.field) });
   }
+  // #652 F1: the Futures mark price as an optional line (closes as served).
+  const futures = snapshot.futures ?? null;
+  const mark = futures ? markPoints(futures.body) : null;
+  if (mark?.length) overlays.push({ id: "futures-mark", className: "futures-mark", label: "Mark price", color: "#c084fc", width: 1, lineStyle: "dotted", points: mark });
   for (const overlay of overlays) {
     const color = preferences.studySettings?.[overlay.id]?.color;
     if (color && OVERLAY_SERIES[overlay.id]?.length === 1) overlay.color = color;
@@ -1470,7 +1489,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     if (main) {
       const drawingKey = drawingsKey(snapshot.instrument_id, snapshot.timeframe);
       renderDrawings(svg, { drawings: loadDrawings(localStorage, drawingKey), pending: drawingState.pending, timeX, priceY: g.priceY, formatPrice, left: 0, right: width });
-      renderStrategyMarkers(svg, snapshot, allCandles, xOfIndex, g.priceY, preferences);
+      if (!futures) renderStrategyMarkers(svg, snapshot, allCandles, xOfIndex, g.priceY, preferences);
     }
     if (ctx.layer) {
       const from = Math.max(0, Math.floor(g.range.from));
@@ -1675,6 +1694,25 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     const note = element("p", "book ladder: zoom in (the live book spans under 10% of this price range)", "ladder-zoom-note");
     note.id = "chart-ladder-note";
     ctx.notes.append(note);
+  }
+  // #652 F1: a research snapshot, never "fresh"; funding and basis as served.
+  if (main && futures) {
+    const note = element("p", undefined, "futures-research-note");
+    note.id = "chart-futures-research";
+    note.append(element("strong", futures.label), ` · ${snapshot.symbol} perpetual ${snapshot.timeframe} candles from GET /api/research/futures. Indicators, strategy markers and Record my decision are Spot only and are off here.`);
+    ctx.notes.append(note);
+    const facts = fundingBasis(futures.body);
+    const details = element("p", undefined, "futures-facts");
+    details.id = "chart-futures-facts";
+    const latest = facts.settlements[0];
+    details.append(
+      element("span", `Funding ${facts.intervalText}: ${latest ? `last settled ${latest.rate} at ${isoText(latest.time)}` : "no settlement in this window"} (${facts.settlementCount} in window)`, "futures-funding"),
+      " · ",
+      element("span", facts.basis ? `Basis (premium index) close ${facts.basis.close} for ${isoText(facts.basis.time)}` : "Basis: no premium index in this window", "futures-basis"),
+      ...(facts.mark ? [" · ", element("span", facts.mark, "futures-mark-note")] : []),
+    );
+    details.title = facts.settlements.map((item) => `${item.time} funding ${item.rate}`).join("\n");
+    ctx.notes.append(details);
   }
   if (main && liveOnly) {
     const note = element("p", undefined, "live-only-note");
@@ -1930,8 +1968,57 @@ export async function mountCharts({ desk }) {
     return symbol ? { snapshot_id: `live-${liveTimeframe}`, instrument_id: selected.instrumentId, symbol, timeframe: liveTimeframe, venue_id: "BINANCE-SPOT",
       data_quality: { status: "LIVE" }, indicators: {}, spot_analysis: {}, candles: [] } : null;
   };
-  MAIN_CHART.liveOverride = () => (liveTimeframe ? liveMainSource() : null);
-  MAIN_CHART.liveCandles = () => liveDisplayCandles("spot", liveTimeframe ? selectedSymbol() : snapshot?.symbol, chartTimeframe());
+  // #652 F1: with Futures selected the Single chart reads the OF2 research API
+  // (perpetual candles for the chart interval); the live view draws on top.
+  let futuresState = { key: null, loading: false, error: null, source: null };
+  let futuresSymbol = () => null;
+  const futuresView = () => document.body.dataset.market === "futures";
+  const loadFutures = async () => {
+    const symbol = futuresSymbol();
+    const interval = chartTimeframe();
+    if (!futuresView() || !symbol || !interval) return;
+    const key = `${symbol}|${interval}`;
+    if (futuresState.key === key) return;
+    futuresState = { key, loading: true, error: null, source: null };
+    showFuturesChip();
+    const result = await readFutures(globalThis.fetch, symbol, interval, FUTURES_LIMIT);
+    if (futuresState.key !== key) return;
+    const candles = result.body?.perp_candles;
+    futuresState = Array.isArray(candles) && candles.length
+      ? { key, loading: false, error: null, source: futuresSource(result.body) }
+      : { key, loading: false, source: null, error: result.error ?? { status: 200, code: null, reason: "The Futures research API returned no perpetual candles." } };
+    redrawChart();
+    showFuturesChip();
+    refreshDeskStatus();
+  };
+  // H1: on Futures the header chip shows the Futures research state, never the Spot snapshot's.
+  const showFuturesChip = () => {
+    if (!futuresView()) return;
+    const status = $("#desk-freshness");
+    if (!status) return;
+    const chip = futuresChip(futuresState.loading || !futuresState.key ? { loading: true } : { error: futuresState.error, asOf: futuresState.source?.futures.asOf },
+      String(futuresSymbol() ?? "").replace(/USDT$/, ""), chartTimeframe());
+    status.textContent = chip.text;
+    status.title = chip.title;
+    status.dataset.state = chip.state;
+    status.dataset.market = "futures";
+    status.dataset.key = `futures|${futuresState.key}`;
+  };
+  globalThis.document?.addEventListener("desk:freshness", () => showFuturesChip());
+  globalThis.document?.addEventListener("desk:market", () => { if (futuresView()) { renderChart(snapshot, preferences); showFuturesChip(); } });
+  MAIN_CHART.beforeRender = () => { if (futuresView()) void loadFutures(); };
+  MAIN_CHART.blockedText = () => {
+    if (!futuresView() || futuresState.source) return null;
+    const symbol = futuresSymbol();
+    if (!symbol) return "No perpetual is selected (the symbol list is unavailable). Nothing is drawn.";
+    if (!futuresState.error) return `Reading the Futures research data for ${symbol} ${chartTimeframe()}…`;
+    const { code, reason } = futuresState.error;
+    return `Futures research data unavailable${code ? ` [${code}]` : ""}: ${reason} Nothing is drawn.`;
+  };
+  MAIN_CHART.liveOverride = () => (futuresView() ? futuresState.source : liveTimeframe ? liveMainSource() : null);
+  MAIN_CHART.liveCandles = () => (futuresView()
+    ? liveDisplayCandles("futures", futuresSymbol(), chartTimeframe())
+    : liveDisplayCandles("spot", liveTimeframe ? selectedSymbol() : snapshot?.symbol, chartTimeframe()));
   MAIN_CHART.offerLive = () => live.setEnabled(true);
   MAIN_CHART.liveError = () => live.state()?.klineError ?? null;
   // #614 B3: the DOM side ladder (tool-rail toggle, remembered per browser):
@@ -1946,7 +2033,7 @@ export async function mountCharts({ desk }) {
     singleTape.open();
     $("#ladder-slot")?.scrollIntoView({ block: "nearest" });
   };
-  MAIN_CHART.ladderBook = ladderBook(() => "spot");
+  MAIN_CHART.ladderBook = ladderBook(() => (futuresView() ? "futures" : "spot"));
   MAIN_CHART.onTape = openTape;
   ladderToggle = {
     on: () => ladderOn,
@@ -2094,7 +2181,7 @@ export async function mountCharts({ desk }) {
       }
       ctx.emptyText = panelsUseSnapshot()
         ? "Load a snapshot first."
-        : `${market === "futures" ? "Futures candles here are live only (validated perpetual candles wait for OF2)" : `${panelInterval()} candles here are live only, not validated`}: turn on the live view.`;
+        : `${market === "futures" ? "Futures candles in these panels are live only (the OF2 research candles are on the Single chart)" : `${panelInterval()} candles here are live only, not validated`}: turn on the live view.`;
       if (!source) { host.chart.replaceChildren(element("p", ctx.emptyText, "empty-state")); continue; }
       // F5: the footprint panel shows no indicator overlays, panes or legend.
       renderChart(source, id === "footprint" ? { ...preferences, visible: [], beginnerVisible: [], volume: false, beginnerVolume: false, chartStyle: "candles" } : preferences, ctx);
@@ -2255,7 +2342,7 @@ export async function mountCharts({ desk }) {
     // Other tabs (the Signal Center) follow the Beginner|Pro choice.
     document.dispatchEvent(new CustomEvent("desk:preferences"));
   };
-  const redrawChart = () => { if (snapshot || liveTimeframe) renderChart(snapshot, preferences); renderPanelCharts(); };
+  const redrawChart = () => { if (snapshot || liveTimeframe || futuresView()) renderChart(snapshot, preferences); renderPanelCharts(); };
   const clearDrawings = () => {
     if (snapshot) saveDrawings(localStorage, drawingsKey(snapshot.instrument_id, snapshot.timeframe), []);
   };
@@ -2618,7 +2705,8 @@ export async function mountCharts({ desk }) {
   });
   const refreshToolbar = () => { refreshTimeframesAndStyles(); indicatorDialog.refresh(); };
   const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody, slotExtra: () => singleTape.root,
-    state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval(), chartTimeframe: liveTimeframe }),
+    state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval(), chartTimeframe: liveTimeframe,
+      futures: futuresView() ? { loading: futuresState.loading || !futuresState.key, error: futuresState.error, asOf: futuresState.source?.futures.asOf ?? null, body: futuresState.source?.futures.body ?? null } : null }),
     select: (choice) => desk.select(choice),
     redraw: redrawChart,
     replay: {
@@ -2644,6 +2732,7 @@ export async function mountCharts({ desk }) {
     },
   });
   refreshDeskStatus = () => refreshOrderFlowDesk.status?.();
+  futuresSymbol = () => refreshOrderFlowDesk.perpSymbol?.() ?? null;
   const refreshSignalsPanel = mountSignalsPanel({ document,
     state: () => ({ preferences, selected, symbols }),
     setSignals,

@@ -103,7 +103,7 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
     await page.locator("#symbol-search").fill("");
     await page.locator("#symbol-venue-perp").click();
     assert.equal(await page.locator("#symbol-rows .symbol-row").count(), 5);
-    assert.match(await page.locator("#symbol-rows .symbol-row").first().innerText(), /BTC-USDT PERP[\s\S]*Research data[\s\S]*Futures data API pending \(OF2\)/);
+    assert.match(await page.locator("#symbol-rows .symbol-row").first().innerText(), /BTC-USDT PERP[\s\S]*Research data[\s\S]*Research data \(OF2 API\), not current market data/);
     await page.keyboard.press("ArrowRight");
     assert.equal(await page.locator("#symbol-venue-gold").getAttribute("aria-selected"), "true");
     assert.match(await page.locator("#symbol-rows").innerText(), /PAXG\/USDT[\s\S]*Research only/);
@@ -120,14 +120,15 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
     await page.waitForFunction(() => document.querySelector("#chart-heading").textContent === "ETH/USDT");
     assert.equal(await page.locator("#symbol-button").innerText(), "ETH/USDT ▾");
 
-    // Selecting a perpetual switches the market to Futures, which waits for OF2.
+    // Selecting a perpetual switches the market to Futures; the Single chart reads the OF2 research API (#652).
     await page.locator("#symbol-button").click();
     await page.locator("#symbol-venue-perp").click();
     await page.locator('#symbol-rows [data-symbol-key="SOL-USDT-PERP"]').click();
     assert.equal(await page.locator('#of-market [data-market="futures"]').getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator("#symbol-button").innerText(), "SOLUSDT PERP ▾");
-    assert.match(await page.locator("#of-pending-text").innerText(), /Futures data API pending \(OF2\)/);
-    assert.equal(await page.locator(".chart-card").isVisible(), false);
+    assert.equal(await page.locator("#of-pending").isVisible(), false);
+    assert.equal(await page.locator(".chart-card").isVisible(), true);
+    await page.locator("#chart-container .futures-blocked, #chart-container .lw-root").first().waitFor();
 
     // Order-flow menu: Futures-only rows appear only in Futures.
     await page.locator("#order-flow-menu summary").click();

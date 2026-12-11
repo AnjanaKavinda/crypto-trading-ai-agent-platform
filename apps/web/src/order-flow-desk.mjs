@@ -4,7 +4,7 @@
 // Below the chart: the research panel (evidence, data readiness, Record my
 // decision) and the status bar. Real API data only; no order path anywhere.
 import { badgeFor, READINESS, READINESS_STATUSES, readinessFor } from "./readiness.mjs";
-import { filterRows, GOLD_PENDING, PERP_PENDING, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
+import { filterRows, GOLD_PENDING, PERP_NOTE, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
 import { effectiveMinimised, loadLayout, loadPanelSizes, MIN_PANEL_SHARE, panelColumns, PANELS, panelState, resizePanels, saveLayout, savePanelSizes, toggleMinimisedFor } from "./desk-layout.mjs";
 import { statusItems } from "./status-bar.mjs";
 import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.mjs";
@@ -33,6 +33,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
   let verdicts = null;
   let verdictError = null;
   let layout = loadLayout(storage);
+  let lastFuturesKey = null;
   const market = () => document.body.dataset.market === "futures" ? "futures" : "spot";
   const view = () => gold ? "gold" : market();
 
@@ -392,8 +393,15 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
   const renderEvidence = () => {
     const { snapshot, selected } = state();
     const decision = decisionNow(stages);
-    const data = view() !== "spot"
-      ? field("Data", view() === "futures" ? PERP_PENDING : "Research only", view() === "futures" ? "Perpetual candles, funding and basis are not served yet." : GOLD_PENDING)
+    const futures = state().futures;
+    const data = view() === "futures"
+      ? futures?.error
+        ? field("Data", `Futures research data unavailable · ${futures.error.code ?? `HTTP ${futures.error.status}`}`, futures.error.reason)
+        : futures?.asOf
+          ? field("Data", `RESEARCH DATA as of ${futures.asOf}`, "Perpetual candles, funding and basis from GET /api/research/futures; not current market data.")
+          : field("Data", "Reading the Futures research data…", PERP_NOTE)
+      : view() === "gold"
+        ? field("Data", "Research only", GOLD_PENDING)
       : snapshot
         ? field("Data", `snapshot ${String(snapshot.snapshot_id).slice(0, 8)} · quality ${snapshot.data_quality?.status}`,
           `quality policy sha256 ${String(snapshot.data_quality?.policy_sha256 ?? "").slice(0, 12)}… · ${snapshot.candles.length} closed ${timeframeLabel(selected.timeframe)} candles`)
@@ -419,7 +427,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       field("Decision now", decision.decision, decision.reason),
       data,
       forward,
-      field("Futures study", "funding-carry-8h v1 · no result served", "Futures data API pending (OF2); margin tiers are an assumption until then."),
+      field("Futures study", "funding-carry-8h v1", "Its imported verdict is on Research results; margin tiers are an assumption."),
     );
     $("#of-evidence .evidence-value").dataset.decision = decision.decision;
   };
@@ -430,7 +438,12 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       const row = node("tr");
       const status = node("td");
       status.append(badge(tool.status));
-      row.append(node("td", tool.name), node("td", tool.needs), status);
+      // #652 F1: funding & basis show the real API state.
+      const futures = state().futures;
+      const needs = tool.id === "funding-basis" && futures
+        ? futures.error ? `${futures.error.code ?? `HTTP ${futures.error.status}`}: ${futures.error.reason}` : futures.asOf ? `Served: RESEARCH DATA as of ${futures.asOf} (GET /api/research/futures)` : tool.needs
+        : tool.needs;
+      row.append(node("td", tool.name), node("td", needs), status);
       return row;
     }));
   };
@@ -445,7 +458,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
 
   // ---- Status bar, chips, ladder, pending view ----
   const renderStatus = () => {
-    const items = statusItems({ snapshot: state().snapshot, market: view(), live: live?.summary() ?? null });
+    const items = statusItems({ snapshot: state().snapshot, market: view(), live: live?.summary() ?? null, futures: state().futures });
     $("#of-status").replaceChildren(...items.map((item) => {
       const el = node("span", undefined, "status-item");
       el.dataset.key = item.key;
@@ -495,10 +508,11 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     live?.sync({ market: current, symbol: current === "futures" ? perpSymbol ?? symbol : current === "gold" ? null : symbol,
       interval, since: Number.isFinite(lastClose) && interval === selected.timeframe ? lastClose : null });
     $("#symbol-button").textContent = `${symbolButtonLabel(current, current === "futures" ? perpSymbol ?? symbol : symbol)} ▾`;
-    $("#of-pending").hidden = current === "spot";
-    $("#of-pending-text").textContent = current === "futures"
-      ? `${PERP_PENDING}. Perpetual candles, funding and basis will show here once the Futures data API merges; nothing is drawn until then.`
-      : `PAXG/USDT is research only. ${GOLD_PENDING}.`;
+    // #652 F1: Futures draws on the Single chart; only PAXG keeps the pending card.
+    $("#of-pending").hidden = current !== "gold";
+    $("#of-pending-text").textContent = `PAXG/USDT is research only. ${GOLD_PENDING}.`;
+    const futuresKey = current === "futures" ? `${perpSymbol ?? symbol}|${interval}` : null;
+    if (futuresKey !== lastFuturesKey) { lastFuturesKey = futuresKey; redraw?.(); }
     const replayState = replay.state();
     $("#replay-button").setAttribute("aria-pressed", String(replayState.active));
     $("#replay-button").disabled = current !== "spot" || !snapshot || Boolean(state().chartTimeframe);
@@ -518,6 +532,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     if (dialog.open) renderPicker();
     if (stagesRequested && !stages) void loadStages();
   }
+  refresh.perpSymbol = () => perpSymbol ?? state().symbols.find((item) => item.instrument_id === state().selected.instrumentId)?.symbol ?? null;
   refresh();
   refresh.status = renderStatus;
   return refresh;

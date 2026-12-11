@@ -11,7 +11,8 @@ export const SYMBOL_VENUES = Object.freeze([
   Object.freeze({ id: "gold", label: "Gold", market: "gold" }),
 ]);
 
-export const PERP_PENDING = "Futures data API pending (OF2)";
+// #652 F1: the perpetuals are served by the OF2 research API (not current market data).
+export const PERP_NOTE = "Research data (OF2 API), not current market data";
 export const GOLD_PENDING = "No snapshot API serves PAXG yet — research only";
 
 const base = (symbol) => String(symbol).replace(/USDT$/, "");
@@ -47,7 +48,7 @@ export function symbolRows({ spotSymbols = [], watch = null } = {}) {
     venueLabel: "BINANCE USDⓈ-M",
     status: "Research data",
     price: null, exactPrice: null, change: null, direction: null,
-    note: PERP_PENDING,
+    note: PERP_NOTE,
   }));
   const gold = [{
     key: "PAXG-USDT-SPOT",

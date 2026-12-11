@@ -51,6 +51,20 @@ let selectTab = () => {};
 
 async function showFreshness(desk) {
   const status = $("#desk-freshness");
+  // #652 H1: on Futures the chip shows the Futures research state (Charts
+  // owns it), never the Spot snapshot's status.
+  if (document.body.dataset.market === "futures") {
+    document.dispatchEvent(new CustomEvent("desk:freshness"));
+    if (status.dataset.market !== "futures") {
+      status.textContent = "Data: Futures research data (open Charts)";
+      status.title = "The Futures research data is read on the Charts tab; the Spot snapshot status is not shown here.";
+      status.dataset.state = "loading";
+      status.dataset.market = "futures";
+      status.dataset.key = "futures";
+    }
+    return;
+  }
+  if (status.dataset.market === "futures") { delete status.dataset.market; status.dataset.key = ""; }
   const selection = await desk.selection();
   const timeframe = selection.timeframe;
   // #631 R0.5: a new coin or timeframe shows "loading" until its snapshot
@@ -150,6 +164,7 @@ function init() {
     showMarket(market);
   });
   showMarket(readMarket(storage));
+  document.addEventListener("desk:market", () => { void showFreshness(desk); });
   mountFuturesSizing(document);
   desk.onChange(() => { void showFreshness(desk); });
   selectTab(initialTab, { updateHash: false });

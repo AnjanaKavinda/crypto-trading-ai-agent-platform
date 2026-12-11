@@ -34,7 +34,7 @@ export const READINESS = Object.freeze([
   tool({ id: "unfinished-auction", name: "Unfinished auction", description: "Two-sided trade at a bar high or low", status: "NEEDS_TRADES", needs: TRADES }),
   tool({ id: "book-heatmap", name: "Book heatmap", description: "Resting size at every level, over time", status: "NEEDS_BOOK", needs: BOOK }),
   tool({ id: "dom-ladder", name: "DOM ladder", description: "Bid / ask size at each price level", status: "NEEDS_BOOK", needs: BOOK }),
-  tool({ id: "funding-basis", name: "Funding & basis", description: "Settled 8h funding and perpetual − spot basis", status: "RESEARCH_DATA", needs: "Validated E11a research data; served once the Futures data API (OF2) merges", markets: Object.freeze(["futures"]) }),
+  tool({ id: "funding-basis", name: "Funding & basis", description: "Settled 8h funding and perpetual − spot basis", status: "RESEARCH_DATA", needs: "Served as research data by GET /api/research/futures/{symbol} (OF2); not current market data", markets: Object.freeze(["futures"]) }),
   tool({ id: "open-interest", name: "Open interest", description: "Open contracts over time", status: "TO_BUILD", needs: "Open-interest history is not collected yet", markets: Object.freeze(["futures"]) }),
   tool({ id: "liquidation-map", name: "Liquidation map", description: "Where leveraged positions would be liquidated", status: "NEEDS_LIQUIDATIONS", needs: "A recorded liquidation stream (not collected)", markets: Object.freeze(["futures"]) }),
 ]);
@@ -44,8 +44,8 @@ export const STATUS_READINESS = Object.freeze({
   "bar-delta": Object.freeze({ status: "NEEDS_TRADES", needs: TRADES }),
   cvd: Object.freeze({ status: "NEEDS_TRADES", needs: TRADES }),
   spread: Object.freeze({ status: "NEEDS_BOOK", needs: BOOK }),
-  funding: Object.freeze({ status: "RESEARCH_DATA", needs: "Futures data API (OF2)" }),
-  basis: Object.freeze({ status: "RESEARCH_DATA", needs: "Futures data API (OF2)" }),
+  funding: Object.freeze({ status: "RESEARCH_DATA", needs: "GET /api/research/futures/{symbol} (research data)" }),
+  basis: Object.freeze({ status: "RESEARCH_DATA", needs: "GET /api/research/futures/{symbol} (research data)" }),
 });
 
 export function readinessFor(id) {

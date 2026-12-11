@@ -69,9 +69,11 @@ test("UF1/UF3: Spot | Futures switch is shared by every tab, remembered, badged 
     assert.match(result, /Funding per 8h \(USDT\)\s+unavailable/);
 
     await page.getByRole("tab", { name: "Charts" }).click();
-    await page.locator("#of-pending-text", { hasText: "OF2" }).waitFor();
-    assert.match(await page.locator("#of-pending-text").innerText(), /Futures data API pending \(OF2\)/);
-    assert.equal(await page.locator("#chart-container").isHidden(), true);
+    // #652 F1: with the API down the Futures Single chart fails closed (an empty state, no candles).
+    await page.locator("#chart-container .empty-state").first().waitFor();
+    assert.equal(await page.locator("#chart-container .lw-root").count(), 0, "nothing drawn");
+    assert.doesNotMatch(await page.locator("body").innerText(), /pending \(OF2\)/);
+    assert.doesNotMatch(await page.locator("#desk-freshness").innerText(), /\bVALID\b|fresh/, "no Spot status under Futures");
     await page.reload();
     assert.equal(await page.evaluate(() => document.body.dataset.market), "futures", "remembered per browser");
     assert.equal(await page.locator("#desk-futures-badge").isVisible(), true);
