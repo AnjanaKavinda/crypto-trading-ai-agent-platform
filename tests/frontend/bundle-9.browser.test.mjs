@@ -131,11 +131,12 @@ test("F1 + H1: Futures Single chart draws the OF2 perpetual candles, labelled 'R
     await page.waitForFunction(() => document.querySelector("#chart-container")?.chartModel?.bars?.length === 30);
     assert.ok(reads.some((path) => /^\/api\/research\/futures\/BTCUSDT\?interval=4h&limit=500$/.test(path)), reads.join(", "));
     const note = await page.locator("#chart-futures-research").innerText();
-    assert.match(note, /^RESEARCH DATA, as of 2026-12-07T10:00:00Z, not current market data/, "the latest fetched_at");
+    assert.match(note, /^RESEARCH DATA, as of 2026-12-07 10:00 UTC, not current market data/, "the latest fetched_at");
+    // #660 A3: plain words; the exact served values on hover.
     const facts = await page.locator("#chart-futures-facts").innerText();
-    assert.match(facts, /Funding every 8h \(funding_interval_ms 28800000\): last settled -0\.00002500/);
-    assert.match(facts, /Basis \(premium index\) close 0\.00012/);
-    assert.match(facts, /Mark price not served: MARK_FILE_NOT_FETCHED/);
+    assert.equal(facts, "Funding every 8h · last −0.0025% at 2026-12-01 16:00 UTC · Basis (premium index) 0.0120% at 2026-12-05 20:00 UTC");
+    const exact = await page.locator("#chart-futures-facts").getAttribute("title");
+    assert.match(exact, /funding_rate -0\.00002500[\s\S]*premium_index close 0\.00012[\s\S]*funding_interval_ms 28800000[\s\S]*Mark price not served: MARK_FILE_NOT_FETCHED/);
     const chip = await page.locator("#desk-freshness").innerText();
     assert.match(chip, /^Data: RESEARCH · BTC PERP 4h$/);
     assert.doesNotMatch(chip, /VALID|fresh/, "never the Spot status");
@@ -178,7 +179,17 @@ for (const [status, code] of [[503, "FUTURES_DATA_NOT_CONFIGURED"], [404, "FUTUR
       await page.locator('#timeframe-pills [data-timeframe="1h"]').click();
       await page.waitForFunction(() => document.querySelector("#chart-container")?.dataset.futures === "blocked");
       const text = await page.locator("#chart-container .futures-blocked").innerText();
-      assert.equal(text, `Futures research data unavailable [${code}]: SYNTHETIC reason for ${code}. Nothing is drawn.`);
+      // #660 A3: plain words, the API's own code kept small (its reason on hover).
+      const plain = {
+        FUTURES_DATA_NOT_CONFIGURED: "The Futures research data folder is not configured on this machine. Nothing is drawn.",
+        FUTURES_DATA_NOT_FOUND: /^No Futures research data for BTCUSDT 1h yet\.( Available here: [^.]+\.)? Nothing is drawn\.$/,
+        FUTURES_DATA_INVALID: "The Futures research file for BTCUSDT 1h failed validation. Nothing is drawn.",
+        FUTURES_SYMBOL_NOT_RESEARCH: "BTCUSDT is not a Futures research symbol. Nothing is drawn.",
+      }[code];
+      const shown = text.replace(new RegExp(`\\s*${code}$`), "");
+      if (plain instanceof RegExp) assert.match(shown, plain); else assert.equal(shown, plain);
+      assert.equal(await page.locator("#chart-container .futures-blocked .futures-code").innerText(), code);
+      assert.equal(await page.locator("#chart-container .futures-blocked .futures-code").getAttribute("title"), `SYNTHETIC reason for ${code}.`);
       assert.equal(await page.locator("#chart-container .lw-root").count(), 0, "no chart, no old candles");
       assert.match(await page.locator("#desk-freshness").innerText(), new RegExp(`Futures unavailable · ${code}`));
       assert.doesNotMatch(await page.locator("#desk-freshness").innerText(), /\bVALID\b|fresh/);

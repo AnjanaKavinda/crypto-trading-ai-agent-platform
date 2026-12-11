@@ -105,3 +105,35 @@ export function futuresChip(state, symbolText, interval) {
   if (state.error) return { text: `Data: Futures unavailable · ${state.error.code ?? `HTTP ${state.error.status}`}`, state: "error", title: state.error.reason };
   return { text: `Data: RESEARCH · ${symbolText} PERP ${interval}`, state: "research", title: researchLabel(state.asOf) };
 }
+
+// #660 A3: plain words for the funding / basis line and the research banner.
+// Exact served values stay in the hover title; nothing is computed beyond
+// formatting (a rate shown as a percentage, a time as "YYYY-MM-DD HH:MM UTC").
+export function utcText(iso) {
+  return typeof iso === "string" && Number.isFinite(Date.parse(iso)) ? `${new Date(iso).toISOString().slice(0, 16).replace("T", " ")} UTC` : "an unrecorded time";
+}
+export function percentText(rate, decimals = 4) {
+  const value = Number(rate);
+  if (!Number.isFinite(value)) return "not served";
+  const text = `${Math.abs(value * 100).toFixed(decimals)}%`;
+  return value < 0 ? `−${text}` : text;
+}
+export function plainFacts(body) {
+  const facts = fundingBasis(body);
+  const latest = facts.settlements[0];
+  const intervalMs = Number.isInteger(body?.funding_interval_ms) ? body.funding_interval_ms : null;
+  const every = intervalMs === null ? "Funding interval not served" : `Funding every ${intervalMs / 3_600_000}h`;
+  const funding = latest ? `${every} · last ${percentText(latest.rate)} at ${utcText(latest.time)}` : `${every} · no settlement in this window`;
+  const sameDay = latest && facts.basis && utcText(latest.time).slice(0, 10) === utcText(facts.basis.time).slice(0, 10);
+  const basis = facts.basis
+    ? `Basis (premium index) ${percentText(facts.basis.close)} at ${sameDay ? utcText(facts.basis.time).slice(11) : utcText(facts.basis.time)}`
+    : "Basis: no premium index in this window";
+  const title = [
+    ...facts.settlements.map((item) => `funding_time ${item.time} · funding_rate ${item.rate}`),
+    facts.basis ? `premium_index close ${facts.basis.close} (candle ${facts.basis.time})` : null,
+    intervalMs === null ? null : `funding_interval_ms ${intervalMs}`,
+    facts.mark,
+  ].filter(Boolean).join("\n");
+  return { text: `${funding} · ${basis}`, title, mark: facts.mark };
+}
+export const plainResearchLabel = (asOf) => `RESEARCH DATA, as of ${asOf ? utcText(asOf) : "an unrecorded time"}, not current market data`;

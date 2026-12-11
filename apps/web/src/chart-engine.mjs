@@ -37,7 +37,24 @@ function mainSeriesFor(chart, style) {
 // host.render(model) draws; host.helpers() gives coordinates; host.destroy().
 const LINE_STYLES = Object.freeze({ dashed: LineStyle.Dashed, dotted: LineStyle.Dotted, solid: LineStyle.Solid });
 
-export function createDeskChart(target, { document = globalThis.document, compact = false, onCrosshair = () => {}, onRange = () => {}, onLayout = () => {} } = {}) {
+// #660 B2: a toolbar / key zoom step is a fixed factor of the visible candles.
+export const ZOOM_STEP = 1.25;
+export const MIN_VISIBLE_BARS = 5;
+// #660 B3: the latest candle sits this far from the right edge (plus any strip).
+export const RIGHT_GAP_PX = 24;
+// #660 B2: the next visible window for a zoom by `factor` (< 1 zooms in),
+// counted in real candles (the empty space right of the latest one is kept,
+// not scaled). Returns { from, to } in logical units.
+export function zoomedRange(range, factor, count, minBars = MIN_VISIBLE_BARS) {
+  const lastEdge = count - 0.5;
+  const rightGap = Math.max(0, range.to - lastEdge);
+  const barsTo = Math.min(range.to, lastEdge);
+  const bars = Math.max(1e-9, barsTo - range.from);
+  const next = Math.max(Math.min(minBars, count), Math.min(count + 3, bars * factor));
+  return { from: barsTo - next, to: barsTo + rightGap };
+}
+
+export function createDeskChart(target, { document = globalThis.document, compact = false, onCrosshair = () => {}, onRange = () => {}, onLayout = () => {}, onScale = () => {} } = {}) {
   const stage = element(document, "div", "chart-stage lw-stage");
   const under = element(document, "div", "chart-layer chart-under");
   const root = element(document, "div", "lw-root");
@@ -63,6 +80,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
   // not only the time range: a cheap per-frame check of the price mapping
   // redraws them when it changed.
   let priceSignature = "";
+  let lastAutoScale = null;
+  let lastScaleMode = null;
   let destroyed = false;
   const scaleSignature = () => (main ? `${main.coordinateToPrice(0)}|${main.coordinateToPrice(100)}` : "");
   const watchScale = () => {
@@ -70,6 +89,9 @@ export function createDeskChart(target, { document = globalThis.document, compac
     if (chart && main && stage.isConnected && !document.hidden) {
       const signature = scaleSignature();
       if (signature !== priceSignature) redrawOverlay();
+      // #660 B1: a price-axis drag turns Lightweight Charts' autoscale off; say so.
+      const auto = host.autoScale();
+      if (auto !== lastAutoScale) { lastAutoScale = auto; target.dataset.autoScale = String(auto); onScale(auto); }
     }
     requestAnimationFrame(watchScale);
   };
@@ -90,9 +112,10 @@ export function createDeskChart(target, { document = globalThis.document, compac
     // padLeft: a fixed window (e.g. 10 minutes) even before that much data exists.
     const from = model.initialBars && !all ? (model.padLeft ? count - model.initialBars : Math.max(0, count - model.initialBars)) : 0;
     // #614: a right strip (DOM ladder, volume profile) stays free of candles.
-    const strip = model.rightStrip ?? 0;
+    // #660 B3: a small fixed pixel gap (plus the strip), never a share of a narrow plot.
+    const strip = (model.rightStrip ?? 0) + RIGHT_GAP_PX;
     const plot = chart.timeScale().width();
-    const span = (count + 3 - from) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0));
+    const span = (count - from) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0));
     chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: from - 0.5 + span });
   };
   for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) stage.addEventListener(type, touched, { passive: true, capture: true });
@@ -109,8 +132,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
       },
       grid: { vertLines: { color: "#161d27" }, horzLines: { color: "#161d27" } },
       rightPriceScale: { borderColor: "#2a3441", minimumWidth: 70 },
-      timeScale: { borderColor: "#2a3441", timeVisible: true, secondsVisible: Boolean(next.secondsVisible), rightOffset: 3, shiftVisibleRangeOnNewBar: true,
-        ...(next.rightStrip > 0 ? { rightOffsetPixels: next.rightStrip + 24 } : {}) },
+      timeScale: { borderColor: "#2a3441", timeVisible: true, secondsVisible: Boolean(next.secondsVisible), shiftVisibleRangeOnNewBar: true,
+        rightOffsetPixels: (next.rightStrip ?? 0) + RIGHT_GAP_PX },
       crosshair: { mode: CrosshairMode.Normal },
       handleScroll: true,
       handleScale: { axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true }, mouseWheel: true, pinch: true },
@@ -145,7 +168,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     const range = time.getVisibleLogicalRange();
     if (["+", "=", "-", "_"].includes(event.key)) {
       event.preventDefault();
-      host.zoom(["+", "="].includes(event.key) ? 0.5 : 2);
+      host.zoom(["+", "="].includes(event.key) ? 1 / ZOOM_STEP : ZOOM_STEP);
       return;
     }
     if (event.key === "0") { event.preventDefault(); host.reset(); return; }
@@ -168,6 +191,54 @@ export function createDeskChart(target, { document = globalThis.document, compac
   });
   if (typeof ResizeObserver === "function") new ResizeObserver(() => { if (autoFit) applyFit(); redrawOverlay(); host.layoutPanes(); }).observe(stage);
 
+  // #660 C9: price-pane axis tags show the value at the last candle on screen
+  // (Lightweight Charts' last visible value). A tag whose value is outside the
+  // visible price range is not pinned to the edge as if it were a level: it is
+  // drawn as an edge marker with an arrow (▲ above, ▼ below).
+  const drawEdgeTags = () => {
+    if (!chart || !main || !model?.bars?.length) return;
+    const paneHeight = chart.panes()[0]?.getHeight() ?? root.clientHeight;
+    const a = main.coordinateToPrice(0);
+    const b = main.coordinateToPrice(paneHeight);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return;
+    const high = Math.max(a, b);
+    const low = Math.min(a, b);
+    const lastTime = model.bars[host.lastVisibleIndex()]?.time;
+    const tags = [];
+    for (const item of model.overlays ?? []) {
+      const api = series.get(item.key);
+      if (!api || !item.axisTitle) continue;
+      // No value at that exact candle (warm-up, a gap, Supertrend's inactive side): no tag, as the legend shows "—".
+      const exact = (item.data ?? []).find((point) => point.time === lastTime);
+      const value = exact && "value" in exact ? exact.value : null;
+      const outside = value !== null && (value > high || value < low);
+      api.applyOptions({ lastValueVisible: value !== null && !outside });
+      if (outside) tags.push({ title: item.axisTitle, value, above: value > high, color: item.color });
+    }
+    if (host.priceLinesOf === main) {
+      for (const line of host.priceLines ?? []) {
+        const options = line.options();
+        if (options.lineVisible === false) continue;
+        const outside = options.price > high || options.price < low;
+        line.applyOptions({ axisLabelVisible: !outside });
+        if (outside) tags.push({ title: options.title, value: options.price, above: options.price > high, color: options.color });
+      }
+    }
+    const format = (value) => main.priceFormatter?.().format(value) ?? String(value);
+    let above = 0;
+    let below = 0;
+    for (const tag of tags) {
+      const node = element(document, "span", "edge-tag", `${tag.above ? "▲" : "▼"} ${tag.title} ${format(tag.value)}`);
+      node.style.color = tag.color;
+      node.dataset.edge = tag.above ? "above" : "below";
+      node.style.right = `${(parseFloat(root.style.right) || 0) + (chart.priceScale("right").width?.() ?? 70) + 4}px`;
+      node.title = `${tag.title} ${format(tag.value)} is ${tag.above ? "above" : "below"} the visible price range`;
+      if (tag.above) { node.style.top = `${2 + above * 16}px`; above += 1; } else { node.style.top = `${paneHeight - 18 - below * 16}px`; below += 1; }
+      over.append(node);
+    }
+    target.dataset.edgeTags = String(tags.length);
+  };
+
   const host = {
     stage, overlay, under, over, legend,
     get chart() { return chart; },
@@ -182,7 +253,11 @@ export function createDeskChart(target, { document = globalThis.document, compac
       stage.style.height = `${next.height}px`;
       if (main) {
         main.setData(next.bars);
-        main.priceScale().applyOptions({ mode: SCALE_MODES[next.scaleMode] ?? PriceScaleMode.Normal, autoScale: true });
+        // #660 B1: autoscale is (re)applied only for a new chart or a new scale
+        // mode, never on a data update, so a manual price scale stays put.
+        const mode = SCALE_MODES[next.scaleMode] ?? PriceScaleMode.Normal;
+        if (rebuilt || lastScaleMode !== next.scaleMode) main.priceScale().applyOptions({ mode, autoScale: true });
+        lastScaleMode = next.scaleMode;
         if (host.priceLinesOf === main) for (const line of host.priceLines ?? []) main.removePriceLine(line);
         host.priceLinesOf = main;
         host.priceLines = (next.priceLines ?? []).map((line) => main.createPriceLine({
@@ -201,7 +276,9 @@ export function createDeskChart(target, { document = globalThis.document, compac
         let api = series.get(item.key);
         if (!api) {
           // #635 C2: each price-pane overlay names itself on the price axis.
-          const options = { color: item.color, lineWidth: item.width ?? 2, priceLineVisible: false, lastValueVisible: item.pane > 0 || Boolean(item.axisTitle), crosshairMarkerVisible: item.pane > 0, title: item.axisTitle ?? "" };
+          const options = { color: item.color, lineWidth: item.width ?? 2, priceLineVisible: false, lastValueVisible: item.pane > 0 || Boolean(item.axisTitle), crosshairMarkerVisible: item.pane > 0, title: item.axisTitle ?? "",
+            // #660 C8: a fraction shown as a percentage (realized volatility), the axis tag included.
+            ...(item.percent ? { priceFormat: { type: "custom", minMove: 0.0001, formatter: (value) => `${(value * 100).toFixed(1)}%` } } : {}) };
           if (item.type === "histogram") api = chart.addSeries(HistogramSeries, { color: item.color, priceLineVisible: false, lastValueVisible: false, ...(item.volume ? { priceFormat: { type: "volume" } } : {}) }, item.pane);
           else api = chart.addSeries(LineSeries, { ...options, lineType: item.step ? LineType.WithSteps : LineType.Simple, lineStyle: LINE_STYLES[item.lineStyle] ?? (item.dashed ? LineStyle.Dashed : LineStyle.Solid) }, item.pane);
           for (const price of item.references ?? []) api.createPriceLine({ price, color: "#3a4656", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
@@ -251,6 +328,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
         under.replaceChildren();
         over.replaceChildren();
         draw(host.helpers());
+        try { drawEdgeTags(); } catch { /* a chart mid-rebuild: tags are drawn on the next redraw */ }
       };
     },
     // Coordinates for overlays: bar index → x, price → y on the price pane.
@@ -320,8 +398,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       const time = chart.timeScale();
       const range = time.getVisibleLogicalRange();
       if (!range) return;
-      const span = Math.max(5, (range.to - range.from) * factor);
-      time.setVisibleLogicalRange({ from: range.to - span, to: range.to });
+      time.setVisibleLogicalRange(zoomedRange(range, factor, model?.bars?.length ?? 0));
     },
     pan(bars) {
       touched();
@@ -329,18 +406,34 @@ export function createDeskChart(target, { document = globalThis.document, compac
       const range = time.getVisibleLogicalRange();
       if (range) time.setVisibleLogicalRange({ from: range.from + bars, to: range.to + bars });
     },
+    // #660 B3: Reset shows every candle, or a chart's readable default
+    // (model.resetBars, e.g. the footprint's last ~12 candles), Auto scale on.
     reset() {
       if (!chart) return;
       touched();
-      applyFit({ all: true });
+      if (model?.resetBars) applyFit(); else applyFit({ all: true });
       for (const pane of chart.panes()) for (const item of pane.getSeries()) item.priceScale().applyOptions({ autoScale: true });
+    },
+    // #660 B1: the real autoscale state (a price-axis drag turns it off) and the Auto button.
+    // (During a rebuild the series is not attached to a pane yet: read as Auto.)
+    autoScale: () => { try { return main ? Boolean(main.priceScale().options().autoScale) : true; } catch { return true; } },
+    setAutoScale(on) { try { main?.priceScale().applyOptions({ autoScale: Boolean(on) }); } catch { /* rebuilt: autoscale is on */ } },
+    // #660 B4: a gutter right of the price axis (the panels' depth strip), in px.
+    setRightGutter(px) { root.style.right = px ? `${px}px` : ""; },
+    // #660 C9: the last candle on screen (index into the bars), and whether the latest is visible.
+    lastVisibleIndex() {
+      const count = model?.bars?.length ?? 0;
+      const range = chart?.timeScale().getVisibleLogicalRange();
+      if (!count || !range) return count - 1;
+      // Lightweight Charts counts a partly visible right-edge bar as visible (its tags show it).
+      return Math.max(0, Math.min(count - 1, Math.ceil(range.to)));
     },
     visibleText() {
       const range = chart?.timeScale().getVisibleLogicalRange();
       const count = model?.bars?.length ?? 0;
       if (!range || !count) return `Showing 0 of ${count}`;
       const from = Math.max(1, Math.ceil(range.from) + 1);
-      const to = Math.min(count, Math.floor(range.to) + 1);
+      const to = Math.min(count, Math.ceil(range.to) + 1);
       return `Showing candles ${from}–${to} of ${count}`;
     },
     redraw() { redrawOverlay(); },

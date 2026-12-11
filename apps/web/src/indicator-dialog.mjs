@@ -212,7 +212,11 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
     if (focused && dialog.contains(document.activeElement) === false) {
       dialog.querySelector(`[data-control="${focused}"]`)?.focus();
     }
-    $("indicators-footer").textContent = `${dialogFooter(current, active())} · computed from the validated candles on screen; adding an indicator never creates a signal.`;
+    // #660 A2: on Futures the indicators are computed on the research data.
+    const source = document.body?.dataset.market === "futures"
+      ? "computed in the browser on the Futures research candles on screen (research data, not current market data)"
+      : "computed from the validated candles on screen";
+    $("indicators-footer").textContent = `${dialogFooter(current, active())} · ${source}; adding an indicator never creates a signal.`;
   }
 
   // The chart's legend line carries each active indicator's name (settings)

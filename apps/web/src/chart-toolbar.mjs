@@ -2,7 +2,7 @@
 import { CHART_STYLES } from "./chart-display.mjs";
 import { TF_PENDING, timeframeOptions } from "./timeframes.mjs";
 
-export function mountChartToolbar({ document, state, update, select, signals, served, live = () => [] }) {
+export function mountChartToolbar({ document, state, update, select, signals, served, live = () => [], futuresNoData = () => null }) {
   const $ = (id) => document.getElementById(id);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -97,6 +97,13 @@ export function mountChartToolbar({ document, state, update, select, signals, se
         el.dataset.live = "true";
         el.title = `${option.name}: drawn from the public live stream; validated-only features are off`;
       }
+      // #660 A4: on Futures, an interval the research API has no file for says so (still selectable; it fails closed).
+      if (futuresNoData()?.has(option.id)) {
+        el.classList.add("interval-no-data");
+        el.dataset.futuresData = "none";
+        el.append(node("span", "no data", "interval-no-data-tag"));
+        el.title = `${option.name}: no Futures research data served for this interval`;
+      }
       return el;
     };
     let group;
@@ -129,13 +136,16 @@ export function mountChartToolbar({ document, state, update, select, signals, se
       styles.panel.append(line);
       if (preferences.favoriteStyles.includes(style.id)) styleShortcuts.append(choose(true));
     }
-    const footprint = node("div", undefined, "menu-choice");
-    const footprintButton = button("Footprint", "Footprint — preview, needs trades", () => {}, "style-menu-footprint");
+    // #660 C3: the disabled Footprint item keeps its whole badge (its own
+    // column, not the 32 px favourite one) and says where Footprint is.
+    const footprint = node("div", undefined, "menu-choice menu-choice-badge");
+    const footprintButton = button("Footprint", "Footprint is in the 3-panel layout", () => {}, "style-menu-footprint");
     footprintButton.disabled = true;
-    footprintButton.title = "Needs trades: public Binance aggTrades (OF3, data decision #355).";
-    footprint.append(footprintButton, node("span", "preview · needs trades", "readiness-badge"));
+    footprintButton.title = "Footprint is in the 3-panel layout (live view, trades since connect).";
+    footprint.append(footprintButton, node("span", "preview", "readiness-badge"));
     footprint.querySelector(".readiness-badge").dataset.tone = "blocked";
-    styles.panel.append(footprint, node("p", "Volume candles, Heikin Ashi, Renko and Range are not implemented.", "card-note"));
+    styles.panel.append(footprint, node("p", "Footprint is in the 3-panel layout.", "card-note menu-reason"),
+      node("p", "Volume candles, Heikin Ashi, Renko and Range are not implemented.", "card-note"));
     if (focused) [...document.querySelectorAll("[data-control]")].find((el) => el.dataset.control === focused)?.focus({ preventScroll: true });
     $("pro-signals").setAttribute("aria-pressed", String(preferences.signals));
   };

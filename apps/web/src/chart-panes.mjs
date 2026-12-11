@@ -14,8 +14,9 @@ export const PANE_DEFINITIONS = Object.freeze([
     series: [{ className: "atr-line", field: "value", label: "ATR", color: "#fb923c" }],
   }),
   pane({
-    id: "realized-volatility-20", key: "realized-volatility", title: "RVOL 20", range: { type: "auto", floor: 0 }, reference: [],
-    series: [{ className: "realized-volatility-line", field: "value", label: "RV20", color: "#fb7185" }],
+    // #660 C8: "RVOL" means relative volume; this is realized volatility, shown as a percentage.
+    id: "realized-volatility-20", key: "realized-volatility", title: "Realized vol 20 (annualised)", range: { type: "auto", floor: 0 }, reference: [],
+    series: [{ className: "realized-volatility-line", field: "value", label: "RV", color: "#fb7185", percent: true }],
   }),
   pane({
     id: "rsi-14", key: "rsi", title: "RSI 14", range: { type: "fixed", min: 0, max: 100 }, reference: [30, 70],

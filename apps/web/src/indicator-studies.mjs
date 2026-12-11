@@ -117,12 +117,15 @@ export function rsi(values, n = 14) {
   });
 }
 
+// #660 C6: true range starts at the second candle (it needs the previous
+// close), as the backend ATR 14 does; the first candle has none (null), so
+// every ATR on screen (ATR pane, Keltner, Supertrend) uses one convention.
 export function trueRange(candles) {
   const high = field(candles, "high");
   const low = field(candles, "low");
   const close = field(candles, "close");
   return high.map((value, index) => index === 0
-    ? value - low[index]
+    ? null
     : Math.max(value - low[index], Math.abs(value - close[index - 1]), Math.abs(low[index] - close[index - 1])));
 }
 
