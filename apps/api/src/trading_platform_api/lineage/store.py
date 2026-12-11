@@ -783,10 +783,31 @@ class SqlAlchemyLineageStore:
             (links, found.links),
             (strategy_registry_links, found.registry_links),
         ):
+            # The same per-record cap as get()'s LIMIT 2001: at most 2,001
+            # edges are read for any one record, so an oversized edge set
+            # still fails get()'s budget check without being loaded whole.
+            ranked = (
+                select(
+                    table,
+                    func.row_number()
+                    .over(
+                        partition_by=(
+                            table.c.contract_id,
+                            table.c.record_id,
+                            table.c.version,
+                        )
+                    )
+                    .label("edge_rank"),
+                )
+                .where(_where_any(keys, table))
+                .subquery()
+            )
             for row in (
                 (
                     await self._session.execute(
-                        select(table).where(_where_any(keys, table))
+                        select(*(ranked.c[column.name] for column in table.c)).where(
+                            ranked.c.edge_rank <= 2001
+                        )
                     )
                 )
                 .mappings()
