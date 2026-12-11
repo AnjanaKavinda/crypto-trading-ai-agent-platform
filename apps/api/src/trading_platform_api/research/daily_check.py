@@ -38,7 +38,10 @@ from trading_platform_api.research.forward import (
     history_start,
     paxg_forward_record,
 )
-from trading_platform_api.research.futures_data import fetch_futures_data
+from trading_platform_api.research.futures_data import (
+    fetch_futures_data,
+    keep_stored_funding,
+)
 from trading_platform_api.research.report import StudyError, _jsonable
 from trading_platform_api.research.walk_forward import V2_STRATEGIES
 from trading_platform_api.research.xau_forward import (
@@ -360,9 +363,18 @@ def _xau_forward_check(
             else load_margin_schedule(margin_path, (XAU_SYMBOL,))
         )
         folder = root / "um-futures"
+        # #671: a stored funding file is never rewritten shorter (decided
+        # before any file is written; a conflict fails the check closed).
+        kept = {
+            filename
+            for filename, document in documents.items()
+            if "_funding_" in filename
+            and keep_stored_funding(folder / filename, document)
+        }
         folder.mkdir(parents=True, exist_ok=True)
         for filename, document in sorted(documents.items()):
-            (folder / filename).write_text(document, encoding="utf-8", newline="\n")
+            if filename not in kept:
+                (folder / filename).write_text(document, encoding="utf-8", newline="\n")
         if margin_path is not None:
             # The engine (API) reads the same tier file next to the data (#633).
             (root / "xau-margin-tiers.json").write_bytes(margin_path.read_bytes())

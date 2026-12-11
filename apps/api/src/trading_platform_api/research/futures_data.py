@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -655,6 +656,57 @@ def document_lines(text: str, *, skip: int = 0) -> Iterator[str]:
             yield text[position:stop]
         index += 1
         position = stop + 1
+
+
+def _funding_settlements(text: str, what: str) -> dict[int, str]:
+    rows: dict[int, str] = {}
+    for line in document_lines(text, skip=2):
+        if not line:
+            continue
+        parts = line.split(",")
+        try:
+            if len(parts) != 2:
+                raise ValueError(line)
+            at = int(parts[0])
+        except ValueError as exc:
+            raise CandleDataError(f"{what}: unreadable funding row {line!r}") from exc
+        rows[at] = parts[1]
+    return rows
+
+
+def keep_stored_funding(path: Path, document: str) -> bool:
+    """#671: True when the stored funding file must be kept as it is.
+
+    One funding file per symbol is shared by every kline interval, and a
+    fetch's funding range ends at its interval's last closed candle, so a 1d
+    fetch after a 1h fetch would rewrite it shorter. A new file is written
+    only when it holds every stored settlement with the same rate; a stored
+    file that holds every new settlement with the same rate is kept. Rows that
+    disagree, or a new file that would drop stored settlements, fail closed
+    (nothing is merged and nothing is written).
+    """
+    if not path.exists():
+        return False
+    stored = _funding_settlements(path.read_text(encoding="utf-8"), str(path))
+    new = _funding_settlements(document, f"new {path.name}")
+    for at in sorted(stored.keys() & new.keys()):
+        if stored[at] != new[at]:
+            raise CandleDataError(
+                f"{path.name}: the stored funding rate at {_stamp(at)} is "
+                f"{stored[at]}, the new fetch has {new[at]}; nothing written"
+            )
+    if new.keys() >= stored.keys():
+        return False
+    if stored.keys() >= new.keys():
+        return True
+    dropped = sorted(stored.keys() - new.keys())
+    raise CandleDataError(
+        f"{path.name}: the new fetch would drop {len(dropped)} stored funding "
+        f"settlement(s) ({_stamp(dropped[0])} to {_stamp(dropped[-1])}), so it "
+        "was refused: the funding file is shared by every interval in this "
+        "folder. Use the same --start as the stored files (first settlement "
+        f"{_stamp(min(stored))}), or a separate --data folder; nothing written"
+    )
 
 
 def fetch_futures_data(
