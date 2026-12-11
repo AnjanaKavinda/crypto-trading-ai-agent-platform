@@ -6,7 +6,9 @@
 export const COLUMN_MS = 250;
 export const BOOKMAP_KEEP_MS = 60 * 60_000;
 export const COLUMN_CAPACITY = BOOKMAP_KEEP_MS / COLUMN_MS; // 14 400 columns
-export const COLUMN_ROWS = 400;
+// #663 K7: 800 fine rows per column (±400 base steps around that moment's mid):
+// 14 400 × 800 × 4 bytes ≈ 46 MB of Float32, bounded for the 60-minute buffer.
+export const COLUMN_ROWS = 800;
 export const TRADE_CAPACITY = 300_000;
 export const GROUPINGS = Object.freeze([1, 5, 10]);
 
@@ -24,6 +26,12 @@ export function niceStep(value) {
 // ETH ≈ $0.2–0.5), times the 1× / 5× / 10× control.
 export function defaultPriceStep(mid) {
   return niceStep(mid * 1e-4);
+}
+// #663 K7: the heatmap's base row: about 1/50 000 of price (BTC ≈ 1 USDT,
+// ETH ≈ 0.05), so a row is about 2–5 px at the default Auto range instead of
+// a 20–40 px block; 1× / 5× / 10× group N base rows.
+export function bookBaseStep(mid) {
+  return niceStep(mid * 2e-5);
 }
 export function groupStep(baseStep, multiple = 1) {
   return round(baseStep * (GROUPINGS.includes(multiple) ? multiple : 1));
@@ -47,7 +55,7 @@ export function createColumnBuffer({ capacity = COLUMN_CAPACITY, rows = COLUMN_R
       for (const [price] of asks) if (price < bestAsk) bestAsk = price;
       const mid = Number.isFinite(bestBid) && Number.isFinite(bestAsk) ? (bestBid + bestAsk) / 2 : Number.isFinite(bestBid) ? bestBid : bestAsk;
       if (!Number.isFinite(mid)) return false;
-      buffer.step ??= defaultPriceStep(mid);
+      buffer.step ??= bookBaseStep(mid);
       const slot = Math.floor(timeMs / COLUMN_MS) * COLUMN_MS;
       let index;
       if (buffer.count && buffer.times[(buffer.head - 1 + capacity) % capacity] === slot) {
@@ -111,13 +119,18 @@ export function createColumnBuffer({ capacity = COLUMN_CAPACITY, rows = COLUMN_R
 export function createTradeBuffer(capacity = TRADE_CAPACITY) {
   const buffer = {
     capacity, count: 0, head: 0,
+    // #663 K11: `times` is the local receive time (the book columns' clock, so
+    // trades and book share one time base); `exchangeTimes` is Binance's trade
+    // time T, shown in Time & Sales.
     times: new Float64Array(capacity),
+    exchangeTimes: new Float64Array(capacity),
     prices: new Float64Array(capacity),
     quantities: new Float32Array(capacity),
     sides: new Uint8Array(capacity), // 1 buy aggressor, 0 sell
-    push(time, price, quantity, side) {
+    push(time, price, quantity, side, exchangeTime = time) {
       const index = buffer.head;
       buffer.times[index] = time;
+      buffer.exchangeTimes[index] = exchangeTime;
       buffer.prices[index] = price;
       buffer.quantities[index] = quantity;
       buffer.sides[index] = side === "buy" ? 1 : 0;

@@ -105,8 +105,12 @@ export function needsRefit(current, fitted) {
 // K4 bubbles: the size is the quantity's percentile within the visible
 // window (6–28 px across, times the size-scale slider, never below 6 px), so
 // a quiet minute still shows readable bubbles. Colour and opacity unchanged.
-export const BUBBLE_MIN_PX = 6;
-export const BUBBLE_MAX_PX = 28;
+// #663 K10: 8–40 px across. The percentile within the window is a floor
+// (8–20 px); the size itself follows the trade's value (square root of its
+// notional against a stable, slowly smoothed reference).
+export const BUBBLE_MIN_PX = 8;
+export const BUBBLE_FLOOR_MAX_PX = 20;
+export const BUBBLE_MAX_PX = 40;
 export const BUBBLE_MIN_NOTIONALS = Object.freeze([0, 1_000, 5_000, 10_000, 50_000, 100_000]);
 export const LABEL_PERCENTILE = 0.9;
 
@@ -130,7 +134,23 @@ export function percentileRanks(values) {
 export function bubbleDiameter(percentile, scale = 1) {
   const p = Math.max(0, Math.min(1, Number.isFinite(percentile) ? percentile : 0));
   const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
-  return Math.max(BUBBLE_MIN_PX, (BUBBLE_MIN_PX + p * (BUBBLE_MAX_PX - BUBBLE_MIN_PX)) * factor);
+  return Math.max(BUBBLE_MIN_PX, (BUBBLE_MIN_PX + p * (BUBBLE_FLOOR_MAX_PX - BUBBLE_MIN_PX)) * factor);
+}
+// #663 K10: by value: sqrt(notional / reference) of the 8–40 px range,
+// never below the percentile floor, times the size slider, at least 8 px.
+export function bubbleSize({ notional, reference, percentile, scale = 1 }) {
+  const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const share = reference > 0 && notional > 0 ? Math.min(1, Math.sqrt(notional / reference)) : 0;
+  const byValue = BUBBLE_MIN_PX + share * (BUBBLE_MAX_PX - BUBBLE_MIN_PX);
+  return Math.max(BUBBLE_MIN_PX, Math.max(byValue * factor, bubbleDiameter(percentile, scale)));
+}
+// The stable reference: the 95th percentile of the window's bubble values,
+// moved only 10% of the way per frame (one large print does not resize all).
+export function nextBubbleReference(previous, notionals) {
+  if (!notionals.length) return previous ?? null;
+  const sorted = [...notionals].sort((a, b) => a - b);
+  const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+  return previous > 0 ? previous * 0.9 + p95 * 0.1 : p95;
 }
 
 // "Min size" filter: bubbles (in time order) below the notional are carried

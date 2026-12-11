@@ -116,6 +116,7 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     // #614 B1: 250 ms book columns and trades (typed arrays, 60 minutes).
     columns: createColumnBuffer(),
     tape: createTradeBuffer(),
+    clockOffsetMs: null,
     bookVersion: 0,
     gaps: 0,
     interval: endpoints.klines ? interval : null,
@@ -247,7 +248,15 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     const trade = { time, price, quantity, side, exact: String(data.p) };
     state.trades.push(trade);
     while (state.trades.length > KEEP_TRADES || state.trades[0].time < time - KEEP_MS) state.trades.shift();
-    state.tape.push(time, price, quantity, side);
+    // #663 K11: the Bookmap tape is placed on receive time, the book's clock;
+    // the exchange time T is kept for Time & Sales. The smoothed offset
+    // (receive − T) says how far the PC clock is from the exchange's.
+    const received = now();
+    if (Number(data.T)) {
+      const sample = received - Number(data.T);
+      state.clockOffsetMs = state.clockOffsetMs === null ? sample : state.clockOffsetMs * 0.95 + sample * 0.05;
+    }
+    state.tape.push(received, price, quantity, side, time);
     state.cvd += signed;
     state.cvdPoints.push({ time, value: state.cvd });
     while (state.cvdPoints.length > KEEP_TRADES || state.cvdPoints[0].time < time - KEEP_MS) state.cvdPoints.shift();
@@ -284,7 +293,9 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     if (data?.e === "depthUpdate") {
       bookDiff(state.book, data);
       afterBook();
-      sampleBook(Number(data.E) || now());
+      // #663 K11 (review): the book columns use this PC's receive time, as the
+      // trades do, so book, trades and the "now" edge share one clock.
+      sampleBook(now());
     } else if (data?.e === "aggTrade") {
       onTrade(data);
     } else if (data?.e === "kline" && data.k) {
@@ -353,6 +364,7 @@ export function createLiveFeed({ market, symbol, interval = null, since = null, 
     state.deltaSeconds = new Map();
     state.columns = createColumnBuffer();
     state.tape = createTradeBuffer();
+    state.clockOffsetMs = null;
     state.minuteCells = new Map();
     state.footprint = new Map();
     state.retryAt = null;

@@ -61,16 +61,17 @@ test("K3 Auto price range: fits the visible trades and last price with a margin 
   assert.equal(needsRefit(null, fitted), true);
 });
 
-test("K4 bubbles: percentile sizing within the window (6–28 px, scaled, never below 6); small prints join the next bubble on their side", () => {
+test("K4 bubbles: the percentile floor within the window (#663 K10: 8–20 px, scaled, never below 8); small prints join the next bubble on their side", () => {
   // SYNTHETIC quiet minute: tiny prints of nearly equal size still span the full range.
   const quantities = [0.0011, 0.0012, 0.0013, 0.0012, 0.0050];
   const ranks = percentileRanks(quantities);
   assert.deepEqual(ranks, [0, 0.375, 0.75, 0.375, 1], "ties share their mean rank");
   assert.equal(bubbleDiameter(0), BUBBLE_MIN_PX);
-  assert.equal(bubbleDiameter(1), BUBBLE_MAX_PX);
-  assert.equal(bubbleDiameter(0.5), 17);
-  assert.equal(bubbleDiameter(0, 0.5), BUBBLE_MIN_PX, "the size scale never goes below 6 px");
-  assert.equal(bubbleDiameter(1, 2), 56);
+  assert.equal(bubbleDiameter(1), 20);
+  assert.equal(bubbleDiameter(0.5), 14);
+  assert.equal(bubbleDiameter(0, 0.5), BUBBLE_MIN_PX, "the size scale never goes below 8 px");
+  assert.equal(bubbleDiameter(1, 2), 40);
+  assert.equal(BUBBLE_MAX_PX, 40);
   assert.deepEqual(percentileRanks([3]), [1]);
   assert.deepEqual(percentileRanks([]), []);
   // Min size 1,000 USDT: buys of 400 + 400 + 400 become one bubble of 1,200 at the third one's place.
