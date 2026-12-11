@@ -13,7 +13,12 @@ recomputed or estimated):
   the instrument's volatility tercile;
 - **no-trade horizons** (NO_TRADE / EXIT): the mean of what the next 1, 5 and
   20 bars did, for information;
-- **date range**: first and last signal close.
+- **date range**: first and last signal close;
+- **owner decisions** (LM1c, ``owner-answer:LM1c``): the current C-112 links
+  to the group's signals, by classification (FOLLOWED / SKIPPED /
+  ACTED_AGAINST), each with the count and the mean outcome of the signals
+  concerned: net return for trades, 1/5/20-bar returns for horizons.
+  DIRECTION_NOT_RECORDED is counted, never compared.
 
 Every group is labelled "research — not proven" unless its most recent
 outcome's signal was at FORWARD_PASS. A scoreboard is for learning and for
@@ -25,7 +30,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
+from trading_platform_api.learning.signal_link import (
+    CLASSIFICATIONS,
+    DecisionSignalLink,
+)
 from trading_platform_api.research.signal_outcome import (
     BTC_TRENDS,
     VOLATILITY_TERCILES,
@@ -77,7 +87,40 @@ def _horizons(items: Sequence[SignalOutcomeRecord]) -> dict[str, Any]:
     }
 
 
-def scoreboard(outcomes: Iterable[SignalOutcomeRecord]) -> list[dict[str, Any]]:
+def owner_decisions(
+    links: Sequence[DecisionSignalLink],
+    outcomes: dict[UUID, SignalOutcomeRecord],
+) -> dict[str, Any]:
+    """Each classification with the outcomes of the signals it concerns."""
+    result: dict[str, Any] = {}
+    for tag in CLASSIFICATIONS:
+        chosen = [
+            outcomes[link.signal.artifact_id]
+            for link in links
+            if link.classification == tag and link.signal.artifact_id in outcomes
+        ]
+        if tag == "DIRECTION_NOT_RECORDED":
+            result[tag] = {"decisions": len(chosen), "compared": False}
+            continue
+        trades = [
+            item.net_return
+            for item in chosen
+            if item.kind == "TRADE" and item.net_return is not None
+        ]
+        result[tag] = {
+            "decisions": len(chosen),
+            "compared": True,
+            "signal_trades": len(trades),
+            "mean_signal_net_return": _mean(trades),
+            "signal_horizons": _horizons([i for i in chosen if i.kind == "HORIZON"]),
+        }
+    return result
+
+
+def scoreboard(
+    outcomes: Iterable[SignalOutcomeRecord],
+    links: Sequence[DecisionSignalLink] | None = None,
+) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str, str, str, str], list[SignalOutcomeRecord]] = {}
     for item in outcomes:
         key = (
@@ -122,6 +165,11 @@ def scoreboard(outcomes: Iterable[SignalOutcomeRecord]) -> list[dict[str, Any]]:
                 },
                 "no_trade_horizons": _horizons(
                     [i for i in items if i.kind == "HORIZON"]
+                ),
+                "owner_decisions": (
+                    None
+                    if links is None
+                    else owner_decisions(links, {i.signal_id: i for i in items})
                 ),
             }
         )

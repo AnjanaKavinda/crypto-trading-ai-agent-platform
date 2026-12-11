@@ -1018,7 +1018,7 @@ class LocalStackAcceptanceTests(unittest.TestCase):
             )
             self.assertEqual(
                 stack.database("SELECT version_num FROM alembic_version"),
-                "0020_signal_outcomes",
+                "0021_decision_signal_links",
             )
             # This is an infrastructure probe, not market or research data.
             stack.database(

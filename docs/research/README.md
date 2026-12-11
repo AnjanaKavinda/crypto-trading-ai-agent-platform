@@ -615,6 +615,13 @@ Read the outcomes with `GET /api/research/signal-outcomes` (`?strategy_id=&symbo
 
 Every group is labelled "research — not proven" unless its latest signal was at FORWARD_PASS. The scoreboard is for learning and for proposing pre-registered studies; it never makes a signal actionable.
 
+**Decision links (LM1c):** link a journal decision to the signal it considered with `POST /api/research/decision-journal/{entry_id}/signal-links` and body `{"signal_id": "<C-110 id>"}`. `GET` on the same path lists the decision's current links. A signal created after the decision was recorded is refused. To correct a link, send `supersedes_link_id` and `correction_reason`.
+- **Classification:**
+  - BUY: ABSTAIN is SKIPPED, a trade intent is FOLLOWED.
+  - NO_TRADE / EXIT: ABSTAIN is FOLLOWED, a trade intent is ACTED_AGAINST.
+  - Futures SELL: ABSTAIN is SKIPPED, a trade intent is DIRECTION_NOT_RECORDED, because the journal records no direction.
+- **On the scoreboard:** each group gains `owner_decisions`, with each class's count and the mean outcome of the signals concerned (net return for trades, 1/5/20-bar returns for horizons). The response adds `decision_links` (`current`, and `pending_outcome` for linked signals without an outcome yet).
+
 ### Signal engine (SE2)
 
 ```powershell

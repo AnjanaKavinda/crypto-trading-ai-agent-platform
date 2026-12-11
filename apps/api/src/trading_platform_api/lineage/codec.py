@@ -44,6 +44,7 @@ from trading_platform_api.learning.decision_journal import (
     ResearchDecisionJournalEntry,
     SnapshotDecisionJournalEntry,
 )
+from trading_platform_api.learning.signal_link import DecisionSignalLink
 from trading_platform_api.learning.trade_outcome import OwnerTradeOutcome
 from trading_platform_api.market_data.contracts import (
     DataQualityReport,
@@ -136,6 +137,7 @@ MODELS = {
     "C-109": StudyVerdictRecord,
     "C-110": SignalRecord,
     "C-111": SignalOutcomeRecord,
+    "C-112": DecisionSignalLink,
     "C-072": MonteCarloResultV2,
     "C-073": SensitivityResultV2,
     "C-074": SpotRegimeValidationResultV2,
@@ -198,6 +200,8 @@ def key_for(record: object) -> LineageKey:
         return LineageKey("C-110", str(record.signal_id), "1")
     if type(record) is SignalOutcomeRecord:
         return LineageKey("C-111", record.outcome_id, "1")
+    if type(record) is DecisionSignalLink:
+        return LineageKey("C-112", str(record.link_id), "1")
     if type(record) is MarketData:
         return LineageKey("C-001", str(record.market_data_id))
     if type(record) is MarketSnapshot:
@@ -567,6 +571,7 @@ def decode(document: str) -> object:
                 "C-109": schema_version,
                 "C-110": "1",
                 "C-111": "1",
+                "C-112": "1",
                 "C-071": schema_version,
                 "C-029": "2",
                 "C-028": "2",

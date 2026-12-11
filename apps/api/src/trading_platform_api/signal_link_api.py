@@ -1,0 +1,290 @@
+"""Local-only C-112 decision–signal links (LM1c, #650; owner-answer:LM1c).
+
+``POST /api/research/decision-journal/{entry_id}/signal-links`` links one
+stored C-107 decision to the C-110 signal it considered. The server reads
+both records, classifies the decision against the signal by the owner's table
+(``learning/signal_link.py``) and appends a C-112 link. A repeat of the same
+decision and signal returns the stored link; a correction names the link it
+supersedes. A signal created after the decision was recorded is refused (no
+hindsight links). ``GET`` on the same path lists the decision's current links.
+
+The scoreboard (LM1b) compares followed / skipped / acted against with each
+signal's C-111 outcome. Research only: no order path, no authority, and a
+link never makes a signal actionable.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from trading_platform_api.contracts.serialization import canonical_json_dumps
+from trading_platform_api.learning.decision_journal import (
+    ResearchDecisionJournalEntry,
+    SnapshotDecisionJournalEntry,
+)
+from trading_platform_api.learning.signal_link import DecisionSignalLink
+from trading_platform_api.lineage.codec import LineageError, LineageKey
+from trading_platform_api.lineage.store import SqlAlchemyLineageStore
+from trading_platform_api.lineage.tables import records
+from trading_platform_api.research.signal_record import SignalRecord
+from trading_platform_api.strategy.contracts import VersionReference
+from trading_platform_api.strategy_api import StrategySignalApiError
+
+LABEL = "RESEARCH — NOT PROVEN (owner decision vs research signal; never actionable)"
+MAX_BODY = 8192
+
+
+def error(status: int, code: str) -> StrategySignalApiError:
+    return StrategySignalApiError(
+        status=status,
+        code=code,
+        title="Decision–signal link rejected",
+        detail="Nothing was recorded.",
+    )
+
+
+def view(link: DecisionSignalLink) -> dict[str, Any]:
+    served: dict[str, Any] = json.loads(canonical_json_dumps(link))
+    return served
+
+
+def current(links: Iterable[DecisionSignalLink]) -> list[DecisionSignalLink]:
+    """The links no other link supersedes."""
+    items = list(links)
+    replaced = {str(item.supersedes.artifact_id) for item in items if item.supersedes}
+    return [item for item in items if str(item.link_id) not in replaced]
+
+
+class LinkBody(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    signal_id: UUID
+    note: str = Field(default="", max_length=2000, strict=True)
+    supersedes_link_id: UUID | None = None
+    correction_reason: str | None = Field(default=None, max_length=2000, strict=True)
+
+
+class SignalLinkStore:
+    """Append-only C-112 store, serialised per decision."""
+
+    def __init__(
+        self,
+        session_factory: Callable[[], AsyncSession],
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ):
+        self.sessions = session_factory
+        self.clock = clock or (lambda: datetime.now(UTC))
+
+    @staticmethod
+    async def _ids(session: AsyncSession, contract: str, record_id: str) -> list[str]:
+        rows = await session.execute(
+            select(records.c.version).where(
+                records.c.contract_id == contract, records.c.record_id == record_id
+            )
+        )
+        found: list[object] = list(rows.scalars().all())
+        return [str(item) for item in found]
+
+    @staticmethod
+    async def _links(session: AsyncSession) -> list[DecisionSignalLink]:
+        ids: list[object] = list(
+            (
+                await session.execute(
+                    select(records.c.record_id).where(
+                        records.c.contract_id == "C-112", records.c.version == "1"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        store = SqlAlchemyLineageStore(session)
+        found: list[DecisionSignalLink] = []
+        for item in ids:
+            record = await store.get(LineageKey("C-112", str(item), "1"))
+            if type(record) is not DecisionSignalLink:
+                raise LineageError("Not a decision–signal link.")
+            found.append(record)
+        return found
+
+    async def all(self) -> list[DecisionSignalLink]:
+        async with self.sessions() as session:
+            return await self._links(session)
+
+    async def for_decision(self, entry_id: UUID) -> list[DecisionSignalLink]:
+        return [
+            item for item in await self.all() if item.decision.artifact_id == entry_id
+        ]
+
+    async def link(
+        self, entry_id: UUID, body: LinkBody
+    ) -> tuple[DecisionSignalLink, bool]:
+        async with self.sessions() as session:
+            async with session.begin():
+                await session.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            func.hashtextextended("C-112:" + str(entry_id), 0)
+                        )
+                    )
+                )
+                store = SqlAlchemyLineageStore(session)
+                versions = [
+                    v
+                    for v in await self._ids(session, "C-107", str(entry_id))
+                    if v in ("1", "2")
+                ]
+                if len(versions) != 1:
+                    raise error(404, "JOURNAL_ENTRY_NOT_FOUND")
+                decision = await store.get(
+                    LineageKey("C-107", str(entry_id), versions[0])
+                )
+                if not isinstance(
+                    decision,
+                    (ResearchDecisionJournalEntry, SnapshotDecisionJournalEntry),
+                ):
+                    raise LineageError("Not a journal entry.")
+                if await self._ids(session, "C-110", str(body.signal_id)) != ["1"]:
+                    raise error(404, "SIGNAL_NOT_FOUND")
+                signal = await store.get(LineageKey("C-110", str(body.signal_id), "1"))
+                if not isinstance(signal, SignalRecord):
+                    raise LineageError("Not a signal record.")
+                if signal.created_at > decision.recorded_at:
+                    raise error(422, "SIGNAL_AFTER_DECISION")
+                mine = current(
+                    item
+                    for item in await self._links(session)
+                    if item.decision.artifact_id == entry_id
+                )
+                same = [
+                    item for item in mine if item.signal.artifact_id == signal.signal_id
+                ]
+                parent: DecisionSignalLink | None = None
+                if body.supersedes_link_id is None:
+                    if body.correction_reason is not None:
+                        raise error(422, "SIGNAL_LINK_REQUEST_INVALID")
+                    if same:
+                        return same[0], False
+                else:
+                    matches = [
+                        item for item in mine if item.link_id == body.supersedes_link_id
+                    ]
+                    if not matches:
+                        raise error(409, "SIGNAL_LINK_NOT_CURRENT")
+                    parent = matches[0]
+                    if same and same[0] is not parent:
+                        raise error(409, "SIGNAL_LINK_EXISTS")
+                link = DecisionSignalLink(
+                    decision=VersionReference(
+                        "C-107",
+                        decision.entry_id,
+                        decision.schema_version,
+                        decision.content_sha256,
+                    ),
+                    signal=VersionReference(
+                        "C-110", signal.signal_id, "1", signal.content_sha256
+                    ),
+                    declared_action=decision.declared_action,
+                    signal_side=signal.side,
+                    decision_recorded_at=decision.recorded_at,
+                    signal_created_at=signal.created_at,
+                    recorded_at=self.clock(),
+                    note=body.note,
+                    supersedes=(
+                        VersionReference(
+                            "C-112", parent.link_id, "1", parent.content_sha256
+                        )
+                        if parent
+                        else None
+                    ),
+                    correction_reason=body.correction_reason if parent else None,
+                )
+                await store.append(link)
+                if await store.get(LineageKey("C-112", str(link.link_id), "1")) != link:
+                    raise LineageError("Link transaction readback failed.")
+        return link, True
+
+
+def create_signal_link_router() -> APIRouter:
+    router = APIRouter(
+        prefix="/api/research/decision-journal", tags=["research-journal"]
+    )
+
+    def service(request: Request) -> SignalLinkStore:
+        settings = request.app.state.settings
+        if settings.mode.value != "research" or settings.environment.value not in {
+            "dev",
+            "test",
+        }:
+            raise error(403, "SIGNAL_LINK_LOCAL_RESEARCH_REQUIRED")
+        store = getattr(request.app.state, "signal_link_store", None)
+        if store is None:
+            raise error(503, "SIGNAL_LINK_STORAGE_UNAVAILABLE")
+        return store
+
+    @router.post("/{entry_id}/signal-links")
+    async def link(entry_id: UUID, request: Request) -> JSONResponse:
+        store = service(request)
+        allowed = request.app.state.allowed_origin
+        if allowed is None or request.headers.get("origin") != allowed:
+            raise error(403, "SIGNAL_LINK_ORIGIN_REQUIRED")
+        if (
+            request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            != "application/json"
+        ):
+            raise error(415, "SIGNAL_LINK_JSON_REQUIRED")
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_BODY:
+                raise error(413, "SIGNAL_LINK_REQUEST_TOO_LARGE")
+            raw.extend(chunk)
+        try:
+            body = LinkBody.model_validate_json(bytes(raw))
+        except ValueError as exc:
+            raise error(422, "SIGNAL_LINK_REQUEST_INVALID") from exc
+        if (body.supersedes_link_id is None) != (body.correction_reason is None) or (
+            body.correction_reason is not None and not body.correction_reason.strip()
+        ):
+            raise error(422, "SIGNAL_LINK_REQUEST_INVALID")
+        try:
+            saved, created = await store.link(entry_id, body)
+        except StrategySignalApiError:
+            raise
+        except (LineageError, ValueError, TypeError) as exc:
+            raise error(422, "SIGNAL_LINK_EVIDENCE_INVALID") from exc
+        except Exception as exc:
+            raise error(503, "SIGNAL_LINK_STORAGE_UNCONFIRMED") from exc
+        return JSONResponse(
+            {"label": LABEL, "created": created, "link": view(saved)},
+            status_code=201 if created else 200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/{entry_id}/signal-links")
+    async def read_links(entry_id: UUID, request: Request) -> JSONResponse:
+        store = service(request)
+        try:
+            links = await store.for_decision(entry_id)
+        except (LineageError, ValueError, TypeError) as exc:
+            raise error(422, "SIGNAL_LINK_EVIDENCE_INVALID") from exc
+        live = current(links)
+        return JSONResponse(
+            {
+                "label": LABEL,
+                "items": [view(item) for item in live],
+                "superseded": len(links) - len(live),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return router
