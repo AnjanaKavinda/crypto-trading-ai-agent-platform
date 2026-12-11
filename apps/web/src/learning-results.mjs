@@ -29,6 +29,12 @@ const isDecimal = (value) => typeof value === "string" && DECIMAL.test(value);
 const optionalDecimal = (value) => value === null || value === undefined || isDecimal(value);
 const isText = (value) => typeof value === "string" && value.length > 0;
 const isCount = (value) => Number.isInteger(value) && value >= 0;
+// #678 review (AGENTS.md, fail closed): a C-107 / C-110 / C-111 / C-112 record
+// is shown only when every authority flag it serves is present and exactly
+// false. All four records serve all three flags (their dataclass fields are
+// serialized in full). The scoreboard serves none, so none is required there.
+export const AUTHORITY_FLAGS = Object.freeze(["qualification_authorized", "approval_authorized", "execution_authorized"]);
+export const noAuthority = (record) => Boolean(record) && AUTHORITY_FLAGS.every((flag) => record[flag] === false);
 
 // ---------- reads (GET only; a failed read keeps the served code and reason) ----------
 export class LearningReadError extends Error {
@@ -89,7 +95,7 @@ export function validateScoreboard(board) {
 }
 export function validateOutcomes(list) {
   const ok = list && typeof list.label === "string" && isCount(list.total) && Array.isArray(list.items)
-    && list.items.every((item) => item && item.execution_authorized === false && ["TRADE", "HORIZON"].includes(item.kind)
+    && list.items.every((item) => noAuthority(item) && ["TRADE", "HORIZON"].includes(item.kind)
       && ["signal_id", "strategy_id", "strategy_version", "market", "symbol", "timeframe", "signal_close_time", "side"].every((key) => isText(item[key]))
       && ["net_return", "gross_return", "funding_return", "return_1", "return_5", "return_20"].every((key) => optionalDecimal(item[key])));
   if (!ok) throw invalid("signal outcomes");
@@ -97,14 +103,14 @@ export function validateOutcomes(list) {
 }
 export function validateJournalPage(page) {
   const ok = page && Array.isArray(page.items) && (page.next_cursor === null || isText(page.next_cursor))
-    && page.items.every((entry) => entry && isText(entry.entry_id) && isText(entry.recorded_at) && isText(entry.declared_action) && entry.execution_authorized === false);
+    && page.items.every((entry) => noAuthority(entry) && isText(entry.entry_id) && isText(entry.recorded_at) && isText(entry.declared_action));
   if (!ok) throw invalid("decision journal");
   return page;
 }
 export function validateLinks(links) {
   const ok = links && Array.isArray(links.items)
     && links.items.every((link) => link && CLASSIFICATIONS.includes(link.classification) && isText(link.signal?.artifact_id)
-      && isText(link.decision?.artifact_id) && isText(link.recorded_at) && isText(link.signal_side) && link.execution_authorized === false);
+      && isText(link.decision?.artifact_id) && isText(link.recorded_at) && isText(link.signal_side) && noAuthority(link));
   if (!ok) throw invalid("decision–signal links");
   return links;
 }
@@ -167,7 +173,8 @@ function select(document, label, options, onChange, control) {
   wrap.append(input);
   return wrap;
 }
-const sides = (counts) => SIDES.filter((side) => side !== "SELL" || counts.SELL > 0).map((side) => `${side} ${counts[side] ?? 0}`).join(" · ");
+// SELL exists only on Futures (USD-M): shown there always, on Spot only if served non-zero.
+const sides = (counts, market) => SIDES.filter((side) => side !== "SELL" || market === "usdm" || counts.SELL > 0).map((side) => `${side} ${counts[side] ?? 0}`).join(" · ");
 export function failClosed(document, parent, error) {
   parent.replaceChildren(el(document, "p", error.message, "lr-error"));
   parent.firstChild.setAttribute("role", "alert");
@@ -176,7 +183,7 @@ export function failClosed(document, parent, error) {
 // ---------- 1. scoreboard ----------
 function stats(document, item) {
   if (!item.trades) return el(document, "span", "0 trades", "lr-none");
-  const node = el(document, "span", `${item.trades} trade${item.trades === 1 ? "" : "s"} · win rate `);
+  const node = el(document, "span", `${item.trades} trade${item.trades === 1 ? "" : "s"} (${TRADE_BASIS}) · win rate `);
   node.append(value(document, item.win_rate), " · expectancy ", value(document, item.expectancy));
   return node;
 }
@@ -195,7 +202,7 @@ function splitRows(document, group) {
   column("By BTC 200-day trend", Object.entries(group.by_btc_trend).map(([tag, item]) => [human(tag), stats(document, item)]));
   column("By volatility (own 1-year terciles)", Object.entries(group.by_volatility).map(([tag, item]) => [human(tag), stats(document, item)]));
   const horizons = group.no_trade_horizons;
-  column(`NO_TRADE / EXIT: what price did next (${horizons.signals} signal${horizons.signals === 1 ? "" : "s"})`,
+  column(`NO_TRADE / EXIT: what price did next, mean ${HORIZON_BASIS} (${horizons.signals} signal${horizons.signals === 1 ? "" : "s"})`,
     [["After 1 bar", value(document, horizons.mean_return_1)], ["After 5 bars", value(document, horizons.mean_return_5)], ["After 20 bars", value(document, horizons.mean_return_20)]]);
   return box;
 }
@@ -220,7 +227,7 @@ export function renderScoreboard(document, parent, board, filters = { market: ""
     cell(document, row, marketName(group.market));
     cell(document, row, group.symbol);
     cell(document, row, group.timeframe);
-    cell(document, row, sides(group.signals_by_side));
+    cell(document, row, sides(group.signals_by_side, group.market));
     cell(document, row, `${group.first_signal_close.slice(0, 10)} → ${group.last_signal_close.slice(0, 10)}`);
     const t = group.trades;
     cell(document, row, String(t.trades));
@@ -252,10 +259,18 @@ export function renderScoreboard(document, parent, board, filters = { market: ""
 }
 
 // ---------- 2. signal outcomes (settled, C-111) ----------
+// #678 review: each result states its basis. A trade is net after its costs and
+// funding; a NO_TRADE / EXIT horizon is close to close, with no costs (nothing traded).
+export const TRADE_BASIS = "net after costs and funding";
+export const HORIZON_BASIS = "close-to-close, no costs";
 function outcomeResult(document, item) {
-  if (item.kind === "TRADE") return value(document, item.net_return);
-  const node = el(document, "span", "1 / 5 / 20 bars: ");
-  node.append(value(document, item.return_1), " / ", value(document, item.return_5), " / ", value(document, item.return_20));
+  if (item.kind === "TRADE") {
+    const node = el(document, "span", undefined, "lr-result");
+    node.append(value(document, item.net_return), el(document, "span", ` ${TRADE_BASIS}`, "lr-basis"));
+    return node;
+  }
+  const node = el(document, "span", "1 / 5 / 20 bars: ", "lr-result");
+  node.append(value(document, item.return_1), " / ", value(document, item.return_5), " / ", value(document, item.return_20), el(document, "span", ` ${HORIZON_BASIS}`, "lr-basis"));
   return node;
 }
 // The existing desk deep link (?instrument&timeframe#charts, UR3) for Spot coins on the desk; Futures has none.
@@ -276,8 +291,8 @@ function outcomeDetail(document, item) {
   box.append(el(document, "h4", `${strategyName(item)} · ${marketName(item.market)} ${item.symbol} ${item.timeframe} · ${item.side} · signal ${utc(item.signal_close_time)} UTC`));
   const facts = item.kind === "TRADE"
     ? [["Entry", `${utc(item.entry_time)} UTC at ${item.entry_fill ?? "—"}`], ["Exit (replayed rule)", `${utc(item.exit_time)} UTC at ${item.exit_fill ?? "—"} · ${item.exit_reason ?? "—"}`], ["Bars held", item.bars_held ?? "—"],
-      ["Gross return", value(document, item.gross_return)], ["Funding", value(document, item.funding_return)], ["Net return (after costs and funding)", value(document, item.net_return)]]
-    : [["After 1 bar", value(document, item.return_1)], ["After 5 bars", value(document, item.return_5)], ["After 20 bars", value(document, item.return_20)]];
+      ["Gross return (price only, before costs and funding)", value(document, item.gross_return)], ["Funding (USD-M; included in net)", value(document, item.funding_return)], [`Net return (${TRADE_BASIS.replace("net ", "")})`, value(document, item.net_return)]]
+    : [[`After 1 bar (${HORIZON_BASIS})`, value(document, item.return_1)], [`After 5 bars (${HORIZON_BASIS})`, value(document, item.return_5)], [`After 20 bars (${HORIZON_BASIS})`, value(document, item.return_20)]];
   facts.push(["Max adverse / favourable excursion", (() => { const n = el(document, "span"); n.append(value(document, item.max_adverse_excursion), " / ", value(document, item.max_favourable_excursion)); return n; })()],
     ["Costs", `fee ${item.fee_bps ?? "—"} bps · slippage ${item.slippage_bps ?? "—"} bps`], ["Regime at the signal", `BTC ${human(item.regime_btc_trend ?? "—")} · volatility ${human(item.regime_volatility ?? "—")}`],
     ["Validation stage", item.validation_stage ?? "—"], ["Candles", `${utc(item.candles_first_open)} → ${utc(item.candles_last_open)} UTC · ${item.candles_sha256 ?? "—"}`], ["Computed", `${utc(item.computed_at)} UTC`], ["Signal", item.signal_id]);
@@ -305,7 +320,7 @@ export function renderOutcomes(document, parent, list, { filters = {}, symbols =
   }
   const shown = list.items.filter((item) => (!filters.strategy || item.strategy_id === filters.strategy) && (!filters.symbol || item.symbol === filters.symbol)
     && (!filters.market || item.market === filters.market) && (!filters.status || filters.status === "settled"));
-  const { wrap, body } = table(document, ["Signal time (UTC)", "Strategy", "Coin", "Side", "Outcome", "Net result (after costs)", "Flags", ""], "Signal outcomes");
+  const { wrap, body } = table(document, ["Signal time (UTC)", "Strategy", "Coin", "Side", "Outcome", "Result", "Flags", ""], "Signal outcomes");
   for (const item of shown) {
     const row = el(document, "tr", undefined, "lr-outcome");
     row.dataset.signal = item.signal_id;
@@ -342,8 +357,10 @@ function comparison(document, board) {
   const box = el(document, "div", undefined, "lr-comparison");
   const groups = (board?.groups ?? []).filter((group) => group.owner_decisions && Object.values(group.owner_decisions).some((item) => item.decisions > 0));
   const note = el(document, "p", "Links made after the outcome was known: ", "lr-muted");
-  note.append(notServed(document, "Linked after outcome mark"), " — the counts below are exactly as served and include every current link.");
+  note.append(notServed(document, "Linked after outcome mark"));
   if (board === null) { box.append(el(document, "p", "The scoreboard could not be read, so no comparison is shown.", "lr-muted"), note); return box; }
+  // Only where counts are shown: they are as served and include every current link.
+  note.append(" — the counts are exactly as served and include every current link.");
   if (board.decision_links === null || board.decision_links === undefined) {
     box.append(el(document, "p", "The decision–signal link store is not available on this API, so no comparison is served.", "lr-muted"));
     return box;
@@ -362,8 +379,8 @@ function comparison(document, board) {
       const content = el(document, "span", `${item?.decisions ?? 0}`);
       if (item?.compared === false) content.append(el(document, "span", " (counted, not compared)", "lr-muted"));
       else if (item) {
-        if (item.signal_trades) { content.append(" · mean net "); content.append(value(document, item.mean_signal_net_return)); }
-        if (item.signal_horizons?.signals) { content.append(" · after 20 bars "); content.append(value(document, item.signal_horizons.mean_return_20)); }
+        if (item.signal_trades) { content.append(` · mean ${TRADE_BASIS} `); content.append(value(document, item.mean_signal_net_return)); }
+        if (item.signal_horizons?.signals) { content.append(` · mean after 20 bars, ${HORIZON_BASIS} `); content.append(value(document, item.signal_horizons.mean_return_20)); }
       }
       cell(document, row, content).dataset.classification = tag;
     }
@@ -487,7 +504,8 @@ export async function bootstrapLearning({ document, fetcher = globalThis.fetch }
       try {
         const served = await readJson(fetcher, SIGNAL_PATH(id));
         const record = served?.signal;
-        if (record && isText(record.strategy_id) && isText(record.symbol) && isText(record.timeframe)) signals.set(id, record);
+        // Same rule for the C-110 record: a non-conforming one is not used (the row keeps the link's side and id).
+        if (noAuthority(record) && isText(record.strategy_id) && isText(record.symbol) && isText(record.timeframe)) signals.set(id, record);
       } catch { /* the row keeps the link's own side and id */ }
     }));
     renderDecisions(document, decisionsBox, { entries: page.items, links, outcomes: byOutcome, signals, board });

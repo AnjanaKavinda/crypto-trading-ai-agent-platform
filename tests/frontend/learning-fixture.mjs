@@ -33,7 +33,7 @@ const outcome = (id, changes) => ({ signal_id: id, strategy_id: "ema-cross-1d", 
   exit_fill: "2702.3", exit_reason: "SIGNAL_EXIT", bars_held: 6, gross_return: "0.0222", funding_return: null, net_return: "0.0192", return_1: null, return_5: null, return_20: null,
   max_adverse_excursion: "-0.004", max_favourable_excursion: "0.031", fee_bps: "10", slippage_bps: "5", regime_btc_trend: "BELOW_200D", regime_volatility: "MID",
   candles_sha256: "c".repeat(64), candles_first_open: "2026-01-01T00:00:00.000000Z", candles_last_open: "2026-12-03T00:00:00.000000Z", computed_at: "2026-12-04T05:00:00.000000Z",
-  execution_authorized: false, label: "RESEARCH — NOT PROVEN (simulated outcome; never makes a signal actionable)", ...changes });
+  qualification_authorized: false, approval_authorized: false, execution_authorized: false, label: "RESEARCH — NOT PROVEN (simulated outcome; never makes a signal actionable)", ...changes });
 export const outcomes = () => ({
   label: "RESEARCH — NOT PROVEN (simulated outcome; never makes a signal actionable)", total: 3,
   items: [
@@ -45,18 +45,18 @@ export const outcomes = () => ({
 });
 const ref = (type, id) => ({ artifact_type: type, artifact_id: id, version: "1", content_sha256: "d".repeat(64) });
 export const journal = () => ({ next_cursor: null, items: [
-  { entry_id: ENTRY.linked, schema_version: "2", recorded_at: "2026-12-06T09:05:00Z", declared_action: "TRADE_INTENT", execution_authorized: false,
+  { entry_id: ENTRY.linked, schema_version: "2", recorded_at: "2026-12-06T09:05:00Z", declared_action: "TRADE_INTENT", qualification_authorized: false, approval_authorized: false, execution_authorized: false,
     snapshot_observation: { instrument_id: "PAXG-USDT-SPOT", timeframe: "1d" } },
-  { entry_id: ENTRY.second, schema_version: "1", recorded_at: "2026-11-25T18:40:00Z", declared_action: "NO_TRADE", execution_authorized: false },
-  { entry_id: ENTRY.unlinked, schema_version: "1", recorded_at: "2026-12-04T08:30:00Z", declared_action: "TRADE_INTENT", execution_authorized: false },
+  { entry_id: ENTRY.second, schema_version: "1", recorded_at: "2026-11-25T18:40:00Z", declared_action: "NO_TRADE", qualification_authorized: false, approval_authorized: false, execution_authorized: false },
+  { entry_id: ENTRY.unlinked, schema_version: "1", recorded_at: "2026-12-04T08:30:00Z", declared_action: "TRADE_INTENT", qualification_authorized: false, approval_authorized: false, execution_authorized: false },
 ] });
 const link = (entry, signal, classification, side) => ({ link_id: `${entry.slice(0, 8)}-0000-4000-8000-000000000000`, decision: ref("C-107", entry), signal: ref("C-110", signal),
   declared_action: "TRADE_INTENT", signal_side: side, classification, decision_recorded_at: "2026-12-06T09:05:00Z", signal_created_at: "2026-11-27T00:10:00Z",
-  recorded_at: "2026-12-06T09:06:00Z", note: "", supersedes: null, correction_reason: null, execution_authorized: false });
+  recorded_at: "2026-12-06T09:06:00Z", note: "", supersedes: null, correction_reason: null, qualification_authorized: false, approval_authorized: false, execution_authorized: false });
 export const links = { [ENTRY.linked]: [link(ENTRY.linked, ID.trade, "FOLLOWED", "BUY")], [ENTRY.second]: [link(ENTRY.second, ID.linkedNoOutcome, "SKIPPED", "BUY")], [ENTRY.unlinked]: [] };
 export const score = { protocol: { protocol_id: "owner-results", version: 1, min_trades: 30, max_drawdown: "0.30", min_profit_factor: "1.20", no_trade_horizon_days: 7 },
   protocol_sha256: "e".repeat(64), verdict: { status: "INCONCLUSIVE", reasons: ["INSUFFICIENT_SAMPLE: 2 closed trades < 30"] },
   trades: { counted: 2, win_rate: "0.5", expectancy: "0.01", profit_factor: null, total_return: "0.02", max_drawdown: "0.01", net_result_usdt: "12", items: [], excluded: [] },
   baselines: { CASH: { status: "AVAILABLE", total_return: "0" }, BUY_AND_HOLD: { status: "UNAVAILABLE", reason: "NO_TRADES", total_return: null } },
-  no_trade_decisions: { status: "UNAVAILABLE", reason: "NONE_YET", horizon_days: 7, decisions: 0, items: [] }, trade_facts_verified: false, execution_authorized: false };
+  no_trade_decisions: { status: "UNAVAILABLE", reason: "NONE_YET", horizon_days: 7, decisions: 0, items: [] }, trade_facts_verified: false, qualification_authorized: false, approval_authorized: false, execution_authorized: false };
 
