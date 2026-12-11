@@ -51,7 +51,10 @@ from trading_platform_api.research.signal_outcome import (
     trade_outcome,
 )
 from trading_platform_api.research.signal_record import SignalRecord
-from trading_platform_api.research.signal_scoreboard import scoreboard
+from trading_platform_api.research.signal_scoreboard import (
+    linked_after_outcome,
+    scoreboard,
+)
 from trading_platform_api.signal_link_api import current
 from trading_platform_api.signal_store import SignalStore
 from trading_platform_api.spot_research import SpotResearchError
@@ -61,6 +64,9 @@ from trading_platform_api.strategy_api import StrategySignalApiError
 
 LABEL = "RESEARCH — NOT PROVEN (simulated outcome; never makes a signal actionable)"
 MAX_PER_RUN = 5000
+# LM1d (#676): bounded reads for the outcomes list's extras.
+EXIT_SCAN = 5000
+PENDING_SCAN = 2000
 BTC_SYMBOL = "BTCUSDT"
 # The regime tag's daily history: 20 + 365 days of volatility, and the 200-day
 # BTC average, plus the signal day itself.
@@ -417,6 +423,64 @@ def view(record: SignalOutcomeRecord) -> dict[str, Any]:
     return served
 
 
+def stored_exits(
+    signals: list[SignalRecord],
+) -> dict[tuple[str, str, str, str, str], list[datetime]]:
+    """Stored EXIT signal closes per strategy version x market x symbol x
+    timeframe, oldest first."""
+    found: dict[tuple[str, str, str, str, str], list[datetime]] = {}
+    for item in signals:
+        if item.side == "EXIT":
+            found.setdefault(item.natural_key()[:5], []).append(item.candle_close_time)
+    for closes in found.values():
+        closes.sort()
+    return found
+
+
+def replay_exit(
+    record: SignalOutcomeRecord,
+    exits: dict[tuple[str, str, str, str, str], list[datetime]],
+) -> dict[str, Any]:
+    """LM1d: for a BUY/SELL outcome, whether the replayed exit differs from
+    the first stored EXIT signal after the entry signal. An open exit fills at
+    the open that follows the EXIT signal's close, so they agree when that
+    close equals the replayed ``exit_time``. None when no EXIT is stored (or
+    for a horizon)."""
+    if record.kind != "TRADE":
+        return {"replay_exit_differs": None, "stored_exit_time": None}
+    key = (
+        record.strategy_id,
+        record.strategy_version,
+        record.market,
+        record.symbol,
+        record.timeframe,
+    )
+    later = [at for at in exits.get(key, []) if at > record.signal_close_time]
+    if not later:
+        return {"replay_exit_differs": None, "stored_exit_time": None}
+    return {
+        "replay_exit_differs": later[0] != record.exit_time,
+        "stored_exit_time": later[0].isoformat(),
+    }
+
+
+def pending_view(signal: SignalRecord) -> dict[str, Any]:
+    """LM1d: a signal with no stored outcome yet."""
+    return {
+        "label": LABEL,
+        "status": "pending",
+        "signal_id": str(signal.signal_id),
+        "strategy_id": signal.strategy_id,
+        "strategy_version": signal.strategy_version,
+        "market": signal.market,
+        "symbol": signal.symbol,
+        "timeframe": signal.timeframe,
+        "side": signal.side,
+        "signal_close_time": signal.candle_close_time.isoformat(),
+        "signal_created_at": signal.created_at.isoformat(),
+    }
+
+
 def create_signal_outcome_router(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> APIRouter:
@@ -468,31 +532,52 @@ def create_signal_outcome_router(
         symbol: str | None = Query(default=None, max_length=20),
         timeframe: str | None = Query(default=None, max_length=8),
         limit: int = Query(default=200, ge=1, le=2000),
+        include_pending: bool = Query(default=False),
     ) -> JSONResponse:
         local(request)
-        _, outcomes = stores(request)
+        signals, outcomes = stores(request)
+
+        def wanted(item: SignalOutcomeRecord | SignalRecord) -> bool:
+            return (
+                (strategy_id is None or item.strategy_id == strategy_id)
+                and (symbol is None or item.symbol == symbol)
+                and (timeframe is None or item.timeframe == timeframe)
+            )
+
         try:
             items = await outcomes.all()
+            chosen = [item for item in items if wanted(item)]
+            chosen.sort(
+                key=lambda item: (item.signal_close_time, item.outcome_id),
+                reverse=True,
+            )
+            page = chosen[:limit]
+            exits = (
+                stored_exits(await signals.recent(EXIT_SCAN))
+                if any(item.kind == "TRADE" for item in page)
+                else {}
+            )
+            pending: list[SignalRecord] = []
+            if include_pending:
+                for signal_id in await outcomes.pending_signal_ids(PENDING_SCAN):
+                    signal = await signals.get(signal_id)
+                    if wanted(signal):
+                        pending.append(signal)
+                pending.sort(
+                    key=lambda item: (item.candle_close_time, str(item.signal_id)),
+                    reverse=True,
+                )
         except LineageError as exc:
             raise error(422, "SIGNAL_OUTCOMES_EVIDENCE_INVALID") from exc
-        chosen = [
-            item
-            for item in items
-            if (strategy_id is None or item.strategy_id == strategy_id)
-            and (symbol is None or item.symbol == symbol)
-            and (timeframe is None or item.timeframe == timeframe)
-        ]
-        chosen.sort(
-            key=lambda item: (item.signal_close_time, item.outcome_id), reverse=True
-        )
-        return JSONResponse(
-            {
-                "label": LABEL,
-                "total": len(chosen),
-                "items": [view(item) for item in chosen[:limit]],
-            },
-            headers={"Cache-Control": "no-store"},
-        )
+        content: dict[str, Any] = {
+            "label": LABEL,
+            "total": len(chosen),
+            "items": [{**view(item), **replay_exit(item, exits)} for item in page],
+        }
+        if include_pending:
+            content["pending_total"] = len(pending)
+            content["pending"] = [pending_view(item) for item in pending[:limit]]
+        return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
     @router.get("/scoreboard")
     async def read_scoreboard(
@@ -511,7 +596,8 @@ def create_signal_outcome_router(
             links = current(await link_store.all()) if link_store else None
         except LineageError as exc:
             raise error(422, "SIGNAL_OUTCOMES_EVIDENCE_INVALID") from exc
-        with_outcome = {item.signal_id for item in items}
+        by_signal = {item.signal_id: item for item in items}
+        with_outcome = set(by_signal)
         chosen = [
             item
             for item in items
@@ -538,6 +624,14 @@ def create_signal_outcome_router(
                                 1
                                 for link in links
                                 if link.signal.artifact_id not in with_outcome
+                            ),
+                            # LM1d: left out of every owner-decision comparison.
+                            "excluded_after_outcome": sum(
+                                1
+                                for link in links
+                                if linked_after_outcome(
+                                    link, by_signal.get(link.signal.artifact_id)
+                                )
                             ),
                         }
                     ),

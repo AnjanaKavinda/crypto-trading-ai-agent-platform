@@ -19,6 +19,10 @@ recomputed or estimated):
   ACTED_AGAINST), each with the count and the mean outcome of the signals
   concerned: net return for trades, 1/5/20-bar returns for horizons.
   DIRECTION_NOT_RECORDED is counted, never compared.
+- **linked after the outcome** (LM1d, #676, ``owner-answer:lm1c-after-outcome``):
+  a link recorded at or after its signal's outcome became known
+  (``outcome_known_at``) is left out of the comparison; each classification
+  serves how many were left out.
 
 Every group is labelled "research — not proven" unless its most recent
 outcome's signal was at FORWARD_PASS. A scoreboard is for learning and for
@@ -28,6 +32,7 @@ proposing pre-registered studies; it never makes a signal actionable.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -36,8 +41,10 @@ from trading_platform_api.learning.signal_link import (
     CLASSIFICATIONS,
     DecisionSignalLink,
 )
+from trading_platform_api.research.candles import TIMEFRAME_SECONDS
 from trading_platform_api.research.signal_outcome import (
     BTC_TRENDS,
+    HORIZONS,
     VOLATILITY_TERCILES,
     SignalOutcomeRecord,
 )
@@ -87,20 +94,56 @@ def _horizons(items: Sequence[SignalOutcomeRecord]) -> dict[str, Any]:
     }
 
 
+def outcome_known_at(outcome: SignalOutcomeRecord) -> datetime:
+    """When a stored C-111 outcome became known (LM1d, #676).
+
+    A trade's outcome is known at its replayed exit (``exit_time``: the open of
+    the exit bar, where an open exit fills and from which a stop can fill). A
+    NO_TRADE / EXIT horizon is known when its last horizon bar closes: the
+    signal close plus 20 bars. Never ``computed_at``, which is only when the
+    outcome job ran.
+    """
+    if outcome.kind == "TRADE":
+        assert outcome.exit_time is not None
+        return outcome.exit_time
+    step = timedelta(seconds=TIMEFRAME_SECONDS[outcome.timeframe])
+    return outcome.signal_close_time + HORIZONS[-1] * step
+
+
+def linked_after_outcome(
+    link: DecisionSignalLink, outcome: SignalOutcomeRecord | None
+) -> bool | None:
+    """True when the link was recorded at or after its signal's outcome became
+    known; None while no outcome is stored (it is decided once one is)."""
+    if outcome is None:
+        return None
+    return link.recorded_at >= outcome_known_at(outcome)
+
+
 def owner_decisions(
     links: Sequence[DecisionSignalLink],
     outcomes: dict[UUID, SignalOutcomeRecord],
 ) -> dict[str, Any]:
-    """Each classification with the outcomes of the signals it concerns."""
+    """Each classification with the outcomes of the signals it concerns.
+
+    Links recorded after their signal's outcome was known are excluded from
+    the counts and means and counted in ``excluded_after_outcome``.
+    """
     result: dict[str, Any] = {}
     for tag in CLASSIFICATIONS:
-        chosen = [
-            outcomes[link.signal.artifact_id]
+        mine = [
+            (link, outcomes[link.signal.artifact_id])
             for link in links
             if link.classification == tag and link.signal.artifact_id in outcomes
         ]
+        chosen = [item for link, item in mine if not linked_after_outcome(link, item)]
+        excluded = len(mine) - len(chosen)
         if tag == "DIRECTION_NOT_RECORDED":
-            result[tag] = {"decisions": len(chosen), "compared": False}
+            result[tag] = {
+                "decisions": len(chosen),
+                "compared": False,
+                "excluded_after_outcome": excluded,
+            }
             continue
         trades = [
             item.net_return
@@ -113,6 +156,7 @@ def owner_decisions(
             "signal_trades": len(trades),
             "mean_signal_net_return": _mean(trades),
             "signal_horizons": _horizons([i for i in chosen if i.kind == "HORIZON"]),
+            "excluded_after_outcome": excluded,
         }
     return result
 
