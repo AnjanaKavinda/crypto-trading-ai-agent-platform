@@ -147,9 +147,19 @@ test("F1 + H1: Futures Single chart draws the OF2 perpetual candles, labelled 'R
     await page.waitForFunction(() => /RESEARCH DATA as of 2026-12-07T10:00:00Z/.test(document.querySelector("#of-evidence")?.textContent ?? ""));
     assert.match(await page.locator("#of-readiness-rows").textContent(), /Served: RESEARCH DATA as of 2026-12-07T10:00:00Z/);
     assert.equal(await page.locator("#plain-reading").isVisible(), false, "no Spot plain reading under a Futures chart");
-    // Back to Spot: the chip shows the Spot snapshot again.
+    // Review on #657: the heading names the perpetual, and Record my decision offers no recording control on Futures.
+    assert.equal(await page.locator("#chart-heading").innerText(), "BTCUSDT PERP");
+    await page.locator("#of-tab-decision").click();
+    assert.equal(await page.locator("#decision-note").innerText(), "Record my decision — Spot only: decisions are recorded against a validated Spot snapshot; Futures research data is not a recordable snapshot yet.");
+    assert.equal(await page.locator("#decision-body").locator("input, select, textarea, button").count(), 0, "no recording control on Futures");
+    // Back to Spot: the chip shows the Spot snapshot again, and the panel records against the snapshot on screen.
     await page.locator('#of-market [data-market="spot"]').click();
     await page.waitForFunction(() => /VALID · fresh · BTC 4h/.test(document.querySelector("#desk-freshness").textContent));
+    assert.equal(await page.locator("#chart-heading").innerText(), "BTC/USDT");
+    await page.waitForFunction(() => /^For BTCUSDT · 4h · snapshot /.test(document.querySelector("#decision-note")?.textContent ?? ""));
+    const onScreen = (await page.locator("#snapshot-status").getAttribute("title")).match(/^Snapshot (\S+)\./)[1];
+    assert.match(await page.locator("#decision-note").innerText(), new RegExp(`snapshot ${onScreen} \\(quality VALID\\)`), "the snapshot on screen");
+    assert.ok(await page.locator("#decision-body").locator("input, select, textarea, button").count() > 0, "recording controls on Spot");
     assert.ok(requests.every((request) => request.method === "GET"), "read only");
   } finally {
     await page.close();

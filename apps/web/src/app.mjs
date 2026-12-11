@@ -11,6 +11,7 @@ import { browserStudy } from "./study-series.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
+import { symbolButtonLabel } from "./desk-symbols.mjs";
 import { FUTURES_LIMIT, fundingBasis, futuresChip, futuresSource, markPoints, readFutures } from "./futures-data.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
@@ -229,9 +230,20 @@ const pairLabel = (symbol) => String(symbol ?? "").replace(/USDT$/, "/USDT");
 
 // U2j: "Record my decision" binds the journal (C-107v2) to the exact snapshot
 // on screen. The quick form is ready as soon as the snapshot is eligible.
+// #652 review: on Futures the chart shows research data, not a recordable
+// snapshot, so the panel offers no recording control (it never records
+// against a Spot snapshot that is not on screen).
+export const FUTURES_DECISION_REASON = "Record my decision — Spot only: decisions are recorded against a validated Spot snapshot; Futures research data is not a recordable snapshot yet.";
 function renderDecisionPanel(snapshot) {
-  const eligibility = snapshotDecisionEligibility(snapshot);
   $("#decision-body").replaceChildren();
+  if (document.body.dataset.market === "futures") {
+    $("#decision-note").textContent = FUTURES_DECISION_REASON;
+    $("#decision-note").dataset.state = "warning";
+    $("#decision-note").dataset.gate = "futures";
+    return;
+  }
+  delete $("#decision-note").dataset.gate;
+  const eligibility = snapshotDecisionEligibility(snapshot);
   $("#decision-note").textContent = eligibility.ok
     ? `For ${snapshot.symbol} · ${snapshot.timeframe} · snapshot ${eligibility.target.snapshot_id} (quality VALID).`
     : eligibility.reason;
@@ -2000,6 +2012,8 @@ export async function mountCharts({ desk }) {
     const interval = chartTimeframe();
     if (!futuresView() || !symbol || !interval) return;
     const key = `${symbol}|${interval}`;
+    const heading = $("#chart-heading");
+    if (heading) heading.textContent = symbolButtonLabel("futures", symbol);
     if (futuresState.key === key) return;
     futuresState = { key, loading: true, error: null, source: null };
     showFuturesChip();
@@ -2027,7 +2041,13 @@ export async function mountCharts({ desk }) {
     status.dataset.key = `futures|${futuresState.key}`;
   };
   globalThis.document?.addEventListener("desk:freshness", () => showFuturesChip());
-  globalThis.document?.addEventListener("desk:market", () => { if (futuresView()) { renderChart(snapshot, preferences); showFuturesChip(); } });
+  globalThis.document?.addEventListener("desk:market", () => {
+    if (futuresView()) { renderChart(snapshot, preferences); showFuturesChip(); }
+    // #652 review: the decision panel and heading follow the market (Spot restores the snapshot on screen).
+    renderDecisionPanel(snapshot);
+    if (liveTimeframe) applyLiveOnlyGates();
+    syncSelectionLists();
+  });
   MAIN_CHART.beforeRender = () => { if (futuresView()) void loadFutures(); };
   MAIN_CHART.blockedText = () => {
     if (!futuresView() || futuresState.source) return null;
@@ -2317,7 +2337,7 @@ export async function mountCharts({ desk }) {
     if (chartBanner) chartBanner.hidden = true;
     $("#decision-body")?.replaceChildren();
     const decisionNote = $("#decision-note");
-    if (decisionNote) {
+    if (decisionNote && !futuresView()) {
       decisionNote.textContent = `Record my decision — ${reason}`;
       decisionNote.dataset.state = "warning";
     }
@@ -2600,7 +2620,9 @@ export async function mountCharts({ desk }) {
       button.setAttribute("aria-pressed", String(button.dataset.timeframe === chartTimeframe()));
     }
     const symbol = symbols.find((item) => item.instrument_id === selected.instrumentId)?.symbol;
-    $("#chart-heading").textContent = symbol ? pairLabel(symbol) : "Chart";
+    // #652 review: under Futures the heading names the perpetual, as the symbol button does.
+    const perp = futuresView() ? futuresSymbol() : null;
+    $("#chart-heading").textContent = perp ? symbolButtonLabel("futures", perp) : symbol ? pairLabel(symbol) : "Chart";
     refreshChartMenus();
   };
   // The symbol picker reads prices from the shared stored-snapshot read.
