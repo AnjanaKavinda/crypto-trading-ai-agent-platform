@@ -380,9 +380,9 @@ def create_signal_link_router() -> APIRouter:
             outcome = (await outcomes_of(request, [saved.signal.artifact_id]))[
                 saved.signal.artifact_id
             ]
-        except (LineageError, ValueError, TypeError):
-            # The link is stored; its mark is served as undetermined (None)
-            # rather than reporting a stored link as rejected.
+        except Exception:  # noqa: BLE001 - best effort after the link is stored
+            # The link is stored; any failure to read its outcome serves the
+            # mark as undetermined (None) rather than a stored link as failed.
             outcome = None
         return JSONResponse(
             {"label": LABEL, "created": created, "link": view(saved, outcome)},

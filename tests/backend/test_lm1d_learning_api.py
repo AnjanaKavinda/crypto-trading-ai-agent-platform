@@ -96,22 +96,33 @@ def test_replayed_exit_against_the_stored_exit() -> None:
     assert replay_exit(trade, same) == {
         "replay_exit_differs": False,
         "stored_exit_time": trade.exit_time.isoformat(),
+        "stored_exit_lookup": "FOUND",
     }
     later = trade.exit_time + 2 * DAY
     older = trade.signal_close_time - DAY  # before the entry: not this trade's
     other = stored_exits([Signal("EXIT", later), Signal("EXIT", older)])
     assert replay_exit(trade, other)["replay_exit_differs"] is True
     assert replay_exit(trade, other)["stored_exit_time"] == later.isoformat()
-    unstored = {"replay_exit_differs": None, "stored_exit_time": None}
-    assert replay_exit(trade, {}) == unstored
-    assert replay_exit(outcome(1, side="NO_TRADE"), same) == unstored
+    unknown = {"replay_exit_differs": None, "stored_exit_time": None}
+    assert replay_exit(trade, {}) == {**unknown, "stored_exit_lookup": "NONE_STORED"}
+    # Codex on #681: a capped scan that found no EXIT says so, never "none".
+    assert replay_exit(trade, {}, complete=False) == {
+        **unknown,
+        "stored_exit_lookup": "NOT_SCANNED",
+    }
+    assert replay_exit(outcome(1, side="NO_TRADE"), same) == {
+        **unknown,
+        "stored_exit_lookup": "NOT_APPLICABLE",
+    }
 
 
 class FakeSignals:
     def __init__(self, items: list[Signal]):
         self.items = {str(item.signal_id): item for item in items}
+        self.since: list[datetime] = []
 
-    async def recent(self, limit: int) -> list[Signal]:
+    async def created_since(self, since: datetime, limit: int) -> list[Signal]:
+        self.since.append(since)
         return list(self.items.values())[:limit]
 
     async def get(self, signal_id: str) -> Signal:
@@ -123,7 +134,10 @@ class FakeOutcomeStore(FakeOutcomes):
         super().__init__(items)
         self.pending = pending
 
-    async def pending_signal_ids(self, limit: int) -> list[str]:
+    async def pending_signal_ids(
+        self, limit: int, *, newest_first: bool = False
+    ) -> list[str]:
+        assert newest_first  # Codex on #681: the newest pending are scanned
         return self.pending[:limit]
 
 
@@ -139,7 +153,8 @@ def test_outcomes_list_serves_the_flag_and_pending_rows_on_request() -> None:
     elsewhere.created_at = waiting.created_at
     with client_for(FakeSpot()) as client:  # type: ignore[arg-type]
         app = client.app
-        app.state.signal_store = FakeSignals([exit_signal, waiting, elsewhere])  # type: ignore[attr-defined]
+        fake = FakeSignals([exit_signal, waiting, elsewhere])
+        app.state.signal_store = fake  # type: ignore[attr-defined]
         app.state.signal_outcome_store = FakeOutcomeStore(  # type: ignore[attr-defined]
             [trade], [str(waiting.signal_id), str(elsewhere.signal_id)]
         )
@@ -147,11 +162,13 @@ def test_outcomes_list_serves_the_flag_and_pending_rows_on_request() -> None:
         assert set(plain) == {"label", "total", "items"}  # unchanged by default
         assert plain["items"][0]["replay_exit_differs"] is False
         assert plain["items"][0]["net_return"] == "0.01"
+        assert fake.since == [trade.signal_close_time]  # only later signals
         served = client.get(
             "/api/research/signal-outcomes",
             params={"include_pending": "true", "symbol": "BTCUSDT"},
         ).json()
     assert served["pending_total"] == 1  # the ETHUSDT signal is filtered out
+    assert served["pending_scan_complete"] is True
     row = served["pending"][0]
     assert row["status"] == "pending" and row["signal_id"] == str(waiting.signal_id)
     assert row["signal_created_at"] == waiting.created_at.isoformat()
@@ -186,6 +203,19 @@ def test_link_responses_carry_the_mark() -> None:
         )
         assert posted.status_code == 201
         assert posted.json()["link"]["linked_after_outcome"] is True
+
+        class Broken:
+            async def find(self, signal_id: str):
+                raise ConnectionError("SYNTHETIC driver failure")
+
+        # Codex on #681: the link is stored, so a failed outcome read after it
+        # serves the mark as undetermined, never the stored link as failed.
+        app.state.signal_outcome_store = Broken()  # type: ignore[attr-defined]
+        saved = client.post(
+            path, json={"signal_id": str(won.signal_id)}, headers={"Origin": origin}
+        )
+        assert saved.status_code == 201
+        assert saved.json()["link"]["linked_after_outcome"] is None
 
 
 def test_candidates_are_the_signals_the_post_accepts(

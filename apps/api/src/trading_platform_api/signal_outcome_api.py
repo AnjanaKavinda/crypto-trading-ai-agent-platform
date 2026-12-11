@@ -145,8 +145,11 @@ class SignalOutcomeStore:
                 return None
             return await self._read(SqlAlchemyLineageStore(session), signal_id)
 
-    async def pending_signal_ids(self, limit: int) -> list[str]:
-        """C-110 signals without a C-111 outcome, oldest first."""
+    async def pending_signal_ids(
+        self, limit: int, *, newest_first: bool = False
+    ) -> list[str]:
+        """C-110 signals without a C-111 outcome, oldest first (or newest
+        first: LM1d's outcomes list shows the newest pending signals)."""
         outcome = records.alias("outcome")
         async with self.sessions() as session:
             rows = await session.execute(
@@ -161,7 +164,13 @@ class SignalOutcomeStore:
                     )
                     .exists(),
                 )
-                .order_by(records.c.occurred_at, records.c.record_id)
+                .order_by(
+                    *(
+                        (records.c.occurred_at.desc(), records.c.record_id)
+                        if newest_first
+                        else (records.c.occurred_at, records.c.record_id)
+                    )
+                )
                 .limit(limit)
             )
             found: list[str] = list(rows.scalars().all())
@@ -440,14 +449,21 @@ def stored_exits(
 def replay_exit(
     record: SignalOutcomeRecord,
     exits: dict[tuple[str, str, str, str, str], list[datetime]],
+    *,
+    complete: bool = True,
 ) -> dict[str, Any]:
     """LM1d: for a BUY/SELL outcome, whether the replayed exit differs from
     the first stored EXIT signal after the entry signal. An open exit fills at
     the open that follows the EXIT signal's close, so they agree when that
-    close equals the replayed ``exit_time``. None when no EXIT is stored (or
-    for a horizon)."""
+    close equals the replayed ``exit_time``. ``stored_exit_lookup`` says why
+    the flag is None: NOT_APPLICABLE (a horizon), NONE_STORED, or NOT_SCANNED
+    when the bounded scan of later signals stopped before finding one."""
     if record.kind != "TRADE":
-        return {"replay_exit_differs": None, "stored_exit_time": None}
+        return {
+            "replay_exit_differs": None,
+            "stored_exit_time": None,
+            "stored_exit_lookup": "NOT_APPLICABLE",
+        }
     key = (
         record.strategy_id,
         record.strategy_version,
@@ -457,10 +473,15 @@ def replay_exit(
     )
     later = [at for at in exits.get(key, []) if at > record.signal_close_time]
     if not later:
-        return {"replay_exit_differs": None, "stored_exit_time": None}
+        return {
+            "replay_exit_differs": None,
+            "stored_exit_time": None,
+            "stored_exit_lookup": "NONE_STORED" if complete else "NOT_SCANNED",
+        }
     return {
         "replay_exit_differs": later[0] != record.exit_time,
         "stored_exit_time": later[0].isoformat(),
+        "stored_exit_lookup": "FOUND",
     }
 
 
@@ -552,14 +573,25 @@ def create_signal_outcome_router(
                 reverse=True,
             )
             page = chosen[:limit]
-            exits = (
-                stored_exits(await signals.recent(EXIT_SCAN))
-                if any(item.kind == "TRADE" for item in page)
-                else {}
-            )
+            trades = [item for item in page if item.kind == "TRADE"]
+            exits: dict[tuple[str, str, str, str, str], list[datetime]] = {}
+            complete = True
+            if trades:
+                # Only signals created after the page's oldest trade signal can
+                # be its EXIT; oldest first, so each trade's first EXIT comes
+                # before a capped scan stops.
+                later = await signals.created_since(
+                    min(item.signal_close_time for item in trades), EXIT_SCAN
+                )
+                exits = stored_exits(later)
+                complete = len(later) < EXIT_SCAN
             pending: list[SignalRecord] = []
+            scanned: list[str] = []
             if include_pending:
-                for signal_id in await outcomes.pending_signal_ids(PENDING_SCAN):
+                scanned = await outcomes.pending_signal_ids(
+                    PENDING_SCAN, newest_first=True
+                )
+                for signal_id in scanned:
                     signal = await signals.get(signal_id)
                     if wanted(signal):
                         pending.append(signal)
@@ -572,9 +604,15 @@ def create_signal_outcome_router(
         content: dict[str, Any] = {
             "label": LABEL,
             "total": len(chosen),
-            "items": [{**view(item), **replay_exit(item, exits)} for item in page],
+            "items": [
+                {**view(item), **replay_exit(item, exits, complete=complete)}
+                for item in page
+            ],
         }
         if include_pending:
+            # The newest PENDING_SCAN signals without an outcome are scanned;
+            # pending_total counts the matches among them.
+            content["pending_scan_complete"] = len(scanned) < PENDING_SCAN
             content["pending_total"] = len(pending)
             content["pending"] = [pending_view(item) for item in pending[:limit]]
         return JSONResponse(content, headers={"Cache-Control": "no-store"})

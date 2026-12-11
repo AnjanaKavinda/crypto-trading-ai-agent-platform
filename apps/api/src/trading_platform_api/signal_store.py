@@ -13,6 +13,7 @@ Research evidence only: no order path and no execution authority.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -105,6 +106,29 @@ class SignalStore:
             if exists is None:
                 return None
             return await self._read(SqlAlchemyLineageStore(session), signal_id)
+
+    async def created_since(self, since: datetime, limit: int) -> list[SignalRecord]:
+        """Up to ``limit`` signals created at or after ``since``, oldest first
+        (LM1d: the stored EXITs after a page of outcomes)."""
+        async with self.sessions() as session:
+            ids: list[str] = list(
+                (
+                    await session.execute(
+                        select(records.c.record_id)
+                        .where(
+                            records.c.contract_id == "C-110",
+                            records.c.version == "1",
+                            records.c.occurred_at >= since,
+                        )
+                        .order_by(records.c.occurred_at, records.c.record_id)
+                        .limit(limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            store = SqlAlchemyLineageStore(session)
+            return [await self._read(store, str(value)) for value in ids]
 
     async def recent(self, limit: int) -> list[SignalRecord]:
         """The ``limit`` most recently created signals, newest first."""
