@@ -265,6 +265,10 @@ def assess_data_quality(
         metric.metric_name: metric.unit for metric in observations[0].metrics
     }
     final_set = set(finalized_market_data_ids)
+    # #669: set lookups (same membership test as the snapshot's tuples, linear
+    # instead of quadratic in the number of candles).
+    snapshot_sources = frozenset(snapshot.source_record_ids)
+    snapshot_observations = frozenset(snapshot.market_data_ids)
     for item in observations:
         label = str(item.market_data_id)
         if item.market_data_id in observation_ids:
@@ -282,8 +286,8 @@ def assess_data_quality(
         source = source_by_id.get(item.source_record_id)
         linked = (
             source is not None
-            and item.source_record_id in snapshot.source_record_ids
-            and item.market_data_id in snapshot.market_data_ids
+            and item.source_record_id in snapshot_sources
+            and item.market_data_id in snapshot_observations
             and item.instrument_id == policy.instrument_id
             and item.venue_id == policy.venue_id
             and item.observation_type == policy.data_kind.value

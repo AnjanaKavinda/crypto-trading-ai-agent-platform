@@ -34,7 +34,11 @@ class MemoryLineageStore(SqlAlchemyLineageStore):
         return key_for(record)
 
     async def _append(
-        self, record: object, *, use_savepoint: bool = True
+        self,
+        record: object,
+        *,
+        use_savepoint: bool = True,
+        written: dict[LineageKey, object] | None = None,
     ) -> LineageKey:
         self.appended.append(record)
         return key_for(record)

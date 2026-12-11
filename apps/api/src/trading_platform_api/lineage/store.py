@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -651,9 +653,16 @@ async def append_validated_market_snapshot(
     # contain more than one thousand lineage records, and the extra SAVEPOINT /
     # RELEASE round trips can consume the bounded persistence deadline without
     # adding isolation beyond the enclosing all-or-nothing transaction.
+    # #669: each record's references point at records appended earlier in
+    # this same transaction (an observation's source; the snapshot's sources
+    # and observations; the report's snapshot). Those were just inserted
+    # exactly, or matched byte for byte against the stored row, so they are
+    # checked against the records in hand instead of being read back one by
+    # one (about 1,500 reads and 6,000 statements for 501 candles).
+    written: dict[LineageKey, object] = {}
     return tuple(
         [
-            await store._append(record, use_savepoint=False)
+            await store._append(record, use_savepoint=False, written=written)
             for record in records_to_append
         ]
     )
@@ -667,6 +676,38 @@ def _identity(key: LineageKey) -> dict[str, str]:
 
 def _where(key: LineageKey, table=records):
     return and_(*(table.c[name] == value for name, value in _identity(key).items()))
+
+
+def _where_any(keys: list[LineageKey], table=records):
+    return tuple_(table.c.contract_id, table.c.record_id, table.c.version).in_(
+        [(key.contract_id, key.record_id, key.version) for key in keys]
+    )
+
+
+def _key_of(row: RowMapping) -> LineageKey:
+    return LineageKey(row["contract_id"], row["record_id"], row["version"])
+
+
+@dataclass
+class _Prefetched:
+    """#669: the rows ``get`` reads for a set of keys, fetched in bulk.
+
+    ``get`` applies exactly the same checks to these rows as to rows it reads
+    one statement at a time; only the number of round trips changes.
+    """
+
+    keys: set[LineageKey]
+    rows: dict[LineageKey, RowMapping]
+    payloads: dict[LineageKey, RowMapping]
+    links: dict[LineageKey, list[RowMapping]]
+    registry_links: dict[LineageKey, list[RowMapping]]
+
+    def add(self, other: _Prefetched) -> None:
+        self.keys |= other.keys
+        self.rows.update(other.rows)
+        self.payloads.update(other.payloads)
+        self.links.update(other.links)
+        self.registry_links.update(other.registry_links)
 
 
 def _occurred_at(record: object) -> datetime | None:
@@ -709,11 +750,64 @@ class SqlAlchemyLineageStore:
         self._session = session
         self._archive_store = archive_store
 
-    async def get(self, key: LineageKey) -> object:
-        row = (
-            (await self._session.execute(select(records).where(_where(key))))
+    async def _prefetch(self, keys: list[LineageKey]) -> _Prefetched:
+        """Bulk-read the rows ``get`` needs for ``keys`` (4 statements)."""
+        found = _Prefetched(set(keys), {}, {}, {}, {})
+        if not keys:
+            return found
+        for row in (
+            (await self._session.execute(select(records).where(_where_any(keys))))
             .mappings()
-            .one_or_none()
+            .all()
+        ):
+            found.rows[_key_of(row)] = row
+        payload_keys = [
+            key
+            for key, row in found.rows.items()
+            if row["document"] is None and key.contract_id == "C-001"
+        ]
+        if payload_keys:
+            for row in (
+                (
+                    await self._session.execute(
+                        select(market_payloads).where(
+                            _where_any(payload_keys, market_payloads)
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            ):
+                found.payloads[_key_of(row)] = row
+        for table, into in (
+            (links, found.links),
+            (strategy_registry_links, found.registry_links),
+        ):
+            for row in (
+                (
+                    await self._session.execute(
+                        select(table).where(_where_any(keys, table))
+                    )
+                )
+                .mappings()
+                .all()
+            ):
+                into.setdefault(_key_of(row), []).append(row)
+        return found
+
+    async def get(
+        self, key: LineageKey, *, prefetched: _Prefetched | None = None
+    ) -> object:
+        if prefetched is not None and key not in prefetched.keys:
+            prefetched = None
+        row = (
+            prefetched.rows.get(key)
+            if prefetched is not None
+            else (
+                (await self._session.execute(select(records).where(_where(key))))
+                .mappings()
+                .one_or_none()
+            )
         )
         if row is None:
             if key.contract_id in {"C-020", "C-021"}:
@@ -735,13 +829,17 @@ class SqlAlchemyLineageStore:
         document = row["document"]
         if document is None and key.contract_id == "C-001":
             payload = (
-                (
-                    await self._session.execute(
-                        select(market_payloads).where(_where(key, market_payloads))
+                prefetched.payloads.get(key)
+                if prefetched is not None
+                else (
+                    (
+                        await self._session.execute(
+                            select(market_payloads).where(_where(key, market_payloads))
+                        )
                     )
+                    .mappings()
+                    .one_or_none()
                 )
-                .mappings()
-                .one_or_none()
             )
             if payload is not None:
                 document = payload["document"]
@@ -782,13 +880,17 @@ class SqlAlchemyLineageStore:
         ):
             raise LineageIntegrityError("Stored identity or evidence digest mismatch.")
         actual = (
-            (
-                await self._session.execute(
-                    select(links).where(_where(key, links)).limit(2001)
+            prefetched.links.get(key, [])
+            if prefetched is not None
+            else (
+                (
+                    await self._session.execute(
+                        select(links).where(_where(key, links)).limit(2001)
+                    )
                 )
+                .mappings()
+                .all()
             )
-            .mappings()
-            .all()
         )
         if len(actual) > 2000:
             raise LineageError("Stored lineage edges exceed the read budget.")
@@ -801,15 +903,19 @@ class SqlAlchemyLineageStore:
             for row in actual
         }
         registry_rows = (
-            (
-                await self._session.execute(
-                    select(strategy_registry_links)
-                    .where(_where(key, strategy_registry_links))
-                    .limit(2001)
+            prefetched.registry_links.get(key, [])
+            if prefetched is not None
+            else (
+                (
+                    await self._session.execute(
+                        select(strategy_registry_links)
+                        .where(_where(key, strategy_registry_links))
+                        .limit(2001)
+                    )
                 )
+                .mappings()
+                .all()
             )
-            .mappings()
-            .all()
         )
         if len(registry_rows) > 2000:
             raise LineageError("Stored strategy registry edges exceed the read budget.")
@@ -826,11 +932,20 @@ class SqlAlchemyLineageStore:
         return decoded_record
 
     async def _check_references(
-        self, record: object, resolved: dict[LineageKey, object] | None = None
+        self,
+        record: object,
+        resolved: dict[LineageKey, object] | None = None,
+        *,
+        written: dict[LineageKey, object] | None = None,
     ) -> tuple[Reference, ...]:
         refs = references(record)
         for ref in refs:
-            target = await self.get(ref.key) if resolved is None else resolved[ref.key]
+            if resolved is not None:
+                target = resolved[ref.key]
+            elif written is not None and ref.key in written:
+                target = written[ref.key]
+            else:
+                target = await self.get(ref.key)
             if (
                 ref.evidence_sha256 is not None
                 and _reference_content_sha256(target) != ref.evidence_sha256
@@ -1215,17 +1330,27 @@ class SqlAlchemyLineageStore:
         return stored
 
     async def _append(
-        self, record: object, *, use_savepoint: bool = True
+        self,
+        record: object,
+        *,
+        use_savepoint: bool = True,
+        written: dict[LineageKey, object] | None = None,
     ) -> LineageKey:
-        """Shared immutable insert implementation behind the bounded entry points."""
+        """Shared immutable insert implementation behind the bounded entry points.
+
+        ``written`` (#669) collects the records appended so far in the
+        caller's transaction; references to them are checked against them.
+        """
         key = key_for(record)
         document = encode(record)
-        refs = await self._check_references(record)
+        refs = await self._check_references(record, written=written)
         if use_savepoint:
             async with self._session.begin_nested():
                 await self._insert(key, record, document, refs)
         else:
             await self._insert(key, record, document, refs)
+        if written is not None:
+            written[key] = record
         return key
 
     async def _insert(
@@ -1338,13 +1463,27 @@ class SqlAlchemyLineageStore:
             raise LineageError("Invalid resolution budget.")
         pending = list(keys)
         result: dict[LineageKey, object] = {}
+        prefetched = _Prefetched(set(), {}, {}, {}, {})
         while pending:
             key = pending.pop()
             if key in result:
                 continue
             if len(result) >= maximum_records:
                 raise LineageError("Lineage resolution budget exceeded.")
-            record = await self.get(key)
+            if key not in prefetched.keys:
+                # #669: one bulk read for this key and every key still pending
+                # (bounded by the budget), instead of ~4 statements per record.
+                wanted = list(
+                    dict.fromkeys(
+                        k
+                        for k in (key, *reversed(pending))
+                        if k not in result and k not in prefetched.keys
+                    )
+                )[: maximum_records - len(result)]
+                prefetched.add(await self._prefetch(wanted))
+            record = await self.get(key, prefetched=prefetched)
+            if len(result) % 100 == 99:
+                await asyncio.sleep(0)  # #669: let other requests run
             refs = references(record)
             result[key] = record
             pending.extend(ref.key for ref in refs if ref.key not in result)

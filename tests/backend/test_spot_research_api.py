@@ -2941,7 +2941,13 @@ def test_lineage_append_and_dependency_resolution_budget_support_501_candles() -
             appended.append(record)
             return key_for(record)
 
-        async def _append(self, record: object, *, use_savepoint: bool = True):
+        async def _append(
+            self,
+            record: object,
+            *,
+            use_savepoint: bool = True,
+            written: dict | None = None,
+        ):
             appended.append(record)
             return key_for(record)
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
+from functools import cache
 from typing import Any, cast, get_args, get_origin, get_type_hints
 from uuid import UUID
 
@@ -375,6 +376,13 @@ def encode(record: object) -> str:
     return result
 
 
+@cache
+def _type_hints(kind: type) -> dict[str, Any]:
+    """#669: a contract class's resolved field types never change, so they
+    are resolved once per class instead of once per decoded record."""
+    return get_type_hints(kind)
+
+
 def _decode(kind: Any, value: Any) -> Any:
     origin = get_origin(kind)
     args = get_args(kind)
@@ -433,7 +441,7 @@ def _decode(kind: Any, value: Any) -> Any:
     if isinstance(kind, type) and is_dataclass(kind):
         if type(value) is not dict or set(value) != {f.name for f in fields(kind)}:
             raise LineageError("Contract payload fields do not match.")
-        hints = get_type_hints(kind)
+        hints = _type_hints(kind)
         return kind(
             **{
                 f.name: _decode(hints[f.name], value[f.name])
