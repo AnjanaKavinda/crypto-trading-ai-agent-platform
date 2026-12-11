@@ -2011,7 +2011,7 @@ export async function mountCharts({ desk }) {
       : { key, loading: false, source: null, error: result.error ?? { status: 200, code: null, reason: "The Futures research API returned no perpetual candles." } };
     redrawChart();
     showFuturesChip();
-    refreshDeskStatus();
+    refreshFuturesState();
   };
   // H1: on Futures the header chip shows the Futures research state, never the Spot snapshot's.
   const showFuturesChip = () => {
@@ -2252,6 +2252,7 @@ export async function mountCharts({ desk }) {
     refreshDeskStatus();
   };
   let refreshDeskStatus = () => {};
+  let refreshFuturesState = () => {};
   const renderLiveStudies = () => {
     const ids = shownIndicators(preferences).filter((id) => LIVE_STUDY_IDS.includes(id));
     const box = $("#live-studies");
@@ -2768,6 +2769,7 @@ export async function mountCharts({ desk }) {
   });
   refreshDeskStatus = () => refreshOrderFlowDesk.status?.();
   futuresSymbol = () => refreshOrderFlowDesk.perpSymbol?.() ?? null;
+  refreshFuturesState = () => refreshOrderFlowDesk.futures?.();
   const refreshSignalsPanel = mountSignalsPanel({ document,
     state: () => ({ preferences, selected, symbols }),
     setSignals,

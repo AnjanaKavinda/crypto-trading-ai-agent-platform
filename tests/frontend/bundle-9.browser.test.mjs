@@ -143,6 +143,9 @@ test("F1 + H1: Futures Single chart draws the OF2 perpetual candles, labelled 'R
     assert.doesNotMatch(await page.locator("body").innerText(), /pending \(OF2\)/, "no stale 'pending (OF2)' text");
     assert.match(await page.locator('#of-status [data-key="data"]').innerText(), /RESEARCH · as of 2026-12-07 10:00/);
     assert.match(await page.locator('#of-status [data-key="funding"]').innerText(), /-0\.00002500/);
+    // Review on #657: the evidence Data field and the readiness row follow the read at once.
+    await page.waitForFunction(() => /RESEARCH DATA as of 2026-12-07T10:00:00Z/.test(document.querySelector("#of-evidence")?.textContent ?? ""));
+    assert.match(await page.locator("#of-readiness-rows").textContent(), /Served: RESEARCH DATA as of 2026-12-07T10:00:00Z/);
     assert.equal(await page.locator("#plain-reading").isVisible(), false, "no Spot plain reading under a Futures chart");
     // Back to Spot: the chip shows the Spot snapshot again.
     await page.locator('#of-market [data-market="spot"]').click();
@@ -170,6 +173,8 @@ for (const [status, code] of [[503, "FUTURES_DATA_NOT_CONFIGURED"], [404, "FUTUR
       assert.match(await page.locator("#desk-freshness").innerText(), new RegExp(`Futures unavailable · ${code}`));
       assert.doesNotMatch(await page.locator("#desk-freshness").innerText(), /\bVALID\b|fresh/);
       assert.match(await page.locator('#of-status [data-key="data"]').innerText(), new RegExp(code));
+      await page.waitForFunction((wanted) => new RegExp(`Futures research data unavailable · ${wanted}`).test(document.querySelector("#of-evidence")?.textContent ?? ""), code);
+      assert.match(await page.locator("#of-readiness-rows").textContent(), new RegExp(`${code}: SYNTHETIC reason`));
     } finally {
       await page.close();
     }

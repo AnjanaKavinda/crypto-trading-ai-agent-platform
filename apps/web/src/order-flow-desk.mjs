@@ -554,5 +554,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
   refresh.perpSymbol = () => perpSymbol ?? state().symbols.find((item) => item.instrument_id === state().selected.instrumentId)?.symbol ?? null;
   refresh();
   refresh.status = renderStatus;
+  // #652 F1: after the Futures research read, everything that shows its state.
+  refresh.futures = () => { renderStatus(); renderEvidence(); renderReadiness(); };
   return refresh;
 }
