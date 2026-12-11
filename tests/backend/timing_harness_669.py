@@ -360,8 +360,9 @@ async def measure(url: str, days: int, digests: Path) -> dict[str, Any]:
             for item in result["items"]
         ]
     )
-    pending = await outcomes.pending_signal_ids(100_000)
-    loaded = [await signals.get(s) for s in pending]
+    # Every signal, stored outcome or not: outcome_for is recomputed for all.
+    loaded = sorted(await signals.recent(100_000), key=lambda s: s.signal_id)
+    pending = [s.signal_id for s in loaded]
     inputs = _Inputs(service, None, history_starts(loaded))
     strategies = _strategies()
     for signal_id, signal in zip(pending, loaded, strict=True):
