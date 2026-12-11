@@ -499,7 +499,7 @@ def run_set(
             pending = targets
         if pending is not None:
             needed = set(pending) | set(book.positions)
-            opens = {s: bars[s].open for s in needed if bars[s] is not None}
+            opens = {s: bar.open for s in needed if (bar := bars[s]) is not None}
             if set(opens) == needed:
                 book.rebalance(pending, opens, at)
                 pending = None
@@ -507,10 +507,10 @@ def run_set(
             # which every coin involved trades (no partial book).
         for symbol in sorted(feeds):
             book.check_liquidation(symbol, mark_bars[symbol])
-            if bars[symbol] is not None:
-                last_close[symbol] = bars[symbol].close
-            if mark_bars[symbol] is not None:
-                last_mark[symbol] = mark_bars[symbol].close
+            if (bar := bars[symbol]) is not None:
+                last_close[symbol] = bar.close
+            if (mark := mark_bars[symbol]) is not None:
+                last_mark[symbol] = mark.close
         if (at + HOUR_MS) % DAY_MS == 0 and at + HOUR_MS < end_ms:
             marked = {
                 s: last_mark.get(s, last_close.get(s, pos.entry))
