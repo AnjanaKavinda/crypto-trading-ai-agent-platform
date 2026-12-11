@@ -61,6 +61,7 @@ from trading_platform_api.market_data.history_contracts import (
 from trading_platform_api.research.protocol_verdict import (
     ProtocolStudyVerdictRecord,
 )
+from trading_platform_api.research.signal_outcome import SignalOutcomeRecord
 from trading_platform_api.research.signal_record import SignalRecord
 from trading_platform_api.research.study_verdict import StudyVerdictRecord
 from trading_platform_api.research.verdict_hurdles import VerdictHurdlesRecord
@@ -134,6 +135,7 @@ MODELS = {
     "C-108": OwnerTradeOutcome,
     "C-109": StudyVerdictRecord,
     "C-110": SignalRecord,
+    "C-111": SignalOutcomeRecord,
     "C-072": MonteCarloResultV2,
     "C-073": SensitivityResultV2,
     "C-074": SpotRegimeValidationResultV2,
@@ -194,6 +196,8 @@ def key_for(record: object) -> LineageKey:
         return LineageKey("C-109", str(record.hurdles_id), "3")
     if type(record) is SignalRecord:
         return LineageKey("C-110", str(record.signal_id), "1")
+    if type(record) is SignalOutcomeRecord:
+        return LineageKey("C-111", record.outcome_id, "1")
     if type(record) is MarketData:
         return LineageKey("C-001", str(record.market_data_id))
     if type(record) is MarketSnapshot:
@@ -562,6 +566,7 @@ def decode(document: str) -> object:
                 "C-108": "1",
                 "C-109": schema_version,
                 "C-110": "1",
+                "C-111": "1",
                 "C-071": schema_version,
                 "C-029": "2",
                 "C-028": "2",
