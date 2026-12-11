@@ -1056,3 +1056,29 @@ for the next candle. SMA200 is recomputed from the snapshot's validated
 candles. Any other strategy/version pair is refused with `422
 STRATEGY_NOT_REGISTERED`. SMA200 needs a stored 1d snapshot of at least 202
 candles (the daily check stores 501).
+
+## V2 validation framework (#659)
+
+Approved in `owner-answer:V2-design` on #516 (1A, 2 OK, 3A, 4A, 5A, target Sharpe 1.0). It applies to studies pre-registered from F-XS on. Existing studies keep their own code (`evaluation.py`, `report.py`, `tournament.py`, `carry.py`, `intraday_futures.py` and `gold_study.py` are unchanged).
+
+- **Verdicts** (`research/statistics_v2.py`, `v2_verdict`): `PASS_TO_FORWARD`, `FAIL` or `UNDERPOWERED`, checked in this order:
+  - a missed sample minimum is UNDERPOWERED;
+  - every hurdle met is PASS_TO_FORWARD;
+  - a mean daily net return ≤ 0 (also at the stressed costs) or a missed risk hurdle is FAIL;
+  - with step 5 (studies after F-XS, and F-XS by its Amendment 1), missing only edge gates is UNDERPOWERED when MDS80 > the target Sharpe, else FAIL.
+
+  UNDERPOWERED is never actionable. MDS80 = (z_gate + z(0.80)) × sqrt(365 / T) uses design numbers only.
+- **Stationary block bootstrap** on daily portfolio net returns (Politis–Romano, circular, seeded integer draws, exact `Decimal` means):
+  - the one-sided lower bound is the `int(q × B)`-th sorted mean;
+  - the mean block length is `max(10, spacing, ceil(T^(1/3)))` and the resample count is `max(20,000, ceil(100 / q))`;
+  - a study's pre-registration fixes both, and F-XS uses its own numbers.
+- **Deflated Sharpe (5A):** PSR against `sqrt(1/(T−1)) × E[max of N]`. The normal-distribution steps are rounded to 6 decimals.
+- **Trial ledger** (`research/data/trial-ledger.jsonl`, `research/trial_ledger.py`):
+  - one canonical, hash-chained line per candidate per study run, changed only by a pull request;
+  - N counts distinct strategy versions with any result: **15** today. C9, C2 on PAXG and R1 on XAUUSDT are rows that do not count again;
+  - full digests not on record are `null`, never guessed;
+  - a V2 runner calls `trial_ledger.require(path, expected_n)` and fails closed on a broken chain or a lower N;
+  - studies after F-XS use the global Bonferroni gate q = 5% / N.
+- **Provenance (4A)** (`research/provenance.py`): every V2 report records `code_commit` (40-hex), `dirty: false`, the protocol and strategy digests, every input file's sha256, and the ledger's sha256 and N.
+  - The run stops before any computation on a modified tracked file, an untracked file under `apps/api/src`, or missing git. There is no override.
+  - `check_report_provenance` refuses a V2 report without them.

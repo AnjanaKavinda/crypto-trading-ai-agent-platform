@@ -55,3 +55,7 @@ package-dir = {"" = "apps/api/src"}
 [tool.setuptools.packages.find]
 where = ["apps/api/src"]
 include = ["trading_platform_api*"]
+
+[tool.setuptools.package-data]
+# V2 trial ledger (#659): read by V2 study runners from the installed package.
+"trading_platform_api.research" = ["data/*.jsonl"]
