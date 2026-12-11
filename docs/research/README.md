@@ -342,6 +342,18 @@ Futures files use LF bytes on every operating system so the stored digest
 matches the saved bytes on Windows as well. Explicit timezone offsets in a
 Futures `--start` timestamp are converted to UTC, not discarded.
 
+**One funding file per symbol, never shortened (#671).** Every kline interval
+shares `<SYMBOL>_funding_<N>h.csv`, and a fetch's funding range ends at its
+interval's last closed candle, so a 1d fetch ends earlier than a 1h fetch made
+the same day. Before writing, the fetch (and the daily check's XAUUSDT step)
+compares the new funding rows with the stored file:
+- the new file holds every stored settlement at the same rate → it is written;
+- the stored file holds every new settlement at the same rate → the stored file
+  is kept (`kept …` is printed) and the other files are written;
+- a settlement whose rate differs, or a new file that would drop stored
+  settlements (for example a later `--start`) → that symbol fails closed and
+  nothing of it is written. Rows are never merged.
+
 The request ends at the latest fully closed UTC hour at fetch time; current
 open candles are outside the requested range. Missing/duplicate/off-grid rows,
 unclosed candles, mismatched close times or Spot/perpetual alignment failures

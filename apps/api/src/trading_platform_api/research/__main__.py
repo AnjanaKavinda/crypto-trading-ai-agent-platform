@@ -46,6 +46,7 @@ from trading_platform_api.research.fetch import (
 from trading_platform_api.research.futures_data import (
     FUTURES_INTERVALS,
     fetch_futures_data,
+    keep_stored_funding,
 )
 from trading_platform_api.research.gold_study import (
     GoldStudyProtocol,
@@ -562,16 +563,39 @@ def main(argv: list[str] | None = None) -> int:
                         file=sys.stderr,
                     )
                     continue
+                directory = args.data / "um-futures"
+                # The funding interval is the one recorded in the file's
+                # provenance (EX2: as Binance reports it).
+                paths = {
+                    dataset: directory / f"{symbol}_{dataset}_"
+                    f"{document.split(' interval=', 1)[1].split()[0]}.csv"
+                    for dataset, document in documents.items()
+                    if dataset != "spot"
+                }
+                try:
+                    # #671: decided before any file of this symbol is written.
+                    keep = "funding" in documents and keep_stored_funding(
+                        paths["funding"], documents["funding"]
+                    )
+                except CandleDataError as exc:
+                    failed += 1
+                    print(
+                        f"{symbol} {now.isoformat()} not written (fail closed): {exc}",
+                        file=sys.stderr,
+                    )
+                    continue
                 for dataset, document in documents.items():
                     if dataset == "spot":
                         path = write_dataset(document, args.data / "spot", symbol, "1h")
+                    elif dataset == "funding" and keep:
+                        print(
+                            f"kept {paths[dataset]} (it already holds every "
+                            "settlement of this fetch, and more)"
+                        )
+                        continue
                     else:
-                        directory = args.data / "um-futures"
                         directory.mkdir(parents=True, exist_ok=True)
-                        # The funding interval is the one recorded in the
-                        # file's provenance (EX2: as Binance reports it).
-                        interval = document.split(" interval=", 1)[1].split()[0]
-                        path = directory / f"{symbol}_{dataset}_{interval}.csv"
+                        path = paths[dataset]
                         path.write_text(document, encoding="utf-8", newline="\n")
                     print(f"wrote {path}")
             return 1 if failed else 0
