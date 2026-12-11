@@ -1057,7 +1057,17 @@ def _calculate_indicators(
     return outputs
 
 
-async def _response(
+async def _response(**kwargs: Any) -> dict[str, Any]:
+    """#669: building a response is pure CPU work (lineage, quality,
+    regime and indicators over up to 501 candles: seconds). It runs in a worker
+    thread so the event loop keeps serving other requests (a concurrent
+    persistence used to stall behind it until its deadline). The result is
+    the same dict: the builder is unchanged and the decimal context is
+    carried over (``to_thread`` copies the caller's context)."""
+    return await asyncio.to_thread(_build_response, **kwargs)
+
+
+def _build_response(
     *,
     snapshot: MarketSnapshot,
     quality: DataQualityReport,

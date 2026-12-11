@@ -139,12 +139,13 @@ def _ohlc(
     unit: str | None = None
     previous_start: datetime | None = None
     candles: list[tuple[Decimal, Decimal, Decimal]] = []
+    snapshot_sources = frozenset(snapshot.source_record_ids)  # #669: linear lookup
     for item in observations:
         if (
             item.instrument_id != snapshot.instrument_id
             or item.venue_id != snapshot.venue_id
             or item.observation_type != "OHLCV"
-            or item.source_record_id not in snapshot.source_record_ids
+            or item.source_record_id not in snapshot_sources
         ):
             raise VolatilityError("Observation identity or provenance does not match.")
         if (
