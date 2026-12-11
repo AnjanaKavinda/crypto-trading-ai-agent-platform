@@ -607,6 +607,14 @@ The check line reports how many outcomes were stored, are pending (open trades, 
 
 Read the outcomes with `GET /api/research/signal-outcomes` (`?strategy_id=&symbol=&timeframe=`). Every item is labelled "research — not proven". An outcome never makes a signal actionable.
 
+**Scoreboard (LM1b):** `GET /api/research/signal-outcomes/scoreboard` (`?strategy_id=&symbol=&timeframe=`) groups the stored outcomes by strategy version × market × instrument × timeframe. Nothing is recomputed.
+- **Signals:** the count, by side, and the date range.
+- **Trades:** the BUY and SELL (Futures only) outcomes, all after costs and funding. Count, win rate, average win, average loss, expectancy, profit factor, and the max drawdown of the trades compounded in exit order.
+- **By regime:** the same trade figures split by the BTC 200-day trend and by the volatility tercile.
+- **No-trade horizons:** the mean 1-, 5- and 20-bar returns after NO_TRADE and EXIT signals.
+
+Every group is labelled "research — not proven" unless its latest signal was at FORWARD_PASS. The scoreboard is for learning and for proposing pre-registered studies; it never makes a signal actionable.
+
 ### Signal engine (SE2)
 
 ```powershell

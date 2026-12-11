@@ -40,6 +40,7 @@ from trading_platform_api.research.engine_registry import (
     ENGINE_REGISTRY,
     XAU_INSTRUMENT,
 )
+from trading_platform_api.research.report import _jsonable
 from trading_platform_api.research.signal_engine import EngineStrategy
 from trading_platform_api.research.signal_outcome import (
     OutcomePending,
@@ -50,6 +51,7 @@ from trading_platform_api.research.signal_outcome import (
     trade_outcome,
 )
 from trading_platform_api.research.signal_record import SignalRecord
+from trading_platform_api.research.signal_scoreboard import scoreboard
 from trading_platform_api.signal_store import SignalStore
 from trading_platform_api.spot_research import SpotResearchError
 from trading_platform_api.spot_research_store import MAX_READ_CANDLES
@@ -488,6 +490,43 @@ def create_signal_outcome_router(
                 "total": len(chosen),
                 "items": [view(item) for item in chosen[:limit]],
             },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/scoreboard")
+    async def read_scoreboard(
+        request: Request,
+        strategy_id: str | None = Query(default=None, max_length=128),
+        symbol: str | None = Query(default=None, max_length=20),
+        timeframe: str | None = Query(default=None, max_length=8),
+    ) -> JSONResponse:
+        """LM1b (#650): per strategy x instrument x timeframe, from C-111."""
+        local(request)
+        _, outcomes = stores(request)
+        try:
+            items = await outcomes.all()
+        except LineageError as exc:
+            raise error(422, "SIGNAL_OUTCOMES_EVIDENCE_INVALID") from exc
+        chosen = [
+            item
+            for item in items
+            if (strategy_id is None or item.strategy_id == strategy_id)
+            and (symbol is None or item.symbol == symbol)
+            and (timeframe is None or item.timeframe == timeframe)
+        ]
+        return JSONResponse(
+            _jsonable(
+                {
+                    "label": LABEL,
+                    "rule": (
+                        "A scoreboard is for learning and for proposing "
+                        "pre-registered studies; it never makes a signal "
+                        "actionable. Only a pre-registered forward pass does."
+                    ),
+                    "outcomes": len(chosen),
+                    "groups": scoreboard(chosen),
+                }
+            ),
             headers={"Cache-Control": "no-store"},
         )
 
