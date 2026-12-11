@@ -47,7 +47,7 @@ test.after(async () => {
   server?.close();
 });
 
-async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, verdicts = { items: [] }, market = "spot", futures = null, width = 1440, height = 900, autoRefresh = "off" } = {}) {
+async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, verdicts = { items: [] }, market = "spot", futures = null, width = 1440, height = 900, autoRefresh = "off", snapshot = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15_000);
   const requests = [];
@@ -72,7 +72,8 @@ async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#ch
     }
     if (url.pathname.endsWith("/candles")) {
       const instrumentId = url.pathname.split("/").at(-2);
-      return json(createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count }));
+      const body = createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count });
+      return json(snapshot ? snapshot(body) : body);
     }
     if (url.pathname.endsWith("/strategy-markers") && markers) return json(markers(url));
     if (url.pathname === "/api/research/readiness" && served) return json({ served_intervals: { spot: served, futures: ["1h"] } });
@@ -327,5 +328,58 @@ test("#667 M7: Futures Single at 1170 px: pane headers never sit on the legend's
     await wide.locator("#live-chip").click();
   } finally {
     await wide.close();
+  }
+});
+
+// #667 M6 review: the served Spot panes MACD 12-26-9, Stochastic 14-3 and CCI 20
+// continue over the live candles; the note only when something got live points.
+// SYNTHETIC: the fixture snapshot moved in time so its last 1h candle closes 3 h
+// before the current hour; the SYNTHETIC 1h klines then continue it.
+const nowShifted = (body) => {
+  const HOUR = 3_600_000;
+  const lastClose = Date.parse(body.candles.at(-1).source?.close_time ?? body.candles.at(-1).close_time);
+  const delta = Math.floor(Date.now() / HOUR) * HOUR - 3 * HOUR - lastClose;
+  return JSON.parse(JSON.stringify(body).replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, (iso) => new Date(Date.parse(iso) + delta).toISOString().replace(".000Z", iso.includes(".") ? ".000Z" : "Z")));
+};
+test("#667 M6: with only MACD / Stochastic / CCI and the live view on, the panes continue over the live candles and the note says so; one without a live value keeps its last-value note", async () => {
+  const preferences = { mode: "pro", visible: ["macd-12-26-9", "stochastic-14-3", "cci-20"], volume: false, signals: false };
+  const panes = (page) => page.evaluate(() => {
+    const model = document.querySelector("#chart-container").chartModel;
+    const lastBar = model.bars.at(-1).time;
+    return { lastBar, bars: model.bars.length, panes: Object.fromEntries(model.panes.map((pane) => [pane.id, pane.series.map((s) => { const valued = s.data.filter((p) => "value" in p); return { key: s.key, last: valued.at(-1)?.time ?? null, points: valued.map((p) => [p.time, p.value]) }; })])) };
+  });
+  for (const [count, macdLive] of [[120, true], [20, false]]) {
+    const { page, sockets } = await openDesk({ timeframe: "1h", count, preferences, snapshot: nowShifted });
+    try {
+      await page.waitForFunction((n) => document.querySelector("#chart-container")?.chartModel?.bars?.length === n, count);
+      const before = await panes(page);
+      await liveOn(page, sockets);
+      await page.waitForFunction((n) => (document.querySelector("#chart-container")?.chartModel?.bars?.length ?? 0) > n, count, { timeout: 15000 });
+      await page.mouse.move(2, 2);
+      await page.waitForTimeout(400);
+      const after = await panes(page);
+      const legend = await page.evaluate(() => ({ notes: [...document.querySelectorAll(".legend-live-note")].map((n) => n.textContent),
+        earlier: Object.fromEntries([...document.querySelectorAll(".indicator-pane")].map((n) => [n.dataset.pane, n.querySelector(".legend-earlier")?.textContent ?? null])) }));
+      for (const id of ["macd-12-26-9", "stochastic-14-3", "cci-20"]) {
+        for (const [index, series] of after.panes[id].entries()) {
+          const served = before.panes[id][index].points;
+          assert.deepEqual(series.points.slice(0, served.length), served, `${count}: ${series.key} values on the validated candles unchanged`);
+          const continues = id !== "macd-12-26-9" || macdLive;
+          if (continues) assert.equal(series.last, after.lastBar, `${count}: ${series.key} reaches the live candle`);
+          else assert.equal(series.last, before.panes[id][index].last, `${count}: ${series.key} has no live value (too few candles)`);
+        }
+      }
+      if (macdLive) {
+        assert.deepEqual(legend.notes, ["incl. live candles — display only"]);
+        assert.ok(Object.values(legend.earlier).every((text) => text === null), "no last-value notes");
+      } else {
+        assert.deepEqual(legend.notes, ["incl. live candles — display only (not MACD: last value)"]);
+        assert.match(legend.earlier["macd-12-26-9"] ?? "", /^· at .+ UTC \(last validated\)$/, "MACD keeps its last-value note");
+        assert.equal(legend.earlier["cci-20"], null);
+      }
+      await page.locator("#live-chip").click();
+    } finally {
+      await page.close();
+    }
   }
 });

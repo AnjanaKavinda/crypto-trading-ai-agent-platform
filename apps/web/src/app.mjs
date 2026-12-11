@@ -12,7 +12,7 @@ import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { symbolButtonLabel } from "./desk-symbols.mjs";
-import { LIVE_INDICATOR_NOTE, liveIndicatorExtension, RESEARCH_LABEL_TEXT, researchIndicators } from "./research-indicators.mjs";
+import { liveIndicatorExtension, liveLegendNote, RESEARCH_LABEL_TEXT, researchIndicators } from "./research-indicators.mjs";
 import { FUTURES_LIMIT, futuresChip, futuresSource, markPoints, plainFacts, plainResearchLabel, readFutures } from "./futures-data.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
@@ -1287,10 +1287,13 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const extension = () => (liveExtension ??= live.length && validated.length ? liveIndicatorExtension(allCandles, TIMEFRAME_SECONDS[snapshot.timeframe]) : null);
   const lastValidatedEnd = validated.length ? Date.parse(validated.at(-1).source.close_time) : -Infinity;
   const servedPoints = (id, field) => (research ? research[id]?.[field] ?? [] : plotValues(snapshot.indicators[id].result, field));
+  // Served indicators that actually received live points (for the legend note).
+  const extendedIds = new Set();
   const indicatorPoints = (id, field) => {
     const served = servedPoints(id, field);
-    const extra = extension()?.[id]?.[field];
-    return extra ? [...served, ...extra.filter((point) => Date.parse(point.candleEnd) > lastValidatedEnd)] : served;
+    const extra = (extension()?.[id]?.[field] ?? []).filter((point) => Date.parse(point.candleEnd) > lastValidatedEnd);
+    if (extra.length) extendedIds.add(id);
+    return extra.length ? [...served, ...extra] : served;
   };
   const studyData = qualityValid || Boolean(research);
   const priceDecimals = displayDecimals(allCandles.at(-1).values.close.exact);
@@ -1656,8 +1659,17 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     body.append(group);
   }
   if (studyShapes.length) body.append(element("span", "SMC · visual aid, not evidence", "legend-label legend-smc"));
-  // #667 M6: one note for the whole legend (every display indicator includes the live candles).
-  if (live.length && rowsActive.length) body.append(element("span", LIVE_INDICATOR_NOTE, "legend-label legend-live-note"));
+  // #667 M6 (review): one note, only when a drawn indicator received live
+  // points; a drawn served indicator without live points is named (it keeps its
+  // "at … (last …)" value note). Browser studies and the profile are computed on
+  // every candle shown, live ones included; indicators not drawn are not counted.
+  if (live.length) {
+    const drawnIds = (row) => row.ids.filter((id) => enabled.includes(id) && (BROWSER_STUDY_IDS.includes(id) || overlayModels.some((item) => item.id === id) || paneModels.some((pane) => pane.id === id)));
+    const liveRow = (row) => row.kind !== "backend" || (row.id === "volume-profile" ? Boolean(wholeProfile) : drawnIds(row).every((id) => BROWSER_STUDY_IDS.includes(id) || extendedIds.has(id)));
+    const drawnRows = rowsActive.filter((row) => row.kind !== "candles" && (drawn(row) || (row.kind === "browser" && studyData)));
+    const note = liveLegendNote({ live: drawnRows.filter(liveRow).map((row) => row.name), stale: drawnRows.filter((row) => !liveRow(row)).map((row) => row.name) });
+    if (note) body.append(element("span", note, "legend-label legend-live-note"));
+  }
   if (rowsActive.length) legendLine.append(toggle, body);
   setOpen(ctx.legendOpen);
   // #660 C9: which candle the legend, pane headers and axis tags describe, and

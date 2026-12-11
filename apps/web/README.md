@@ -117,10 +117,14 @@ Bubbles are sized by trade value against a stable reference (8 px up to 5% of
 the plot height, never above 40 px), with a dark outline and a light inner
 ring; neighbours on the same side that would overlap by more than half merge
 into one bubble with the summed value, and only the top 10% by value are
-labelled (#667). With the live view on, the display indicators (moving
-averages, Bollinger Bands, RSI, ATR, realized volatility, VWAP, volume profile
-and the other browser studies) include the live candles, labelled once "incl.
-live candles — display only"; the values on validated / research candles are
+labelled (#667). With the live view on, the display indicators include the
+live candles: the served EMA 20/50/500, Bollinger 20, RSI 14, ATR 14, MACD
+12-26-9, Stochastic 14-3, CCI 20 and realized volatility 20 are continued with
+the backend's formulas, and VWAP, the volume profile and the other browser
+studies are computed on every candle shown. One note, "incl. live candles —
+display only", appears only when a drawn indicator received live points (one
+that did not, e.g. with too few candles, is named there and keeps its last
+value); the values on validated / research candles are
 unchanged, and evidence (strategy markers, signals, the journal, studies) never
 uses live candles. A series that still has no value at the live candle shows its last value with
 one "at … UTC" note per indicator (its axis tag shows the same value);

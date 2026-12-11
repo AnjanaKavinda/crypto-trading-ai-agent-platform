@@ -212,3 +212,43 @@ test("M3 before-connect label: across when it fits, upright in a narrow blank st
   assert.ok(calls.some((call) => call.angle === -Math.PI / 2) && calls.some((call) => call.text === "before connect"));
   assert.equal(beforeConnectLabel(context, 10, 300), "none");
 });
+
+// ---------- M6 review: MACD / Stochastic / CCI over live candles ----------
+test("M6 review: MACD 12-26-9, Stochastic 14-3 and CCI 20 follow the backend's rules; values before the live candles are unchanged; the note names only what is true", async () => {
+  const { cciSeries, liveLegendNote, macdSeries, stochasticSeries } = await import("../../apps/web/src/research-indicators.mjs");
+  // SYNTHETIC candles: a slow sine with a drift.
+  const candles = Array.from({ length: 60 }, (_, index) => {
+    const close = 100 + Math.sin(index / 4) * 2 + index * 0.03;
+    return { source: { close_time: new Date(Date.UTC(2026, 11, 1) + (index + 1) * 3_600_000 - 1).toISOString() }, values: { high: { numeric: close + 0.8 }, low: { numeric: close - 0.6 }, close: { numeric: close } } };
+  });
+  const closes = candles.map(({ values }) => values.close.numeric);
+  // Adding candles never changes earlier values (so served points are continued, not altered).
+  const shortM = macdSeries(closes.slice(0, 50));
+  const longM = macdSeries(closes);
+  for (const key of ["line", "signal", "histogram"]) assert.deepEqual(longM[key].slice(0, 50), shortM[key]);
+  assert.equal(longM.line.findIndex((v) => v !== null), 25, "MACD line from the 26th candle (slow EMA seed)");
+  assert.equal(longM.signal.findIndex((v) => v !== null), 33, "signal from the 9th line value");
+  assert.ok(Math.abs(longM.histogram[59] - (longM.line[59] - longM.signal[59])) < 1e-12);
+  const stoch = stochasticSeries(candles);
+  const w = candles.slice(46, 60);
+  const hi = Math.max(...w.map((c) => c.values.high.numeric));
+  const lo = Math.min(...w.map((c) => c.values.low.numeric));
+  assert.ok(Math.abs(stoch.k[59] - (100 * (closes[59] - lo)) / (hi - lo)) < 1e-9, "raw %K over the last 14");
+  assert.ok(Math.abs(stoch.d[59] - (stoch.k[57] + stoch.k[58] + stoch.k[59]) / 3) < 1e-9, "%D the mean of the last 3");
+  assert.equal(stoch.k[12], null);
+  assert.equal(stoch.d[14], null, "%D needs 3 raw values (from index k + d − 2)");
+  const cci = cciSeries(candles);
+  const tp = candles.map(({ values }) => (values.high.numeric + values.low.numeric + values.close.numeric) / 3);
+  const win = tp.slice(40, 60);
+  const mean = win.reduce((a, b) => a + b, 0) / 20;
+  const mad = win.reduce((a, b) => a + Math.abs(b - mean), 0) / 20;
+  assert.ok(Math.abs(cci[59] - (tp[59] - mean) / (0.015 * mad)) < 1e-9);
+  assert.equal(cci[18], null);
+  const flat = Array.from({ length: 25 }, () => ({ values: { high: { numeric: 5 }, low: { numeric: 5 }, close: { numeric: 5 } } }));
+  assert.equal(cciSeries(flat)[24], null, "zero deviation: undefined, as the backend");
+  assert.equal(stochasticSeries(flat).k[24], null, "zero range: undefined, as the backend");
+  // The legend note.
+  assert.equal(liveLegendNote({ live: [], stale: ["MACD"] }), null, "nothing got live points: no note");
+  assert.equal(liveLegendNote({ live: ["CCI"], stale: [] }), "incl. live candles — display only");
+  assert.equal(liveLegendNote({ live: ["CCI"], stale: ["MACD"] }), "incl. live candles — display only (not MACD: last value)");
+});
