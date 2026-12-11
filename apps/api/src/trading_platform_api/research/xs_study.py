@@ -431,6 +431,32 @@ def _h(
     }
 
 
+UNAVAILABLE = "UNAVAILABLE"
+MARK_GAP_WHILE_HELD = "MARK_GAP_WHILE_HELD"
+
+
+def candidate_verdict(
+    d_hurdles: Sequence[Mapping[str, Any]],
+    h_hurdles: Sequence[Mapping[str, Any]],
+    *,
+    runs: Sequence[Mapping[str, Any]],
+    dev: Mapping[str, Any],
+    stressed: Mapping[str, Any],
+    design_mds80: Decimal,
+    p: XsProtocol = PROTOCOL,
+) -> v2.Verdict:
+    """owner-answer:fxs-mark-gaps: a candidate with any held hour without a
+    mark (in any of its D / H runs, 1x or 1.5x) gets no verdict: UNAVAILABLE,
+    MARK_GAP_WHILE_HELD (V2 step 1, required data missing; not evidence
+    against the rule). It can never pass; the gaps stay reported. Every other
+    candidate is judged by ``verdict``."""
+    if any(int(run["liquidation_unchecked_bars"]) > 0 for run in runs):
+        return v2.Verdict(UNAVAILABLE, MARK_GAP_WHILE_HELD)
+    return verdict(
+        d_hurdles, h_hurdles, dev=dev, stressed=stressed, design_mds80=design_mds80, p=p
+    )
+
+
 def verdict(
     d_hurdles: Sequence[Mapping[str, Any]],
     h_hurdles: Sequence[Mapping[str, Any]],
@@ -739,10 +765,19 @@ def _holdout(
         dev = _decimals(development["candidates"][item.candidate_id]["costs_1x"])
         stressed = _decimals(development["candidates"][item.candidate_id]["costs_1.5x"])
         hold = _decimals(holdout["candidates"][item.candidate_id]["costs_1x"])
+        hold_stressed = _decimals(
+            holdout["candidates"][item.candidate_id]["costs_1.5x"]
+        )
         d_h = development_hurdles(dev, stressed, p)
         h_h = holdout_hurdles(hold, p)
-        result = verdict(
-            d_h, h_h, dev=dev, stressed=stressed, design_mds80=design_mds80, p=p
+        result = candidate_verdict(
+            d_h,
+            h_h,
+            runs=(dev, stressed, hold, hold_stressed),
+            dev=dev,
+            stressed=stressed,
+            design_mds80=design_mds80,
+            p=p,
         )
         verdicts[item.candidate_id] = {
             "strategy_id": item.strategy_id,
@@ -773,6 +808,7 @@ def _decimals(summary: Mapping[str, Any]) -> dict[str, Any]:
         "max_drawdown": D(summary["max_drawdown"]),
         "yearly_net_return": {k: D(v) for k, v in summary["yearly_net_return"].items()},
         "liquidations": int(summary["liquidations"]),
+        "liquidation_unchecked_bars": int(summary["liquidation_unchecked_bars"]),
         "bootstrap_lower_bound": D(summary["bootstrap_lower_bound"])
         if "bootstrap_lower_bound" in summary
         else None,

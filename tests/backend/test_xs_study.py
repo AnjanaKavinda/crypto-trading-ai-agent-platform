@@ -236,7 +236,12 @@ def test_development_then_one_claimed_holdout(tmp_path: Path) -> None:
     assert (data / study.CLAIM_NAME).exists()
     assert set(final["verdicts"]) == {"XS-28", "XS-84", "XS-28v"}
     for item in final["verdicts"].values():
-        assert item["status"] in ("PASS_TO_FORWARD", "FAIL", "UNDERPOWERED")
+        assert item["status"] in (
+            "PASS_TO_FORWARD",
+            "FAIL",
+            "UNDERPOWERED",
+            "UNAVAILABLE",
+        )
         assert item["actionable"] is False and len(item["hurdles"]) == 11
     with pytest.raises(StudyError, match="Holdout refused"):
         run(data, out, tiers, "holdout")  # this report already holds H
@@ -324,6 +329,7 @@ def summary(**changes):
             "2024": D("0.1"),
         },
         "liquidations": 0,
+        "liquidation_unchecked_bars": 0,
         "bootstrap_lower_bound": D("0.0001"),
         "deflated_sharpe": D("0.97"),
     }
@@ -379,3 +385,25 @@ def test_amendment_1_verdict_order() -> None:
     assert decide(summary(deflated_sharpe=D("0.6")), mds=D("0.9")).status == "FAIL"
     only_h = decide(hold=summary(annualised_sharpe=D("0.2")))
     assert (only_h.status, only_h.reason) == ("FAIL", "H_HURDLE_NOT_MET")
+
+
+def test_a_mark_gap_while_held_gives_no_verdict() -> None:
+    """owner-answer:fxs-mark-gaps: UNAVAILABLE, never PASS, never FAIL."""
+    clean = summary()
+
+    def judge(*runs):
+        return study.candidate_verdict(
+            study.development_hurdles(clean, clean),
+            study.holdout_hurdles(clean),
+            runs=runs,
+            dev=clean,
+            stressed=clean,
+            design_mds80=D("2.17"),
+        )
+
+    assert judge(clean, clean, clean, clean).status == "PASS_TO_FORWARD"
+    gap = summary(liquidation_unchecked_bars=1)
+    for position in range(4):  # D 1x, D 1.5x, H 1x, H 1.5x
+        runs = [clean] * 4
+        runs[position] = gap
+        assert judge(*runs) == study.v2.Verdict("UNAVAILABLE", "MARK_GAP_WHILE_HELD")

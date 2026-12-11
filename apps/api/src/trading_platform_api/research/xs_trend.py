@@ -166,7 +166,10 @@ BUILD_DETAILS = (
     "4. Liquidation is checked every 1h bar on the mark low (longs) or high "
     "(shorts) against the 13-symbol margin file (carry Amendment 1 rule); it "
     "loses the position's margin and the funding left in it. A liquidated "
-    "coin stays out until the next rebalance.",
+    "coin stays out until the next rebalance. A held hour without a mark is "
+    "counted (liquidation_unchecked_bars); a candidate with any such hour in "
+    "any run gets no verdict: UNAVAILABLE, MARK_GAP_WHILE_HELD "
+    "(owner-answer:fxs-mark-gaps).",
     "5. Funding: each settlement after the entry fill and before the set end, "
     "on the mark open, to the position's units; a short receives positive "
     "funding.",

@@ -1142,6 +1142,7 @@ No parameter can be changed; a change is a new version. Research only: no tradin
   - **PASS_TO_FORWARD** if every D and H hurdle is met.
   - **UNDERPOWERED** (`EDGE_GATE_NOT_MET_DESIGN_UNDERPOWERED`) if, on D, only the edge test is missed, the mean daily net return is > 0 at 1x and 1.5x costs, every other D hurdle is met, there was no liquidation and MDS80 > 1.0.
   - **FAIL** otherwise.
+  - **UNAVAILABLE** (`MARK_GAP_WHILE_HELD`, `owner-answer:fxs-mark-gaps`) instead of any of these when a candidate held a coin in an hour without a mark, in any of its D or H runs (1x or 1.5x). This is no verdict (V2 step 1: required data missing): it can never pass and is not a FAIL. The gap count stays in the report (`liquidation_unchecked_bars`). Other candidates are judged normally.
 - **Import:** `python -m trading_platform_api.research record-verdict research-output/futures-xs/futures-xs-trend-v1.json` stores it as **C-109 schema 4** (code commit, ledger sha256 and N, deflated-Sharpe trials, V2 statuses), with its hurdle rows (C-109 schema 3).
   - The import refuses a report without valid provenance, with a protocol or strategy digest that is not the approved one, whose own `report_sha256` does not match, or with no holdout.
   - `GET /api/research/forward/verdicts` serves these under `v2_verdicts`; the older lists are unchanged.

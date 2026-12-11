@@ -32,7 +32,8 @@ from trading_platform_api.research.provenance import (
 
 V2_VERDICT_NAMESPACE = UUID("6d1f9c3a-2e4b-5a87-9c60-4f2b8e1d7a35")
 FUTURES_XS_TREND = "FUTURES_XS_TREND"
-V2_STATUSES = frozenset({"PASS_TO_FORWARD", "FAIL", "UNDERPOWERED"})
+# UNAVAILABLE: no verdict, required data missing (owner-answer:fxs-mark-gaps).
+V2_STATUSES = frozenset({"PASS_TO_FORWARD", "FAIL", "UNDERPOWERED", "UNAVAILABLE"})
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 

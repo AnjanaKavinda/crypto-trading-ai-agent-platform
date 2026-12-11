@@ -238,3 +238,17 @@ def test_the_basket_is_long_every_eligible_coin() -> None:
     )
     assert result.selections[0]["longs"] == sorted(symbols)
     assert result.ledger.legs["short"] == 0
+
+
+def test_a_held_hour_without_a_mark_is_counted() -> None:
+    symbols = x.SYMBOLS[:7]
+    start = x.ms("2021-01-01")
+    feeds = flat_feeds(5, start, symbols)
+    # SYNTHETIC: drop BTCUSDT's mark for the hour after the Monday fill.
+    btc = feeds["BTCUSDT"]
+    marks = [b for b in btc.marks if b.open_ms != MONDAY + H]
+    feeds["BTCUSDT"] = x.Feed(btc.daily_closes, btc.klines, iter(marks), btc.funding)
+    result = x.run_set(
+        feeds, margins(), start, start + 5 * DAY, candidate=x.CANDIDATES[0]
+    )
+    assert result.unchecked_bars == 1

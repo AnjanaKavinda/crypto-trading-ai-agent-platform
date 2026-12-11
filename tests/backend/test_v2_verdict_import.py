@@ -173,3 +173,16 @@ def test_postgresql_import_is_idempotent_listed_and_one_per_study(
         await engine.dispose()
 
     asyncio.run(check())
+
+
+def test_unavailable_is_a_v2_status(final_report: dict) -> None:
+    """owner-answer:fxs-mark-gaps: UNAVAILABLE is stored, never actionable."""
+    report = json.loads(json.dumps(final_report))
+    report["verdicts"]["XS-84"].update(
+        status="UNAVAILABLE", reason="MARK_GAP_WHILE_HELD"
+    )
+    report.pop("report_sha256")
+    report["report_sha256"] = digest(report)
+    record = v2_verdict_from_report(report, report_sha256="1" * 64, recorded_at=NOW)
+    statuses = {c.candidate_id: c.status for c in record.candidates}
+    assert statuses["XS-84"] == "UNAVAILABLE" and not record.actionable
