@@ -241,8 +241,11 @@ test("#667 M1 + M2 + M3: Bookmap Auto grouping (2–4 px rows), p95 reference, b
     const rowPx = Number(s.rowPx);
     assert.ok(rowPx >= 2 && (rowPx < 4 || Number(s.step) === 0.002), `row ${rowPx} px at step ${s.step}`);
     assert.ok(Number(s.heatReference) > 0, "a heat reference from the visible cells");
-    const heatH = s.height - 72;
-    assert.ok(Number(s.bubbleMaxPx) <= Math.max(8, Math.min(40, heatH * 0.05)) + 1e-6, `bubbles ≤ 5% of ${heatH} px: ${s.bubbleMaxPx}`);
+    // Same frame: the cap that frame used (5% of its plot height, ≤ 40 px) and its largest bubble.
+    const limit = Number(s.bubbleLimitPx);
+    const heatPx = Number(s.rowPx) * (Number(s.priceSpan) / Number(s.step));
+    assert.ok(limit <= 40 && Math.abs(limit - Math.max(8, Math.min(40, heatPx * 0.05))) < 0.2, `cap ${limit} px for a ${heatPx.toFixed(0)} px plot`);
+    assert.ok(Number(s.bubbleMaxPx) <= limit + 0.05, `bubbles ≤ the cap: ${s.bubbleMaxPx} ≤ ${limit}`);
     assert.ok(Number(s.beforeConnect) > 16 && s.beforeConnectLabel !== "none", `before connect labelled: ${s.beforeConnectLabel} at ${s.beforeConnect} px`);
     // Manual 1× stays a choice.
     await page.locator('[data-control="bookmap-group-1"]').click();
