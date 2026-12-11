@@ -151,9 +151,13 @@ export function createPowerBox({ document, onTape = null, ticks = 10, seconds = 
 
 // The ladder on a Lightweight Charts host: a canvas over the strip the chart
 // keeps free (rightOffsetPixels) next to the price axis, plus the power box.
-export function attachDomLadder(host, { document, onTape }) {
+// #660 B4: `outside` (the 3 panels) puts the strip in a gutter right of the
+// price axis: never over candles or footprint cells, labelled live, not evidence.
+export const PANEL_LADDER_STRIP = 56;
+export function attachDomLadder(host, { document, onTape, outside = false }) {
   const canvas = document.createElement("canvas");
-  canvas.className = "dom-ladder-strip";
+  canvas.className = `dom-ladder-strip${outside ? " dom-ladder-outside" : ""}`;
+  canvas.dataset.placement = outside ? "outside" : "inside";
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", "DOM side ladder: resting asks (red, above) and bids (green, below) at their prices. Live view — not evidence.");
   const power = createPowerBox({ document, onTape });
@@ -178,12 +182,13 @@ export function attachDomLadder(host, { document, onTape }) {
       const visible = Boolean(state?.book && state.book.status === "LIVE" && g && step > 0);
       canvas.hidden = !visible;
       power.root.hidden = !visible;
+      if (outside) host.setRightGutter?.(visible ? strip : 0);
       if (!visible) { ladder.rows = []; return; }
       const width = strip;
       const height = Math.round(g.paneHeight);
       canvas.width = width;
       canvas.height = height;
-      canvas.style.left = `${Math.round(g.plotWidth - strip)}px`;
+      canvas.style.left = `${Math.round(outside ? g.width : g.plotWidth - strip)}px`;
       canvas.style.top = "0px";
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
@@ -201,7 +206,7 @@ export function attachDomLadder(host, { document, onTape }) {
       if (context) canvas.dataset.labels = String(drawLadderRows(context, rows, { x: 0, width, height, lastY }));
       power.update({ book: state.book, tape: state.tape });
     },
-    destroy() { canvas.remove(); power.root.remove(); },
+    destroy() { canvas.remove(); power.root.remove(); if (outside) host.setRightGutter?.(0); },
   };
   return ladder;
 }

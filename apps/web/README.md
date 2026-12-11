@@ -81,6 +81,25 @@ its price axis ("Live book depth — live, not evidence") only while the live
 view's book is synced for that symbol and market, with a one-line reason
 otherwise; it is toggled in the Order flow menu or the tool rail.
 
+Bundle 10 (#660): on Futures, EMA, Bollinger, RSI, ATR, VWAP and the volume
+profile are computed in the browser on the research candles and labelled "on
+research data"; intervals without a served file say "no data"; the funding /
+basis line and the fail-closed banner are plain words (exact values on hover).
+Every chart (Single and the 3 panels) shares one engine: the wheel zooms, a
+plot drag pans time, a price-axis drag scales price and switches Auto off (the
+toolbar says "manual (Auto off)"), double-click resets, and "+" / "−" are a
+fixed ×1.25 step (at least 5 candles). The panels' live book depth sits in its
+own strip right of the price axis; the footprint opens and resets to about 12
+candles, and its Auto rows give a candle about 20–40 rows. The page never
+scrolls sideways; below about 1400 px the DOM ladder and Time & Sales wrap
+under the panels, and each panel fits the window (the Bookmap's display
+controls fold behind "Display" in a narrow panel). The legend, the pane headers
+and the axis tags describe one candle: the hovered one, else the last on
+screen, named in the legend ("at … UTC"), with "Latest ▸" when the latest is
+off-screen; a tag outside the visible price range is an edge marker (▲ / ▼).
+Supertrend shows its active side only; realized volatility is "Realized vol 20
+(annualised)" in percent; true range starts at the second candle everywhere.
+
 Order-flow Tools shares the same VWAP instance as Indicators in Pro. This is
 the backend's snapshot-anchored candle approximation, not session/trade VWAP.
 Unavailable snapshot inputs keep it disabled with a reason. Candle volume

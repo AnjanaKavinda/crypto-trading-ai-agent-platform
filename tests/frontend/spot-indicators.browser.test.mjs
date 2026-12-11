@@ -1085,8 +1085,12 @@ test("chart workspace zooms, pans, switches scale and shows the exact last close
     // The engine applies a new range on its next frame; wait for the label.
     const changed = (text) => page.waitForFunction((before) => document.querySelector("#chart-view-range").textContent !== before, text);
     let label = await range.innerText();
-    await page.locator('[data-chart-action="zoom-in"]').click();
-    await changed(label);
+    // #660 B2: each click is a fixed ×1.25 step; three of them leave room to pan within the data.
+    for (let step = 0; step < 3; step += 1) {
+      await page.locator('[data-chart-action="zoom-in"]').click();
+      await changed(label);
+      label = await range.innerText();
+    }
     const zoomed = await visible();
     assert.ok(zoomed.count < 50 && zoomed.to === 50, `zoom in keeps the latest candles (${zoomed.from}–${zoomed.to})`);
     label = await range.innerText();

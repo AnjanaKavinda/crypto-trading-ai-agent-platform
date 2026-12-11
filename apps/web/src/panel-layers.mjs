@@ -47,10 +47,26 @@ function connectLine(document, g, state) {
 // CE4 ATAS-style footprint: per live candle since connect, bid × ask at each
 // price row (tick step selectable), 3:1 imbalances, the POC box, and the
 // candle's delta and volume under it. Earlier candles stay plain.
-export function footprintStep(choice, g) {
+// #660 B5: "Auto" gives a candle's own range about FOOTPRINT_AUTO_ROWS rows
+// (a 1-2-2.5-5 step, so 20–40 in practice; at most FOOTPRINT_MAX_ROWS), from
+// the widest candle with trades on screen. Without one, the visible range.
+export const FOOTPRINT_AUTO_ROWS = 30;
+export const FOOTPRINT_MAX_ROWS = 60;
+export function footprintAutoStep(ranges, fallbackRange) {
+  const widest = Math.max(0, ...ranges.filter((value) => Number.isFinite(value) && value > 0));
+  if (!(widest > 0)) return bucketSize(Math.max(1e-9, fallbackRange), FOOTPRINT_AUTO_ROWS);
+  // The largest 1-2-2.5-5 step giving at least 20 rows; neighbouring steps
+  // differ by at most ×2, so this is always 20–40 rows.
+  const target = widest / 20;
+  const power = 10 ** Math.floor(Math.log10(target));
+  let step = [5, 2.5, 2, 1].map((unit) => unit * power).find((value) => value <= target * (1 + 1e-9)) ?? power;
+  while (widest / step > FOOTPRINT_MAX_ROWS) step *= 2;
+  return step;
+}
+export function footprintStep(choice, g, footprint = null) {
   if (choice && choice !== "auto" && Number(choice) > 0) return Number(choice);
-  // Auto: rows of at least 14 px on the visible price range.
-  return bucketSize(Math.max(1e-9, g.priceMax - g.priceMin), Math.max(6, Math.floor(g.priceHeight / 14)));
+  const traded = footprint ? g.candles.filter(({ source }) => footprint.get(Date.parse(source.open_time))?.size) : [];
+  return footprintAutoStep(traded.map(({ values }) => values.high.numeric - values.low.numeric), g.priceMax - g.priceMin);
 }
 
 // #613 F5: each candle with trades since connect is a thin wick and a narrow
@@ -61,7 +77,7 @@ export function footprintStep(choice, g) {
 export function drawFootprint(document, g, state, { step: choice = "auto" } = {}) {
   connectLine(document, g, state);
   const footprint = state?.footprint ?? new Map();
-  const step = footprintStep(choice, g);
+  const step = footprintStep(choice, g, footprint);
   const pxPerPrice = g.priceHeight / Math.max(1e-12, g.priceMax - g.priceMin);
   const layout = footprintLayout({ slot: Math.max(4, g.spacing * 0.92), pxPerPrice, step });
   const group = svg(document, "g", { class: "footprint-layer", "data-bucket": layout.rowStep, "data-numbers": layout.numbers });

@@ -27,6 +27,7 @@ const BG = [11, 15, 20];
 const AXIS_W = 64;
 const VOLUME_H = 54;
 const TIME_H = 18;
+export const DISPLAY_OPEN_WIDTH = 600;
 
 export function rampColor(ramp, level) {
   const stops = RAMPS[ramp] ?? RAMPS.bookmap;
@@ -241,9 +242,27 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   presetGroup.append(...presetButtons);
   const priceGroup = node("span", "bm-group");
   priceGroup.append(node("span", "bm-caption", "Group"), ...groupButtons, groupLabel);
-  toolbar.append(presetGroup, viewGroup, live, centre, priceGroup,
-    slider("Contrast", "contrast", 0.5, 3, 0.1, "bookmap-contrast"), slider("Brightness", "brightness", -0.5, 0.5, 0.05, "bookmap-brightness"), rampSelect,
+  // #660 C2: the secondary display controls sit behind one "Display" toggle,
+  // closed while the panel is narrower than DISPLAY_OPEN_WIDTH (the owner's
+  // own open / close choice wins until the next layout).
+  const display = node("details", "bm-display");
+  const displaySummary = node("summary", "bm-button", "Display");
+  displaySummary.dataset.control = "bookmap-display";
+  displaySummary.title = "Contrast, brightness, colour ramp, bubble size and min size";
+  const displayBody = node("div", "bm-display-body");
+  displayBody.append(slider("Contrast", "contrast", 0.5, 3, 0.1, "bookmap-contrast"), slider("Brightness", "brightness", -0.5, 0.5, 0.05, "bookmap-brightness"), rampSelect,
     bubbleMinSelect, slider("Bubble size", "bubbleScale", 0.5, 2, 0.1, "bookmap-bubble-scale"));
+  display.append(displaySummary, displayBody);
+  let displayChosen = false;
+  displaySummary.addEventListener("click", () => { displayChosen = true; });
+  const fitDisplay = () => {
+    if (displayChosen) return;
+    const wide = (root.clientWidth || stage.clientWidth || 0) >= DISPLAY_OPEN_WIDTH;
+    if (display.open !== wide) display.open = wide;
+    root.dataset.display = display.open ? "open" : "closed";
+  };
+  if (typeof ResizeObserver === "function") new ResizeObserver(fitDisplay).observe(root);
+  toolbar.append(presetGroup, viewGroup, live, centre, priceGroup, display);
   for (const extra of Object.values(extras)) if (extra?.control) toolbar.append(extra.control);
   if (extras.tape?.root) body.append(extras.tape.root);
   // #614 B3: the DOM ladder follows the tool-rail toggle; its power box sits over the plot.
@@ -271,7 +290,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
 
   const resize = () => {
     const width = Math.max(320, Math.round(stage.clientWidth || 640));
-    const tall = Math.max(260, Math.round(typeof height === "function" ? height() : height));
+    const tall = Math.max(180, Math.round(typeof height === "function" ? height() : height));
     if (canvas.width !== width || canvas.height !== tall || !context) {
       canvas.width = width;
       canvas.height = tall;
@@ -508,8 +527,13 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     context.setLineDash([]);
     context.fillStyle = "#cbd5e1";
     context.font = "11px system-ui, sans-serif";
-    context.textAlign = "left";
-    context.fillText("book now →", L.nowX + 5, 14);
+    // #660 B7: the label stays whole: right of the now line when it fits,
+    // otherwise ending just left of it (the arrow still points at the book).
+    const bookLabel = "book now →";
+    const fits = L.nowX + 5 + context.measureText(bookLabel).width <= L.plotRight - 2;
+    context.textAlign = fits ? "left" : "right";
+    context.fillText(bookLabel, fits ? L.nowX + 5 : L.nowX - 5, 14);
+    root.dataset.bookLabel = fits ? "right" : "left";
     if (view.syncedTime !== null) {
       const x = timeToX(view.syncedTime);
       context.strokeStyle = "rgba(148,163,184,0.7)";

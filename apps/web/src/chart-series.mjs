@@ -227,4 +227,5 @@ export function footprintCoverage({ openTime, closeTime }, { connectedAt = null,
 }
 
 // #614 B5: the footprint opens zoomed to the latest ~6 candles (numbers readable).
-export const FOOTPRINT_INITIAL_BARS = 6;
+// #660 B3: about 12 candles: readable cells at 1h, and the Reset target.
+export const FOOTPRINT_INITIAL_BARS = 12;

@@ -232,6 +232,8 @@ test("K4: in a quiet SYNTHETIC burst every bubble is at least 6 px; the min-size
     }
     await page.waitForTimeout(200);
     const all = Number(await data(page, "bubbles"));
+    // #660 C2: in a narrow panel these sit behind the Display toggle.
+    if (!(await page.locator('[data-control="bookmap-bubble-min"]').isVisible())) await page.locator('[data-control="bookmap-display"]').click();
     await page.locator('[data-control="bookmap-bubble-min"]').selectOption("1000");
     await until(page, ([selector, count]) => Number(document.querySelector(selector).dataset.bubbles) < count, [BM, all]);
     assert.ok(Number(await data(page, "bubbles")) > 0, "merged prints still show");

@@ -12,17 +12,18 @@ import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { symbolButtonLabel } from "./desk-symbols.mjs";
-import { FUTURES_LIMIT, fundingBasis, futuresChip, futuresSource, markPoints, readFutures } from "./futures-data.mjs";
+import { RESEARCH_LABEL_TEXT, researchIndicators } from "./research-indicators.mjs";
+import { FUTURES_LIMIT, futuresChip, futuresSource, markPoints, plainFacts, plainResearchLabel, readFutures } from "./futures-data.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
-import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT } from "./chart-engine.mjs";
+import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT, ZOOM_STEP } from "./chart-engine.mjs";
 import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, profileCandles, VP_TAG_GAP, vpStripWidth } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
 import { afterWarmup, axisTitle, BOLLINGER_STYLE, legendPoint, loadLegendOpen, maPeriod, maWarmup, saveLegendOpen } from "./chart-readability.mjs";
-import { attachDomLadder, createPowerBox, depthStatus, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
+import { attachDomLadder, createPowerBox, depthStatus, drawLadderRows, LADDER_STRIP, PANEL_LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
 import { bookLevels } from "./live-feed.mjs";
 // The visible price range of a chart host (top and bottom of its price pane).
 const chartPriceRange = (host) => {
@@ -185,7 +186,8 @@ const PRICE_UNIT_INDICATORS = new Set([
 ]);
 const HISTORY_LIMITS = new Set([50, 90, 100, 250, 501]);
 const SPOT_ANALYSIS_LABELS = Object.freeze({
-  vwap: "Spot VWAP",
+  // #660 C5: two VWAPs exist; each is named for what it is.
+  vwap: "Backend VWAP (anchored to snapshot start)",
   "volume-profile": "Volume profile",
   "volume-confirmation": "Volume confirmation",
   "price-action-support-resistance": "Price-action candle geometry",
@@ -486,7 +488,7 @@ function addReturnedFields(container, record, fields) {
 function renderVwap(card, result) {
   card.append(element(
     "p",
-    "Cumulative bar-based typical-price VWAP anchored to the first candle in this returned snapshot. This is an OHLCV approximation, not trade-by-trade or session VWAP.",
+    "Backend VWAP: cumulative bar-based typical-price VWAP anchored to the first candle in this returned snapshot (an OHLCV approximation, not trade-by-trade). It is not the chart's VWAP line: the chart draws VWAP (UTC day), which restarts at each UTC day and is computed in the browser.",
   ));
   const table = element("table");
   const head = element("thead");
@@ -1217,8 +1219,13 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   if (blocked) {
     ctx.host?.destroy();
     ctx.host = null;
-    const text = element("p", blocked, "empty-state futures-blocked");
+    const text = element("p", blocked.text, "empty-state futures-blocked");
     text.setAttribute("role", "status");
+    if (blocked.code) {
+      const code = element("small", blocked.code, "futures-code");
+      if (blocked.detail) code.title = blocked.detail;
+      text.append(code);
+    }
     target.replaceChildren(text);
     target.dataset.futures = "blocked";
     return;
@@ -1261,10 +1268,17 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     : `Exact returned close: ${lastCandle.values.close.exact} ${lastCandle.values.close.unit}`;
   const enabled = shownIndicators(preferences);
   const qualityValid = snapshot.data_quality?.status === "VALID" && snapshot.data_quality?.report_status === "VALID";
+  // #660 A2: on Futures research data the chart indicators are computed in the
+  // browser on the research candles (labelled "on research data"); on Spot
+  // they are the backend's, bound to the snapshot.
+  const research = snapshot.futures ? researchIndicators(validated) : null;
   const available = (id) => {
+    if (research) return Boolean(research[id]);
     const indicator = snapshot.indicators?.[id];
     return indicator?.status === "AVAILABLE" && !indicatorBindingError(snapshot, id, indicator) && indicator.result;
   };
+  const indicatorPoints = (id, field) => (research ? research[id]?.[field] ?? [] : plotValues(snapshot.indicators[id].result, field));
+  const studyData = qualityValid || Boolean(research);
   const priceDecimals = displayDecimals(allCandles.at(-1).values.close.exact);
   const formatPrice = (value) => formatDisplayNumber(value, priceDecimals);
   const profileLegend = (shown, range) => (shown
@@ -1277,17 +1291,18 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const overlays = [];
   for (const id of Object.keys(OVERLAY_SERIES)) {
     if (!enabled.includes(id) || !available(id)) continue;
-    for (const series of OVERLAY_SERIES[id]) overlays.push({ ...series, id, points: plotValues(snapshot.indicators[id].result, series.field) });
+    for (const series of OVERLAY_SERIES[id]) overlays.push({ ...series, id, points: indicatorPoints(id, series.field) });
   }
   // #652 F1: the Futures mark price as an optional line (closes as served).
   const futures = snapshot.futures ?? null;
   const mark = futures ? markPoints(futures.body) : null;
-  if (mark?.length) overlays.push({ id: "futures-mark", className: "futures-mark", label: "Mark price", color: "#c084fc", width: 1, lineStyle: "dotted", points: mark });
+  // #660 A6: the tag says it is the research mark price (its line ends with the research data), not the live price.
+  if (mark?.length) overlays.push({ id: "futures-mark", className: "futures-mark", label: "Mark price (research)", axisTitle: "Mark (research)", color: "#c084fc", width: 1, lineStyle: "dotted", points: mark });
   for (const overlay of overlays) {
     const color = preferences.studySettings?.[overlay.id]?.color;
     if (color && OVERLAY_SERIES[overlay.id]?.length === 1) overlay.color = color;
   }
-  const studies = qualityValid
+  const studies = studyData
     ? enabled.filter((id) => BROWSER_STUDY_IDS.includes(id)).map((id) => ({ id, ...browserStudy(id, allCandles, preferences.studySettings?.[id], TIMEFRAME_SECONDS[snapshot.timeframe]) }))
     : [];
   for (const study of studies) overlays.push(...study.overlays);
@@ -1319,7 +1334,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     const definition = PANE_DEFINITIONS.find((item) => item.id === id);
     const color = preferences.studySettings?.[id]?.color;
     const series = definition.series
-      .map((item) => ({ ...item, ...(color && definition.series.length === 1 ? { color } : {}), points: plotValues(snapshot.indicators[id].result, item.field) }))
+      .map((item) => ({ ...item, ...(color && definition.series.length === 1 ? { color } : {}), points: indicatorPoints(id, item.field) }))
       .filter((item) => item.points.length > 1);
     return { definition, series, collapsed: preferences.collapsedPanes.includes(id) };
   }).filter((pane) => pane.series.length);
@@ -1332,7 +1347,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ...panes.map((pane) => ({
       id: pane.definition.id, title: pane.definition.title, collapsed: pane.collapsed,
       series: pane.series.map((series, index) => ({
-        key: `${pane.definition.id}:${series.className}`, className: series.className, label: series.label, color: series.color,
+        key: `${pane.definition.id}:${series.className}`, className: series.className, label: series.label, color: series.color, percent: Boolean(series.percent),
         type: series.kind === "bars" ? "histogram" : "line", width: preferences.studyWidths?.[pane.definition.id] ?? 2,
         references: index === 0 ? pane.definition.reference : [],
         data: series.kind === "bars" ? histogramData(allCandles, series.points) : lineData(allCandles, series.points),
@@ -1343,7 +1358,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     key: overlay.className, className: overlay.className, label: overlay.label, color: overlay.color,
     width: preferences.studyWidths?.[overlay.id] ?? (OVERLAY_SERIES[overlay.id] ? overlay.width : undefined) ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step), lineStyle: overlay.lineStyle ?? null,
     data: lineData(allCandles, overlay.points, { split: overlay.split }), id: overlay.id,
-    axisTitle: axisTitle(overlay), note: overlay.note ?? null,
+    axisTitle: overlay.axisTitle ?? axisTitle(overlay), note: overlay.note ?? null,
   }));
 
   // The chart host persists per target; it is rebuilt only when what is drawn changes.
@@ -1357,7 +1372,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ctx.host = createDeskChart(target, {
       compact: ctx.compact,
       onCrosshair: (event) => ctx.crosshair?.(event),
-      onRange: (range, logical) => { ctx.rangeChanged?.(); if (range) ctx.onRange?.(range, logical); },
+      onRange: (range, logical) => { ctx.rangeChanged?.(); ctx.visibleChanged?.(); if (range) ctx.onRange?.(range, logical); },
+      onScale: () => ctx.scaleChanged?.(),
     });
     target.replaceChildren(ctx.notes, ctx.inspector, ctx.host.stage, ctx.toolbar);
   }
@@ -1369,7 +1385,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // #644 K6: "Visible range" (default) re-profiles the validated candles on
   // screen whenever the time range changes; "Whole snapshot" keeps all of them.
   const vpSettings = studySettings("volume-profile", preferences.studySettings?.["volume-profile"]);
-  const wholeProfile = enabled.includes("volume-profile") && qualityValid && !ctx.compact ? candleVolumeProfile(validated, { rows: vpSettings.rows }) : null;
+  const wholeProfile = enabled.includes("volume-profile") && studyData && !ctx.compact ? candleVolumeProfile(validated, { rows: vpSettings.rows }) : null;
   const profileFor = (range) => (wholeProfile && vpSettings.range === "Visible range"
     ? candleVolumeProfile(profileCandles({ validated, range, mode: vpSettings.range }), { rows: vpSettings.rows })
     : wholeProfile);
@@ -1380,7 +1396,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const ladderWide = Boolean(ladderState && main && ctx.host?.chart && !ladderFitsRange(chartPriceRange(ctx.host), bookLevels(ladderState.book)));
   ctx.ladderWide = ladderWide;
   const ladderShown = Boolean(ladderState) && !ladderWide;
-  const rightStrip = (ladderShown ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + VP_TAG_GAP : 0);
+  // #660 B4: panels draw their depth in a gutter outside the price axis, so their plot reserves nothing for it.
+  const rightStrip = (ladderShown && !ctx.compact ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + VP_TAG_GAP : 0);
+  ctx.ladderStrip = ctx.compact ? PANEL_LADDER_STRIP : LADDER_STRIP;
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
@@ -1392,7 +1410,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
   const priceHeight = layoutState.fullscreen && main
     ? Math.max(280, window.innerHeight - 230 - panesHeight)
-    : Math.max(ctx.compact ? 220 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
+    : Math.max(ctx.compact ? 160 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
   const bars = ctx.barsFor ? ctx.barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
   // F1: the volume profile's POC, VAH and VAL are labelled lines on the axis.
   const profileLines = wholeProfile ? volumeProfileGeometry(profile ?? wholeProfile, { plotWidth: 0, priceY: () => null }).lines : [];
@@ -1401,16 +1419,16 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines],
     height: priceHeight + panesHeight + 30,
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
-    keepRange: sameSnapshot, initialBars: ctx.initialBars, rightStrip,
+    keepRange: sameSnapshot, initialBars: ctx.initialBars, resetBars: ctx.resetBars ?? null, rightStrip,
   });
   if (ladderShown) {
     if (!ctx.ladder || ctx.ladder.host !== host) {
       ctx.ladder?.destroy();
-      ctx.ladder = attachDomLadder(host, { document, onTape: () => ctx.onTape?.() });
+      ctx.ladder = attachDomLadder(host, { document, onTape: () => ctx.onTape?.(), outside: Boolean(ctx.compact) });
       ctx.ladder.host = host;
     }
     ctx.ladderStep = defaultPriceStep(Number(lastCandle.values.close.numeric));
-    ctx.ladder.update(ladderState, { step: ctx.ladderStep, strip: LADDER_STRIP });
+    ctx.ladder.update(ladderState, { step: ctx.ladderStep, strip: ctx.ladderStrip });
   } else if (ctx.ladder) {
     ctx.ladder.destroy();
     ctx.ladder = null;
@@ -1545,6 +1563,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // series' latest value, or the hovered candle's value while hovering.
   const valueAt = new Map();
   const seriesKeys = [];
+  let supertrendLegend = null;
   const legendLine = host.legend;
   legendLine.replaceChildren();
   const rowsChosen = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
@@ -1566,11 +1585,11 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     toggle.setAttribute("aria-expanded", String(open));
   };
   toggle.addEventListener("click", () => { setOpen(!ctx.legendOpen); saveLegendOpen(globalThis.localStorage, ctx.legendOpen); });
-  const valueSpan = (key, color, decimals) => {
+  const valueSpan = (key, color, decimals, percent = false) => {
     const span = element("span", "—", "legend-value");
     span.dataset.series = key;
     span.style.color = color;
-    seriesKeys.push({ key, decimals });
+    seriesKeys.push({ key, decimals, percent });
     return span;
   };
   for (const row of rowsActive) {
@@ -1582,7 +1601,19 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     name.setAttribute("aria-label", `${row.name} settings`);
     name.addEventListener("click", () => chartHandlers.onStudy("settings", row.id));
     group.append(name);
-    for (const overlay of overlayModels.filter((item) => row.ids.includes(item.id))) {
+    // #660 C7: Supertrend shows only its active side at the legend's candle ("ST ▲ 45,502.02").
+    if (row.id === "supertrend") {
+      const up = overlayModels.find((item) => item.className === "supertrend-up");
+      const down = overlayModels.find((item) => item.className === "supertrend-down");
+      if (up || down) {
+        group.append(element("span", "ST ", "legend-label legend-supertrend"));
+        const span = element("span", "—", "legend-value legend-supertrend-value");
+        span.dataset.supertrend = "1";
+        group.append(span);
+        supertrendLegend = { span, up: up?.data ?? [], down: down?.data ?? [], upColor: up?.color, downColor: down?.color };
+      }
+    }
+    for (const overlay of overlayModels.filter((item) => row.ids.includes(item.id) && row.id !== "supertrend")) {
       const label = element("span", `${overlay.label} `, `legend-label legend-${overlay.className}`);
       label.style.color = overlay.color;
       group.append(label, valueSpan(overlay.className, overlay.color, priceDecimals));
@@ -1613,9 +1644,28 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   if (live.length && studies.length) body.append(element("span", "Indicators include live, unvalidated candles", "legend-label legend-live-note"));
   if (rowsActive.length) legendLine.append(toggle, body);
   setOpen(ctx.legendOpen);
+  // #660 C9: which candle the legend, pane headers and axis tags describe, and
+  // a way back to the latest candle when it is off-screen.
+  const legendAt = element("span", "", "legend-label legend-at");
+  legendAt.id = main ? "chart-legend-at" : "";
+  const latestButton = element("button", "Latest ▸", "legend-latest");
+  latestButton.type = "button";
+  latestButton.dataset.control = "legend-latest";
+  latestButton.title = "Show the latest candle (its values in the legend and on the axis)";
+  latestButton.setAttribute("aria-label", latestButton.title);
+  latestButton.hidden = true;
+  latestButton.addEventListener("click", () => { ctx.pinned = null; host.chart?.timeScale().scrollToRealTime(); });
+  if (rowsActive.length) legendLine.append(legendAt, latestButton);
+  // #660 A2: on Futures the drawn indicators are computed on the research candles.
+  if (research && rowsActive.length) {
+    const tag = element("span", RESEARCH_LABEL_TEXT, "legend-label legend-research");
+    tag.id = main ? "chart-legend-research" : "";
+    tag.title = "Computed in the browser on the Futures research candles (display only, not evidence).";
+    legendLine.append(tag);
+  }
   if (notDrawn) {
     const note = element("span", `${notDrawn} indicator${notDrawn === 1 ? "" : "s"} not drawn on ${futures ? "Futures research data" : "live panels"}`, "legend-label legend-not-drawn");
-    note.title = futures ? "Indicators are computed for validated Spot snapshots only." : "Indicators need a validated snapshot; live-only candles are display only.";
+    note.title = futures ? "MACD, Stochastic, CCI and realized volatility come from the backend for validated Spot snapshots only." : "Indicators need a validated snapshot; live-only candles are display only.";
     legendLine.append(note);
   }
   // #652 D1 (#651): the live book depth label, or why it is not drawn.
@@ -1641,7 +1691,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     for (const series of pane.series) {
       const label = element("span", ` ${series.label} `, `legend-label legend-${series.className}`);
       label.style.color = series.color;
-      header.append(label, valueSpan(series.key, series.color, pane.id === "volume" ? 2 : PRICE_UNIT_INDICATORS.has(pane.id) ? priceDecimals : 2));
+      header.append(label, valueSpan(series.key, series.color, pane.id === "volume" ? 2 : PRICE_UNIT_INDICATORS.has(pane.id) ? priceDecimals : 2, series.percent));
       valueAt.set(series.key, series.data);
     }
     if (main && pane.id !== "volume") {
@@ -1675,11 +1725,26 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     const exactReadouts = [];
     ctx.hovering = hovering;
     target.dataset.legendMode = hovering ? "hover" : "latest";
+    // #660 C9: every legend and pane-header value is for this candle (the hovered
+    // one, else the last on screen), the same candle the axis tags show.
+    const lastIndex = allCandles.length - 1;
+    const atIndex = allCandles.indexOf(candle);
+    legendAt.textContent = `at ${candle.source.open_time.slice(0, 16).replace("T", " ")} UTC${hovering ? "" : atIndex === lastIndex ? " · latest" : " · last on screen"}`;
+    latestButton.hidden = hovering || atIndex >= lastIndex;
+    if (supertrendLegend) {
+      const up = legendPoint(supertrendLegend.up, time);
+      const down = legendPoint(supertrendLegend.down, time);
+      const active = up ?? down;
+      supertrendLegend.span.textContent = active ? `${up ? "▲" : "▼"} ${formatDisplayNumber(String(active.value), priceDecimals)}` : "—";
+      supertrendLegend.span.style.color = (up ? supertrendLegend.upColor : supertrendLegend.downColor) ?? "";
+      if (active) exactReadouts.push(`supertrend-${up ? "up" : "down"}: ${active.value}`);
+    }
     for (const node of host.stage.querySelectorAll(".legend-value[data-series]")) {
       const data = valueAt.get(node.dataset.series);
-      const point = legendPoint(data, hovering ? time : null);
-      const decimals = seriesKeys.find((item) => item.key === node.dataset.series)?.decimals ?? 2;
-      node.textContent = point ? formatDisplayNumber(String(point.value), decimals) : "—";
+      const point = legendPoint(data, time);
+      const meta = seriesKeys.find((item) => item.key === node.dataset.series);
+      const decimals = meta?.decimals ?? 2;
+      node.textContent = point ? (meta?.percent ? `${(point.value * 100).toFixed(1)}%` : formatDisplayNumber(String(point.value), decimals)) : "—";
       if (point) exactReadouts.push(`${node.dataset.series}: ${point.value}`);
     }
     const values = candle.values;
@@ -1701,7 +1766,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     return candle;
   };
   ctx.crosshair = ({ index, user, keyboard, leave }) => {
-    if (leave) { inspect(ctx.pinned ?? allCandles.length - 1, ctx.pinned != null); return; }
+    if (leave) { inspect(ctx.pinned ?? host.lastVisibleIndex(), ctx.pinned != null); return; }
     if (keyboard) ctx.pinned = index;
     const candle = inspect(index, true);
     if (user) ctx.onInspect?.(candle.source.close_time);
@@ -1712,40 +1777,35 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     inspect(index, true);
     host.showTime(seconds(allCandles[index].source.open_time));
   };
+  // #660 C9: not hovering, the legend follows the last candle on screen as the view moves.
+  ctx.visibleChanged = () => { if (!ctx.hovering && ctx.pinned == null) inspect(host.lastVisibleIndex()); };
   if (!ctx.inspected || ctx.inspectedSnapshot !== ctx.lastSnapshot) {
     ctx.inspectedSnapshot = ctx.lastSnapshot;
     ctx.pinned = null;
-    inspect(allCandles.length - 1);
+    inspect(host.lastVisibleIndex());
   } else {
-    inspect(Number(target.dataset.inspectedIndex ?? allCandles.length - 1), Boolean(ctx.hovering));
+    if (ctx.hovering || ctx.pinned != null) inspect(Number(target.dataset.inspectedIndex ?? allCandles.length - 1), Boolean(ctx.hovering));
+    else inspect(host.lastVisibleIndex());
   }
   ctx.inspected = true;
 
   // Notes and the view toolbar.
   ctx.notes.replaceChildren();
-  // #631 R0.2: the main chart hides an unreadable ladder and says how to get it back.
-  if (main && ladderWide) {
-    const note = element("p", "book ladder: zoom in (the live book spans under 10% of this price range)", "ladder-zoom-note");
-    note.id = "chart-ladder-note";
-    ctx.notes.append(note);
-  }
+  // #631 R0.2 / #660 A5: an unreadable ladder is hidden; how to get it back
+  // is said once, in the legend's live book depth line (not here as well).
   // #652 F1: a research snapshot, never "fresh"; funding and basis as served.
   if (main && futures) {
     const note = element("p", undefined, "futures-research-note");
     note.id = "chart-futures-research";
-    note.append(element("strong", futures.label), ` · ${snapshot.symbol} perpetual ${snapshot.timeframe} candles from GET /api/research/futures. Indicators, strategy markers and Record my decision are Spot only and are off here.`);
+    // #660 A3: plain words; exact served values on hover.
+    note.append(element("strong", plainResearchLabel(futures.asOf)),
+      ` · ${snapshot.symbol} perpetual ${timeframeLabel(snapshot.timeframe)} candles. Candles after the dashed LIVE line are live and not evidence. Strategy markers and Record my decision are Spot only.`);
+    note.title = `${futures.label} (fetched_at ${futures.asOf ?? "not recorded"}; GET /api/research/futures/${snapshot.symbol})`;
     ctx.notes.append(note);
-    const facts = fundingBasis(futures.body);
-    const details = element("p", undefined, "futures-facts");
+    const facts = plainFacts(futures.body);
+    const details = element("p", facts.text, "futures-facts");
     details.id = "chart-futures-facts";
-    const latest = facts.settlements[0];
-    details.append(
-      element("span", `Funding ${facts.intervalText}: ${latest ? `last settled ${latest.rate} at ${isoText(latest.time)}` : "no settlement in this window"} (${facts.settlementCount} in window)`, "futures-funding"),
-      " · ",
-      element("span", facts.basis ? `Basis (premium index) close ${facts.basis.close} for ${isoText(facts.basis.time)}` : "Basis: no premium index in this window", "futures-basis"),
-      ...(facts.mark ? [" · ", element("span", facts.mark, "futures-mark-note")] : []),
-    );
-    details.title = facts.settlements.map((item) => `${item.time} funding ${item.rate}`).join("\n");
+    details.title = `Exact values as served:\n${facts.title}`;
     ctx.notes.append(details);
   }
   if (main && liveOnly) {
@@ -1788,19 +1848,28 @@ function renderChartToolbar(snapshot, preferences, ctx) {
   const range = element("span", "", "chart-view-range");
   if (ctx === MAIN_CHART) range.id = "chart-view-range";
   range.setAttribute("role", "status");
-  const updateRange = () => {
-    range.textContent = `${host.visibleText()} · scale: ${chartView.scale === "percent" ? "%" : chartView.scale === "log" ? "Log" : "Auto"}`;
+  // #660 B1: the scale text and the Auto button follow the chart's real
+  // autoscale state (a price-axis drag turns it off, as in the Bookmap).
+  const scaleText = () => {
+    const word = chartView.scale === "percent" ? "%" : chartView.scale === "log" ? "Log" : "Linear";
+    return host.autoScale() ? (word === "Linear" ? "Auto" : `${word} · Auto`) : `${word} · manual (Auto off)`;
   };
+  const updateRange = () => {
+    range.textContent = `${host.visibleText()} · scale: ${scaleText()}`;
+    autoButton?.setAttribute("aria-pressed", String(chartView.scale === "auto" && host.autoScale()));
+  };
+  let autoButton = null;
   ctx.rangeChanged = updateRange;
+  ctx.scaleChanged = updateRange;
   const zoomGroup = element("span", undefined, "chart-tool-group");
   zoomGroup.setAttribute("role", "group");
   zoomGroup.setAttribute("aria-label", "Zoom and pan");
   zoomGroup.append(
-    button("zoom-in", "+", "Zoom in (also mouse wheel or + key on the chart)", () => host.zoom(0.5)),
-    button("zoom-out", "−", "Zoom out (also mouse wheel or - key on the chart)", () => host.zoom(2)),
+    button("zoom-in", "+", "Zoom in (also mouse wheel or + key on the chart)", () => host.zoom(1 / ZOOM_STEP)),
+    button("zoom-out", "−", "Zoom out (also mouse wheel or - key on the chart)", () => host.zoom(ZOOM_STEP)),
     button("pan-left", "◀", "Show earlier candles (also drag the chart or Shift+←)", () => host.pan(-10)),
     button("pan-right", "▶", "Show later candles (also drag the chart or Shift+→)", () => host.pan(10)),
-    button("reset", "Reset", "Show every candle with the Auto scale (also double-click the chart)", () => {
+    button("reset", "Reset", ctx.resetBars ? `Show the last ${ctx.resetBars} candles with the Auto scale (also double-click the chart)` : "Show every candle with the Auto scale (also double-click the chart)", () => {
       chartView.scale = "auto";
       host.reset();
       renderChart(snapshot, preferences, ctx);
@@ -1814,7 +1883,13 @@ function renderChartToolbar(snapshot, preferences, ctx) {
     ["log", "Log", "Logarithmic price scale"],
     ["percent", "%", "Percent change from the first visible candle"],
   ]) {
-    scaleGroup.append(button(`scale-${mode}`, label, title, () => { chartView.scale = mode; renderChart(snapshot, preferences, ctx); }, chartView.scale === mode));
+    const node = button(`scale-${mode}`, label, title, () => {
+      chartView.scale = mode;
+      if (mode === "auto") host.setAutoScale(true);
+      renderChart(snapshot, preferences, ctx);
+    }, mode === "auto" ? chartView.scale === "auto" && host.autoScale() : chartView.scale === mode);
+    if (mode === "auto") autoButton = node;
+    scaleGroup.append(node);
   }
   const attribution = element("a", "Charts: TradingView Lightweight Charts™", "chart-attribution");
   attribution.href = "https://www.tradingview.com/";
@@ -2005,6 +2080,7 @@ export async function mountCharts({ desk }) {
   // #652 F1: with Futures selected the Single chart reads the OF2 research API
   // (perpetual candles for the chart interval); the live view draws on top.
   let futuresState = { key: null, loading: false, error: null, source: null };
+  let futuresNoData = () => null;
   let futuresSymbol = () => null;
   const futuresView = () => document.body.dataset.market === "futures";
   const loadFutures = async () => {
@@ -2020,6 +2096,7 @@ export async function mountCharts({ desk }) {
     const result = await readFutures(globalThis.fetch, symbol, interval, FUTURES_LIMIT);
     if (futuresState.key !== key) return;
     const candles = result.body?.perp_candles;
+    noteFuturesInterval(symbol, interval, result);
     futuresState = Array.isArray(candles) && candles.length
       ? { key, loading: false, error: null, source: futuresSource(result.body) }
       : { key, loading: false, source: null, error: result.error ?? { status: 200, code: null, reason: "The Futures research API returned no perpetual candles." } };
@@ -2027,6 +2104,41 @@ export async function mountCharts({ desk }) {
     showFuturesChip();
     refreshFuturesState();
   };
+  // #660 A4: which intervals have served Futures research data, per symbol, for
+  // this session: the API's own answer per interval (200 = data; 404
+  // FUTURES_DATA_NOT_FOUND = no file). Read once, small (limit 2); the chart
+  // still fails closed on any interval.
+  const futuresIntervals = new Map();
+  const noteFuturesInterval = (symbol, interval, result) => {
+    const known = futuresIntervals.get(symbol) ?? new Map();
+    futuresIntervals.set(symbol, known);
+    const status = Array.isArray(result.body?.perp_candles) && result.body.perp_candles.length ? "data"
+      : result.error?.code === "FUTURES_DATA_NOT_FOUND" || result.error?.code === "FUTURES_INTERVAL_UNSUPPORTED" ? "none" : null;
+    if (status) known.set(interval, status);
+  };
+  let probing = null;
+  const probeFuturesIntervals = async () => {
+    const symbol = futuresSymbol();
+    if (!futuresView() || !symbol || probing === symbol) return;
+    const missing = Object.keys(TIMEFRAME_SECONDS).filter((interval) => !futuresIntervals.get(symbol)?.has(interval));
+    if (!missing.length) return;
+    probing = symbol;
+    for (const interval of missing) {
+      noteFuturesInterval(symbol, interval, await readFutures(globalThis.fetch, symbol, interval, 2));
+      if (futuresSymbol() !== symbol) break;
+    }
+    probing = null;
+    // Something new was learned: the menus mark it, and a fail-closed banner lists what is available.
+    refreshChartMenus();
+    if (futuresState.error) redrawChart();
+  };
+  // The intervals without data for the symbol on screen (Futures only).
+  futuresNoData = () => {
+    if (!futuresView()) return null;
+    const known = futuresIntervals.get(futuresSymbol());
+    return known ? new Set([...known].filter(([, status]) => status === "none").map(([interval]) => interval)) : null;
+  };
+  const futuresWithData = () => [...(futuresIntervals.get(futuresSymbol()) ?? new Map())].filter(([, status]) => status === "data").map(([interval]) => timeframeLabel(interval));
   // H1: on Futures the header chip shows the Futures research state, never the Spot snapshot's.
   const showFuturesChip = () => {
     if (!futuresView()) return;
@@ -2048,14 +2160,22 @@ export async function mountCharts({ desk }) {
     if (liveTimeframe) applyLiveOnlyGates();
     syncSelectionLists();
   });
-  MAIN_CHART.beforeRender = () => { if (futuresView()) void loadFutures(); };
+  MAIN_CHART.beforeRender = () => { if (futuresView()) { void loadFutures(); void probeFuturesIntervals(); } };
+  // #660 A3: the fail-closed banner in plain words; the API's code stays, small.
   MAIN_CHART.blockedText = () => {
     if (!futuresView() || futuresState.source) return null;
     const symbol = futuresSymbol();
-    if (!symbol) return "No perpetual is selected (the symbol list is unavailable). Nothing is drawn.";
-    if (!futuresState.error) return `Reading the Futures research data for ${symbol} ${chartTimeframe()}…`;
-    const { code, reason } = futuresState.error;
-    return `Futures research data unavailable${code ? ` [${code}]` : ""}: ${reason} Nothing is drawn.`;
+    if (!symbol) return { text: "No perpetual is selected (the symbol list is unavailable). Nothing is drawn." };
+    if (!futuresState.error) return { text: `Reading the Futures research data for ${symbol} ${timeframeLabel(chartTimeframe())}…` };
+    const { code, reason, status } = futuresState.error;
+    const available = futuresWithData();
+    const text = code === "FUTURES_DATA_NOT_FOUND"
+      ? `No Futures research data for ${symbol} ${timeframeLabel(chartTimeframe())} yet.${available.length ? ` Available here: ${available.join(", ")}.` : ""} Nothing is drawn.`
+      : code === "FUTURES_DATA_NOT_CONFIGURED" ? "The Futures research data folder is not configured on this machine. Nothing is drawn."
+        : code === "FUTURES_DATA_INVALID" ? `The Futures research file for ${symbol} ${timeframeLabel(chartTimeframe())} failed validation. Nothing is drawn.`
+          : code === "FUTURES_SYMBOL_NOT_RESEARCH" ? `${symbol} is not a Futures research symbol. Nothing is drawn.`
+            : `Futures research data unavailable: ${reason} Nothing is drawn.`;
+    return { text, code: code ?? (status ? `HTTP ${status}` : null), detail: reason };
   };
   MAIN_CHART.liveOverride = () => (futuresView() ? futuresState.source : liveTimeframe ? liveMainSource() : null);
   MAIN_CHART.liveCandles = () => (futuresView()
@@ -2167,6 +2287,8 @@ export async function mountCharts({ desk }) {
   const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn }, tabs: bookmapTabs });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
     id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? FOOTPRINT_INITIAL_BARS : 24,
+    // #660 B3: the footprint's Reset goes to a readable zoom, not every candle.
+    resetBars: id === "footprint" ? FOOTPRINT_INITIAL_BARS : null,
     // #652 L2: the liquidation bands sit under the candles (transparent chart over them).
     transparent: id === "liquidation",
     barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
@@ -2209,9 +2331,21 @@ export async function mountCharts({ desk }) {
       if (!host?.root.isConnected || host.root.closest(".of-panel")?.hidden) continue;
       host.label.replaceChildren(element("strong", "Live view — not evidence"), ` · ${liveStatusLine(status)}`);
       host.note.textContent = PANEL_NOTES[id];
+      host.note.title = PANEL_NOTES[id];
       const source = panelsUseSnapshot() ? snapshot : liveSource();
       const ctx = panelCtx[id];
-      ctx.height = Math.round(window.innerHeight * (maximised ? 0.72 : 0.5));
+      // #660 C2: each panel fits the window (page scrolled to the top): its
+      // chart shrinks or grows by how far the panel's own content ended past
+      // (or short of) the window bottom on the last draw, within limits.
+      const preferred = Math.round(window.innerHeight * (maximised ? 0.72 : 0.5));
+      const smallest = maximised ? 320 : 160;
+      const contentBottom = host.root.isConnected && ctx.height ? host.root.getBoundingClientRect().bottom + window.scrollY : null;
+      const panelEl = host.root.closest(".of-panel");
+      const padding = panelEl ? parseFloat(getComputedStyle(panelEl).paddingBottom) || 0 : 0;
+      const overflow = contentBottom === null ? 0 : contentBottom + padding - (window.innerHeight - 6);
+      const current = ctx.height || preferred;
+      ctx.height = Math.abs(overflow) > 4 ? Math.max(smallest, Math.min(preferred, Math.round(current - overflow))) : current;
+      host.root.dataset.fit = String(Math.round(overflow));
       if (id === "heatmap") {
         // #614 B1: the Bookmap v2 canvas (its own animation-frame loop).
         ctx.host ??= createBookmapView({
@@ -2244,7 +2378,7 @@ export async function mountCharts({ desk }) {
   onLiveFrame = () => {
     singleTape.update();
     // #614 B3: the DOM ladders follow the live book (the ladder throttles to ~10/s).
-    for (const chartCtx of [MAIN_CHART, panelCtx.footprint]) if (chartCtx.ladder && chartCtx.ladderStep) chartCtx.ladder.update(live.state(), { step: chartCtx.ladderStep, strip: LADDER_STRIP });
+    for (const chartCtx of [MAIN_CHART, panelCtx.footprint]) if (chartCtx.ladder && chartCtx.ladderStep) chartCtx.ladder.update(live.state(), { step: chartCtx.ladderStep, strip: chartCtx.ladderStrip ?? LADDER_STRIP });
     // #652 D1: the depth line follows the live book (syncing, live, gap) without a redraw.
     if (MAIN_CHART.depthLegend?.isConnected) {
       const shownSymbol = futuresView() ? futuresState.source?.symbol : snapshot?.symbol;
@@ -2753,6 +2887,7 @@ export async function mountCharts({ desk }) {
     state: () => ({ snapshot, preferences, selected, symbols, chartTimeframe: liveTimeframe }),
     update: setPreferences, select: chooseTimeframe, signals: setSignals,
     served: () => desk.served(), live: () => liveOnlyTimeframes(desk.served()),
+    futuresNoData: () => futuresNoData(),
   });
   indicatorDialog = mountIndicatorDialog({ document,
     state: () => ({ snapshot, preferences }),
@@ -2851,10 +2986,22 @@ export async function mountCharts({ desk }) {
     refresh: () => runRefresh({ auto: true }),
     timeframeSeconds: () => (document.body.dataset.market === "futures" || cutoff.value ? 0 : TIMEFRAME_SECONDS[selected.timeframe] ?? 0),
     enabled: () => autoOn,
+    // #660 C4: one visible chip with the state for the market on screen (the
+    // status line stays for screen readers only, never a second, contrary chip).
     onStatus: ({ state, text }) => {
-      if (!autoStatus) return;
-      autoStatus.textContent = text;
-      autoStatus.dataset.state = state;
+      if (autoStatus) {
+        autoStatus.textContent = text;
+        autoStatus.dataset.state = state;
+        autoStatus.classList.add("sr-only");
+      }
+      if (!autoToggle) return;
+      const unavailable = state === "unavailable";
+      autoToggle.disabled = unavailable;
+      autoToggle.dataset.state = state;
+      autoToggle.textContent = unavailable
+        ? (document.body.dataset.market === "futures" ? "Auto-refresh: not on Futures research data" : "Auto-refresh: not for a historical cutoff")
+        : state === "off" ? "Auto-refresh: off" : text.replace(/^Auto-refresh on/, "Auto-refresh: on");
+      autoToggle.title = unavailable ? "Auto-refresh refreshes the current Spot snapshot; it does not apply here." : "Turn auto-refresh on or off";
     },
   });
   autoToggle?.setAttribute("aria-pressed", String(autoOn));
