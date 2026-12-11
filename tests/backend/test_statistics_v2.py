@@ -176,16 +176,31 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_fifteen_versions() -> None:
+def test_shipped_ledger_counts_twenty_one_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 18 and t.trial_count(rows) == 15
+    assert len(rows) == 24 and t.trial_count(rows) == 21
     assert len(digest) == 64
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
     assert no_count == {"C9", "C2-S5", "R1"}
-    assert all(row.code_commit is None for row in rows)  # never recorded in full
-    assert t.require(t.LEDGER_PATH, 15)["ledger_n"] == 15
-    with pytest.raises(t.LedgerError, match="expects at least 18"):
-        t.require(t.LEDGER_PATH, 18)
+    before_if1 = [row for row in rows if row.protocol_id != "intraday-futures-v1"]
+    assert len(before_if1) == 18 and t.trial_count(before_if1) == 15
+    assert all(row.code_commit is None for row in before_if1)  # never in full
+    # IF1 (claude-note:if1-holdout-verdict on #516): six versions, run once.
+    if1 = rows[18:]
+    assert [row.candidate for row in if1] == [
+        f"{rule}-{interval}"
+        for rule in ("I1", "I2", "I3")
+        for interval in ("15m", "1h")
+    ]
+    assert {row.protocol_id for row in if1} == {"intraday-futures-v1"}
+    assert {row.verdict for row in if1} == {"FAIL"}
+    assert {row.code_commit for row in if1} == {
+        "e879cfa1192ede5e44bd1cec2429906bfdd97746"
+    }
+    assert len({row.version_key for row in if1}) == 6
+    assert t.require(t.LEDGER_PATH, 21)["ledger_n"] == 21
+    with pytest.raises(t.LedgerError, match="expects at least 22"):
+        t.require(t.LEDGER_PATH, 22)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -196,7 +211,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 15  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 21  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]

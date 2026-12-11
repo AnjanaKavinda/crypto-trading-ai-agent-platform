@@ -163,11 +163,14 @@ def setup(tmp_path: Path, **kwargs) -> tuple[Path, Path, Path]:
 
 
 def ledger_with_if1(folder: Path, versions: int = 6) -> Path:
-    """The shipped ledger plus six SYNTHETIC IF1 rows (not IF1's result), so
-    the owner's gate (IF1 recorded before F-XS runs) is satisfied."""
+    """The shipped ledger WITHOUT its IF1 rows, plus ``versions`` SYNTHETIC IF1
+    rows (not IF1's result), so each test controls the owner's gate (IF1
+    recorded before F-XS runs). The IF1 rows are the shipped ledger's last
+    rows, so the remaining chain is intact."""
     from trading_platform_api.research import trial_ledger
 
-    rows, _ = trial_ledger.load()
+    shipped, _ = trial_ledger.load()
+    rows = [row for row in shipped if row.protocol_id != "intraday-futures-v1"]
     tests = [(r, i) for r in ("I1", "I2", "I3") for i in ("15m", "1h")][:versions]
     for rule, interval in tests:
         rows.append(
@@ -270,10 +273,17 @@ def test_fails_closed_before_anything_is_computed(tmp_path: Path) -> None:
             ledger_path=ledger_with_if1(tmp_path / "l99"),
             p=replace(P, ledger_minimum_n=99),
         )
-    # owner-answer:fxs-build-details (b): the shipped ledger has no IF1 result.
+    # owner-answer:fxs-build-details (b): a ledger without IF1 is refused.
     with pytest.raises(LedgerError, match="intraday-futures-v1 is not recorded"):
         study.run_xs_study(
-            data, out, tiers, repo=Path("."), stage="development", git=git(), p=P
+            data,
+            out,
+            tiers,
+            repo=Path("."),
+            stage="development",
+            git=git(),
+            p=P,
+            ledger_path=ledger_with_if1(tmp_path / "l0", versions=0),
         )
     # Codex on #664: a partial IF1 append (5 of its 6 versions) is refused too.
     with pytest.raises(LedgerError, match="5 of its 6 strategy versions"):
