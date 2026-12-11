@@ -162,9 +162,11 @@ test("UF1/UF2: order-flow tools, strategy menu, replay, status bar and research 
     // UI Bundle 4: the menu lists the order-flow panels only; overlays moved to Indicators.
     assert.deepEqual(await page.locator("#order-flow-panel .menu-section").allTextContents(), ["Order-flow panels"]);
     assert.match(await page.locator('[data-tool="book-heatmap"]').innerText(), /Book heatmap[\s\S]*Live view/);
-    assert.match(await page.locator('[data-tool="footprint"]').innerText(), /Footprint[\s\S]*Needs data/);
-    assert.equal(await page.locator('[data-control="show-flow-footprint"]').isDisabled(), true);
-    assert.match(await page.locator("#order-flow-menu summary").innerText(), /^Order flow 3$/);
+    // #660 B6: Footprint and Tape are drawn from the live view (3-panel layout, T&S), so they say so.
+    assert.match(await page.locator('[data-tool="footprint"]').innerText(), /Footprint[\s\S]*Live view/);
+    assert.equal(await page.locator('[data-control="show-flow-footprint"]').isDisabled(), false);
+    assert.match(await page.locator('[data-tool="tape"]').innerText(), /Tape[\s\S]*Live view/);
+    assert.match(await page.locator("#order-flow-menu summary").innerText(), /^Order flow 5$/);
     await page.keyboard.press("Escape");
     await page.locator("#indicators-button").click();
     await page.locator('[data-control="toggle-study-volume-profile"]').click();

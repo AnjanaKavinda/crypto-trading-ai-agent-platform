@@ -39,7 +39,8 @@ test("oscillators and bands: RSI, ATR, Bollinger, Stoch RSI, ADX stay in range a
   assert.deepEqual(rsi([1, 2, 3, 4], 3).slice(3), [100]);
   assert.equal(rsi([5, 5, 5, 5], 3)[3], null, "a flat window has no RSI, not 50");
   const series = candles([[10, 12, 9, 11], [11, 13, 10, 12], [12, 15, 11, 14], [14, 14, 12, 13]]);
-  assert.deepEqual(round(atr(series, 2)), [null, 3, 3.5, 2.75]);
+  // #660 C6: true range starts at the second candle (as the backend ATR 14): TR = 3, 4, 2.
+  assert.deepEqual(round(atr(series, 2)), [null, null, 3.5, 2.75]);
   const bands = bollinger([2, 4, 6], { period: 3, multiplier: 2 });
   assert.equal(bands.middle[2], 4);
   assert.equal(Number(bands.upper[2].toFixed(6)), Number((4 + 2 * Math.sqrt(8 / 3)).toFixed(6)));

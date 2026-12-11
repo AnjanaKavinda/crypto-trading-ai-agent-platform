@@ -147,13 +147,16 @@ test("R0.2: on a wide price range the main chart hides the ladder strip and says
     // SYNTHETIC book of 0.05 USDT on a chart of several USDT: under 10% of the range.
     // (The diff also removes the REST snapshot's 99.5 / 100.5 levels.)
     const send = await liveBook(page, sockets, { bids: [["99.98", "2"], ["99.97", "1"], ["99.5", "0"]], asks: [["100.02", "4"], ["100.5", "0"]] });
-    await page.locator("#chart-ladder-note").waitFor();
-    assert.match(await page.locator("#chart-ladder-note").innerText(), /^book ladder: zoom in/);
+    // #660 A5: said once, in the legend's live book depth line (not also above the chart).
+    await page.waitForFunction(() => /zoom in/.test(document.querySelector("#chart-depth-status")?.textContent ?? ""));
+    assert.match(await page.locator("#chart-depth-status").innerText(), /^Live book depth: zoom in \(the live book spans under 10% of this price range\)$/);
+    assert.equal(await page.locator("#chart-ladder-note").count(), 0);
+    assert.equal((await page.locator("#chart-container").innerText()).match(/zoom in \(the live book/g).length, 1, "once");
     assert.equal(await page.locator("#chart-container .dom-ladder-strip").count(), 0, "no unreadable hairline strip");
     // A deeper book fits the range again: the ladder comes back.
     send({ e: "depthUpdate", E: Date.now(), U: 103, u: 104, b: [["98.2", "1"]], a: [["101.8", "1"]] });
     await page.locator("#chart-container .dom-ladder-strip").waitFor({ state: "attached" });
-    assert.equal(await page.locator("#chart-ladder-note").count(), 0);
+    await page.waitForFunction(() => document.querySelector("#chart-depth-status")?.dataset.shown === "true");
     await page.locator("#live-chip").click();
   } finally {
     await page.close();

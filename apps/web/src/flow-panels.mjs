@@ -8,9 +8,10 @@ export const FLOW_PANELS = Object.freeze([
   Object.freeze({ id: "trade-bubbles", name: "Trade bubbles & CVD", description: "Each trade at time and price; CVD since connect", live: true, panel: "footprint", tool: "bubbles" }),
   Object.freeze({ id: "dom-ladder", name: "DOM ladder", description: "Bid and ask size at the best levels", live: true, panel: "ladder", tool: "dom-ladder" }),
   Object.freeze({ id: "liquidations", name: "Recent liquidations", description: "Forced orders as they arrive (USDⓈ-M)", live: true, panel: "liquidation", futuresOnly: true }),
-  Object.freeze({ id: "liquidation-map", name: "Liquidation map", description: "Model estimate of where positions would be liquidated", tool: "liquidation-map", futuresOnly: true }),
-  Object.freeze({ id: "footprint", name: "Footprint", description: "Bid × ask volume at every price in each bar", tool: "footprint" }),
-  Object.freeze({ id: "tape", name: "Tape", description: "Time and sales from validated trades", tool: "tape" }),
+  // #660 B6: these three are drawn from the live view in the 3-panel layout (and the tape under the DOM ladder).
+  Object.freeze({ id: "liquidation-map", name: "Liquidation map", description: "Model estimate from live candles since connect, plus forced orders", live: true, panel: "liquidation", tool: "liquidation-map", futuresOnly: true }),
+  Object.freeze({ id: "footprint", name: "Footprint", description: "Bid × ask volume per price row, since connect", live: true, panel: "footprint", tool: "footprint" }),
+  Object.freeze({ id: "tape", name: "Tape", description: "Time and sales since connect", live: true, panel: "ladder", tool: "tape" }),
 ]);
 
 // Futures-only rows appear only in Futures.
