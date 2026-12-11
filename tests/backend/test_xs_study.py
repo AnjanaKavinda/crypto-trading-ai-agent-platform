@@ -162,36 +162,36 @@ def setup(tmp_path: Path, **kwargs) -> tuple[Path, Path, Path]:
     return data, out, write_margins(tmp_path / "tiers.json")
 
 
-def ledger_with_if1(folder: Path) -> Path:
+def ledger_with_if1(folder: Path, versions: int = 6) -> Path:
     """The shipped ledger plus six SYNTHETIC IF1 rows (not IF1's result), so
     the owner's gate (IF1 recorded before F-XS runs) is satisfied."""
     from trading_platform_api.research import trial_ledger
 
     rows, _ = trial_ledger.load()
-    for rule in ("I1", "I2", "I3"):
-        for interval in ("15m", "1h"):
-            rows.append(
-                trial_ledger.next_row(
-                    rows,
-                    study_id="intraday-futures-v1-synthetic",
-                    protocol_id="intraday-futures-v1",
-                    protocol_version="1",
-                    candidate=f"{rule}-{interval}",
-                    strategy_id=f"synthetic-{rule.lower()}-{interval}",
-                    strategy_version="1",
-                    strategy_sha256=None,
-                    market="usdm",
-                    timeframe=interval,
-                    data_set="SYNTHETIC test row",
-                    run_date="2026-12-11",
-                    verdict="FAIL",
-                    report_sha256=None,
-                    code_commit=None,
-                    counts_toward_n=True,
-                    source="https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7441185088",
-                    note="SYNTHETIC test row, not an IF1 result.",
-                )
+    tests = [(r, i) for r in ("I1", "I2", "I3") for i in ("15m", "1h")][:versions]
+    for rule, interval in tests:
+        rows.append(
+            trial_ledger.next_row(
+                rows,
+                study_id="intraday-futures-v1-synthetic",
+                protocol_id="intraday-futures-v1",
+                protocol_version="1",
+                candidate=f"{rule}-{interval}",
+                strategy_id=f"synthetic-{rule.lower()}-{interval}",
+                strategy_version="1",
+                strategy_sha256=None,
+                market="usdm",
+                timeframe=interval,
+                data_set="SYNTHETIC test row",
+                run_date="2026-12-11",
+                verdict="FAIL",
+                report_sha256=None,
+                code_commit=None,
+                counts_toward_n=True,
+                source="https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7441185088",
+                note="SYNTHETIC test row, not an IF1 result.",
             )
+        )
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "ledger.jsonl"
     path.write_text(trial_ledger.render(rows), encoding="ascii")
@@ -269,6 +269,18 @@ def test_fails_closed_before_anything_is_computed(tmp_path: Path) -> None:
     with pytest.raises(LedgerError, match="intraday-futures-v1 is not recorded"):
         study.run_xs_study(
             data, out, tiers, repo=Path("."), stage="development", git=git(), p=P
+        )
+    # Codex on #664: a partial IF1 append (5 of its 6 versions) is refused too.
+    with pytest.raises(LedgerError, match="5 of its 6 strategy versions"):
+        study.run_xs_study(
+            data,
+            out,
+            tiers,
+            repo=Path("."),
+            stage="development",
+            git=git(),
+            p=P,
+            ledger_path=ledger_with_if1(tmp_path / "l5", versions=5),
         )
     with pytest.raises(ProvenanceError, match="not running from the given repository"):
         study.run_xs_study(

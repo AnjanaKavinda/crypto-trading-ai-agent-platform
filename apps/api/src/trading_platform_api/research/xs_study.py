@@ -77,7 +77,9 @@ CLAIM_NAME = ".futures-xs-trend-v1-holdout.claim.json"
 STAGES = ("development", "holdout")
 # owner-answer:fxs-build-details (b): F-XS is not run until IF1's result has
 # been recorded in the trial ledger by a merged pull request.
-REQUIRED_LEDGER_STUDIES = ("intraday-futures-v1",)
+# The value is the number of distinct strategy versions the study must have
+# in the ledger: IF1's 6 tests (Codex on #664: a partial append must not pass).
+REQUIRED_LEDGER_STUDIES = {"intraday-futures-v1": 6}
 DATASETS = ("klines_1d", "klines_1h", "mark_1h", "funding")
 LABEL = "RESEARCH_SIMULATION_ONLY - NO TRADING AUTHORITY"
 LIMITATIONS = (
@@ -495,14 +497,18 @@ def bind(
     """V2 provenance and ledger, before any computation (fails closed)."""
     ledger = trial_ledger.require(ledger_path, p.ledger_minimum_n)
     rows, _ = trial_ledger.load(ledger_path)
-    recorded = {row.protocol_id for row in rows if row.counts_toward_n}
-    missing = [study for study in REQUIRED_LEDGER_STUDIES if study not in recorded]
-    if missing:
-        raise trial_ledger.LedgerError(
-            f"{', '.join(missing)} is not recorded in the trial ledger; F-XS is"
-            " not run until a merged pull request adds it"
-            " (owner-answer:fxs-build-details)."
-        )
+    for study, needed in REQUIRED_LEDGER_STUDIES.items():
+        versions = {
+            row.version_key
+            for row in rows
+            if row.counts_toward_n and row.protocol_id == study
+        }
+        if len(versions) < needed:
+            raise trial_ledger.LedgerError(
+                f"{study} is not recorded in the trial ledger ({len(versions)} of"
+                f" its {needed} strategy versions); F-XS is not run until a merged"
+                " pull request adds them all (owner-answer:fxs-build-details)."
+            )
     own = {(c.strategy_id, str(c.version)) for c in CANDIDATES}
     counted = {row.version_key for row in rows if row.counts_toward_n}
     inputs = {
