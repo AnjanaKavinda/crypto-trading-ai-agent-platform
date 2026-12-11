@@ -100,6 +100,18 @@ off-screen; a tag outside the visible price range is an edge marker (▲ / ▼).
 Supertrend shows its active side only; realized volatility is "Realized vol 20
 (annualised)" in percent; true range starts at the second candle everywhere.
 
+Bookmap readability (#663): the time window is the preset from the moment of
+connecting (the area before connect is blank and labelled), so the heatmap
+scrolls at a constant speed and only new columns are painted. The book is kept
+in fine rows (about 1/50 000 of price: 1 USDT on BTC; 800 rows × 14 400
+columns ≈ 46 MB), and 1× / 5× / 10× group them. Trades and the book share one
+clock (this PC's receive time); Time & Sales shows the exchange's trade time,
+and one chip says whether the clock is in sync or how far it is off (over 1 s).
+Bubbles are sized by trade value against a stable reference (8–40 px), with a
+dark outline and a light inner ring. With the live view on, an indicator that
+has no value at the live candle shows its last validated (or research) value in
+the legend, named with its candle; its axis tag shows the same value.
+
 Order-flow Tools shares the same VWAP instance as Indicators in Pro. This is
 the backend's snapshot-anchored candle approximation, not session/trade VWAP.
 Unavailable snapshot inputs keep it disabled with a reason. Candle volume

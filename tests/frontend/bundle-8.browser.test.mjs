@@ -221,6 +221,8 @@ test("K4: in a quiet SYNTHETIC burst every bubble is at least 6 px; the min-size
   const { page, sockets } = await openDesk({ layout: "panels" });
   try {
     // Quiet: 12 tiny prints (0.001–0.004 at about 100 USDT).
+    // #663 K12: the window is the 15-minute preset from connect; zoom time in to the 10 s minimum so the burst spreads.
+    for (let k = 0; k < 24; k += 1) await page.locator('[data-control="bookmap-zoom-in"]').click();
     const { send } = await liveBookmap(page, sockets, { trades: 12, quantity: (k) => 0.001 + (k % 4) / 1000 });
     await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbles) >= 6, BM);
     assert.ok(Number(await data(page, "bubbleMinPx")) >= 6, `smallest bubble ${await data(page, "bubbleMinPx")} px`);

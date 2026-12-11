@@ -1060,3 +1060,7 @@ body:not([data-market="futures"]) .futures-view { display: none; }
   .order-flow-desk .ladder-slot > .of-panel-head, .order-flow-desk .ladder-slot > .card-note { grid-column: 1 / -1; }
   .order-flow-desk .ladder-slot > :not(.of-panel-head):not(.card-note) { max-height: 360px; overflow-y: auto; }
 }
+/* #663 K11: the Bookmap's clock chip (one at a time). */
+.bm-clock { display: inline-flex; align-items: center; padding: .1rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 600; border: 1px solid currentColor; }
+.bm-clock[data-state="sync"] { color: #86efac; }
+.bm-clock[data-state="offset"] { color: #fbbf24; }

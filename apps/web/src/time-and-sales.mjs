@@ -19,7 +19,8 @@ export function tapeRows(tape, { minSize = 0, limit = ROWS, largeFactor = 5, sam
     const index = tape.at(i);
     const size = tape.quantities[index];
     if (size < minSize) continue;
-    rows.push({ time: tape.times[index], price: tape.prices[index], size, side: tape.sides[index] ? "buy" : "sell", large: size >= large });
+    // #663 K11: Time & Sales shows the exchange trade time (the Bookmap places trades on receive time).
+    rows.push({ time: tape.exchangeTimes?.[index] || tape.times[index], price: tape.prices[index], size, side: tape.sides[index] ? "buy" : "sell", large: size >= large });
   }
   return rows;
 }

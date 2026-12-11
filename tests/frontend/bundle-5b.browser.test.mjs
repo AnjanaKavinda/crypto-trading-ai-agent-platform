@@ -167,8 +167,8 @@ test("B1: Bookmap v2 keeps frames under 33 ms (≥ 30 fps) during a SYNTHETIC me
     for (const control of ["bookmap-preset-scalp", "bookmap-preset-bookmap", "bookmap-preset-swing", "bookmap-live", "bookmap-center", "bookmap-group-1", "bookmap-group-5", "bookmap-group-10", "bookmap-contrast", "bookmap-brightness", "bookmap-ramp"]) {
       assert.equal(await page.locator(`[data-control="${control}"]`).count(), 1, control);
     }
-    // The window starts at the time since connect (not a fixed 10 minutes).
-    assert.ok(Number(await root.getAttribute("data-window-seconds")) < 120);
+    // #663 K12: the window is the preset from the moment of connecting (Bookmap 15m).
+    assert.equal(Number(await root.getAttribute("data-window-seconds")), Number(await root.getAttribute("data-preset") === "scalp" ? 120 : await root.getAttribute("data-preset") === "swing" ? 3600 : 900));
     assert.ok(requests.every((request) => request.method === "GET"), "nothing is sent to the backend");
     await page.locator("#live-chip").click();
   } finally {

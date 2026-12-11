@@ -53,7 +53,7 @@ test("B1 column bucketing: one 250 ms column per slot from the full book, sized 
   const bids = [[99.98, 1], [99.97, 2], [99.5, 4]];
   const asks = [[100.02, 3], [100.4, 5]];
   assert.equal(columns.push(10_000, bids, asks), true);
-  assert.equal(columns.step, 0.01, "100 × 1e-4");
+  assert.equal(columns.step, 0.002, "#663 K7: 100 × 2e-5 (a fine base row)");
   // The same 250 ms slot replaces the column; the next slot appends.
   columns.push(10_100, bids, [[100.02, 6]]);
   assert.equal(columns.count, 1);
@@ -64,7 +64,7 @@ test("B1 column bucketing: one 250 ms column per slot from the full book, sized 
   // Groups of 0.05: [99.95, 100.00) holds 1 + 2; [100.00, 100.05) holds 6 (the replaced slot).
   const groups = columns.groups(first, 99.95, 2, 0.05);
   assert.deepEqual([...groups], [3, 6]);
-  // Levels beyond the stored rows (±20 steps of 0.01 around the mid) are left out, not wrapped.
+  // Levels beyond the stored rows (±20 steps of 0.002 around the mid) are left out, not wrapped.
   assert.deepEqual([...columns.groups(first, 99.5, 1, 0.01)], [0]);
   // The ring keeps `capacity` columns, oldest first, and finds by time.
   for (let i = 2; i < 6; i += 1) columns.push(10_000 + i * COLUMN_MS, bids, asks);
@@ -74,7 +74,7 @@ test("B1 column bucketing: one 250 ms column per slot from the full book, sized 
   assert.equal(columns.find(10_000), -1, "nothing before the oldest kept column");
 });
 
-test("B1 trade buffer keeps 60 minutes; the window grows from connect to the preset", () => {
+test("B1 trade buffer keeps 60 minutes; #663 K12: the window is the preset from connect", () => {
   const tape = createTradeBuffer(10);
   const T = 1_000_000_000;
   tape.push(T, 100, 1, "buy");
@@ -83,9 +83,8 @@ test("B1 trade buffer keeps 60 minutes; the window grows from connect to the pre
   assert.equal(tape.count, 2, "the trade older than an hour is dropped");
   assert.equal(tape.prices[tape.at(0)], 101);
   assert.equal(tape.from(T + 61 * 60_000), 1);
-  assert.equal(bookmapWindow({ now: T + 40_000, connectedAt: T, presetMs: 900_000 }), 40_000, "40 s after connect: 40 s window");
-  assert.equal(bookmapWindow({ now: T + 3_000, connectedAt: T, presetMs: 900_000 }), 10_000, "a 10 s minimum");
-  assert.equal(bookmapWindow({ now: T + 3_600_000, connectedAt: T, presetMs: 900_000 }), 900_000, "grows to the preset");
+  assert.equal(bookmapWindow({ presetMs: 900_000 }), 900_000, "the preset from the moment of connecting");
+  assert.equal(bookmapWindow({ presetMs: 3_000 }), 10_000, "a 10 s minimum");
 });
 
 test("B2 Time & Sales: newest first, minimum-size filter, large prints highlighted", () => {

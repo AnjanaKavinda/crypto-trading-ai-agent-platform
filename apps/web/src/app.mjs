@@ -207,6 +207,8 @@ const OVERLAY_SERIES = Object.freeze({
   ],
 });
 const VWAP_COLOR = "#f472b6";
+// #663 X1: series whose value belongs to one exact candle (no carry-forward in the legend or tags).
+const EXACT_SERIES = new Set(["supertrend-up", "supertrend-down", "ichimoku-lagging"]);
 const VOLUME_AVERAGE_COLOR = "#38bdf8";
 const $ = (selector) => document.querySelector(selector);
 const element = (tag, text, className) => {
@@ -1358,7 +1360,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     key: overlay.className, className: overlay.className, label: overlay.label, color: overlay.color,
     width: preferences.studyWidths?.[overlay.id] ?? (OVERLAY_SERIES[overlay.id] ? overlay.width : undefined) ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step), lineStyle: overlay.lineStyle ?? null,
     data: lineData(allCandles, overlay.points, { split: overlay.split }), id: overlay.id,
-    axisTitle: overlay.axisTitle ?? axisTitle(overlay), note: overlay.note ?? null,
+    axisTitle: overlay.axisTitle ?? axisTitle(overlay), note: overlay.note ?? null, exactTag: EXACT_SERIES.has(overlay.className),
   }));
 
   // The chart host persists per target; it is rebuilt only when what is drawn changes.
@@ -1741,10 +1743,26 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     }
     for (const node of host.stage.querySelectorAll(".legend-value[data-series]")) {
       const data = valueAt.get(node.dataset.series);
-      const point = legendPoint(data, time);
+      // #663 X1: nothing hovered and no value at this candle (the indicator stops
+      // at the last validated / research candle, e.g. under live candles): its
+      // last value, named with its candle; the axis tag shows the same value.
+      // Hovering shows the hovered candle's value or "—"; exact-only series stay "—".
+      let point = legendPoint(data, time);
+      let at = "";
+      if (!point && !hovering && !EXACT_SERIES.has(node.dataset.series) && Array.isArray(data)) {
+        for (let index = data.length - 1; index >= 0; index -= 1) {
+          if (data[index].time <= time && "value" in data[index]) { point = data[index]; break; }
+        }
+        if (point) {
+          const iso = new Date(point.time * 1000).toISOString();
+          const when = iso.slice(0, 10) === candle.source.open_time.slice(0, 10) ? iso.slice(11, 16) : iso.slice(0, 16).replace("T", " ");
+          at = ` · at ${when} UTC (${snapshot.futures ? "last research candle" : "last validated"})`;
+        }
+      }
       const meta = seriesKeys.find((item) => item.key === node.dataset.series);
       const decimals = meta?.decimals ?? 2;
-      node.textContent = point ? (meta?.percent ? `${(point.value * 100).toFixed(1)}%` : formatDisplayNumber(String(point.value), decimals)) : "—";
+      node.textContent = point ? `${meta?.percent ? `${(point.value * 100).toFixed(1)}%` : formatDisplayNumber(String(point.value), decimals)}${at}` : "—";
+      node.dataset.at = at ? "earlier" : "";
       if (point) exactReadouts.push(`${node.dataset.series}: ${point.value}`);
     }
     const values = candle.values;

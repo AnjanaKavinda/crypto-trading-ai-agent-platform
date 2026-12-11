@@ -208,11 +208,20 @@ export function createDeskChart(target, { document = globalThis.document, compac
     for (const item of model.overlays ?? []) {
       const api = series.get(item.key);
       if (!api || !item.axisTitle) continue;
-      // No value at that exact candle (warm-up, a gap, Supertrend's inactive side): no tag, as the legend shows "—".
-      const exact = (item.data ?? []).find((point) => point.time === lastTime);
-      const value = exact && "value" in exact ? exact.value : null;
+      // #663 X1: a series without a value at that candle (it stops at the last
+      // validated or research candle) tags its last value at or before it, as
+      // the legend shows it. Exact-only series (Supertrend's sides, Ichimoku
+      // Lagging) have no tag there, as the legend shows "—".
+      const data = item.data ?? [];
+      const exact = data.find((point) => point.time === lastTime);
+      let value = exact && "value" in exact ? exact.value : null;
+      if (value === null && !item.exactTag) {
+        for (let index = data.length - 1; index >= 0; index -= 1) if (data[index].time <= lastTime && "value" in data[index]) { value = data[index].value; break; }
+      }
       const outside = value !== null && (value > high || value < low);
-      api.applyOptions({ lastValueVisible: value !== null && !outside });
+      // A hidden tag hides its title too (no name without a value on the axis).
+      const tagShown = value !== null && !outside;
+      api.applyOptions({ lastValueVisible: tagShown, title: tagShown ? item.axisTitle : "" });
       if (outside) tags.push({ title: item.axisTitle, value, above: value > high, color: item.color });
     }
     if (host.priceLinesOf === main) {

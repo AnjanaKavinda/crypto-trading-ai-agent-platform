@@ -9,7 +9,7 @@
 // view — not evidence: nothing is stored or sent.
 import { bookLevels } from "./live-feed.mjs";
 import { GROUPINGS, groupStep, ladderRows, shortSize } from "./bookmap-data.mjs";
-import { autoPriceRange, axisLabel, BUBBLE_MIN_NOTIONALS, bubbleDiameter, LABEL_PERCENTILE, mergeSmallBubbles, MIN_WINDOW_MS, percentileRanks, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
+import { autoPriceRange, axisLabel, BUBBLE_MIN_NOTIONALS, bubbleSize, nextBubbleReference, LABEL_PERCENTILE, mergeSmallBubbles, MIN_WINDOW_MS, percentileRanks, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
 
 export const PRESETS = Object.freeze([
   Object.freeze({ id: "scalp", label: "Scalp", minutes: 2 }),
@@ -28,6 +28,19 @@ const AXIS_W = 64;
 const VOLUME_H = 54;
 const TIME_H = 18;
 export const DISPLAY_OPEN_WIDTH = 600;
+
+// #663 K11: the clock chip from the smoothed offset (receive − exchange time,
+// ms; network delay included). Over CLOCK_WARN_MS the PC clock is called out.
+export const CLOCK_WARN_MS = 1000;
+export function clockChip(offsetMs) {
+  if (!Number.isFinite(offsetMs)) return null;
+  const seconds = Math.abs(offsetMs / 1000).toFixed(1);
+  if (Math.abs(offsetMs) <= CLOCK_WARN_MS) {
+    return { state: "sync", text: `Clock in sync · offset ${seconds} s`, title: "Trades and the book are placed on this PC's receive time; Time & Sales shows the exchange's trade time." };
+  }
+  return { state: "offset", text: `PC clock ${seconds} s ${offsetMs < 0 ? "behind" : "ahead"} · trades placed on receive time`,
+    title: "Trades and the book are placed on this PC's receive time (one time base); Time & Sales shows the exchange's trade time. Includes network delay." };
+}
 
 export function rampColor(ramp, level) {
   const stops = RAMPS[ramp] ?? RAMPS.bookmap;
@@ -49,10 +62,12 @@ export function rampTable(ramp, contrast = 1, brightness = 0) {
   return table;
 }
 
-// The visible time window: from connect, growing to the preset (ms).
-export function bookmapWindow({ now, connectedAt, presetMs }) {
-  const elapsed = Math.max(0, now - (connectedAt ?? now));
-  return Math.max(MIN_WINDOW_MS, Math.min(presetMs, elapsed));
+// #663 K12: the visible time window is the preset from the moment of
+// connecting (not the time since connect, which grew every frame, forced a
+// full repaint each frame and squeezed the heatmap to the left). The part
+// before connect is blank and labelled.
+export function bookmapWindow({ presetMs }) {
+  return Math.max(MIN_WINDOW_MS, presetMs);
 }
 
 function loadSettings(storage) {
@@ -109,6 +124,10 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   const note = node("p", "bm-note card-note");
   note.append(node("strong", undefined, "Live view — not evidence"), " · drawn from the public stream since connect; no history before connect. History needs the recorder (OF5).");
   const summary = node("p", "bm-summary sr-only");
+  // #663 K11: one clock chip: in sync, or how far the PC clock is from the exchange's.
+  const clock = node("span", "bm-clock");
+  clock.setAttribute("role", "status");
+  clock.hidden = true;
   summary.setAttribute("aria-live", "polite");
   // #614 B4: symbol tabs (approved research symbols only); a tab switches the
   // desk's symbol, so the one live connection follows it.
@@ -156,6 +175,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   let last = null;
   let running = false;
   let ref = 0;
+  let bubbleReference = null;
   let tableKey = "";
   let table = null;
   let groupSizes = new Float32Array(0);
@@ -179,7 +199,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   const centre = button("Center", "Center the price on the last trade", () => { view.auto = false; view.center = view.geometry?.lastPrice ?? null; syncControls(); invalidate(); }, "bookmap-center");
   // #644 K1: zoom / pan / scale controls like the Footprint chart's.
   const act = (fn) => () => { fn(); syncControls(); invalidate(); };
-  const currentWindow = () => view.geometry?.windowMs ?? presetMs();
+  const currentWindow = () => view.windowMs ?? view.geometry?.windowMs ?? presetMs();
   const zoomBy = (factor) => { view.windowMs = zoomTime(currentWindow(), factor); };
   const panBy = (fraction) => Object.assign(view, panTime({ rightTime: view.follow ? null : view.rightTime, now: now(), windowMs: currentWindow(), fraction }));
   const reset = () => Object.assign(view, { follow: true, rightTime: null, windowMs: null, auto: true, center: null, span: null, scale: "linear" });
@@ -262,7 +282,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     root.dataset.display = display.open ? "open" : "closed";
   };
   if (typeof ResizeObserver === "function") new ResizeObserver(fitDisplay).observe(root);
-  toolbar.append(presetGroup, viewGroup, live, centre, priceGroup, display);
+  toolbar.append(clock, presetGroup, viewGroup, live, centre, priceGroup, display);
   for (const extra of Object.values(extras)) if (extra?.control) toolbar.append(extra.control);
   if (extras.tape?.root) body.append(extras.tape.root);
   // #614 B3: the DOM ladder follows the tool-rail toggle; its power box sits over the plot.
@@ -352,8 +372,11 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       return;
     }
     const nowMs = now();
-    const windowMs = view.windowMs ?? bookmapWindow({ now: nowMs, connectedAt: state.connectedAt, presetMs: presetMs() });
+    const windowMs = view.windowMs ?? bookmapWindow({ presetMs: presetMs() });
     const right = view.follow ? nowMs : view.rightTime ?? nowMs;
+    const chip = clockChip(state.clockOffsetMs);
+    clock.hidden = !chip;
+    if (chip && clock.textContent !== chip.text) { clock.textContent = chip.text; clock.dataset.state = chip.state; clock.title = chip.title; }
     const pxPerMs = L.nowX / windowMs;
     const step = groupStep(columns.step, settings.grouping);
     const latest = columns.latest();
@@ -445,9 +468,23 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     context.beginPath();
     context.rect(0, 0, L.plotRight, L.heatH);
     context.clip();
-    // Before connect: nothing exists to draw.
+    // #663 K12: before connect nothing exists: blank, hatched and labelled.
+    root.dataset.beforeConnect = "0";
     if (state.connectedAt && state.connectedAt > left) {
-      const x = timeToX(state.connectedAt);
+      const x = Math.min(L.nowX, timeToX(state.connectedAt));
+      root.dataset.beforeConnect = String(Math.round(x));
+      context.fillStyle = "#0b0f14";
+      context.fillRect(0, 0, x, L.heatH);
+      context.strokeStyle = "rgba(148,163,184,0.12)";
+      context.lineWidth = 1;
+      context.beginPath();
+      for (let k = -L.heatH; k < x; k += 12) { context.moveTo(k, L.heatH); context.lineTo(k + L.heatH, 0); }
+      context.save();
+      context.beginPath();
+      context.rect(0, 0, x, L.heatH);
+      context.clip();
+      context.stroke();
+      context.restore();
       context.strokeStyle = "#5eead4";
       context.setLineDash([3, 3]);
       context.beginPath();
@@ -455,11 +492,30 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       context.lineTo(x, L.heatH);
       context.stroke();
       context.setLineDash([]);
-      if (x > 200) {
+      context.font = "12px system-ui, sans-serif";
+      const connected = `connected ${new Date(state.connectedAt).toISOString().slice(11, 19)}`;
+      // Clear of the "book now →" label (same top row): one row lower when they would meet.
+      const chipWidth = context.measureText(connected).width + 10;
+      context.font = "11px system-ui, sans-serif";
+      const bookWidth = context.measureText("book now →").width;
+      context.font = "12px system-ui, sans-serif";
+      const bookFits = L.nowX + 5 + bookWidth <= L.plotRight - 2;
+      const bookLeft = bookFits ? L.nowX + 5 : L.nowX - 5 - bookWidth;
+      const chipTop = x + 2 + chipWidth + 4 > bookLeft && x + 2 < bookLeft + bookWidth + 4 ? 22 : 3;
+      root.dataset.connectedChipTop = String(chipTop);
+      context.fillStyle = "rgba(11,15,20,0.85)";
+      context.fillRect(x + 2, chipTop, chipWidth, 16);
+      context.fillStyle = "#5eead4";
+      context.textAlign = "left";
+      context.fillText(connected, x + 7, chipTop + 12);
+      if (x > 150) {
+        context.textAlign = "center";
         context.fillStyle = "#9aa7b5";
+        context.font = "14px system-ui, sans-serif";
+        context.fillText("before connect", x / 2, L.heatH / 2);
         context.font = "12px system-ui, sans-serif";
-        context.textAlign = "right";
-        context.fillText("History needs the recorder (OF5)", x - 8, 18);
+        context.fillStyle = "#64748b";
+        context.fillText("no history (needs the recorder)", x / 2, L.heatH / 2 + 20);
       }
     }
     // Last-trade line and bubbles (per 4 px bin and side) from the tape.
@@ -491,21 +547,31 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       // #644 K4: percentile sizing within the visible window; labels on large prints only.
       const shown = mergeSmallBubbles([...bins.values()], settings.bubbleMin);
       const ranks = percentileRanks(shown.map((item) => item.quantity));
+      // #663 K10: sized by value against a stable reference; outlined and filled to stand out on the heatmap.
+      bubbleReference = nextBubbleReference(bubbleReference, shown.map((item) => item.notional));
+      root.dataset.bubbleReference = String(Math.round(bubbleReference ?? 0));
       let smallest = Infinity;
       let biggest = 0;
       for (const [k, item] of shown.entries()) {
         const y = priceToY(item.notional / item.quantity);
-        const diameter = bubbleDiameter(ranks[k], settings.bubbleScale);
+        const diameter = bubbleSize({ notional: item.notional, reference: bubbleReference, percentile: ranks[k], scale: settings.bubbleScale });
         const radius = diameter / 2;
         smallest = Math.min(smallest, diameter);
         biggest = Math.max(biggest, diameter);
-        context.fillStyle = item.side ? "rgba(34,197,94,0.55)" : "rgba(239,68,68,0.55)";
-        context.strokeStyle = item.side ? "#86efac" : "#fca5a5";
-        context.lineWidth = 1;
+        context.fillStyle = item.side ? "rgba(34,197,94,0.78)" : "rgba(239,68,68,0.78)";
         context.beginPath();
         context.arc(item.x, y, radius, 0, Math.PI * 2);
         context.fill();
+        context.strokeStyle = "#0b0f14";
+        context.lineWidth = 1.5;
         context.stroke();
+        if (radius > 4) {
+          context.strokeStyle = item.side ? "rgba(220,252,231,0.75)" : "rgba(254,226,226,0.75)";
+          context.lineWidth = 1;
+          context.beginPath();
+          context.arc(item.x, y, radius - 2, 0, Math.PI * 2);
+          context.stroke();
+        }
         if (ranks[k] >= LABEL_PERCENTILE && diameter >= 18) {
           context.fillStyle = "#f8fafc";
           context.font = "bold 10px system-ui, sans-serif";
