@@ -1,0 +1,107 @@
+// #652 F1: read-only client for the OF2 Futures research API and the pure
+// mapping the Single chart draws from it.
+//   GET /api/research/futures/symbols                 research symbols, intervals
+//   GET /api/research/futures/{symbol}?interval&limit  perp candles, premium
+//                                                      index, funding, mark
+// RESEARCH DATA as of each file's fetched_at, not current market data. Values
+// are shown exactly as served; nothing is computed or filled in. On any error
+// the chart draws nothing and keeps no old candles.
+import { API_ORIGIN } from "./runtime-config.mjs";
+
+const BASE = "/api/research/futures";
+const CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
+export const FUTURES_LIMIT = 500;
+export const FUTURES_CODES = Object.freeze([
+  "FUTURES_DATA_NOT_CONFIGURED", "FUTURES_DATA_NOT_FOUND", "FUTURES_DATA_INVALID",
+  "FUTURES_SYMBOL_NOT_RESEARCH", "FUTURES_INTERVAL_UNSUPPORTED", "FUTURES_LOCAL_RESEARCH_REQUIRED",
+]);
+
+async function get(fetcher, path) {
+  let response;
+  try {
+    response = await fetcher(`${API_ORIGIN}${BASE}${path}`, {
+      method: "GET", credentials: "omit", cache: "no-store", headers: { Accept: "application/json" },
+    });
+  } catch {
+    return { error: { status: 0, code: null, reason: "The local research API is unreachable." } };
+  }
+  if (!response.ok) {
+    let code = null;
+    let reason = null;
+    try {
+      const problem = await response.json();
+      if (typeof problem?.code === "string" && CODE.test(problem.code)) code = problem.code;
+      // The API's own reason, for its known Futures codes only (plain text, bounded).
+      if (FUTURES_CODES.includes(code) && typeof problem?.detail === "string") reason = problem.detail.slice(0, 300);
+    } catch {
+      // An unreadable problem body keeps the HTTP status only.
+    }
+    return { error: { status: response.status, code, reason: reason ?? `The Futures research API answered HTTP ${response.status}.` } };
+  }
+  try {
+    return { body: await response.json() };
+  } catch {
+    return { error: { status: response.status, code: null, reason: "The Futures research API returned an unreadable response." } };
+  }
+}
+
+export const readFuturesSymbols = (fetcher = globalThis.fetch) => get(fetcher, "/symbols");
+export function readFutures(fetcher, symbol, interval, limit = FUTURES_LIMIT) {
+  return get(fetcher, `/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(interval)}&limit=${limit}`);
+}
+
+// The latest fetched_at over the served files (provenance), as served.
+export function researchAsOf(body) {
+  const times = (Array.isArray(body?.provenance) ? body.provenance : [])
+    .map((item) => item?.fetched_at).filter((value) => typeof value === "string" && Number.isFinite(Date.parse(value)));
+  return times.length ? times.reduce((latest, value) => (Date.parse(value) > Date.parse(latest) ? value : latest)) : null;
+}
+export const researchLabel = (asOf) => `RESEARCH DATA, as of ${asOf ?? "an unrecorded time"}, not current market data`;
+
+// The OF2 body as a chart source in the snapshot candle shape the chart reads
+// (strings kept exactly). Its data status is RESEARCH, never VALID / fresh.
+export function futuresSource(body) {
+  const symbol = String(body?.symbol ?? "");
+  const base = symbol.replace(/USDT$/, "");
+  const candles = (Array.isArray(body?.perp_candles) ? body.perp_candles : []).map((candle) => ({
+    open_time: candle.open_time, close_time: candle.close_time, finalization: "FINAL", market_data_id: null,
+    metrics: {
+      open: { value: candle.open, unit: "USDT" }, high: { value: candle.high, unit: "USDT" },
+      low: { value: candle.low, unit: "USDT" }, close: { value: candle.close, unit: "USDT" },
+      volume: { value: candle.volume, unit: base },
+    },
+  }));
+  const asOf = researchAsOf(body);
+  return {
+    snapshot_id: `futures-${symbol}-${body?.interval}-${asOf}`, instrument_id: `${base}-USDT-PERP`, symbol, timeframe: body?.interval,
+    venue_id: "BINANCE-USDM", data_quality: { status: "RESEARCH" }, indicators: {}, spot_analysis: {}, candles,
+    futures: { asOf, label: researchLabel(asOf), body },
+  };
+}
+
+// Mark price closes for an optional line (null when the API did not serve them).
+export function markPoints(body) {
+  if (!Array.isArray(body?.mark_candles)) return null;
+  return body.mark_candles.map((candle) => ({ candleEnd: candle.close_time, value: candle.close }));
+}
+
+// F1 item 2: funding (settled rates) and basis (premium index), as served.
+export function fundingBasis(body, { last = 5 } = {}) {
+  const funding = Array.isArray(body?.funding) ? body.funding : [];
+  const premium = Array.isArray(body?.premium_index) ? body.premium_index : [];
+  const intervalMs = Number.isInteger(body?.funding_interval_ms) ? body.funding_interval_ms : null;
+  return {
+    intervalText: intervalMs === null ? "funding interval not served" : `every ${intervalMs / 3_600_000}h (funding_interval_ms ${intervalMs})`,
+    settlements: funding.slice(-last).reverse().map((item) => ({ time: item.funding_time, rate: item.funding_rate })),
+    settlementCount: funding.length,
+    basis: premium.length ? { time: premium.at(-1).open_time, close: premium.at(-1).close } : null,
+    mark: body?.mark_unavailable_reason ? `Mark price not served: ${body.mark_unavailable_reason}` : null,
+  };
+}
+
+// H1: the header data chip for a market. Futures never shows the Spot status.
+export function futuresChip(state, symbolText, interval) {
+  if (!state || state.loading) return { text: `Data: loading Futures ${interval}…`, state: "loading", title: "Reading the Futures research data" };
+  if (state.error) return { text: `Data: Futures unavailable · ${state.error.code ?? `HTTP ${state.error.status}`}`, state: "error", title: state.error.reason };
+  return { text: `Data: RESEARCH · ${symbolText} PERP ${interval}`, state: "research", title: researchLabel(state.asOf) };
+}

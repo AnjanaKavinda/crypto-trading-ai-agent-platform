@@ -152,18 +152,36 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
   g.svg.append(group);
 }
 
+// #652 L1/L2: the bands are clipped to the price plot and drawn UNDER the
+// candles (their own SVG in the chart's under layer; the chart background is
+// transparent there), at most LIQ_MAX_OPACITY, so candles stay readable.
+export const LIQ_MAX_OPACITY = 0.35;
+export const liqOpacity = (weight) => Math.min(LIQ_MAX_OPACITY, 0.06 + Math.max(0, Math.min(1, weight)) * (LIQ_MAX_OPACITY - 0.06));
+let clipCount = 0;
 export function drawLiquidation(document, g, state) {
   const inputs = g.allCandles.map(({ values }) => ({ high: values.high.numeric, low: values.low.numeric, close: values.close.numeric, volume: values.volume.numeric }));
   const rows = liquidationRows(liquidationModel(inputs), bucketSize(g.priceMax - g.priceMin, 70));
-  const group = svg(document, "g", { class: "liquidation-model" });
+  const host = g.stage ?? null;
+  const layer = host ? svg(document, "svg", { class: "liquidation-under", width: g.width, height: g.height, viewBox: `0 0 ${g.width} ${g.height}` }) : g.svg;
+  clipCount += 1;
+  const clipId = `liq-plot-clip-${clipCount}`;
+  const clip = svg(document, "clipPath", { id: clipId });
+  clip.append(svg(document, "rect", { x: g.left, y: g.priceTop, width: g.plotWidth, height: g.priceHeight }));
+  const group = svg(document, "g", { class: "liquidation-model", "clip-path": `url(#${clipId})`, "data-plot": `${g.left},${g.priceTop},${g.plotWidth},${g.priceHeight}` });
   for (const row of rows) {
     const top = g.priceY(row.high);
     const bottom = g.priceY(row.low);
     if (top === null || bottom === null || row.weight < 0.04) continue;
     const from = Math.max(g.left, g.xOf(row.from - g.view.start));
-    group.append(svg(document, "rect", { x: from, y: top, width: Math.max(1, g.left + g.plotWidth - from), height: Math.max(1, bottom - top), class: `liq-band liq-${row.side}`, opacity: (0.12 + row.weight * 0.6).toFixed(3) }));
+    group.append(svg(document, "rect", { x: from, y: top, width: Math.max(1, g.left + g.plotWidth - from), height: Math.max(1, bottom - top), class: `liq-band liq-${row.side}`, opacity: liqOpacity(row.weight).toFixed(3) }));
   }
-  g.svg.insertBefore(group, g.svg.querySelector(".candle-wick, .close-price-line") ?? null);
+  if (host) {
+    layer.append(clip, group);
+    host.append(layer);
+  } else {
+    g.svg.append(clip);
+    g.svg.insertBefore(group, g.svg.querySelector(".candle-wick, .close-price-line") ?? null);
+  }
   for (const item of state?.liquidations ?? []) {
     const x = g.timeX(item.time);
     const y = g.priceY(Number(item.price));

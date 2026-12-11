@@ -10,7 +10,7 @@ export const STRATEGY_FOOTER = "Signals show only for a strategy at FORWARD_PASS
 export const RECORDED_ELSEWHERE = Object.freeze([
   Object.freeze({ name: "Spot rule sets C1–C9 · tournament v1", market: "spot", status: "FAIL", source: "recorded on #516 (O5, 2026-11-27)" }),
   Object.freeze({ name: "C2 ema-cross-1d on PAXG", market: "gold", status: "TESTING", source: "forward paper tracking in the daily check; not served by the API" }),
-  Object.freeze({ name: "funding-carry-8h v1 (Futures)", market: "futures", status: "NO RESULT", source: "no Futures result is served yet (OF2)" }),
+  Object.freeze({ name: "funding-carry-8h v1 (Futures)", market: "futures", status: "SEE RESEARCH RESULTS", source: "imported protocol verdict, shown on Research results" }),
 ]);
 
 const TONE = { FAIL: "fail", FORWARD_TESTING: "testing", TESTING: "testing", FORWARD_PASS: "pass", HISTORICAL_PASS: "testing" };

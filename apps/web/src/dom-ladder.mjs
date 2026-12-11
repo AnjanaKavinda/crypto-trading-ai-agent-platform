@@ -221,3 +221,17 @@ export function ladderFitsRange({ top, bottom }, levels, share = 0.1) {
   const near = [...bids, ...asks].filter((price) => Math.abs(price - mid) <= mid * LADDER_NEAR);
   return Math.max(...near) - Math.min(...near) >= range * share;
 }
+
+// #652 D1 (#651): the Single chart's live book depth, and the one-line reason
+// when it is not drawn. Display only: "live, not evidence".
+export const DEPTH_LABEL = "Live book depth — live, not evidence";
+export function depthStatus({ on = true, liveEnabled = false, state = null, market = "spot", symbol = null, wide = false } = {}) {
+  if (!on) return { shown: false, text: "Live book depth: off (Order flow menu)" };
+  if (!liveEnabled || !state) return { shown: false, text: "Live book depth: not drawn, the live view is off" };
+  if (state.market !== market || state.symbol !== symbol) return { shown: false, text: "Live book depth: not drawn, the live view is on another symbol or market" };
+  const status = state.book?.status;
+  if (status === "GAP") return { shown: false, text: "Live book depth: not drawn, the order book is resyncing after a gap" };
+  if (status !== "LIVE") return { shown: false, text: "Live book depth: not drawn, the order book is syncing" };
+  if (wide) return { shown: false, text: "Live book depth: zoom in (the live book spans under 10% of this price range)" };
+  return { shown: true, text: DEPTH_LABEL };
+}

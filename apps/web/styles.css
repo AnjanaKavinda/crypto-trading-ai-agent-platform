@@ -513,7 +513,7 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .charts-workspace.order-flow-desk[data-drawer="closed"] .charts-grid { grid-template-columns: 44px minmax(0, 1fr) 190px; }
 .of-main { min-width: 0; display: grid; gap: .6rem; align-content: start; }
 .order-flow-desk[data-layout="panels"] .chart-card,
-.order-flow-desk[data-view="futures"] .chart-card, .order-flow-desk[data-view="gold"] .chart-card,
+.order-flow-desk[data-view="gold"] .chart-card,
 .order-flow-desk[data-view="futures"] .of-panels:empty { display: none; }
 .order-flow-desk[data-layout="single"] .of-panels { display: none; }
 .order-flow-desk[data-view="futures"][data-layout="single"] .of-panels, .order-flow-desk[data-view="gold"] .of-panels { display: none; }
@@ -1000,3 +1000,15 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .hurdle-more summary:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
 .hurdle-note { margin: .2rem 0 0; font-size: .75rem; color: var(--muted); }
 .verdict-table .code-commit { display: block; margin-top: .3rem; font-size: .7rem; color: var(--muted); overflow-wrap: anywhere; }
+
+/* #652 F1: the Futures Single chart is research data, labelled as such. */
+.futures-research-note { margin: 0 0 .25rem; padding: .3rem .5rem; border: 1px solid #6b4f7a; border-radius: .3rem; background: #1d1424; color: #e9d5f5; font-size: .8rem; }
+.futures-facts { margin: 0 0 .3rem; font-size: .76rem; color: #c3ccd6; overflow-wrap: anywhere; }
+.futures-blocked { border: 1px dashed #6b4f7a; }
+#of-status .status-item[data-state="research"] .status-value { color: #e0a3f0; }
+#desk-freshness[data-state="research"] { color: #e0a3f0; }
+/* Spot-only readings never sit under a Futures chart. */
+.order-flow-desk[data-view="futures"] #plain-reading, .order-flow-desk[data-view="futures"] #chart-signal-banner, .order-flow-desk[data-view="futures"] #live-studies { display: none !important; }
+/* #652 L2: the liquidation panel's chart is transparent over its bands (under layer). */
+#panel-chart-liquidation .lw-stage { background: #0b0f14; }
+.chart-under .liquidation-under { position: absolute; inset: 0; }

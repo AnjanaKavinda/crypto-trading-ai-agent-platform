@@ -67,6 +67,20 @@ PASS (passed development and holdout, not yet forward-tested), GOLD_PASS /
 GOLD_FAIL read GOLD PASS / GOLD FAIL, and any other served status is shown as
 served. Timeframe and instruments come from the served verdict scope.
 
+Futures (#652): with Futures selected, the Single chart draws the perpetual
+candles from `GET /api/research/futures/{symbol}` (OF2) for the chart
+interval, labelled "RESEARCH DATA, as of <latest fetched_at>, not current market
+data", with the mark price as an optional line and funding (settled rates) and
+basis (premium index) as served. On FUTURES_DATA_NOT_CONFIGURED, _NOT_FOUND,
+_INVALID or FUTURES_SYMBOL_NOT_RESEARCH it draws nothing and shows the API's code
+and reason. The header data chip and the status bar show the Futures research
+state, never the Spot snapshot's. The liquidation map's model bands are clipped
+to the price plot and drawn under the candles (opacity at most 0.35); live-only
+panels list no indicator chips. The Single chart shows the live book depth at
+its price axis ("Live book depth — live, not evidence") only while the live
+view's book is synced for that symbol and market, with a one-line reason
+otherwise; it is toggled in the Order flow menu or the tool rail.
+
 Order-flow Tools shares the same VWAP instance as Indicators in Pro. This is
 the backend's snapshot-anchored candle approximation, not session/trade VWAP.
 Unavailable snapshot inputs keep it disabled with a reason. Candle volume

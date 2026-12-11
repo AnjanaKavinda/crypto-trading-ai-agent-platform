@@ -62,7 +62,8 @@ export function mountLiveView({ document, createFeed = createLiveFeed, onStatus 
     root.append(canvas);
     return { root, canvas };
   };
-  const liquidations = block("liquidations", "Liquidation map — model estimate: not built (needs a recorded liquidation stream). Below: forced orders as they arrive.");
+  // #652 L3: what the map above actually is.
+  const liquidations = block("liquidations", "Liquidation map: model estimate drawn from live candles since connect; forced-order dots are observed since connect; no history before connect (needs a recorder). Below: forced orders as they arrive.");
   const liquidationList = node("ol", undefined, "live-liquidations");
   liquidations.append(liquidationList);
   const ladder = block("ladder", null);
