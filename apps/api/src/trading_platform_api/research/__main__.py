@@ -10,6 +10,8 @@ python -m trading_platform_api.research tournament --protocol tournament-v1
 python -m trading_platform_api.research gold-study --protocol gold-study-v1
 python -m trading_platform_api.research intraday-futures --protocol intraday-futures-v1 \
     --margin-tiers research-data/futures/if1-margin-tiers.json --stage development
+python -m trading_platform_api.research futures-xs --protocol futures-xs-trend-v1 \
+    --margin-tiers research-data/futures/if1-margin-tiers.json --stage development
 python -m trading_platform_api.research daily-check
 python -m trading_platform_api.research signal-engine
 python -m trading_platform_api.research record-verdict research-output/<report>.json
@@ -170,6 +172,31 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         required=True,
         help="Sourced tier-1 margin JSON for the 13 perpetuals (carry Amendment 1 rule).",
+    )
+    xs = commands.add_parser(
+        "futures-xs",
+        help="Run the pre-registered F-XS cross-sectional Futures study once.",
+    )
+    xs.add_argument("--protocol", required=True, choices=("futures-xs-trend-v1",))
+    xs.add_argument(
+        "--stage",
+        required=True,
+        choices=("development", "holdout"),
+        help="development first (written once); then holdout (claimed once).",
+    )
+    xs.add_argument("--data", type=Path, default=Path("research-data/futures"))
+    xs.add_argument("--out", type=Path, default=Path("research-output/futures-xs"))
+    xs.add_argument(
+        "--margin-tiers",
+        type=Path,
+        required=True,
+        help="The 13-perpetual margin file (if1-margin-tiers; carry Amendment 1).",
+    )
+    xs.add_argument(
+        "--repo",
+        type=Path,
+        default=Path("."),
+        help="This repository checkout (its clean commit is recorded; V2 4A).",
     )
     tiers = commands.add_parser(
         "if1-margin-tiers",
@@ -407,6 +434,24 @@ def main(argv: list[str] | None = None) -> int:
         for test_id, item in report["verdicts"].items():
             print(f"IF1 {test_id}: {item['verdict']}")
         print(f"wrote {args.out / 'intraday-futures-v1.json'} and Markdown")
+        return 0
+    if args.command == "futures-xs":
+        from trading_platform_api.research.provenance import ProvenanceError
+        from trading_platform_api.research.trial_ledger import LedgerError
+        from trading_platform_api.research.xs_study import run_xs_study
+
+        try:
+            report = run_xs_study(
+                args.data, args.out, args.margin_tiers, repo=args.repo, stage=args.stage
+            )
+        except (StudyError, ProvenanceError, LedgerError) as exc:
+            print(f"F-XS not run or stopped (fail closed): {exc}", file=sys.stderr)
+            return 1
+        if args.stage == "development":
+            print("F-XS development written; review it, then run --stage holdout once.")
+        for candidate_id, item in report["verdicts"].items():
+            print(f"F-XS {candidate_id}: {item['status']} ({item['reason']})")
+        print(f"wrote {args.out / 'futures-xs-trend-v1.json'} and Markdown")
         return 0
     if args.command == "record-verdict":
         return record_verdict(args.report, base_url=args.base_url)
