@@ -82,3 +82,21 @@ test("F1 mapping: OF2 perpetual candles in the chart's candle shape (exact strin
   assert.equal(futuresChip({ error: { status: 404, code: "FUTURES_DATA_NOT_FOUND", reason: "SYNTHETIC" } }, "ETH", "1h").text, "Data: Futures unavailable · FUTURES_DATA_NOT_FOUND");
   assert.equal(futuresChip({ loading: true }, "ETH", "1h").text, "Data: loading Futures 1h…");
 });
+
+const { DEPTH_LABEL, depthStatus } = await import("../../apps/web/src/dom-ladder.mjs");
+test("D1 (#651) live book depth: drawn only while the live view is on, on this symbol and market, with a synced book; otherwise one line says why", () => {
+  // SYNTHETIC live states.
+  const state = (status, extra = {}) => ({ market: "spot", symbol: "BTCUSDT", book: { status }, ...extra });
+  const base = { on: true, liveEnabled: true, market: "spot", symbol: "BTCUSDT" };
+  assert.deepEqual(depthStatus({ ...base, state: state("LIVE") }), { shown: true, text: DEPTH_LABEL });
+  assert.equal(DEPTH_LABEL, "Live book depth — live, not evidence");
+  assert.match(depthStatus({ ...base, state: state("SYNCING") }).text, /order book is syncing/);
+  assert.match(depthStatus({ ...base, state: state("GAP") }).text, /resyncing after a gap/);
+  assert.match(depthStatus({ ...base, liveEnabled: false, state: null }).text, /live view is off/);
+  assert.match(depthStatus({ ...base, state: state("LIVE", { symbol: "ETHUSDT" }) }).text, /another symbol or market/);
+  assert.match(depthStatus({ ...base, market: "futures", state: state("LIVE") }).text, /another symbol or market/);
+  assert.equal(depthStatus({ ...base, market: "futures", state: state("LIVE", { market: "futures" }) }).shown, true, "Futures works too");
+  assert.match(depthStatus({ ...base, state: state("LIVE"), wide: true }).text, /zoom in/);
+  assert.match(depthStatus({ ...base, on: false, state: state("LIVE") }).text, /off \(Order flow menu\)/);
+  for (const status of ["SYNCING", "GAP"]) assert.equal(depthStatus({ ...base, state: state(status) }).shown, false);
+});

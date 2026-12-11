@@ -11,7 +11,7 @@ import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.
 import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 
-export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, storage = globalThis.localStorage }) {
+export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, depth = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -193,6 +193,25 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       if (!row.showable) open.title = row.reason;
       open.addEventListener("click", () => showPanel(row));
       el.append(text, tag, open);
+      panel.append(el);
+    }
+    // #652 D1 (#651): live book depth on the Single chart price axis (same toggle as the tool rail).
+    if (depth && view() !== "gold") {
+      const el = node("div", undefined, "flow-row");
+      el.dataset.tool = "book-depth";
+      const text = node("div", undefined, "flow-text");
+      text.append(node("strong", "Live book depth"), node("span", "Resting bids and asks at the Single chart's price axis; live view only, live, not evidence", "flow-description"));
+      const toggle = node("button", depth.on() ? "On" : "Off", "flow-toggle");
+      toggle.type = "button";
+      toggle.dataset.control = "toggle-book-depth";
+      toggle.setAttribute("aria-pressed", String(depth.on()));
+      toggle.setAttribute("aria-label", "Live book depth on the Single chart");
+      toggle.addEventListener("click", () => {
+        depth.toggle();
+        toggle.textContent = depth.on() ? "On" : "Off";
+        toggle.setAttribute("aria-pressed", String(depth.on()));
+      });
+      el.append(text, toggle);
       panel.append(el);
     }
     panel.append(node("p", "Live view panels draw public Binance streams from the moment the live view connects: display only, never evidence. Liquidation map stays a model estimate.", "card-note"));

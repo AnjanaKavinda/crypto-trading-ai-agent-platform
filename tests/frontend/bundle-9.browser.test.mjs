@@ -215,3 +215,47 @@ test("L1/L2/L3/L5: Futures liquidation panel: bands clipped to the plot under th
     await page.close();
   }
 });
+
+test("D1 (#651): live book depth at the Single chart price axis: only with a synced book, rows inside the price range, 'live, not evidence', Order flow toggle, gone with a reason when the live view is off", async () => {
+  const { page, sockets, requests } = await openDesk({ count: 60 });
+  try {
+    await page.locator("#chart-container[data-engine] .lw-root canvas").first().waitFor();
+    await page.locator("#live-chip").click();
+    await page.waitForFunction(() => /order book is syncing|live view/.test(document.querySelector("#chart-depth-status")?.textContent ?? ""));
+    assert.equal(await page.locator("#chart-depth-status").getAttribute("data-shown"), "false", "not drawn before the book syncs");
+    const main = () => sockets.find((item) => /@depth@100ms/.test(item.url)).ws;
+    // SYNTHETIC book around the fixture's prices (about 100), deep enough to be readable (R0.2), plus one level far outside the range.
+    main().send(JSON.stringify({ stream: "synthetic", data: { e: "depthUpdate", E: Date.now(), U: 101, u: 102, b: [["99.98", "2"], ["99.97", "1"], ["98.2", "1"], ["10.0", "50"]], a: [["100.02", "4"], ["101.8", "1"]] } }));
+    await page.waitForFunction(() => document.querySelector("#chart-depth-status")?.dataset.shown === "true");
+    assert.equal(await page.locator("#chart-depth-status").innerText(), "Live book depth — live, not evidence");
+    await page.waitForFunction(() => (document.querySelector("#chart-container .dom-ladder-strip")?.ladder?.rows?.length ?? 0) >= 3);
+    const check = await page.evaluate(() => {
+      const target = document.querySelector("#chart-container");
+      const canvas = target.querySelector(".dom-ladder-strip");
+      const { rows } = canvas.ladder;
+      return { rows: rows.map((row) => ({ side: row.side, low: row.low, y: row.y, h: row.height })), height: canvas.height,
+        bidY: target.priceToY(99.99), sides: [...new Set(rows.map((row) => row.side))] };
+    });
+    assert.ok(check.rows.every((row) => row.y + row.h >= 0 && row.y <= check.height), "only rows inside the visible price range");
+    assert.ok(!check.rows.some((row) => row.low < 50), "the far level (10.0) is outside the range and not drawn");
+    assert.deepEqual(check.sides.sort(), ["ask", "bid"]);
+    // Order flow menu toggle (shared with the tool rail).
+    await page.locator("#order-flow-menu summary").click();
+    const toggle = page.locator('[data-control="toggle-book-depth"]');
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true", "on by default");
+    await toggle.click();
+    await page.waitForFunction(() => !document.querySelector("#chart-container .dom-ladder-strip"));
+    await page.waitForFunction(() => /off \(Order flow menu\)/.test(document.querySelector("#chart-depth-status")?.textContent ?? ""));
+    assert.equal(await page.locator('[data-control="toggle-dom-ladder"]').getAttribute("aria-pressed"), "false", "the tool rail follows");
+    await toggle.click();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector("#chart-depth-status")?.dataset.shown === "true");
+    // Live view off: nothing drawn, the reason shown.
+    await page.locator("#live-chip").click();
+    await page.waitForFunction(() => /live view is off/.test(document.querySelector("#chart-depth-status")?.textContent ?? ""));
+    assert.equal(await page.locator("#chart-container .dom-ladder-strip:visible").count(), 0);
+    assert.ok(requests.every((request) => request.method === "GET"), "nothing is sent to the backend");
+  } finally {
+    await page.close();
+  }
+});

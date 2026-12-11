@@ -21,7 +21,7 @@ import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
 import { afterWarmup, axisTitle, BOLLINGER_STYLE, legendPoint, loadLegendOpen, maPeriod, maWarmup, saveLegendOpen } from "./chart-readability.mjs";
-import { attachDomLadder, createPowerBox, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
+import { attachDomLadder, createPowerBox, depthStatus, drawLadderRows, LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
 import { bookLevels } from "./live-feed.mjs";
 // The visible price range of a chart host (top and bottom of its price pane).
 const chartPriceRange = (host) => {
@@ -1606,7 +1606,16 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     note.title = futures ? "Indicators are computed for validated Spot snapshots only." : "Indicators need a validated snapshot; live-only candles are display only.";
     legendLine.append(note);
   }
-  legendLine.hidden = !rowsActive.length && !notDrawn;
+  // #652 D1 (#651): the live book depth label, or why it is not drawn.
+  const depth = main ? ctx.depthStatus?.({ symbol: snapshot.symbol, wide: ladderWide }) : null;
+  if (depth) {
+    const line = element("span", depth.text, "legend-label legend-depth");
+    line.id = "chart-depth-status";
+    line.dataset.shown = String(depth.shown);
+    legendLine.append(line);
+    ctx.depthLegend = line;
+  }
+  legendLine.hidden = !rowsActive.length && !notDrawn && !depth;
 
   // Pane headers: title, values and tools (collapse, move) on each sub-pane.
   host.paneHeaders = [];
@@ -2048,6 +2057,7 @@ export async function mountCharts({ desk }) {
   };
   MAIN_CHART.ladderBook = ladderBook(() => (futuresView() ? "futures" : "spot"));
   MAIN_CHART.onTape = openTape;
+  MAIN_CHART.depthStatus = ({ symbol, wide }) => depthStatus({ on: ladderOn, liveEnabled: live.enabled(), state: live.state(), market: futuresView() ? "futures" : "spot", symbol, wide });
   ladderToggle = {
     on: () => ladderOn,
     toggle: () => {
@@ -2215,6 +2225,15 @@ export async function mountCharts({ desk }) {
     singleTape.update();
     // #614 B3: the DOM ladders follow the live book (the ladder throttles to ~10/s).
     for (const chartCtx of [MAIN_CHART, panelCtx.footprint]) if (chartCtx.ladder && chartCtx.ladderStep) chartCtx.ladder.update(live.state(), { step: chartCtx.ladderStep, strip: LADDER_STRIP });
+    // #652 D1: the depth line follows the live book (syncing, live, gap) without a redraw.
+    if (MAIN_CHART.depthLegend?.isConnected) {
+      const shownSymbol = futuresView() ? futuresState.source?.symbol : snapshot?.symbol;
+      const depth = MAIN_CHART.depthStatus({ symbol: shownSymbol, wide: Boolean(MAIN_CHART.ladderWide) });
+      if (MAIN_CHART.depthLegend.textContent !== depth.text) {
+        MAIN_CHART.depthLegend.textContent = depth.text;
+        MAIN_CHART.depthLegend.dataset.shown = String(depth.shown);
+      }
+    }
     // #631 R0.2: zooming in or out can make the main chart's ladder readable again (or not).
     const mainBook = snapshot && workspace.dataset.layout === "single" ? MAIN_CHART.ladderBook?.(snapshot) : null;
     if (mainBook && MAIN_CHART.host?.chart && !ladderFitsRange(chartPriceRange(MAIN_CHART.host), bookLevels(mainBook.book)) !== Boolean(MAIN_CHART.ladderWide)) renderChart(snapshot, preferences);
@@ -2720,6 +2739,7 @@ export async function mountCharts({ desk }) {
   });
   const refreshToolbar = () => { refreshTimeframesAndStyles(); indicatorDialog.refresh(); };
   const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody, slotExtra: () => singleTape.root,
+    depth: { on: () => ladderToggle.on(), toggle: () => { ladderToggle.toggle(); document.querySelector('[data-control="toggle-dom-ladder"]')?.setAttribute("aria-pressed", String(ladderToggle.on())); } },
     state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval(), chartTimeframe: liveTimeframe,
       futures: futuresView() ? { loading: futuresState.loading || !futuresState.key, error: futuresState.error, asOf: futuresState.source?.futures.asOf ?? null, body: futuresState.source?.futures.body ?? null } : null }),
     select: (choice) => desk.select(choice),
