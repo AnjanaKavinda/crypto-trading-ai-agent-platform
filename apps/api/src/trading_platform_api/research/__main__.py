@@ -99,6 +99,14 @@ def _parser() -> argparse.ArgumentParser:
         help="Also fetch public 1h mark prices for the approved carry simulation.",
     )
     fetch.add_argument(
+        "--perp-only",
+        action="store_true",
+        help=(
+            "um-futures only: fetch the perpetual datasets without the carry "
+            "Spot leg and cross-market halt rule (IF1; studies that read no Spot)."
+        ),
+    )
+    fetch.add_argument(
         "--scan-only",
         action="store_true",
         help="List every data anomaly for each symbol; write nothing.",
@@ -473,6 +481,7 @@ def main(argv: list[str] | None = None) -> int:
                             include_mark=args.include_mark,
                             scan=findings,
                             interval=args.timeframe,
+                            perp_only=args.perp_only,
                         )
                     except (CandleDataError, ValueError, httpx.HTTPError) as exc:
                         findings.append(f"WOULD FAIL: download error: {exc}")
@@ -494,6 +503,7 @@ def main(argv: list[str] | None = None) -> int:
                         now=now,
                         include_mark=args.include_mark,
                         interval=args.timeframe,
+                        perp_only=args.perp_only,
                     )
                 except (CandleDataError, ValueError, httpx.HTTPError) as exc:
                     failed += 1
@@ -517,6 +527,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if failed else 0
         if args.include_mark:
             print("--include-mark requires --market um-futures.", file=sys.stderr)
+            return 2
+        if args.perp_only:
+            print("--perp-only requires --market um-futures.", file=sys.stderr)
             return 2
         short = args.accept_exchange_short
         if short and not (
