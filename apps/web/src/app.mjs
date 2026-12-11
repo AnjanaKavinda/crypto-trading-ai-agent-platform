@@ -2115,19 +2115,28 @@ export async function mountCharts({ desk }) {
     const status = Array.isArray(result.body?.perp_candles) && result.body.perp_candles.length ? "data"
       : result.error?.code === "FUTURES_DATA_NOT_FOUND" || result.error?.code === "FUTURES_INTERVAL_UNSUPPORTED" ? "none" : null;
     if (status) known.set(interval, status);
+    return status;
   };
+  // Each interval is asked at most once per symbol per session, whatever the
+  // answer (a NOT_CONFIGURED or INVALID answer is not retried in a loop).
+  const probedIntervals = new Map();
   let probing = null;
   const probeFuturesIntervals = async () => {
     const symbol = futuresSymbol();
     if (!futuresView() || !symbol || probing === symbol) return;
-    const missing = Object.keys(TIMEFRAME_SECONDS).filter((interval) => !futuresIntervals.get(symbol)?.has(interval));
+    const asked = probedIntervals.get(symbol) ?? new Set();
+    probedIntervals.set(symbol, asked);
+    const missing = Object.keys(TIMEFRAME_SECONDS).filter((interval) => !asked.has(interval) && !futuresIntervals.get(symbol)?.has(interval));
     if (!missing.length) return;
     probing = symbol;
+    let learned = false;
     for (const interval of missing) {
-      noteFuturesInterval(symbol, interval, await readFutures(globalThis.fetch, symbol, interval, 2));
+      asked.add(interval);
+      if (noteFuturesInterval(symbol, interval, await readFutures(globalThis.fetch, symbol, interval, 2))) learned = true;
       if (futuresSymbol() !== symbol) break;
     }
     probing = null;
+    if (!learned) return;
     // Something new was learned: the menus mark it, and a fail-closed banner lists what is available.
     refreshChartMenus();
     if (futuresState.error) redrawChart();

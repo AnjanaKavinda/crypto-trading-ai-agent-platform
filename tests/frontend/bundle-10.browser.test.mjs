@@ -295,3 +295,20 @@ test("C5 + C7 + C8 + C9: VWAPs named apart; Supertrend shows its active side; re
     await page.close();
   }
 });
+
+test("A4 review: a NOT_CONFIGURED answer is asked once per interval, not re-requested in a loop", async () => {
+  const reads = [];
+  const futures = (url, json) => { reads.push(url.search); return problem(503, "FUTURES_DATA_NOT_CONFIGURED", "SYNTHETIC: not configured.")(url, json); };
+  const { page } = await openDesk({ market: "futures", futures });
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container")?.dataset.futures === "blocked");
+    await page.waitForTimeout(2500);
+    const settled = reads.length;
+    await page.waitForTimeout(2500);
+    assert.equal(reads.length, settled, `no further reads (${settled} then ${reads.length})`);
+    assert.ok(settled <= 20, `${settled} reads: the chart's own and one per interval`);
+    assert.match(await page.locator("#chart-container .futures-blocked").innerText(), /not configured on this machine/);
+  } finally {
+    await page.close();
+  }
+});
