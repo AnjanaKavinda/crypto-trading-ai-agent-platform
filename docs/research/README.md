@@ -1082,3 +1082,65 @@ Approved in `owner-answer:V2-design` on #516 (1A, 2 OK, 3A, 4A, 5A, target Sharp
 - **Provenance (4A)** (`research/provenance.py`): every V2 report records `code_commit` (40-hex), `dirty: false`, the protocol and strategy digests, every input file's sha256, and the ledger's sha256 and N.
   - The run stops before any computation on a modified tracked file, an untracked file under `apps/api/src`, or missing git. There is no override.
   - `check_report_provenance` refuses a V2 report without them.
+
+## F-XS cross-sectional Futures study: `futures-xs-trend-v1` (#662, simulation only)
+
+Implements the [owner-approved pre-registration](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7577006244) (`owner-answer:F-XS`), with [Amendment 1](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7613307595) and the build details in `claude-question:fxs-build-details`. It runs on the V2 framework above.
+- **Candidates:** XS-28, XS-84 and XS-28v on the 13 USDⓈ-M perpetuals.
+- **Rebalance:** every Monday 00:00 UTC, long the top 3 and short the bottom 3, 50% of equity per leg, at 1x isolated, with 1,000 USDT.
+- **Costs:** taker fee 5 bps; slippage 3 bps (BTC, ETH) or 5 bps; funding as settled; maintenance-tier liquidation. Every result is also reported at 1.5x fees and slippage.
+
+No parameter can be changed; a change is a new version. Research only: no trading, promotion or live authority, and no verdict is actionable.
+
+**Data (its own folder, so IF1's frozen inputs are never rewritten):** the 13 perpetuals from the 2020-06-01 warm-up start: 1h klines and 1h mark, the funding file, and 1d klines (for the scores). Fetch the 1h set first, then the 1d klines:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --perp-only `
+  --symbols BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT,DOTUSDT,TRXUSDT,BCHUSDT `
+  --timeframe 1h --start 2020-06-01 --include-mark --data research-data/futures-xs
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --perp-only `
+  --symbols BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT,DOTUSDT,TRXUSDT,BCHUSDT `
+  --timeframe 1d --start 2020-06-01 --data research-data/futures-xs
+.venv\Scripts\python -m trading_platform_api.research if1-margin-tiers `
+  --carry-margin-tiers research-data/futures/margin-tiers.json `
+  --out research-data/futures-xs/if1-margin-tiers.json
+```
+
+**Run** from a clean checkout of the commit to be recorded, with the package installed editable from that checkout (`pip install -e .`). The run refuses an installed copy that is not this checkout.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research futures-xs `
+  --protocol futures-xs-trend-v1 --data research-data/futures-xs `
+  --margin-tiers research-data/futures-xs/if1-margin-tiers.json `
+  --out research-output/futures-xs --stage development
+# Review the development report; then, once, on the same commit:
+.venv\Scripts\python -m trading_platform_api.research futures-xs `
+  --protocol futures-xs-trend-v1 --data research-data/futures-xs `
+  --margin-tiers research-data/futures-xs/if1-margin-tiers.json `
+  --out research-output/futures-xs --stage holdout
+```
+
+- **Fails closed before any computation**, with nothing written:
+  - a missing, short, truncated or changed input file;
+  - a settlement without a 1h bar and a mark;
+  - margin tiers not covering 0 → 4 × capital;
+  - provenance: a modified tracked file, an untracked file under `apps/api/src`, missing git, or a commit that is not a full 40-hex SHA;
+  - the trial ledger: a broken chain or edited line, or N below 15.
+- **Holdout lock and claim file:**
+  - Development (2021-01-01 → 2024-12-31) reads no candle at or after 2025-01-01. `--stage development` writes `futures-xs-trend-v1.json` and `.md` once; a second development run is refused.
+  - `--stage holdout` re-checks the commit, ledger, protocol, margin file, every input digest and the frozen development result. Any difference: refused, nothing claimed.
+  - It then creates the exclusive claim file `research-data/futures-xs/.futures-xs-trend-v1-holdout.claim.json`, and only then evaluates the holdout (2025-01-01 → 2026-12-04), once.
+  - A second holdout run is refused, even from another output folder. An interrupted run consumes the claim; there is no retry and no claim deletion.
+- **Report:**
+  - `provenance` (code commit, `dirty: false`, protocol and strategy digests, the sha256 of every input file and of the margin file, the ledger's sha256 and N), the deflated-Sharpe trial count (ledger versions plus F-XS's three: 18 today) and the design numbers (T, z_gate, MDS80, target Sharpe 1.0);
+  - per candidate and set, at 1x and 1.5x costs: daily equity, net return, mean daily net return, annualised Sharpe, max drawdown, yearly returns, liquidations, contributions (long/short legs, per coin, funding, fees), turnover and BTC 200-day regime splits. On D also the block-bootstrap lower bound and the deflated Sharpe;
+  - the equal-weight basket and cash (information only), the build details, the Limitations, and after the holdout the verdicts with every hurdle.
+- **Verdicts** (Amendment 1 order):
+  - **UNDERPOWERED** if D has fewer than 500 days or 150 rebalances.
+  - **PASS_TO_FORWARD** if every D and H hurdle is met.
+  - **UNDERPOWERED** (`EDGE_GATE_NOT_MET_DESIGN_UNDERPOWERED`) if, on D, only the edge test is missed, the mean daily net return is > 0 at 1x and 1.5x costs, every other D hurdle is met, there was no liquidation and MDS80 > 1.0.
+  - **FAIL** otherwise.
+- **Import:** `python -m trading_platform_api.research record-verdict research-output/futures-xs/futures-xs-trend-v1.json` stores it as **C-109 schema 4** (code commit, ledger sha256 and N, deflated-Sharpe trials, V2 statuses), with its hurdle rows (C-109 schema 3).
+  - The import refuses a report without valid provenance, with a protocol or strategy digest that is not the approved one, whose own `report_sha256` does not match, or with no holdout.
+  - `GET /api/research/forward/verdicts` serves these under `v2_verdicts`; the older lists are unchanged.
+- **After a result exists:** the three F-XS versions are added to the trial ledger by pull request.

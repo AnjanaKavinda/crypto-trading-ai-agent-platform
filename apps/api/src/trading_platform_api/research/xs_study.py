@@ -574,6 +574,7 @@ def _header(p: XsProtocol, binding: Binding, margins: MarginSchedule) -> dict[st
     z_gate = v2.deflated_sharpe_z_gate(trials, p.deflated_sharpe_minimum)
     return {
         "label": LABEL,
+        "report_type": "FUTURES_XS_TREND",
         "protocol": p.describe(),
         "protocol_sha256": p.content_sha256,
         "strategy_sha256": strategy_digests(),

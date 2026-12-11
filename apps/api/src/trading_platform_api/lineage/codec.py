@@ -65,6 +65,7 @@ from trading_platform_api.research.protocol_verdict import (
 from trading_platform_api.research.signal_outcome import SignalOutcomeRecord
 from trading_platform_api.research.signal_record import SignalRecord
 from trading_platform_api.research.study_verdict import StudyVerdictRecord
+from trading_platform_api.research.v2_verdict_record import V2StudyVerdictRecord
 from trading_platform_api.research.verdict_hurdles import VerdictHurdlesRecord
 from trading_platform_api.strategy.contracts import (
     SignalCandidate,
@@ -196,6 +197,8 @@ def key_for(record: object) -> LineageKey:
         return LineageKey("C-109", str(record.verdict_id), "2")
     if type(record) is VerdictHurdlesRecord:
         return LineageKey("C-109", str(record.hurdles_id), "3")
+    if type(record) is V2StudyVerdictRecord:
+        return LineageKey("C-109", str(record.verdict_id), "4")
     if type(record) is SignalRecord:
         return LineageKey("C-110", str(record.signal_id), "1")
     if type(record) is SignalOutcomeRecord:
@@ -533,6 +536,7 @@ def decode(document: str) -> object:
                     "1": StudyVerdictRecord,
                     "2": ProtocolStudyVerdictRecord,
                     "3": VerdictHurdlesRecord,
+                    "4": V2StudyVerdictRecord,
                 }.get(schema_version)
                 if model is None:
                     raise LineageError("Unsupported C-109 schema version.")

@@ -540,7 +540,7 @@ def test_hurdles_record_validates_links_and_round_trips(tmp_path: Path) -> None:
     row = saved.rows[0]
     for changes, match in (
         ({"verdict_id": verdict.verdict_id, "verdict_schema_version": "1"}, "link"),
-        ({"verdict_schema_version": "3"}, "schema 1 or 2"),
+        ({"verdict_schema_version": "3"}, "schema 1, 2 or 4"),
         ({"rows": ()}, "hurdle rows"),
         ({"rows": (row, row)}, "unique"),
     ):
