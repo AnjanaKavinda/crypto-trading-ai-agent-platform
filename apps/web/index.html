@@ -475,6 +475,21 @@
           <p id="results-status" role="status" aria-live="polite">Loading your results…</p>
           <div id="results-body" class="source-list"></div>
         </section>
+        <section class="card learning-card" aria-labelledby="learning-board-heading">
+          <h2 id="learning-board-heading" class="card-title">Signal scoreboard</h2>
+          <p class="card-note">Research signals per strategy version, market, coin and timeframe, from their stored outcomes. Trade figures are net after costs and funding; the NO_TRADE / EXIT figures in the splits are close-to-close with no costs. All exactly as served; open a row for its splits. Research only: nothing here makes a signal actionable.</p>
+          <div id="learning-scoreboard" class="learning-body"></div>
+        </section>
+        <section class="card learning-card" aria-labelledby="learning-outcomes-heading">
+          <h2 id="learning-outcomes-heading" class="card-title">Signal outcomes</h2>
+          <p class="card-note">The latest signals with a settled outcome (a trade after its replayed exit; a NO_TRADE or EXIT after 20 bars). Select a signal for its detail.</p>
+          <div id="learning-outcomes" class="learning-body"></div>
+        </section>
+        <section class="card learning-card" aria-labelledby="learning-decisions-heading">
+          <h2 id="learning-decisions-heading" class="card-title">My decisions vs signals</h2>
+          <p class="card-note">Your journal decisions with the research signal each is linked to, classified by the backend's fixed rule, and the outcome of that signal.</p>
+          <div id="learning-decisions" class="learning-body"></div>
+        </section>
         <div class="lab-grid">
           <section class="card" aria-labelledby="records-heading">
             <h2 id="records-heading" class="card-title">Persisted research records</h2>
