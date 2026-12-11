@@ -350,9 +350,19 @@ compares the new funding rows with the stored file:
 - the new file holds every stored settlement at the same rate → it is written;
 - the stored file holds every new settlement at the same rate → the stored file
   is kept (`kept …` is printed) and the other files are written;
-- a settlement whose rate differs, or a new file that would drop stored
-  settlements (for example a later `--start`) → that symbol fails closed and
+- a settlement whose rate differs → that symbol fails closed and nothing of
+  it is written. The message names the settlement time and both rates;
+- a new file that would drop stored settlements → that symbol is refused and
   nothing of it is written. Rows are never merged.
+
+**Fetches with different `--start` dates into the same folder are refused**
+whenever the new funding file would drop stored settlements: a later `--start`
+always does, and an earlier `--start` does at a coarser interval, because that
+fetch ends earlier. The message says why (the funding file is shared by every
+interval in the folder), names the stored first settlement, and gives the
+remedy: **use the same `--start` as the stored files, or a separate `--data`
+folder**. An earlier `--start` whose file also reaches the stored file's last
+settlement holds every stored row, so it is written.
 
 The request ends at the latest fully closed UTC hour at fetch time; current
 open candles are outside the requested range. Missing/duplicate/off-grid rows,

@@ -702,9 +702,10 @@ def keep_stored_funding(path: Path, document: str) -> bool:
     dropped = sorted(stored.keys() - new.keys())
     raise CandleDataError(
         f"{path.name}: the new fetch would drop {len(dropped)} stored funding "
-        f"settlement(s) ({_stamp(dropped[0])} to {_stamp(dropped[-1])}); fetch "
-        "again with a --start no later than the stored file's first settlement; "
-        "nothing written"
+        f"settlement(s) ({_stamp(dropped[0])} to {_stamp(dropped[-1])}), so it "
+        "was refused: the funding file is shared by every interval in this "
+        "folder. Use the same --start as the stored files (first settlement "
+        f"{_stamp(min(stored))}), or a separate --data folder; nothing written"
     )
 
 

@@ -102,7 +102,11 @@ def test_disagreeing_rows_fail_closed_and_write_nothing(
 def test_a_fetch_that_would_drop_earlier_settlements_fails_closed(tmp_path) -> None:
     path = tmp_path / "BTCUSDT_funding_8h.csv"
     path.write_text(funding(7), encoding="utf-8")
+    with pytest.raises(CandleDataError, match="would drop 2 stored funding") as exc:
+        keep_stored_funding(path, funding(7, first=2))  # a later --start
+    assert "Use the same --start as the stored files" in str(exc.value)
+    assert "or a separate --data folder" in str(exc.value)
     with pytest.raises(CandleDataError, match="would drop 2 stored funding"):
-        keep_stored_funding(path, funding(7, first=2))
+        keep_stored_funding(path, funding(6, first=-1))  # earlier start, ends earlier
     assert keep_stored_funding(tmp_path / "absent.csv", funding(3)) is False
     assert keep_stored_funding(path, funding(7)) is False  # identical: rewrite
