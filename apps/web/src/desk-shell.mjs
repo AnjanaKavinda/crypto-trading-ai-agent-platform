@@ -37,12 +37,14 @@ async function mountTab(id, desk, initialTab, search) {
     const { mountResearchResults } = await import("./research-results.mjs");
     await mountResearchResults({ document, desk, fetcher: globalThis.fetch });
   } else if (id === "my-results") {
-    const [{ bootstrapBoard }, { bootstrapResults }] = await Promise.all([
-      import("./signal-board.mjs"), import("./owner-results.mjs"),
+    const [{ bootstrapBoard }, { bootstrapResults }, { bootstrapLearning }] = await Promise.all([
+      import("./signal-board.mjs"), import("./owner-results.mjs"), import("./learning-results.mjs"),
     ]);
     await Promise.all([
       bootstrapResults({ document }),
       bootstrapBoard({ document, search: DEEP_LINK_TABS.has(id) ? linked : "" }),
+      // #672: scoreboard, settled outcomes and decisions vs signals (read only).
+      bootstrapLearning({ document }),
     ]);
   }
 }
