@@ -1,0 +1,282 @@
+"""Focused tests for the V2 validation framework (#659, owner-answer:V2-design).
+
+Every return series here is a labelled SYNTHETIC fixture (seeded random walks
+and constants); no figure is a research result. Golden values for the
+deflated Sharpe and MDS80 are the design's own numbers on #516.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+from dataclasses import asdict
+from decimal import Decimal
+from pathlib import Path
+from statistics import NormalDist
+
+import pytest
+from trading_platform_api.research import provenance as pv
+from trading_platform_api.research import statistics_v2 as s
+from trading_platform_api.research import trial_ledger as t
+
+D = Decimal
+
+
+def ar1(days: int, *, phi: float, drift: float, seed: int) -> list[Decimal]:
+    """SYNTHETIC AR(1) daily returns (no real market data)."""
+    rng = random.Random(seed)
+    value, out = 0.0, []
+    for _ in range(days):
+        value = phi * value + rng.gauss(0, 0.01)
+        out.append(D(repr(round(value + drift, 8))))
+    return out
+
+
+# ---------------------------------------------------------------- bootstrap
+
+
+def test_bootstrap_is_deterministic_and_exact() -> None:
+    series = ar1(200, phi=0.3, drift=0.0, seed=1)
+    first = s.stationary_bootstrap_means(series, mean_block=10, resamples=200, seed=7)
+    assert first == s.stationary_bootstrap_means(
+        series, mean_block=10, resamples=200, seed=7
+    )
+    assert first == sorted(first) and all(type(m) is Decimal for m in first)
+    assert first != s.stationary_bootstrap_means(
+        series, mean_block=10, resamples=200, seed=8
+    )
+    flat = [D("0.0025")] * 30
+    for block in (1, 10):
+        assert set(
+            s.stationary_bootstrap_means(flat, mean_block=block, resamples=50, seed=3)
+        ) == {D("0.0025")}
+
+
+def test_block_one_jumps_every_day_and_long_blocks_wrap_around() -> None:
+    # L = 1: every step jumps; L huge: one block that wraps past the last day.
+    days = [D(i) for i in range(5)]
+    wrap = s.stationary_bootstrap_means(days, mean_block=10**9, resamples=40, seed=2)
+    assert set(wrap) == {D(2)}  # every circular run of 5 days averages 2
+    jumpy = s.stationary_bootstrap_means(days, mean_block=1, resamples=40, seed=2)
+    assert len(set(jumpy)) > 1
+
+
+def test_no_edge_and_drift_fixtures() -> None:
+    q = D("0.05")
+    none = ar1(400, phi=0.3, drift=0.0, seed=11)
+    drift = ar1(400, phi=0.3, drift=0.004, seed=11)
+    kwargs = {"mean_block": 10, "resamples": 400, "seed": 20261210, "quantile": q}
+    assert s.bootstrap_lower_bound(none, **kwargs) <= 0
+    assert s.bootstrap_lower_bound(drift, **kwargs) > 0
+    excess = s.excess_returns(drift, drift)
+    assert s.bootstrap_lower_bound(excess, **kwargs) == 0
+    with pytest.raises(s.StatisticsError):
+        s.excess_returns(drift, drift[:-1])
+
+
+def test_design_counts_and_daily_returns() -> None:
+    assert s.mean_block_length(1461) == 12 and s.mean_block_length(100, 14) == 14
+    assert s.mean_block_length(200) == 10
+    assert s.resample_count(D("0.05") / 3) == 20_000
+    assert s.resample_count(D("0.05") / 24) == 48_000
+    assert s.daily_net_returns([D(100), D(110), D(99)]) == [D("0.1"), D("-0.1")]
+    for bad in ([D(100)], [D(100), D(0)], [D(100), 1.5]):
+        with pytest.raises(s.StatisticsError):
+            s.daily_net_returns(bad)  # type: ignore[arg-type]
+
+
+# ----------------------------------------------- deflated Sharpe and MDS80
+
+
+def test_expected_max_gates_and_mds80_match_the_design() -> None:
+    assert s.expected_max_of_normals(1) == 0
+    assert s.expected_max_of_normals(3) == D("0.852804")
+    assert s.expected_max_of_normals(18) == D("1.853873")
+    assert s.expected_max_of_normals(24) == D("1.979773")  # design: 1.98
+    # F-XS Amendment 1 table: z_gate 3.499 / 3.625, MDS80 2.17 / 2.23.
+    assert s.deflated_sharpe_z_gate(18) == D("3.498727")
+    assert s.mds80(s.deflated_sharpe_z_gate(18), 1461) == D("2.169431")
+    assert s.mds80(s.deflated_sharpe_z_gate(24), 1461) == D("2.232360")
+    # 3A at N = 24: the design's "detected 80% of the time" 1.85.
+    assert s.mds80(s.bonferroni_z_gate(24), 1461) == D("1.852806")
+
+
+def test_deflated_sharpe_against_an_independent_float_calculation() -> None:
+    series = ar1(1000, phi=0.0, drift=0.0007, seed=4)
+    stats = s.moments(series)
+    values = [float(x) for x in series]
+    mean = sum(values) / len(values)
+    m2 = sum((x - mean) ** 2 for x in values) / len(values)
+    sr = mean / math.sqrt(m2 * len(values) / (len(values) - 1))
+    skew = sum((x - mean) ** 3 for x in values) / len(values) / m2**1.5
+    kurt = sum((x - mean) ** 4 for x in values) / len(values) / m2**2
+    assert abs(float(stats.sharpe) - sr) < 1e-12
+    sr0 = 1.979773 / math.sqrt(999)
+    expected = NormalDist().cdf(
+        (sr - sr0) * math.sqrt(999) / math.sqrt(1 - skew * sr + (kurt - 1) / 4 * sr**2)
+    )
+    assert abs(float(s.deflated_sharpe(series, 24)) - expected) < 2e-6
+    assert s.deflated_sharpe(series, 24) < s.deflated_sharpe(series, 3)
+    with pytest.raises(s.StatisticsError):
+        s.moments([D("0.01")] * 10)  # no variation: no Sharpe
+
+
+# ------------------------------------------------------------------ verdict
+
+
+def verdict(
+    *missed: tuple[str, str],
+    step5: bool = True,
+    mean=D("0.001"),
+    stressed=D("0.0005"),
+    mds=D("2.23"),
+):
+    names = {
+        "bars": "SAMPLE",
+        "edge": "EDGE",
+        "dsr": "EDGE",
+        "dd": "RISK",
+        "years": "OTHER",
+    }
+    hurdles = [s.Hurdle(n, k, (n, k) not in missed) for n, k in names.items()]
+    return s.v2_verdict(
+        hurdles,
+        mean_net=mean,
+        mean_net_stressed=stressed,
+        design_mds80=mds,
+        target_sharpe=D("1.0"),
+        step5=step5,
+    )
+
+
+def test_every_verdict_branch() -> None:
+    edge, dsr = ("edge", "EDGE"), ("dsr", "EDGE")
+    assert verdict(("bars", "SAMPLE"), edge) == s.Verdict(
+        "UNDERPOWERED", "SAMPLE_MINIMUM_NOT_MET"
+    )
+    assert verdict().status == "PASS_TO_FORWARD"
+    assert verdict(edge, mean=D(0)).reason == "NON_POSITIVE_MEAN_AFTER_COSTS"
+    assert (
+        verdict(edge, stressed=D("-0.0001")).reason
+        == "NON_POSITIVE_MEAN_AT_STRESSED_COSTS"
+    )
+    assert verdict(edge, ("dd", "RISK")).reason == "RISK_HURDLE_NOT_MET"
+    # Step 5 (studies after F-XS; F-XS by Amendment 1): only edge gates missed.
+    under = verdict(edge, dsr)
+    assert under == s.Verdict("UNDERPOWERED", "EDGE_GATE_NOT_MET_DESIGN_UNDERPOWERED")
+    assert not under.actionable
+    assert verdict(edge, mds=D("0.9")).reason == "EDGE_GATE_NOT_MET"  # MDS80 <= target
+    assert verdict(edge, step5=False).status == "FAIL"  # no step 5
+    assert verdict(edge, ("years", "OTHER")).reason == "HURDLE_NOT_MET"
+    with pytest.raises(s.StatisticsError):
+        s.Hurdle("x", "LUCK", True)
+
+
+# ------------------------------------------------------------------- ledger
+
+
+def test_shipped_ledger_counts_fifteen_versions() -> None:
+    rows, digest = t.load()
+    assert len(rows) == 18 and t.trial_count(rows) == 15
+    assert len(digest) == 64
+    no_count = {row.candidate for row in rows if not row.counts_toward_n}
+    assert no_count == {"C9", "C2-S5", "R1"}
+    assert all(row.code_commit is None for row in rows)  # never recorded in full
+    assert t.require(t.LEDGER_PATH, 15)["ledger_n"] == 15
+    with pytest.raises(t.LedgerError, match="expects at least 18"):
+        t.require(t.LEDGER_PATH, 18)
+
+
+def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
+    rows, _ = t.load()
+    text = t.render(rows)
+    lines = text.splitlines()
+    duplicate = t.next_row(
+        rows,
+        **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
+    )
+    assert t.trial_count([*rows, duplicate]) == 15  # a row, not a count
+    edited = json.loads(lines[1])
+    edited["verdict"] = "PASS_TO_FORWARD"
+    broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]
+    for bad, message in (
+        ("\n".join(broken_chain) + "\n", "chain is broken at line 3"),
+        ("\n".join([lines[1], lines[0], *lines[2:]]) + "\n", "out of sequence"),
+        (text.replace('"seq":1,', '"seq": 1,', 1), "canonical"),
+        (text.rstrip("\n"), "newline"),
+        ("", "empty"),
+    ):
+        path = tmp_path / "ledger.jsonl"
+        path.write_text(bad)
+        with pytest.raises(t.LedgerError, match=message):
+            t.load(path)
+    with pytest.raises(t.LedgerError):
+        t.next_row(
+            rows,
+            **{
+                **{
+                    k: v
+                    for k, v in asdict(rows[0]).items()
+                    if k not in ("seq", "prev_sha256")
+                },
+                "report_sha256": "abc",
+            },
+        )
+
+
+# --------------------------------------------------------------- provenance
+
+
+def fake_git(commit: str = "a" * 40, status: str = ""):
+    def git(arguments):
+        return commit + "\n" if arguments[0] == "rev-parse" else status
+
+    return git
+
+
+def test_provenance_records_commit_and_inputs_and_fails_closed(tmp_path: Path) -> None:
+    data = tmp_path / "klines.csv"
+    data.write_text("SYNTHETIC\n")
+    arguments = {
+        "protocol_sha256": "b" * 64,
+        "strategy_sha256": {"XS-28": "c" * 64},
+        "inputs": {"klines": data},
+        "ledger_sha256": "d" * 64,
+        "ledger_n": 15,
+    }
+    block = pv.provenance(
+        git=fake_git(status="?? research-output/x.json\n"), **arguments
+    )
+    assert block["code_commit"] == "a" * 40 and block["dirty"] is False
+    assert block["inputs"]["klines"] == pv.file_sha256(data)
+    pv.check_report_provenance({"provenance": block})
+    for git, message in (
+        (fake_git(commit="abc1234"), "40-hex"),
+        (fake_git(status=" M apps/api/src/x.py\n"), "tracked file is modified"),
+        (
+            fake_git(status="?? apps/api/src/trading_platform_api/new.py\n"),
+            "untracked source",
+        ),
+    ):
+        with pytest.raises(pv.ProvenanceError, match=message):
+            pv.provenance(git=git, **arguments)
+    with pytest.raises(pv.ProvenanceError, match="git"):
+        pv.code_commit(pv.run_git(tmp_path / "not-a-repo"))
+    with pytest.raises(pv.ProvenanceError, match="cannot be read"):
+        pv.provenance(
+            git=fake_git(), **{**arguments, "inputs": {"x": tmp_path / "missing"}}
+        )
+    for report in (
+        {},
+        {"provenance": {**block, "code_commit": None}},
+        {"provenance": {**block, "dirty": True}},
+        # Codex on #661: every provenance field is checked on import.
+        {"provenance": {k: v for k, v in block.items() if k != "protocol_sha256"}},
+        {"provenance": {**block, "ledger_sha256": "short"}},
+        {"provenance": {**block, "strategy_sha256": {}}},
+        {"provenance": {**block, "inputs": {"klines": "not-a-digest"}}},
+        {"provenance": {**block, "ledger_n": 0}},
+    ):
+        with pytest.raises(pv.ProvenanceError):
+            pv.check_report_provenance(report)
