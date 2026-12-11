@@ -45,12 +45,21 @@ from trading_platform_api.research.study_verdict import (
     _text,
     utc,
 )
+from trading_platform_api.research.v2_verdict_record import (
+    FUTURES_XS_TREND,
+    V2_VERDICT_NAMESPACE,
+    V2StudyVerdictRecord,
+)
 
 HURDLES_NAMESPACE = UUID("5d7a3c18-9e42-5b6f-8c31-4f0b2e9a6d57")
 UNAVAILABLE_TEXT = "Unavailable: re-import for hurdles"
 MAX_ROWS = 400
 COMPARATORS = frozenset({">", ">=", "<="})
-_VERDICT_NAMESPACES = {"1": VERDICT_NAMESPACE, "2": PROTOCOL_VERDICT_NAMESPACE}
+_VERDICT_NAMESPACES = {
+    "1": VERDICT_NAMESPACE,
+    "2": PROTOCOL_VERDICT_NAMESPACE,
+    "4": V2_VERDICT_NAMESPACE,  # #662: V2 study verdicts (F-XS)
+}
 
 
 def _decimal_text(name: str, value: object) -> None:
@@ -110,7 +119,7 @@ class VerdictHurdlesRecord:
         _digest("report_sha256", self.report_sha256)
         namespace = _VERDICT_NAMESPACES.get(self.verdict_schema_version)
         if namespace is None:
-            raise ValueError("Hurdles link a C-109 schema 1 or 2 verdict only.")
+            raise ValueError("Hurdles link a C-109 schema 1, 2 or 4 verdict only.")
         expected = uuid5(
             namespace, f"C-109:{self.verdict_schema_version}:{self.report_sha256}"
         )
@@ -697,12 +706,33 @@ def _carry(report: dict[str, Any], rows: _Rows) -> None:
             )
 
 
+def _xs_trend(report: dict[str, Any], rows: _Rows) -> None:
+    """F-XS (#662): the report's own structured hurdles, as written."""
+    for cid, verdict in sorted(report["verdicts"].items()):
+        for item in verdict["hurdles"]:
+            name = str(item["hurdle"])
+            data_set = "development" if name.startswith("D_") else "holdout"
+            rows.add(
+                cid,
+                data_set,
+                name,
+                item["value"],
+                str(item["comparator"]),
+                item["threshold"],
+                item["met"],
+            )
+
+
 def hurdle_rows(report: dict[str, Any]) -> tuple[HurdleRow, ...]:
     """The hurdle rows the report states; fails closed on a malformed part."""
     rows = _Rows()
     kind = report_kind(report)
+    if report.get("report_type") == FUTURES_XS_TREND:
+        kind = FUTURES_XS_TREND
     try:
-        if kind == FUTURES_CARRY:
+        if kind == FUTURES_XS_TREND:
+            _xs_trend(report, rows)
+        elif kind == FUTURES_CARRY:
             _carry(report, rows)
         elif kind == GOLD_STUDY:
             _gold(report, rows)
@@ -721,7 +751,7 @@ def hurdle_rows(report: dict[str, Any]) -> tuple[HurdleRow, ...]:
 
 def hurdles_record(
     report: dict[str, Any],
-    verdict: StudyVerdictRecord | ProtocolStudyVerdictRecord,
+    verdict: StudyVerdictRecord | ProtocolStudyVerdictRecord | V2StudyVerdictRecord,
     *,
     recorded_at: datetime,
 ) -> VerdictHurdlesRecord:

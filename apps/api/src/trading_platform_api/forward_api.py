@@ -62,6 +62,11 @@ from trading_platform_api.research.study_verdict import (
     StudyVerdictRecord,
     verdict_record_from_report,
 )
+from trading_platform_api.research.v2_verdict_record import (
+    V2StudyVerdictRecord,
+    is_v2_report,
+    v2_verdict_from_report,
+)
 from trading_platform_api.research.verdict_hurdles import (
     UNAVAILABLE_TEXT,
     VerdictHurdlesRecord,
@@ -87,7 +92,7 @@ def error(status: int, code: str, detail: str | None = None) -> StrategySignalAp
     )
 
 
-Verdict = StudyVerdictRecord | ProtocolStudyVerdictRecord
+Verdict = StudyVerdictRecord | ProtocolStudyVerdictRecord | V2StudyVerdictRecord
 
 
 def view(record: Verdict) -> dict[str, Any]:
@@ -153,11 +158,22 @@ class ForwardService:
             raise LineageError("Not a verdict hurdles record.")
         return record
 
+    async def _read_v4(
+        self, store: SqlAlchemyLineageStore, record_id: str
+    ) -> V2StudyVerdictRecord:
+        key = LineageKey("C-109", record_id, "4")
+        record = (await store.resolve((key,)))[key]
+        if type(record) is not V2StudyVerdictRecord:
+            raise LineageError("Not a V2 study verdict.")
+        return record
+
     async def _read_verdict(
         self, store: SqlAlchemyLineageStore, version: str, record_id: str
     ) -> Verdict:
         if version == "1":
             return await self._read(store, record_id)
+        if version == "4":
+            return await self._read_v4(store, record_id)
         return await self._read_v2(store, record_id)
 
     async def _ids(self, session: AsyncSession, version: str = "1") -> list[str]:
@@ -197,7 +213,12 @@ class ForwardService:
         recorded_at = self.clock()
         record: Verdict
         try:
-            if report_kind(report) is not None:
+            if is_v2_report(report):
+                # #662: a V2 study (F-XS) is stored as C-109 schema 4.
+                record = v2_verdict_from_report(
+                    report, report_sha256=report_sha256, recorded_at=recorded_at
+                )
+            elif report_kind(report) is not None:
                 record = protocol_verdict_from_report(
                     report, report_sha256=report_sha256, recorded_at=recorded_at
                 )
@@ -211,8 +232,8 @@ class ForwardService:
                     "FORWARD_REPORT_UNKNOWN_TYPE",
                     "Not a recognised study report: accepted are protocol v2 "
                     "walk-forward studies, spot-trend-holdout v1 "
-                    "(ema-trend-atr-stop v1), funding-carry-8h v1, gold-study v1 "
-                    "and spot-candidate-tournament v1.",
+                    "(ema-trend-atr-stop v1), funding-carry-8h v1, gold-study v1, "
+                    "spot-candidate-tournament v1 and futures-xs-trend v1.",
                 )
             hurdles = hurdles_record(report, record, recorded_at=recorded_at)
         except ValueError as exc:
@@ -243,8 +264,14 @@ class ForwardService:
                 ):
                     clash.append(f"{record.strategy_id} v{record.strategy_version}")
             elif (
-                type(saved) is ProtocolStudyVerdictRecord
-                and type(record) is ProtocolStudyVerdictRecord
+                type(saved) is type(record)
+                and type(record) in (ProtocolStudyVerdictRecord, V2StudyVerdictRecord)
+                and isinstance(
+                    saved, (ProtocolStudyVerdictRecord, V2StudyVerdictRecord)
+                )
+                and isinstance(
+                    record, (ProtocolStudyVerdictRecord, V2StudyVerdictRecord)
+                )
                 and (saved.protocol_id, saved.protocol_version)
                 == (record.protocol_id, record.protocol_version)
             ):
@@ -324,6 +351,15 @@ class ForwardService:
             return [
                 await self._read_v2(store, value)
                 for value in await self._ids(session, "2")
+            ]
+
+    async def v2_verdicts(self) -> list[V2StudyVerdictRecord]:
+        """#662: C-109 schema 4 verdicts (V2 studies such as F-XS)."""
+        async with self.sessions() as session:
+            store = SqlAlchemyLineageStore(session)
+            return [
+                await self._read_v4(store, value)
+                for value in await self._ids(session, "4")
             ]
 
     async def verdicts(self) -> list[StudyVerdictRecord]:
@@ -571,6 +607,11 @@ def create_forward_router() -> APIRouter:
                 "protocol_verdicts": [
                     verdict_view(item, hurdles.get(item.verdict_id))
                     for item in await forward.protocol_verdicts()
+                ],
+                # #662: V2 studies (C-109 schema 4); old lists are unchanged.
+                "v2_verdicts": [
+                    verdict_view(item, hurdles.get(item.verdict_id))
+                    for item in await forward.v2_verdicts()
                 ],
             }
 
