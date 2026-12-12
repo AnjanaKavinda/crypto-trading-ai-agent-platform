@@ -42,6 +42,7 @@ from trading_platform_api.contracts.serialization import (
     serialize_contract,
 )
 from trading_platform_api.learning.decision_journal import (
+    FuturesDecisionJournalEntry,
     ResearchDecisionJournalEntry,
     SnapshotDecisionJournalEntry,
 )
@@ -190,6 +191,8 @@ def key_for(record: object) -> LineageKey:
         return LineageKey("C-107", str(record.entry_id), "1")
     if type(record) is SnapshotDecisionJournalEntry:
         return LineageKey("C-107", str(record.entry_id), "2")
+    if type(record) is FuturesDecisionJournalEntry:
+        return LineageKey("C-107", str(record.entry_id), "3")
     if type(record) is OwnerTradeOutcome:
         return LineageKey("C-108", str(record.outcome_id), "1")
     if type(record) is StudyVerdictRecord:
@@ -536,6 +539,7 @@ def decode(document: str) -> object:
                 model = {
                     "1": ResearchDecisionJournalEntry,
                     "2": SnapshotDecisionJournalEntry,
+                    "3": FuturesDecisionJournalEntry,
                 }.get(schema_version)
                 if model is None:
                     raise LineageError("Unsupported C-107 schema version.")

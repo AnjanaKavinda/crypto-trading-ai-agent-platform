@@ -1181,6 +1181,30 @@ POST the same endpoint with `snapshot_id`/`quality_report_id` instead of
 `source`; read with `schema_version=2`. Migration 0014 widens the request index
 to versions 1 and 2. Identity, authority flags and correction rules match v1.
 
+C-107 schema 3 `FuturesDecisionJournalEntry` (ADR-0031 amendment 2, #673,
+`owner-answer:futures-decisions` on #516) records a declaration on the
+validated Futures research data the owner is viewing, with its direction.
+- **What it embeds:** a server-resolved `FuturesObservation` (no new
+  contract). That is the symbol, interval, served window (first open, last
+  close, candle count) and, per file (klines, premium, funding, and mark when
+  fetched), its sha256, `fetched_at`, first and last time and row count. Digests
+  only, never a copy of the files. Live candles drawn after the research data
+  are never recorded.
+- **Direction:** `EXTERNAL_TRADE_INTENT` carries `direction` LONG or SHORT;
+  `ABSTAIN` carries none.
+- **Refusals:** the server re-validates the files as the Futures API does and
+  refuses when a file changed since the owner viewed it
+  (`JOURNAL_FUTURES_DATA_CHANGED`), or when the last research candle closed
+  more than 26 hours before recording (`JOURNAL_FUTURES_DATA_STALE`; accepted
+  at exactly 26 hours). Spot stays C-107v2 and long only: a Spot request with
+  `direction: SHORT` is refused (`JOURNAL_SPOT_SHORT_REFUSED`), and `LONG` adds
+  nothing to the stored entry.
+- **API and storage:** POST the same endpoint with `market: "usdm"`, `symbol`,
+  `interval`, `limit` and `viewed_files`; read with `schema_version=3`.
+  Migration 0022 widens the request index to versions 1 to 3 (additive). The
+  record profile is `PERSONAL_RESEARCH`. Identity, authority flags and
+  correction rules match v1/v2; v1 and v2 entries are unchanged.
+
 ## C-108 — Owner-reported Spot trade outcome (#157, ADR-0032 queue E2)
 
 C-108 schema 1 `OwnerTradeOutcome` records what the owner says happened after
@@ -1395,7 +1419,7 @@ and the LM2 Learning view consume it.
 
 ## C-112 — Decision–signal link (LM1c, #650)
 
-C-112 schema 1 `DecisionSignalLink` records that one owner decision (C-107 schema 1 or 2) considered one engine signal (C-110). It follows `owner-answer:LM1c` on #516: a separate append-only record, so journal entries and their digests are never changed.
+C-112 schema 1 `DecisionSignalLink` records that one owner decision (C-107 schema 1, 2 or 3) considered one engine signal (C-110). For a C-107v3 trade intent (#673) the link's `declared_action` names the direction (`EXTERNAL_TRADE_INTENT_LONG` or `_SHORT`). It is classified as follows: SHORT on SELL and LONG on BUY are FOLLOWED; LONG on SELL, SHORT on BUY, and either on NO_TRADE/EXIT are ACTED_AGAINST. A v3 decision links only to a signal on its own market, symbol and interval (`SIGNAL_SCOPE_MISMATCH` otherwise). `DIRECTION_NOT_RECORDED` remains only for undirected (v1/v2) entries. Existing links are unchanged. It follows `owner-answer:LM1c` on #516: a separate append-only record, so journal entries and their digests are never changed.
 - **Endpoints:** `POST /api/research/decision-journal/{entry_id}/signal-links` (`{"signal_id": …}`, exact Origin) appends a link. `GET` on the same path lists the decision's current links. The LM1b scoreboard consumes them.
 - **What the server checks:** it reads both records and refuses a signal created after the decision was recorded (`SIGNAL_AFTER_DECISION`; no hindsight links). It stores the decision's declared action, the signal's side and both timestamps next to the two digest-bound references.
 - **Classification** (owner's table; C-107 records no direction):

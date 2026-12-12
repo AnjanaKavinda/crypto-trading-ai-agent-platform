@@ -1,10 +1,16 @@
-"""Local-only C-107 journal, atomically bound to exact retained Spot evidence."""
+"""Local-only C-107 journal, atomically bound to exact retained research evidence.
+
+v1: a strategy record; v2: the persisted Spot snapshot on screen; v3 (#673):
+the validated Futures research files on screen, with the trade direction.
+"""
 
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
-from typing import Callable
+from pathlib import Path
+from typing import Callable, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
@@ -20,7 +26,12 @@ from trading_platform_api.contracts.serialization import (
     canonical_sha256,
 )
 from trading_platform_api.learning.decision_journal import (
+    DIRECTIONS,
+    FUTURES_MAX_AGE_SECONDS,
     SOURCE_SCHEMAS,
+    FuturesDecisionJournalEntry,
+    FuturesFile,
+    FuturesObservation,
     LifecyclePin,
     ResearchDecisionJournalEntry,
     SnapshotDecisionJournalEntry,
@@ -164,11 +175,70 @@ class SnapshotJournalRequest(BaseModel):
         return canonical_sha256(self.model_dump(mode="python"))
 
 
-JournalEntry = ResearchDecisionJournalEntry | SnapshotDecisionJournalEntry
+class FuturesJournalRequest(BaseModel):
+    """C-107v3 input (#673): a declaration on the Futures research data shown.
+
+    The panel names the symbol, interval and window size it showed and the
+    file digests it was shown (``viewed_files``: dataset -> sha256). The server
+    re-validates the files and refuses when any file changed since viewing.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    request_id: UUID
+    market: Literal["usdm"]
+    symbol: str = Field(min_length=1, max_length=32, strict=True)
+    interval: str = Field(min_length=2, max_length=4, strict=True)
+    limit: int = Field(ge=2, le=1000, strict=True)
+    viewed_files: dict[str, str]
+    declared_action: str = Field(strict=True)
+    direction: str | None = None
+    declared_at: datetime
+    note: str = Field(default="", max_length=2000, strict=True)
+    supersedes: ApiVersionReference | None = None
+    correction_reason: str | None = Field(default=None, max_length=2000, strict=True)
+
+    @field_validator("declared_at")
+    @classmethod
+    def timestamp(cls, value: datetime) -> datetime:
+        return utc(value)
+
+    @model_validator(mode="after")
+    def validate_shape(self) -> FuturesJournalRequest:
+        if self.declared_action not in ("ABSTAIN", "EXTERNAL_TRADE_INTENT"):
+            raise ValueError("Unsupported declared action.")
+        if (self.declared_action == "ABSTAIN") != (self.direction is None) or (
+            self.direction is not None and self.direction not in DIRECTIONS
+        ):
+            raise ValueError("A trade intent needs LONG or SHORT; ABSTAIN has none.")
+        if (self.supersedes is None) != (self.correction_reason is None):
+            raise ValueError("Correction requires a reference and reason.")
+        if self.supersedes is not None:
+            if (
+                (self.supersedes.contract_id, self.supersedes.schema_version)
+                != ("C-107", "3")
+                or not self.correction_reason
+                or not self.correction_reason.strip()
+            ):
+                raise ValueError("Invalid correction parent/reason.")
+        return self
+
+    def digest(self) -> str:
+        return canonical_sha256(self.model_dump(mode="python"))
+
+
+JournalEntry = (
+    ResearchDecisionJournalEntry
+    | SnapshotDecisionJournalEntry
+    | FuturesDecisionJournalEntry
+)
 
 
 def view(entry: JournalEntry) -> dict:
     return json.loads(canonical_json_dumps(entry))
+
+
+def _ms(value: str) -> datetime:
+    return datetime.fromtimestamp(int(value) / 1000, tz=UTC)
 
 
 def _served_time(value: object) -> datetime:
@@ -194,6 +264,8 @@ class JournalService:
     ) -> JournalEntry:
         if key.version == "2":
             return await self._read_snapshot_entry(store, key, set())
+        if key.version == "3":
+            return await self._read_futures_entry(store, key, set())
         graph = await store.resolve((key,))
         entry = graph[key]
         if type(entry) is not ResearchDecisionJournalEntry:
@@ -302,6 +374,29 @@ class JournalService:
             )
             if (
                 parent.recorded_at > entry.recorded_at
+                or parent.profile != entry.profile
+            ):
+                raise LineageError("Journal correction ordering/cycle invalid.")
+        return entry
+
+    async def _read_futures_entry(
+        self, store: SqlAlchemyLineageStore, key: LineageKey, seen: set[UUID]
+    ) -> FuturesDecisionJournalEntry:
+        # The entry holds the file digests it was recorded on; reading it never
+        # depends on the research files as they are now.
+        entry = await store.get(key)
+        if type(entry) is not FuturesDecisionJournalEntry or entry.entry_id in seen:
+            raise LineageError("Not a Futures journal entry or correction cycle.")
+        seen.add(entry.entry_id)
+        if entry.supersedes is not None:
+            parent = await self._read_futures_entry(
+                store,
+                LineageKey("C-107", str(entry.supersedes.artifact_id), "3"),
+                seen,
+            )
+            if (
+                parent.content_sha256 != entry.supersedes.content_sha256
+                or parent.recorded_at > entry.recorded_at
                 or parent.profile != entry.profile
             ):
                 raise LineageError("Journal correction ordering/cycle invalid.")
@@ -612,6 +707,140 @@ class JournalService:
                 raise LineageError("Journal committed readback failed.")
             return entry
 
+    async def save_futures(
+        self, request: FuturesJournalRequest
+    ) -> FuturesDecisionJournalEntry:
+        from trading_platform_api.futures_api import ROOT_ENV, load_dataset
+        from trading_platform_api.research.candles import CandleDataError
+        from trading_platform_api.research.futures_data import (
+            DATA_SYMBOLS,
+            FUTURES_INTERVALS,
+            interval_ms,
+        )
+        from trading_platform_api.research.report import StudyError
+
+        if request.symbol not in DATA_SYMBOLS or request.interval not in (
+            FUTURES_INTERVALS
+        ):
+            raise error(422, "JOURNAL_FUTURES_SCOPE_UNSUPPORTED")
+        digest = request.digest()
+        async with self.sessions() as session:
+            async with session.begin():
+                await self._lock(session, request.request_id)
+                saved = await self._bound(session, request.request_id)
+                if saved is not None:
+                    # An identical retry returns the original, even if the data
+                    # has since aged or changed; it is never re-enriched.
+                    if (
+                        saved.request_sha256 != digest
+                        or type(saved) is not FuturesDecisionJournalEntry
+                    ):
+                        raise error(409, "JOURNAL_REQUEST_CONFLICT")
+                    return saved
+                raw_root = os.environ.get(ROOT_ENV)
+                if not raw_root:
+                    raise error(503, "JOURNAL_FUTURES_DATA_UNAVAILABLE")
+                root = Path(raw_root)
+                try:
+                    # The same full validation the Futures research API applies.
+                    loaded = {
+                        name: load_dataset(root, request.symbol, name, request.interval)
+                        for name in ("klines", "premium", "funding")
+                    }
+                    try:
+                        loaded["mark"] = load_dataset(
+                            root, request.symbol, "mark", request.interval
+                        )
+                    except FileNotFoundError:
+                        pass
+                except FileNotFoundError as exc:
+                    raise error(422, "JOURNAL_FUTURES_DATA_UNAVAILABLE") from exc
+                except (StudyError, CandleDataError, ValueError, IndexError) as exc:
+                    raise error(422, "JOURNAL_FUTURES_DATA_INVALID") from exc
+                if request.viewed_files != {
+                    name: item.sha256 for name, item in loaded.items()
+                }:
+                    # A file changed (or appeared) after the owner viewed it.
+                    raise error(422, "JOURNAL_FUTURES_DATA_CHANGED")
+                rows = loaded["klines"].rows[-request.limit :]
+                if len(rows) < 2:
+                    raise error(422, "JOURNAL_FUTURES_DATA_INVALID")
+                step = timedelta(milliseconds=interval_ms(request.interval))
+                first_open = _ms(rows[0][0])
+                last_close = _ms(rows[-1][0]) + step
+                files = tuple(
+                    FuturesFile(
+                        dataset=name,
+                        interval=item.interval,
+                        file_sha256=item.sha256,
+                        fetched_at=_served_time(item.fetched_at),
+                        first_time=_ms(item.rows[0][0]),
+                        last_time=_ms(item.rows[-1][0]),
+                        rows=len(item.rows),
+                    )
+                    for name, item in sorted(loaded.items())
+                )
+                observation = FuturesObservation(
+                    symbol=request.symbol,
+                    interval=request.interval,
+                    window_first_open=first_open,
+                    window_last_close=last_close,
+                    candle_count=len(rows),
+                    files=files,
+                    mark_status="INCLUDED"
+                    if "mark" in loaded
+                    else ("MARK_FILE_NOT_FETCHED"),
+                    fresh_until=last_close + timedelta(seconds=FUTURES_MAX_AGE_SECONDS),
+                )
+                store = SqlAlchemyLineageStore(session)
+                parent = None
+                if request.supersedes is not None:
+                    parent_ref = ref(request.supersedes)
+                    parent = await self._read_futures_entry(
+                        store,
+                        LineageKey("C-107", str(parent_ref.artifact_id), "3"),
+                        set(),
+                    )
+                    if parent.content_sha256 != parent_ref.content_sha256:
+                        raise error(422, "JOURNAL_CORRECTION_PARENT_MISMATCH")
+                now = utc(self.clock())
+                times = [last_close, *(item.fetched_at for item in files)]
+                if parent is not None:
+                    times.append(parent.recorded_at)
+                if any(t > now for t in times):
+                    raise error(422, "JOURNAL_FUTURE_EVIDENCE_OR_CLOCK_REVERSED")
+                # owner-answer:futures-decisions A2: at most 26 hours old.
+                if now > observation.fresh_until:
+                    raise error(422, "JOURNAL_FUTURES_DATA_STALE")
+                entry = FuturesDecisionJournalEntry(
+                    request_id=request.request_id,
+                    request_sha256=digest,
+                    futures_observation=observation,
+                    declared_action=request.declared_action,
+                    direction=request.direction,
+                    declared_at=request.declared_at,
+                    recorded_at=now,
+                    note=request.note,
+                    supersedes=ref(request.supersedes) if request.supersedes else None,
+                    correction_reason=request.correction_reason,
+                )
+                await store.append(entry)
+                await session.execute(
+                    insert(bindings).values(
+                        profile=PROFILE,
+                        request_id=str(request.request_id),
+                        request_sha256=digest,
+                        contract_id="C-107",
+                        record_id=str(entry.entry_id),
+                        version="3",
+                    )
+                )
+                if await self._bound(session, request.request_id) != entry:
+                    raise LineageError("Journal transaction readback failed.")
+            if await self._bound(session, request.request_id) != entry:
+                raise LineageError("Journal committed readback failed.")
+            return entry
+
     async def read_request(self, request_id: UUID) -> JournalEntry | None:
         async with self.sessions() as session:
             return await self._bound(session, request_id)
@@ -631,7 +860,7 @@ class JournalService:
     async def page(self, limit: int, before: UUID | None) -> dict:
         async with self.sessions() as session:
             query = select(records.c.record_id, records.c.version).where(
-                records.c.contract_id == "C-107", records.c.version.in_(("1", "2"))
+                records.c.contract_id == "C-107", records.c.version.in_(("1", "2", "3"))
             )
             if before is not None:
                 # Stable keyset ordering: timestamp + immutable UUID. The cursor is
@@ -640,7 +869,7 @@ class JournalService:
                     select(records.c.version).where(
                         records.c.contract_id == "C-107",
                         records.c.record_id == str(before),
-                        records.c.version.in_(("1", "2")),
+                        records.c.version.in_(("1", "2", "3")),
                     )
                 )
                 if anchor_version is None:
@@ -698,7 +927,11 @@ def create_journal_router() -> APIRouter:
             content = (
                 view(result)
                 if type(result)
-                in (ResearchDecisionJournalEntry, SnapshotDecisionJournalEntry)
+                in (
+                    ResearchDecisionJournalEntry,
+                    SnapshotDecisionJournalEntry,
+                    FuturesDecisionJournalEntry,
+                )
                 else result
             )
             if content is None:
@@ -728,18 +961,37 @@ def create_journal_router() -> APIRouter:
                 raise error(413, "JOURNAL_REQUEST_TOO_LARGE")
             body.extend(chunk)
         snapshot_request: SnapshotJournalRequest | None = None
+        futures_request: FuturesJournalRequest | None = None
         try:
             raw = json.loads(bytes(body))
-            # C-107v2 (E2c2): a declaration against the viewed snapshot names
-            # snapshot_id; every other request keeps the unchanged C-107v1 shape.
-            if type(raw) is dict and "snapshot_id" in raw:
+            if type(raw) is dict and raw.get("market") == "usdm":
+                # C-107v3 (#673): a declaration on the Futures research data.
+                futures_request = FuturesJournalRequest.model_validate_json(bytes(body))
+            elif type(raw) is dict and "snapshot_id" in raw:
+                # C-107v2 (E2c2): a declaration against the viewed snapshot.
+                # Spot is long only (#673): SHORT is refused; LONG is accepted
+                # on a trade intent and adds nothing, so the stored entry and
+                # its request digest are exactly as before.
+                if "direction" in raw:
+                    direction = raw.pop("direction")
+                    if direction == "SHORT":
+                        raise error(422, "JOURNAL_SPOT_SHORT_REFUSED")
+                    if (
+                        direction != "LONG"
+                        or raw.get("declared_action") != "EXTERNAL_TRADE_INTENT"
+                    ):
+                        raise ValueError("Spot direction is LONG on a trade intent.")
                 snapshot_request = SnapshotJournalRequest.model_validate_json(
-                    bytes(body)
+                    json.dumps(raw)
                 )
             else:
                 parsed = JournalRequest.model_validate_json(bytes(body))
         except ValueError as exc:
             raise error(422, "JOURNAL_REQUEST_INVALID") from exc
+        if futures_request is not None:
+            return await respond(
+                request, service(request).save_futures(futures_request)
+            )
         if snapshot_request is not None:
             return await respond(
                 request, service(request).save_snapshot(snapshot_request)
@@ -765,7 +1017,7 @@ def create_journal_router() -> APIRouter:
         schema_version: str = Query(),
         content_sha256: str = Query(pattern="^[0-9a-f]{64}$"),
     ) -> JSONResponse:
-        if schema_version not in ("1", "2"):
+        if schema_version not in ("1", "2", "3"):
             raise error(422, "JOURNAL_SCHEMA_UNSUPPORTED")
         return await respond(
             request, service(request).read(entry_id, content_sha256, schema_version)

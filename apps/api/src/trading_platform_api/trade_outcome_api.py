@@ -334,6 +334,9 @@ class TradeOutcomeService:
             for item in views
             if item["declared_action"] == "ABSTAIN"
             and str(item["entry_id"]) not in superseded
+            # The Spot owner-results protocol scores Spot declarations only;
+            # C-107v3 Futures decisions (#673) are not part of it.
+            and str(item.get("schema_version")) in ("1", "2")
         ]
 
     async def page(self, limit: int, before: UUID | None) -> dict:

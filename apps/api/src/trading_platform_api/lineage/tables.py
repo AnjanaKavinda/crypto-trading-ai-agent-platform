@@ -390,7 +390,7 @@ research_journal_requests = Table(
     Column("version", String(512), nullable=False),
     CheckConstraint(
         "profile = 'PERSONAL_SPOT_RESEARCH' AND contract_id = 'C-107' "
-        "AND version IN ('1', '2')",
+        "AND version IN ('1', '2', '3')",
         name="ck_journal_request_scope",
     ),
     CheckConstraint(

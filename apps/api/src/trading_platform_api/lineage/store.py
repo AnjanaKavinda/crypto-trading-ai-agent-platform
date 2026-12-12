@@ -44,6 +44,7 @@ from trading_platform_api.contracts.serialization import (
     canonical_sha256,
 )
 from trading_platform_api.learning.decision_journal import (
+    FuturesDecisionJournalEntry,
     ResearchDecisionJournalEntry,
     SnapshotDecisionJournalEntry,
 )
@@ -143,6 +144,7 @@ def _reference_content_sha256(record: object) -> str:
     if (
         type(record) is ResearchDecisionJournalEntry
         or type(record) is SnapshotDecisionJournalEntry
+        or type(record) is FuturesDecisionJournalEntry
         or type(record) is OwnerTradeOutcome
         or type(record) is StudyVerdictRecord
         or type(record) is ProtocolStudyVerdictRecord
@@ -224,6 +226,7 @@ def references(record: object) -> tuple[Reference, ...]:
     if (
         type(record) is ResearchDecisionJournalEntry
         or type(record) is SnapshotDecisionJournalEntry
+        or type(record) is FuturesDecisionJournalEntry
         or type(record) is OwnerTradeOutcome
         or type(record) is StudyVerdictRecord
         or type(record) is ProtocolStudyVerdictRecord
