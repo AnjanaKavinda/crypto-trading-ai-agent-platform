@@ -119,7 +119,11 @@ def test_scoreboard_compares_decisions_with_signal_outcomes() -> None:
     assert mine["SKIPPED"]["mean_signal_net_return"] == D("-0.02")
     assert mine["ACTED_AGAINST"]["signal_trades"] == 0
     assert mine["ACTED_AGAINST"]["signal_horizons"]["mean_return_20"] == D("-0.03")
-    assert mine["DIRECTION_NOT_RECORDED"] == {"decisions": 0, "compared": False}
+    assert mine["DIRECTION_NOT_RECORDED"] == {
+        "decisions": 0,
+        "compared": False,
+        "excluded_after_outcome": 0,
+    }
     eth = rows["ETHUSDT"]["owner_decisions"]
     assert all(eth[tag]["decisions"] == 0 for tag in eth)  # group-only links
     assert scoreboard([won])[0]["owner_decisions"] is None  # links not read
@@ -180,7 +184,11 @@ def test_api_links_locally_lists_current_links_and_feeds_the_scoreboard() -> Non
         app.state.signal_store = object()  # type: ignore[attr-defined]
         app.state.signal_outcome_store = FakeOutcomes([won])  # type: ignore[attr-defined]
         board = client.get("/api/research/signal-outcomes/scoreboard").json()
-        assert board["decision_links"] == {"current": 1, "pending_outcome": 0}
+        assert board["decision_links"] == {
+            "current": 1,
+            "pending_outcome": 0,
+            "excluded_after_outcome": 0,
+        }
         followed = board["groups"][0]["owner_decisions"]["FOLLOWED"]
         assert followed["mean_signal_net_return"] == "0.04"
 

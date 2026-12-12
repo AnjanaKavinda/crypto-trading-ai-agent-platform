@@ -644,6 +644,21 @@ Every group is labelled "research — not proven" unless its latest signal was a
   - Futures SELL: ABSTAIN is SKIPPED, a trade intent is DIRECTION_NOT_RECORDED, because the journal records no direction.
 - **On the scoreboard:** each group gains `owner_decisions`, with each class's count and the mean outcome of the signals concerned (net return for trades, 1/5/20-bar returns for horizons). The response adds `decision_links` (`current`, and `pending_outcome` for linked signals without an outcome yet).
 
+**Learning API additions (LM1d, #676).** These are read-side and additive. No C-111 value or C-112 classification changes, and nothing stored is rewritten.
+- **When an outcome is known:** a trade's outcome is known at its replayed exit (`exit_time`, the open of the exit bar). A NO_TRADE / EXIT horizon is known when its 20th bar closes (signal close + 20 bars). The outcome job's `computed_at` is never used.
+- **`linked_after_outcome`:** a link recorded at or after that time is `true`. The value is served on the link GET and POST responses with `outcome_known_at`, and computed on read from the stored C-111. It is `null` while no outcome is stored.
+  - The scoreboard leaves such links out of `owner_decisions`. Each class serves `excluded_after_outcome`, and `decision_links` serves the total.
+- **Replayed exit vs stored EXIT:** every outcome in `GET /api/research/signal-outcomes` serves `replay_exit_differs` and `stored_exit_time`.
+  - The comparison uses the first stored EXIT signal after a BUY/SELL signal. They agree when that EXIT's close equals the replayed `exit_time`.
+  - Both fields are `null` for a horizon outcome, or when no EXIT is stored. `stored_exit_lookup` says which: `FOUND`, `NONE_STORED`, `NOT_APPLICABLE` (a horizon), or `NOT_SCANNED`.
+  - Only signals created after the page's oldest trade signal are read, oldest first, up to 5,000. If that scan stops before an EXIT is found, the lookup is `NOT_SCANNED`, never "none stored".
+- **Pending signals:** `?include_pending=true` adds `pending` (signals with no outcome yet, `status: "pending"`, with `signal_created_at`) and `pending_total`. Without the option, the response is as before.
+  - The newest 2,000 signals without an outcome are scanned. `pending_total` counts the matches among them, and `pending_scan_complete` is `false` when the scan was capped.
+- **Link candidates:** `GET /api/research/decision-journal/{entry_id}/signal-candidates?limit=` (default 50, at most 200) lists the signals the link POST accepts, newest first.
+  - Candidates were created at or before the decision was recorded, on the decision's instrument and timeframe (C-107v2). A signal whose link was corrected away is not listed. The newest 2,000 signals before the decision are read.
+  - Each candidate serves its `created_at`, `outcome_status` and `outcome_known_at`, `linked_after_outcome_if_linked_now`, and `already_linked`.
+  - `outcome_status` is `settled` when an outcome is stored, `open` for a BUY/SELL signal without one, and `pending` for a NO_TRADE/EXIT signal without one.
+
 ### Signal engine (SE2)
 
 ```powershell
