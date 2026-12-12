@@ -23,6 +23,12 @@ def upgrade() -> None:
             name="ck_notification_dispatch_event",
         ),
     )
+    # Append-only: the sent-once and crash-recovery history is never rewritten.
+    op.execute(
+        "CREATE TRIGGER notification_dispatches_immutable BEFORE UPDATE OR DELETE "
+        "OR TRUNCATE ON notification_dispatches FOR EACH STATEMENT "
+        "EXECUTE FUNCTION reject_lineage_mutation()"
+    )
 
 
 def downgrade() -> None:

@@ -17,6 +17,8 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text as sql
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 from test_forward_api_postgresql import fresh_database as fresh_database
@@ -97,8 +99,12 @@ class MemoryDispatch:
     async def record(self, key, event, at, detail=None) -> None:
         self.rows.setdefault((key, event), (None, detail))
 
-    async def known(self, keys) -> set[str]:
-        return {key for key, _ in self.rows if key in set(keys)}
+    async def known(self, keys, events=None) -> set[str]:
+        return {
+            key
+            for key, event in self.rows
+            if key in set(keys) and (events is None or event in events)
+        }
 
     async def since(self, at):
         result: dict[str, dict[str, str | None]] = {}
@@ -415,6 +421,19 @@ def test_postgresql_dispatch_claims_each_key_and_event_once(fresh_database) -> N
             rows = await store.since(NOW - timedelta(days=1))
             assert rows["signal:x"] == {"CLAIMED": f"{PREFIX}\nx", "SENT": None}
             assert rows["summary:d"] == {"CLAIMED": f"{PREFIX}\ns"}
+            assert await store.known(["signal:x", "summary:d"], ("SENT",)) == {
+                "signal:x"
+            }
+            # Append-only (Codex #692): rows can be neither changed nor removed.
+            for statement in (
+                "UPDATE notification_dispatches SET detail = 'x'",
+                "DELETE FROM notification_dispatches",
+                "TRUNCATE notification_dispatches",
+            ):
+                with pytest.raises(DBAPIError):
+                    async with engine.begin() as connection:
+                        await connection.execute(sql(statement))
+            assert len(await store.since(NOW - timedelta(days=1))) == 2
         finally:
             await engine.dispose()
 
@@ -436,3 +455,83 @@ def test_schedule_endpoint_says_notifications_are_off_and_why(monkeypatch) -> No
         client.app.state.notifier = n  # type: ignore[attr-defined]
         served = client.get("/api/research/signal-engine/schedule").text
         assert '"enabled":true' in served.replace(" ", "") and TOKEN not in served
+
+
+# Codex #692 findings ------------------------------------------------------
+
+
+def test_the_summary_counts_only_confirmed_sends_and_retries_after_an_error():
+    ok, failed = signal("BUY"), signal("SELL")
+    dispatch = MemoryDispatch()
+    asyncio.run(dispatch.claim(f"signal:{ok.signal_id}", "CLAIMED", "t", NOW))
+    asyncio.run(dispatch.record(f"signal:{ok.signal_id}", "SENT", NOW))
+    asyncio.run(dispatch.claim(f"signal:{failed.signal_id}", "CLAIMED", "t", NOW))
+    asyncio.run(dispatch.record(f"signal:{failed.signal_id}", "FAILED", NOW))
+
+    class Flaky(FakeSignals):
+        calls = 0
+
+        async def created_since(self, since, limit):
+            self.calls += 1
+            if self.calls == 1:
+                raise ConnectionError("database briefly down")
+            return [ok, failed]
+
+    transport = FakeTransport()
+    clock = Clock(datetime(2026, 12, 12, 3, 0, 20, tzinfo=UTC))
+    n, _ = notifier(transport, dispatch, Flaky(), clock=clock)
+    with pytest.raises(ConnectionError):
+        asyncio.run(n.summary_if_due())
+    assert n.last_summary_date is None, "not marked: retried within the grace"
+    assert asyncio.run(n.summary_if_due()) is True
+    assert "BUY 1 · SELL 1 · NO_TRADE 0); earned signals sent 1;" in transport.sent[0]
+
+
+def test_recovery_is_retried_after_a_database_outage_at_start() -> None:
+    class Outage(MemoryDispatch):
+        failures = 1
+
+        async def since(self, at):
+            if self.failures:
+                self.failures -= 1
+                raise ConnectionError("database starting")
+            return await super().since(at)
+
+    class Stop(Exception):
+        pass
+
+    dispatch = Outage()
+    asyncio.run(dispatch.claim("signal:a", "CLAIMED", f"{PREFIX}\nSignal: x", NOW))
+    transport = FakeTransport()
+    clock = Clock(NOW)
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise Stop
+
+    n = Notifier(CONFIG, transport, dispatch, FakeSignals(), clock=clock, sleep=sleep)
+    with pytest.raises(Stop):
+        asyncio.run(n.run_forever())
+    assert transport.sent == [f"{PREFIX}{REPEAT_MARK}\nSignal: x"]
+
+
+def test_an_open_incident_survives_a_restart() -> None:
+    dispatch, transport = MemoryDispatch(), FakeTransport()
+    first, clock = notifier(transport, dispatch)
+    asyncio.run(started(first))
+    asyncio.run(first.process([close_run({"error": "OperationalError"})], []))
+    assert len(transport.sent) == 1
+    # Restart while the engine is still failing: no second alert ...
+    again, _ = notifier(transport, dispatch, clock=clock)
+    asyncio.run(started(again))
+    assert again.status()["open_alerts"] == ["ENGINE_FAILED"]
+    asyncio.run(again.process([close_run({"error": "OperationalError"})], []))
+    assert len(transport.sent) == 1
+    # ... and its "recovered" still arrives when it clears.
+    asyncio.run(again.process([close_run()], []))
+    assert transport.sent[1].startswith(f"{PREFIX}\nRECOVERED: engine run failed")
+    third, _ = notifier(transport, dispatch, clock=clock)
+    asyncio.run(started(third))
+    assert third.status()["open_alerts"] == []

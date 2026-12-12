@@ -193,7 +193,9 @@ class Dispatch(Protocol):
         self, key: str, event: str, at: datetime, detail: str | None = None
     ) -> None: ...
 
-    async def known(self, keys: Collection[str]) -> set[str]: ...
+    async def known(
+        self, keys: Collection[str], events: Collection[str] | None = None
+    ) -> set[str]: ...
 
     async def since(self, at: datetime) -> dict[str, dict[str, str | None]]: ...
 
@@ -224,15 +226,19 @@ class DispatchStore:
                 .on_conflict_do_nothing()
             )
 
-    async def known(self, keys: Collection[str]) -> set[str]:
+    async def known(
+        self, keys: Collection[str], events: Collection[str] | None = None
+    ) -> set[str]:
+        """The keys among ``keys`` with any row (or one of ``events``)."""
         if not keys:
             return set()
+        query = select(notification_dispatches.c.message_key).where(
+            notification_dispatches.c.message_key.in_(list(keys))
+        )
+        if events is not None:
+            query = query.where(notification_dispatches.c.event.in_(list(events)))
         async with self.sessions() as session:
-            rows = await session.execute(
-                select(notification_dispatches.c.message_key)
-                .where(notification_dispatches.c.message_key.in_(list(keys)))
-                .distinct()
-            )
+            rows = await session.execute(query.distinct())
             values: list[Any] = list(rows.scalars())
             return {str(value) for value in values}
 
@@ -418,10 +424,12 @@ class Notifier:
         )
 
     async def recover(self) -> None:
-        """After a restart: re-send each unconfirmed signal or alert once."""
+        """After a restart: restore open incidents, and re-send each
+        unconfirmed signal or alert once."""
         try:
             async with self._lock:
                 rows = await self.dispatch.since(self.clock() - RECOVERY_WINDOW)
+                self._restore_incidents(rows)
                 for key, events in sorted(rows.items()):
                     if {"SENT", "FAILED", "ABANDONED"} & events.keys():
                         continue
@@ -442,6 +450,26 @@ class Notifier:
                     await self._deliver(key, repeat, repeat=True)
         finally:
             self._recovered.set()
+
+    def _restore_incidents(self, rows: Mapping[str, Any]) -> None:
+        """An alert opened before a restart and not yet recovered is still open,
+        so it is neither notified again nor left without its "recovered"."""
+        opened: dict[str, datetime] = {}
+        for key in rows:
+            parts = key.split(":", 2)
+            if len(parts) != 3 or parts[0] != "alert" or parts[1] not in ALERT_LABELS:
+                continue
+            stamp, _, state = parts[2].rpartition(":")
+            if state != "open" or f"alert:{parts[1]}:{stamp}:recovered" in rows:
+                continue
+            try:
+                moment = datetime.fromisoformat(stamp)
+            except ValueError:
+                continue
+            if moment > opened.get(parts[1], datetime.min.replace(tzinfo=UTC)):
+                opened[parts[1]] = moment
+        for kind, moment in opened.items():
+            self.incidents.setdefault(kind, moment)
 
     # -- after each scheduler tick -----------------------------------------
 
@@ -538,7 +566,15 @@ class Notifier:
 
     async def run_forever(self) -> None:
         """Recover, then send the daily summary at its time (SCH1-style sleeps)."""
-        await self.recover()
+        while True:  # a database outage at start delays recovery, never skips it
+            try:
+                await self.recover()
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - retried
+                LOGGER.exception("notification_recovery_failed")
+                await self.sleep(SLEEP_CHUNK_SECONDS)
         while True:
             try:
                 await self.summary_if_due()
@@ -555,7 +591,6 @@ class Notifier:
         if not due <= now < due + SUMMARY_GRACE or self.last_summary_date == day:
             return False
         async with self._lock:
-            self.last_summary_date = day
             recent = await self.signals.created_since(
                 now - timedelta(days=1), SUMMARY_LIMIT
             )
@@ -563,7 +598,7 @@ class Notifier:
             for item in recent:
                 sides[item.side] = sides.get(item.side, 0) + 1
             keys = [f"signal:{item.signal_id}" for item in recent if earned(item)]
-            sent = len(await self.dispatch.known(keys))
+            sent = len(await self.dispatch.known(keys, ("SENT", "REPEAT_SENT")))
             health, next_close = "not running", None
             if self.scheduler is not None:
                 health = self.scheduler.health()[0]
@@ -579,6 +614,9 @@ class Notifier:
                 self.incidents,
             )
             await self._deliver(f"summary:{day}", text)
+            # Marked only once the summary was claimed and sent (or recorded as
+            # failed): a database error before that is retried in the grace.
+            self.last_summary_date = day
         return True
 
     def status(self) -> dict[str, Any]:
