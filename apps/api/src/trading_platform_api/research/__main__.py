@@ -266,6 +266,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     engine.add_argument("--base-url", default=daily_check.DEFAULT_BASE_URL)
 
+    commands.add_parser(
+        "notify-test",
+        help=(
+            "Send one Telegram test message with the TELEGRAM_* settings (#690); "
+            "prints SENT or NOT_SENT with a reason, never the token."
+        ),
+    )
+
     verdict = commands.add_parser(
         "record-verdict",
         help=(
@@ -459,6 +467,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"F-XS {candidate_id}: {item['status']} ({item['reason']})")
         print(f"wrote {args.out / 'futures-xs-trend-v1.json'} and Markdown")
         return 0
+    if args.command == "notify-test":
+        import asyncio
+        import os
+
+        from trading_platform_api.notifications import (
+            TelegramTransport,
+            send_test_message,
+            telegram_config,
+        )
+
+        config, reason = telegram_config(os.environ)
+        if config is None:
+            print(f"NOT_SENT {reason}")
+            return 2
+        result = asyncio.run(send_test_message(config, TelegramTransport(config)))
+        print(result)
+        return 0 if result == "SENT" else 1
     if args.command == "record-verdict":
         return record_verdict(args.report, base_url=args.base_url)
     if args.command == "signal-engine":

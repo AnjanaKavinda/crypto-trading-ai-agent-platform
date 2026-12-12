@@ -35,6 +35,7 @@ from trading_platform_api.forward_api import (
 )
 from trading_platform_api.lineage.codec import LineageError
 from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
+from trading_platform_api.notifications import disabled_status
 from trading_platform_api.research.backtest import CostAssumptions
 from trading_platform_api.research.candles import (
     TIMEFRAME_SECONDS,
@@ -549,6 +550,19 @@ def create_signal_engine_router(
                 "runs": [],
                 "gaps": [],
             }
+        )
+        notifier = getattr(request.app.state, "notifier", None)
+        content["notifications"] = (
+            notifier.status()
+            if notifier is not None
+            else disabled_status(
+                getattr(
+                    request.app.state,
+                    "notifications_disabled_reason",
+                    None,
+                )
+                or "NOTIFICATIONS_NOT_ENABLED"
+            )
         )
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
 

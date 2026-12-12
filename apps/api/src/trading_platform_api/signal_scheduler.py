@@ -176,6 +176,9 @@ class CandleCloseScheduler:
         self.in_tick = False
         self.runs: deque[dict[str, Any]] = deque(maxlen=RUN_LOG_SIZE)
         self.gaps: deque[dict[str, Any]] = deque(maxlen=GAP_LOG_SIZE)
+        # #690: optional one-way notifier, told after each tick; it works in
+        # the background and can never fail or delay a run.
+        self.notifier: Any = None
 
     def _gap(
         self,
@@ -315,7 +318,14 @@ class CandleCloseScheduler:
                 counts: dict[str, int] = {}
                 for item in result["items"]:
                     counts[str(item["status"])] = counts.get(str(item["status"]), 0) + 1
-                run["engine"] = {"items": len(result["items"]), "statuses": counts}
+                run["engine"] = {
+                    "items": len(result["items"]),
+                    "statuses": counts,
+                    # #690: evaluated on data that was not fresh (NO_TRADE).
+                    "stale": sum(
+                        1 for item in result["items"] if item.get("data_fresh") is False
+                    ),
+                }
             except Exception as exc:  # noqa: BLE001 - recorded, never hidden
                 run["engine"] = {"error": type(exc).__name__}
                 for timeframe in run["timeframes"]:
@@ -347,6 +357,8 @@ class CandleCloseScheduler:
         horizon = now - CLOSE_DELAY
         due: dict[datetime, list[str]] = {}
         missed = False
+        newest_before = self.runs[0] if self.runs else None
+        missed_gaps: list[dict[str, Any]] = []
         for timeframe in self.timeframes:
             for close in closes_between(timeframe, cursor, horizon):
                 if now - (close + CLOSE_DELAY) > LATE_TOLERANCE:
@@ -357,6 +369,7 @@ class CandleCloseScheduler:
                         "MISSED_CLOSE",
                         detail="scheduler woke after the late tolerance; not run late",
                     )
+                    missed_gaps.append(self.gaps[0])
                 else:
                     due.setdefault(close, []).append(timeframe)
         for close in sorted(due):
@@ -370,7 +383,21 @@ class CandleCloseScheduler:
             }
             if stale:
                 await self.catch_up_refresh(stale)
+        new_runs: list[dict[str, Any]] = []
+        for run in self.runs:  # newest first, so stop at the previous newest
+            if run is newest_before:
+                break
+            new_runs.append(run)
+        self._notify(new_runs, missed_gaps)
         return max(cursor, horizon)
+
+    def _notify(self, runs: list[dict[str, Any]], missed: list[dict[str, Any]]) -> None:
+        if self.notifier is None or not (runs or missed):
+            return
+        try:
+            self.notifier.after_tick(runs, missed)
+        except Exception:  # noqa: BLE001 - a notifier never fails a run
+            LOGGER.exception("signal_scheduler_notify_failed")
 
     async def run_forever(self) -> None:
         self.started_at = self.clock()

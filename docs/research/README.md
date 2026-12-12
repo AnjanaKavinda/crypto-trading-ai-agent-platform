@@ -767,6 +767,83 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
   last 200 gaps, newest first. The log is in memory and resets when the API
   restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
 
+### Phone notifications (Telegram, #690)
+
+One-way messages from the API to your phone, so you don't miss earned signals
+while away from the chart (`owner-answer:notifications` on #516). **Off by
+default.** They need the candle-close scheduler above to be enabled.
+
+**What is sent.** Every message starts with "RESEARCH — not an order".
+
+- **Earned signals:** a stored signal with side BUY, SELL or EXIT from a
+  strategy at FORWARD_TESTING or FORWARD_PASS. NO_TRADE and signals from
+  NOT_VALIDATED or FAIL strategies are never sent. The message gives the coin,
+  market, timeframe, side, candle close (UTC), close price, strategy and
+  version, stage, and a Charts link (`?instrument=…&timeframe=…#charts` on
+  your desk address). The link works on the PC; it does not open on the phone
+  away from home. Each signal is sent once. After every scheduler run, signals
+  stored in the last 26 hours are checked, so one from the daily check or a
+  manual engine run is sent too.
+- **Alerts**, once per incident plus a "recovered" message: missed closes
+  (scheduler gap), a failed engine run, stale or unavailable data at a run.
+- **Daily summary** at `TELEGRAM_DAILY_SUMMARY_UTC` (default `03:00` UTC), or
+  within an hour of it. **No summary means the PC or the API was down**: a
+  stopped process cannot report itself.
+
+**Safety.** The bot never reads messages and has no commands: nothing on the
+phone can place, approve or change anything. There are no exchange keys, and
+live trading stays disabled. The token is never logged, printed, stored or
+returned. A send that fails is retried after 10 s and 60 s, then recorded as
+failed; it never fails or delays an engine run.
+
+**Sent-once record.** Each message is recorded in the database
+(`notification_dispatches`, append-only) before it is sent. After a crash, a
+signal or alert whose send was never confirmed is re-sent once, marked
+"(possible repeat)", then never again; an unconfirmed daily summary is not
+re-sent.
+
+**Owner setup (once):**
+
+1. In Telegram, open **@BotFather**, send `/newbot`, choose a name and a
+   username ending in `bot`. BotFather replies with the bot token
+   (`123456789:AA…`). Keep it private, like a password.
+2. Open a chat with your new bot and send it any message (for example `hi`).
+   This lets the bot send to you.
+3. Find your chat id. In a browser on your PC, open
+   `https://api.telegram.org/bot<token>/getUpdates` (paste your token in place
+   of `<token>`). In the reply, the number after `"chat":{"id":` is your chat id.
+   Close the tab afterwards; never share that address.
+4. In `.env` (never in a committed file), set:
+
+   ```text
+   TRADING_PLATFORM_SIGNAL_SCHEDULER=enabled
+   TELEGRAM_NOTIFICATIONS=enabled
+   TELEGRAM_BOT_TOKEN=<token from BotFather>
+   TELEGRAM_CHAT_ID=<your chat id>
+   TELEGRAM_DAILY_SUMMARY_UTC=03:00
+   ```
+
+5. Restart the stack: `docker compose up -d`.
+6. Send a test message:
+
+   ```powershell
+   docker compose exec api python -m trading_platform_api.research notify-test
+   ```
+
+   It prints `SENT`, or `NOT_SENT` with the reason (for example
+   `TELEGRAM_CHAT_ID_MISSING` or `HTTP_401`). It never prints the token.
+7. Check the status: `GET /api/research/signal-engine/schedule` now has a
+   `notifications` block: `enabled`, or the reason it is off.
+
+**Keep the PC awake (always-on settings,** `owner-answer:hosting` **on #516).**
+Without these, scheduler runs and alerts stop while the PC sleeps:
+
+- Windows: **Settings → System → Power & battery → Screen and sleep**: "When
+  plugged in, put my device to sleep after" = **Never**. The screen may still
+  turn off.
+- Docker Desktop: **Settings → General → Start Docker Desktop when you sign
+  in to your computer** = on.
+
 ### Candle intervals (TF1)
 
 The validated Spot snapshot path (refresh, quality, store, read, indicators,

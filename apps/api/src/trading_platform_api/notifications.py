@@ -1,0 +1,614 @@
+"""One-way Telegram notifications for the owner's phone (#690).
+
+``owner-answer:notifications`` and ``owner-answer:notifications-build`` on
+#516. The API sends, PC to phone, and never reads anything back: there are no
+inbound commands, and nothing on the phone can place, approve or change
+anything. Off by default; research evidence only, never an order.
+
+What is sent:
+
+1. **Earned signals.** Each stored C-110 signal with side BUY, SELL or EXIT
+   from a strategy at FORWARD_TESTING or FORWARD_PASS (``earned``). NO_TRADE,
+   NOT_VALIDATED and FAIL are never sent. After every candle-close scheduler
+   run the signals stored in the last 26 hours are scanned, so a signal from
+   the daily check or a manual engine run is sent too, and a restart neither
+   skips nor re-sends one.
+2. **System alerts**, once per incident plus a "recovered" message: a missed
+   close (scheduler gap), a failed engine run, stale or unavailable data at a
+   scheduled run.
+3. **A daily summary** at a fixed UTC time. A missing summary is the owner's
+   sign that the PC or the API is down.
+
+Every message starts with ``RESEARCH — not an order``. Sending runs in the
+background with a bounded retry; a failure is recorded and never fails or
+delays an engine run. The dispatch record (``notification_dispatches``,
+append-only) claims each message before it is sent. After a crash, a signal or
+alert whose send was never confirmed is re-sent once, marked "(possible
+repeat)", then never again; an unconfirmed daily summary is not re-sent.
+
+The bot token is never logged, printed, stored or returned: the sender uses
+the standard library (no request logging), failures are recorded as an error
+type or HTTP status only, and every recorded text is scrubbed of the token.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import urllib.error
+import urllib.request
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
+from typing import Any, Protocol
+from urllib.parse import urlencode
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from trading_platform_api.lineage.tables import notification_dispatches
+
+LOGGER = logging.getLogger(__name__)
+
+ENABLE_ENV = "TELEGRAM_NOTIFICATIONS"
+TOKEN_ENV = "TELEGRAM_BOT_TOKEN"
+CHAT_ENV = "TELEGRAM_CHAT_ID"
+SUMMARY_ENV = "TELEGRAM_DAILY_SUMMARY_UTC"
+DEFAULT_SUMMARY_AT = time(3, 0)
+PREFIX = "RESEARCH — not an order"
+REPEAT_MARK = " (possible repeat)"
+EARNED_STAGES = frozenset({"FORWARD_TESTING", "FORWARD_PASS"})
+EARNED_SIDES = frozenset({"BUY", "SELL", "EXIT"})
+SCAN_WINDOW = timedelta(hours=26)
+SCAN_LIMIT = 1000
+SUMMARY_LIMIT = 5000
+# A summary is sent at its time or within this grace (e.g. after a short
+# sleep), never hours later: a missing summary means the system was down.
+SUMMARY_GRACE = timedelta(hours=1)
+# Unconfirmed sends older than this are not looked at again after a restart.
+RECOVERY_WINDOW = timedelta(days=7)
+RETRY_DELAYS_SECONDS = (10.0, 60.0)
+SEND_TIMEOUT_SECONDS = 10.0
+SLEEP_CHUNK_SECONDS = 30.0
+_TOKEN = re.compile(r"^[0-9]{3,20}:[A-Za-z0-9_-]{20,100}$")
+_CHAT = re.compile(r"^-?[0-9]{1,20}$")
+_SUMMARY = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])$")
+
+
+def earned(signal: Any) -> bool:
+    """FORWARD_TESTING or better, and a BUY, SELL or EXIT side."""
+    return signal.side in EARNED_SIDES and signal.validation_stage in EARNED_STAGES
+
+
+# --------------------------------------------------------------------------
+# Config
+
+
+@dataclass(frozen=True)
+class TelegramConfig:
+    token: str = field(repr=False)
+    chat_id: str
+    summary_at: time = DEFAULT_SUMMARY_AT
+
+
+def telegram_config(
+    env: Mapping[str, str],
+) -> tuple[TelegramConfig | None, str | None]:
+    """(config, None) when enabled and complete; otherwise (None, reason)."""
+    if env.get(ENABLE_ENV, "disabled") != "enabled":
+        return None, "NOTIFICATIONS_NOT_ENABLED"
+    token = env.get(TOKEN_ENV, "").strip()
+    chat = env.get(CHAT_ENV, "").strip()
+    summary = env.get(SUMMARY_ENV, "").strip() or "03:00"
+    if not token:
+        return None, "TELEGRAM_BOT_TOKEN_MISSING"
+    if not _TOKEN.fullmatch(token):
+        return None, "TELEGRAM_BOT_TOKEN_INVALID"
+    if not chat:
+        return None, "TELEGRAM_CHAT_ID_MISSING"
+    if not _CHAT.fullmatch(chat):
+        return None, "TELEGRAM_CHAT_ID_INVALID"
+    matched = _SUMMARY.fullmatch(summary)
+    if matched is None:
+        return None, "DAILY_SUMMARY_TIME_INVALID"
+    return (
+        TelegramConfig(
+            token=token,
+            chat_id=chat,
+            summary_at=time(int(matched[1]), int(matched[2])),
+        ),
+        None,
+    )
+
+
+# --------------------------------------------------------------------------
+# Transport
+
+
+class SendFailed(Exception):
+    """A send that did not succeed; ``code`` never contains the token."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class Transport(Protocol):
+    async def send(self, text: str) -> None: ...
+
+
+class TelegramTransport:
+    """``sendMessage`` through the standard library (which logs no URL)."""
+
+    def __init__(self, config: TelegramConfig) -> None:
+        self._config = config
+
+    def __repr__(self) -> str:
+        return "TelegramTransport(token=<redacted>)"
+
+    async def send(self, text: str) -> None:
+        await asyncio.to_thread(self._post, text)
+
+    def _post(self, text: str) -> None:
+        body = json.dumps(
+            {
+                "chat_id": self._config.chat_id,
+                "text": text,
+                "disable_web_page_preview": True,
+            }
+        ).encode()
+        request = urllib.request.Request(
+            f"https://api.telegram.org/bot{self._config.token}/sendMessage",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        # ``from None`` everywhere: a chained exception could carry the URL.
+        try:
+            with urllib.request.urlopen(  # noqa: S310 - fixed https host
+                request, timeout=SEND_TIMEOUT_SECONDS
+            ) as response:
+                payload = json.loads(response.read(65536))
+        except urllib.error.HTTPError as exc:
+            raise SendFailed(f"HTTP_{exc.code}") from None
+        except (urllib.error.URLError, OSError) as exc:
+            raise SendFailed(type(exc).__name__) from None
+        except ValueError:
+            raise SendFailed("BAD_RESPONSE") from None
+        if type(payload) is not dict or payload.get("ok") is not True:
+            raise SendFailed("TELEGRAM_NOT_OK")
+
+
+# --------------------------------------------------------------------------
+# Dispatch record
+
+
+class Dispatch(Protocol):
+    async def claim(self, key: str, event: str, text: str, at: datetime) -> bool: ...
+
+    async def record(
+        self, key: str, event: str, at: datetime, detail: str | None = None
+    ) -> None: ...
+
+    async def known(self, keys: Collection[str]) -> set[str]: ...
+
+    async def since(self, at: datetime) -> dict[str, dict[str, str | None]]: ...
+
+
+class DispatchStore:
+    """``notification_dispatches``: one append-only row per key and event."""
+
+    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+        self.sessions = session_factory
+
+    async def claim(self, key: str, event: str, text: str, at: datetime) -> bool:
+        async with self.sessions() as session, session.begin():
+            result = await session.execute(
+                pg_insert(notification_dispatches)
+                .values(message_key=key, event=event, occurred_at=at, text=text)
+                .on_conflict_do_nothing()
+                .returning(notification_dispatches.c.message_key)
+            )
+            return result.first() is not None
+
+    async def record(
+        self, key: str, event: str, at: datetime, detail: str | None = None
+    ) -> None:
+        async with self.sessions() as session, session.begin():
+            await session.execute(
+                pg_insert(notification_dispatches)
+                .values(message_key=key, event=event, occurred_at=at, detail=detail)
+                .on_conflict_do_nothing()
+            )
+
+    async def known(self, keys: Collection[str]) -> set[str]:
+        if not keys:
+            return set()
+        async with self.sessions() as session:
+            rows = await session.execute(
+                select(notification_dispatches.c.message_key)
+                .where(notification_dispatches.c.message_key.in_(list(keys)))
+                .distinct()
+            )
+            values: list[Any] = list(rows.scalars())
+            return {str(value) for value in values}
+
+    async def since(self, at: datetime) -> dict[str, dict[str, str | None]]:
+        """Per key, its events (event -> claimed text) of keys claimed since ``at``."""
+        async with self.sessions() as session:
+            recent = (
+                select(notification_dispatches.c.message_key)
+                .where(
+                    notification_dispatches.c.event == "CLAIMED",
+                    notification_dispatches.c.occurred_at >= at,
+                )
+                .scalar_subquery()
+            )
+            rows = await session.execute(
+                select(
+                    notification_dispatches.c.message_key,
+                    notification_dispatches.c.event,
+                    notification_dispatches.c.text,
+                ).where(notification_dispatches.c.message_key.in_(recent))
+            )
+            result: dict[str, dict[str, str | None]] = {}
+            for key, event, text in rows:
+                result.setdefault(str(key), {})[str(event)] = text
+            return result
+
+
+# --------------------------------------------------------------------------
+# Messages
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def chart_link(origin: str | None, signal: Any) -> str | None:
+    """The desk's Charts view of the signal's coin and timeframe (Spot)."""
+    if not origin or signal.market != "spot" or not signal.symbol.endswith("USDT"):
+        return None
+    instrument = f"{signal.symbol.removesuffix('USDT')}-USDT-SPOT"
+    query = urlencode({"instrument": instrument, "timeframe": signal.timeframe})
+    return f"{origin.rstrip('/')}/?{query}#charts"
+
+
+def signal_text(signal: Any, origin: str | None) -> str:
+    market = {"spot": "Spot", "usdm": "USD-M perpetual"}.get(
+        signal.market, signal.market
+    )
+    close = next(
+        (str(item.value) for item in signal.indicator_values if item.name == "close"),
+        "not recorded",
+    )
+    lines = [
+        PREFIX,
+        f"Signal: {signal.side} · {signal.symbol} {market} · {signal.timeframe}",
+        f"Candle close: {_iso(signal.candle_close_time)} · close {close}",
+        f"Strategy: {signal.strategy_id} v{signal.strategy_version} · "
+        f"stage {signal.validation_stage}",
+    ]
+    link = chart_link(origin, signal)
+    lines.append(f"Chart: {link}" if link else "Chart: open Charts on the desk")
+    lines.append(f"Signal id: {signal.signal_id}")
+    return "\n".join(lines)
+
+
+ALERT_LABELS = {
+    "SCHEDULER_GAP": "scheduler gap",
+    "ENGINE_FAILED": "engine run failed",
+    "DATA_STALE": "data stale or unavailable",
+}
+
+
+def alert_text(kind: str, detail: str) -> str:
+    return f"{PREFIX}\nALERT: {ALERT_LABELS[kind]}. {detail}"
+
+
+def recovered_text(kind: str, opened: datetime, at: datetime) -> str:
+    return (
+        f"{PREFIX}\nRECOVERED: {ALERT_LABELS[kind]} (opened {_iso(opened)}) "
+        f"cleared at {_iso(at)}."
+    )
+
+
+def summary_text(
+    day: str,
+    sides: Mapping[str, int],
+    total: int,
+    capped: bool,
+    sent: int,
+    health: str,
+    next_close: datetime | None,
+    open_alerts: Iterable[str],
+) -> str:
+    count = f"{total}+" if capped else str(total)
+    acting = [
+        f"{side} {sides[side]}" for side in ("BUY", "SELL", "EXIT") if sides.get(side)
+    ]
+    if acting:
+        head = (
+            f"{count} signals in 24 h ({' · '.join(acting)} · NO_TRADE "
+            f"{sides.get('NO_TRADE', 0)}); earned signals sent {sent}"
+        )
+    else:
+        head = f"All quiet: {count} signals in 24 h, all NO_TRADE"
+    alerts = sorted(open_alerts)
+    nxt = "unknown" if next_close is None else _iso(next_close)
+    return (
+        f"{PREFIX}\nDaily summary {day}: {head}; scheduler {health}; "
+        f"open alerts: {', '.join(ALERT_LABELS[a] for a in alerts) or 'none'}; "
+        f"next close {nxt}."
+    )
+
+
+# --------------------------------------------------------------------------
+# Notifier
+
+
+class Notifier:
+    def __init__(
+        self,
+        config: TelegramConfig,
+        transport: Transport,
+        dispatch: Dispatch,
+        signals: Any,
+        *,
+        origin: str | None = None,
+        scheduler: Any = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.config = config
+        self.transport = transport
+        self.dispatch = dispatch
+        self.signals = signals
+        self.origin = origin
+        self.scheduler = scheduler
+        self.clock = clock
+        self.sleep = sleep
+        self.incidents: dict[str, datetime] = {}
+        self.sent = 0
+        self.failed = 0
+        self.last_failure: str | None = None
+        self.last_summary_date: str | None = None
+        self._lock = asyncio.Lock()
+        self._recovered = asyncio.Event()
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def _scrub(self, text: str) -> str:
+        return text.replace(self.config.token, "<redacted>")
+
+    # -- sending ------------------------------------------------------------
+
+    async def _deliver(self, key: str, text: str, *, repeat: bool = False) -> None:
+        """Claim ``key``, then send with a bounded retry; record the outcome."""
+        text = self._scrub(text)
+        claimed, sent, failed = (
+            ("REPEAT_CLAIMED", "REPEAT_SENT", "REPEAT_FAILED")
+            if repeat
+            else ("CLAIMED", "SENT", "FAILED")
+        )
+        if not await self.dispatch.claim(key, claimed, text, self.clock()):
+            return
+        code = "UNKNOWN"
+        for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
+            if attempt:
+                await self.sleep(RETRY_DELAYS_SECONDS[attempt - 1])
+            try:
+                await self.transport.send(text)
+            except SendFailed as exc:
+                code = exc.code
+            except Exception as exc:  # noqa: BLE001 - recorded, never raised
+                code = type(exc).__name__
+            else:
+                await self.dispatch.record(key, sent, self.clock())
+                self.sent += 1
+                return
+        code = self._scrub(code)[:64]
+        await self.dispatch.record(key, failed, self.clock(), code)
+        self.failed += 1
+        self.last_failure = code
+        LOGGER.warning(
+            "notification_send_failed", extra={"message_key": key, "code": code}
+        )
+
+    async def recover(self) -> None:
+        """After a restart: re-send each unconfirmed signal or alert once."""
+        try:
+            async with self._lock:
+                rows = await self.dispatch.since(self.clock() - RECOVERY_WINDOW)
+                for key, events in sorted(rows.items()):
+                    if {"SENT", "FAILED", "ABANDONED"} & events.keys():
+                        continue
+                    if "REPEAT_CLAIMED" in events:
+                        if not {"REPEAT_SENT", "REPEAT_FAILED"} & events.keys():
+                            # The one repeat was itself unconfirmed: never again.
+                            await self.dispatch.record(
+                                key, "ABANDONED", self.clock(), "REPEAT_UNCONFIRMED"
+                            )
+                        continue
+                    text = events.get("CLAIMED") or ""
+                    if key.startswith("summary:") or not text.startswith(PREFIX):
+                        await self.dispatch.record(
+                            key, "ABANDONED", self.clock(), "UNCONFIRMED_NOT_RESENT"
+                        )
+                        continue
+                    repeat = PREFIX + REPEAT_MARK + text[len(PREFIX) :]
+                    await self._deliver(key, repeat, repeat=True)
+        finally:
+            self._recovered.set()
+
+    # -- after each scheduler tick -----------------------------------------
+
+    def after_tick(
+        self, runs: list[dict[str, Any]], missed: list[dict[str, Any]]
+    ) -> None:
+        """Called by the scheduler; the work runs in the background."""
+        task = asyncio.get_running_loop().create_task(self.process(runs, missed))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def process(
+        self, runs: list[dict[str, Any]], missed: list[dict[str, Any]]
+    ) -> None:
+        try:
+            await self._recovered.wait()
+            async with self._lock:
+                for key, text in self._incident_messages(runs, missed):
+                    await self._deliver(key, text)
+                await self._send_earned()
+        except Exception:  # noqa: BLE001 - never reaches the scheduler
+            LOGGER.exception("notification_processing_failed")
+
+    def _open(self, kind: str, detail: str) -> list[tuple[str, str]]:
+        if kind in self.incidents:
+            return []
+        opened = self.clock()
+        self.incidents[kind] = opened
+        return [(f"alert:{kind}:{opened.isoformat()}:open", alert_text(kind, detail))]
+
+    def _clear(self, kind: str) -> list[tuple[str, str]]:
+        opened = self.incidents.pop(kind, None)
+        if opened is None:
+            return []
+        return [
+            (
+                f"alert:{kind}:{opened.isoformat()}:recovered",
+                recovered_text(kind, opened, self.clock()),
+            )
+        ]
+
+    def _incident_messages(
+        self, runs: list[dict[str, Any]], missed: list[dict[str, Any]]
+    ) -> list[tuple[str, str]]:
+        messages: list[tuple[str, str]] = []
+        if missed:
+            closes = sorted({str(gap["candle_close_time"]) for gap in missed})
+            messages += self._open(
+                "SCHEDULER_GAP",
+                f"{len(closes)} close(s) missed (latest {closes[-1]}); they are "
+                "not run late. Check that the PC is awake and the API is running.",
+            )
+        for run in sorted(runs, key=lambda item: str(item.get("started_at"))):
+            if run.get("kind") != "CLOSE":
+                continue
+            close = str(run.get("candle_close_time"))
+            if not missed:
+                messages += self._clear("SCHEDULER_GAP")
+            engine = run.get("engine") or {}
+            if "error" in engine:
+                messages += self._open(
+                    "ENGINE_FAILED",
+                    f"The run at close {close} failed ({engine['error']}); "
+                    "no signal was recorded for it.",
+                )
+            elif engine:
+                messages += self._clear("ENGINE_FAILED")
+            statuses = engine.get("statuses") or {}
+            problems = (
+                len(run.get("refresh_failed") or [])
+                + int(statuses.get("UNAVAILABLE", 0))
+                + int(engine.get("stale", 0))
+            )
+            if problems:
+                messages += self._open(
+                    "DATA_STALE",
+                    f"At close {close}, {problems} pair(s) had stale or "
+                    "unavailable data and gave no signal.",
+                )
+            elif engine and "error" not in engine:
+                messages += self._clear("DATA_STALE")
+        return messages
+
+    async def _send_earned(self) -> None:
+        since = self.clock() - SCAN_WINDOW
+        stored = await self.signals.created_since(since, SCAN_LIMIT)
+        wanted = {f"signal:{item.signal_id}": item for item in stored if earned(item)}
+        done = await self.dispatch.known(wanted.keys())
+        for key, signal in wanted.items():
+            if key not in done:
+                await self._deliver(key, signal_text(signal, self.origin))
+
+    # -- daily summary -------------------------------------------------------
+
+    async def run_forever(self) -> None:
+        """Recover, then send the daily summary at its time (SCH1-style sleeps)."""
+        await self.recover()
+        while True:
+            try:
+                await self.summary_if_due()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - keep the timer alive
+                LOGGER.exception("notification_summary_failed")
+            await self.sleep(SLEEP_CHUNK_SECONDS)
+
+    async def summary_if_due(self) -> bool:
+        now = self.clock()
+        day = now.date().isoformat()
+        due = datetime.combine(now.date(), self.config.summary_at, UTC)
+        if not due <= now < due + SUMMARY_GRACE or self.last_summary_date == day:
+            return False
+        async with self._lock:
+            self.last_summary_date = day
+            recent = await self.signals.created_since(
+                now - timedelta(days=1), SUMMARY_LIMIT
+            )
+            sides: dict[str, int] = {}
+            for item in recent:
+                sides[item.side] = sides.get(item.side, 0) + 1
+            keys = [f"signal:{item.signal_id}" for item in recent if earned(item)]
+            sent = len(await self.dispatch.known(keys))
+            health, next_close = "not running", None
+            if self.scheduler is not None:
+                health = self.scheduler.health()[0]
+                next_close = self.scheduler.next_due_close
+            text = summary_text(
+                day,
+                sides,
+                len(recent),
+                len(recent) >= SUMMARY_LIMIT,
+                sent,
+                health,
+                next_close,
+                self.incidents,
+            )
+            await self._deliver(f"summary:{day}", text)
+        return True
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "reason": None,
+            "channel": "TELEGRAM_ONE_WAY",
+            "daily_summary_utc": self.config.summary_at.strftime("%H:%M"),
+            "sent": self.sent,
+            "failed": self.failed,
+            "last_failure": self.last_failure,
+            "open_alerts": sorted(self.incidents),
+            "last_summary_date": self.last_summary_date,
+            "counts_scope": "IN_MEMORY_SINCE_API_START",
+        }
+
+
+def disabled_status(reason: str) -> dict[str, Any]:
+    return {"enabled": False, "reason": reason, "channel": "TELEGRAM_ONE_WAY"}
+
+
+async def send_test_message(config: TelegramConfig, transport: Transport) -> str:
+    """``notify-test``: one message, nothing recorded; returns a safe status."""
+    try:
+        await transport.send(
+            f"{PREFIX}\nTest message from your research platform: "
+            "notifications reach this chat."
+        )
+    except SendFailed as exc:
+        return f"NOT_SENT {exc.code}".replace(config.token, "<redacted>")
+    except Exception as exc:  # noqa: BLE001 - reported by type only
+        return f"NOT_SENT {type(exc).__name__}"
+    return "SENT"
