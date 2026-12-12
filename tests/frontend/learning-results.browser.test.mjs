@@ -1,6 +1,7 @@
 // #672 UI Bundle 12: learning screens in My results, in the browser. Every
 // API response below is SYNTHETIC (labelled; not market data or real
-// results). No network is used and nothing but GET is allowed through.
+// results). No network is used. Only GET is allowed through, except the one
+// C-112 link POST in the tests that route it (`post`).
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
@@ -41,9 +42,9 @@ test.after(async () => {
   server?.close();
 });
 
-import { ENTRY, ID, journal, links, outcomes, score, scoreboard } from "./learning-fixture.mjs";
+import { candidates, ENTRY, ID, journal, link, links, outcomes, score, scoreboard } from "./learning-fixture.mjs";
 
-async function openResults({ routes = {}, width = 1440 } = {}) {
+async function openResults({ routes = {}, post = null, width = 1440 } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const requests = [];
@@ -56,14 +57,16 @@ async function openResults({ routes = {}, width = 1440 } = {}) {
   await page.route(`${API}/**`, (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    requests.push({ method: request.method(), path: url.pathname });
+    requests.push({ method: request.method(), path: url.pathname, search: url.search, body: request.postData() });
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+    if (request.method() === "POST" && post && url.pathname.endsWith("/signal-links")) return post(json, url, JSON.parse(request.postData()));
     if (request.method() !== "GET") return json({ code: "TEST_WRITE_REFUSED" }, 405);
     for (const [pattern, reply] of Object.entries(routes)) if (url.pathname.endsWith(pattern)) return reply(json, url);
     if (url.pathname.endsWith("/owner-outcomes/score")) return json(score);
     if (url.pathname.endsWith("/signal-outcomes/scoreboard")) return json(scoreboard());
     if (url.pathname.endsWith("/signal-outcomes")) return json(outcomes());
     if (url.pathname.endsWith("/signal-links")) return json({ label: "RESEARCH — NOT PROVEN", items: links[url.pathname.split("/").at(-2)] ?? [], superseded: 0 });
+    if (url.pathname.endsWith("/signal-candidates")) return json(candidates());
     if (url.pathname.endsWith("/decision-journal")) return json(journal());
     if (url.pathname === `/api/signals/${ID.linkedNoOutcome}`) return json({ label: "RESEARCH_NOT_ACTIONABLE", signal: { signal_id: ID.linkedNoOutcome, strategy_id: "trend-daily-regime", strategy_version: "1", symbol: "BTCUSDT", timeframe: "1d", market: "spot", side: "BUY", qualification_authorized: false, approval_authorized: false, execution_authorized: false } });
     if (url.pathname.endsWith("/symbols")) return json({ instruments: [{ instrument_id: "PAXG-USDT-SPOT", symbol: "PAXGUSDT" }, { instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT" }] });
@@ -109,78 +112,175 @@ test("#672 L1.1 scoreboard: one row per strategy × market × coin × TF, values
   }
 });
 
-test("#672 L1.2 settled outcomes: filters, detail, View on chart (Spot deep link), and the deferred flag / pending signals labelled 'not served yet'", async () => {
-  const { page } = await openResults();
+test("#672 L1.2 outcomes: settled and pending (LM1d include_pending) with filters, detail, View on chart, and the served replayed-exit flag", async () => {
+  const { page, requests } = await openResults();
   try {
+    assert.ok(requests.some((request) => request.path === "/api/research/signal-outcomes" && request.search === "?include_pending=true"), "the API's pending option");
     const rows = page.locator("#learning-outcomes tr.lr-outcome");
+    const pending = page.locator("#learning-outcomes tr.lr-pending");
     assert.equal(await rows.count(), 3);
+    assert.equal(await pending.count(), 1);
     // #678 review: a neutral heading; each result states its basis.
     assert.deepEqual(await page.locator("#learning-outcomes th").allInnerTexts(), ["Signal time (UTC)", "Strategy", "Coin", "Side", "Outcome", "Result", "Flags", ""]);
-    assert.match(await rows.nth(0).innerText(), /XAUUSDT 1d \(Futures\)\s+SELL\s+settled · SIGNAL_EXIT\s+-0\.45% net after costs and funding/);
-    assert.match(await rows.nth(1).innerText(), /BUY\s+settled · SIGNAL_EXIT\s+1\.92% net after costs and funding/, "a TRADE row: net after costs and funding");
+    // Pending (newest signal first): status "pending" as served, no result, no flag.
+    assert.match(await page.locator("#learning-outcomes tbody tr").first().innerText(), /2026-12-11 00:00\s+ema-cross-1d v1\s+PAXGUSDT 1d\s+NO_TRADE\s+pending\s+—\s+—\s+View on chart/);
+    assert.doesNotMatch(await pending.innerText(), /%|net|after costs/, "a pending signal shows no result");
+    assert.match(await rows.nth(0).innerText(), /XAUUSDT 1d \(Futures\)\s+SELL\s+settled · SIGNAL_EXIT\s+-0\.45% net after costs and funding\s+replayed exit differs/);
+    assert.match(await rows.nth(1).innerText(), /BUY\s+settled · SIGNAL_EXIT\s+1\.92% net after costs and funding\s+—/, "a TRADE row: net after costs and funding; served flag false shows —");
     assert.match(await rows.nth(2).innerText(), /NO_TRADE\s+settled · horizon\s+1 \/ 5 \/ 20 bars: 0\.13% \/ -2\.07% \/ 3\.18% close-to-close, no costs/, "a HORIZON row: close-to-close, no costs");
     assert.doesNotMatch(await rows.nth(2).innerText(), /net|after costs/, "a HORIZON row never claims costs or net");
-    assert.equal(await page.locator("#learning-outcomes tr.lr-outcome .lr-not-served").count(), 3, "the replayed-exit flag is not served yet");
-    assert.match(await page.locator("#learning-outcomes").innerText(), /Pending signals \(no outcome stored yet\): not served yet/);
+    assert.equal(await page.locator("#learning-outcomes .lr-flag").count(), 1, "only the served replay_exit_differs: true is flagged");
+    assert.equal(await page.locator("#learning-outcomes .lr-not-served").count(), 0, "nothing is 'not served yet' any more");
     const link = rows.nth(1).locator("a.lr-chart-link");
     assert.equal(await link.getAttribute("href"), "./?instrument=PAXG-USDT-SPOT&timeframe=1d#charts");
     assert.match(await rows.nth(0).innerText(), /Futures: Charts › Futures/, "no deep link for Futures");
-    // Detail.
+    assert.match(await page.locator("#learning-outcomes").innerText(), /Showing 3 settled of 3 read \(3 stored\) and 1 pending of 1 read \(1 found\)/);
+    // Detail: both served exit times, nothing compared in the browser.
+    await rows.nth(0).click();
+    assert.match(await page.locator("#learning-outcomes .lr-outcome-detail").innerText(), /Replayed exit vs the stored EXIT record: differs — stored EXIT signal closed 2026-12-09 00:00 UTC; replayed exit 2026-12-10 00:00 UTC\./);
+    await rows.nth(0).click(); // close
     await rows.nth(1).click();
     const detail = await page.locator("#learning-outcomes .lr-outcome-detail").innerText();
     assert.match(detail, /Exit \(replayed rule\)\s+2026-12-03 00:00 UTC at 2702\.3 · SIGNAL_EXIT/);
     assert.match(detail, /Net return \(after costs and funding\)\s+1\.92%/);
     assert.match(detail, /Gross return \(price only, before costs and funding\)\s+2\.22%/, "gross states it is before costs");
-    assert.match(detail, /Replayed exit vs the stored EXIT record: not served yet/);
+    assert.match(detail, /Replayed exit vs the stored EXIT record: the same — stored EXIT signal closed 2026-12-03 00:00 UTC; replayed exit 2026-12-03 00:00 UTC\./);
     await rows.nth(1).click(); // close
     await rows.nth(2).click();
     const horizon = await page.locator("#learning-outcomes .lr-outcome-detail").innerText();
     assert.match(horizon, /After 20 bars \(close-to-close, no costs\)\s+3\.18%/, "the HORIZON detail states its basis");
+    assert.match(horizon, /Replayed exit vs the stored EXIT record: not applicable/);
     assert.doesNotMatch(horizon, /Net return|after costs/);
     // Filters.
     await page.locator('[data-control="learning-outcome-market"]').selectOption("usdm");
     assert.equal(await rows.count(), 1);
+    assert.equal(await pending.count(), 0);
     await page.locator('[data-control="learning-outcome-market"]').selectOption("");
     await page.locator('[data-control="learning-outcome-coin"]').selectOption("PAXGUSDT");
     assert.equal(await rows.count(), 2);
-    assert.deepEqual(await page.locator('[data-control="learning-outcome-status"] option').allInnerTexts(), ["all", "settled"], "only the served status");
+    assert.equal(await pending.count(), 1);
+    assert.deepEqual(await page.locator('[data-control="learning-outcome-status"] option').allInnerTexts(), ["all", "settled", "pending"], "the served statuses");
+    await page.locator('[data-control="learning-outcome-status"]').selectOption("pending");
+    assert.equal(await rows.count(), 0);
+    assert.equal(await pending.count(), 1);
   } finally {
     await page.close();
   }
 });
 
-test("#672 L1.3 decisions vs signals: served classification and outcome; comparison as served; the link dialog and the after-outcome mark are 'not served yet' and nothing is posted", async () => {
+test("#672 L1.3 decisions vs signals: served classification, outcome and linked-after-outcome mark; comparison with the served excluded counts; nothing posted without a click", async () => {
   const { page, requests } = await openResults();
   try {
     const rows = page.locator("#learning-decisions tr.lr-decision");
     assert.equal(await rows.count(), 3);
     const linked = await rows.nth(0).innerText();
-    assert.match(linked, /2026-12-06 09:05\s+PAXG-USDT-SPOT 1d\s+TRADE_INTENT\s+ema-cross-1d v1 · PAXGUSDT 1d · BUY\s+FOLLOWED\s+1\.92% net after costs and funding\s+linked 2026-12-06 09:06 UTC · after outcome: not served yet/);
-    assert.match(await rows.nth(1).innerText(), /NO_TRADE\s+trend-daily-regime v1 · BTCUSDT 1d · BUY\s+SKIPPED\s+no outcome stored/, "a linked signal without an outcome names its served C-110 record");
-    assert.match(await rows.nth(2).innerText(), /TRADE_INTENT\s+—\s+—\s+—\s+Link to signal: not served yet/);
-    assert.equal(await page.getByRole("button", { name: /Link to signal/ }).count(), 0, "no link dialog until the API serves its candidates");
+    assert.match(linked, /2026-12-06 09:05\s+PAXG-USDT-SPOT 1d\s+TRADE_INTENT\s+ema-cross-1d v1 · PAXGUSDT 1d · BUY\s+FOLLOWED\s+1\.92% net after costs and funding\s+linked 2026-12-06 09:06 UTC linked after outcome not counted\s+Link another/);
+    assert.equal(await rows.nth(0).getAttribute("data-after-outcome"), "true", "the served mark");
+    assert.match(await rows.nth(1).innerText(), /NO_TRADE\s+trend-daily-regime v1 · BTCUSDT 1d · BUY\s+SKIPPED\s+no outcome stored\s+linked 2026-12-06 09:06 UTC · after-outcome check once its outcome is stored/, "served null: decided once the outcome is stored");
+    assert.match(await rows.nth(2).innerText(), /TRADE_INTENT\s+—\s+—\s+—\s+Link to signal/);
+    assert.equal(await page.locator("#learning-decisions .lr-not-served").count(), 0);
     const comparison = await page.locator("#learning-decisions .lr-comparison").innerText();
-    assert.match(comparison, /Current decision–signal links: 2 \(1 waiting for their signal's outcome\)/);
-    assert.match(comparison, /ema-cross-1d v1 · Spot PAXGUSDT 1d\s+2 · mean net after costs and funding 8\.55%[^\n]*\s+1 · mean net after costs and funding 3\.10%\s+0\s+0 \(counted, not compared\)/);
-    assert.match(comparison, /Links made after the outcome was known: not served yet/);
-    assert.ok(requests.every((request) => request.method === "GET"), "read only: nothing is posted");
-    assert.ok(requests.some((request) => request.path === `/api/research/decision-journal/${ENTRY.linked}/signal-links`), "links read through the served GET");
+    assert.match(comparison, /Current decision–signal links: 2 \(1 waiting for their signal's outcome; 1 linked after the outcome was known, shown but not counted\)/);
+    assert.match(comparison, /ema-cross-1d v1 · Spot PAXGUSDT 1d\s+2 · mean net after costs and funding 8\.55%[^\n]* · 1 linked after outcome, not counted\s+1 · mean net after costs and funding 3\.10%\s+0\s+0 \(counted, not compared\)/);
+    assert.ok(requests.every((request) => request.method === "GET"), "nothing is posted until a link is confirmed");
+    assert.ok(!requests.some((request) => request.path.endsWith("/signal-candidates")), "candidates are read only when the dialog opens");
   } finally {
     await page.close();
+  }
+});
+
+test("#672 L2 link dialog: served candidates (time, side, status, already linked, after-outcome warning); one POST only after Confirm; the served classification is shown and the section re-read", async () => {
+  const posts = [];
+  let linkedNow = false;
+  const { page, requests } = await openResults({
+    routes: { "/signal-outcomes/scoreboard": (json) => (linkedNow ? json({ code: "SIGNAL_OUTCOMES_STORAGE_UNAVAILABLE", title: "Unavailable" }, 503) : json(scoreboard())),
+      "/signal-links": (json, url) => {
+      const entry = url.pathname.split("/").at(-2);
+      const items = entry === ENTRY.unlinked && linkedNow ? [link(ENTRY.unlinked, ID.open, "FOLLOWED", "BUY")] : links[entry] ?? [];
+      return json({ label: "RESEARCH — NOT PROVEN", items, superseded: 0 });
+    } },
+    post: (json, url, body) => {
+      posts.push({ path: url.pathname, body });
+      linkedNow = true;
+      return json({ label: "RESEARCH — NOT PROVEN", created: true, link: link(ENTRY.unlinked, body.signal_id, "FOLLOWED", "BUY") }, 201);
+    },
+  });
+  try {
+    await page.locator(`#learning-decisions button.lr-link-button[data-entry="${ENTRY.unlinked}"]`).click();
+    const dialog = page.getByRole("dialog", { name: "Link decision to a signal" });
+    await dialog.locator(".lr-candidate").first().waitFor();
+    assert.ok(requests.some((request) => request.method === "GET" && request.path === `/api/research/decision-journal/${ENTRY.unlinked}/signal-candidates`));
+    assert.match(await dialog.locator(".lr-dialog-decision").innerText(), /Decision: TRADE_INTENT · no instrument recorded · recorded 2026-12-04 08:30 UTC/);
+    const options = dialog.locator(".lr-candidate");
+    assert.equal(await options.count(), 3);
+    assert.match(await options.nth(0).innerText(), /ema-cross-1d v1 · BUY Spot PAXGUSDT 1d · 2026-12-04 00:00 UTC open$/);
+    assert.match(await options.nth(1).innerText(), /BUY Spot PAXGUSDT 1d · 2026-11-27 00:00 UTC settled outcome already known — will not count in the comparison/);
+    assert.match(await options.nth(2).innerText(), /trend-daily-regime v1 · BUY Spot BTCUSDT 1d · 2026-11-25 00:00 UTC open already linked/);
+    assert.equal(await dialog.locator(".lr-after-outcome").count(), 1, "only the served linked_after_outcome_if_linked_now: true is marked");
+    assert.equal(await options.nth(2).locator("input").isDisabled(), true, "already linked: not selectable");
+    const confirm = dialog.getByRole("button", { name: "Confirm link" });
+    assert.equal(await confirm.isDisabled(), true, "nothing to confirm before a choice");
+    assert.equal(posts.length, 0);
+    await options.nth(1).locator("input").check();
+    await confirm.click();
+    await dialog.locator(".lr-dialog-status .lr-class").waitFor();
+    assert.deepEqual(posts, [{ path: `/api/research/decision-journal/${ENTRY.unlinked}/signal-links`, body: { signal_id: ID.trade } }], "exactly one POST, the chosen signal only");
+    assert.match(await dialog.locator(".lr-dialog-status").innerText(), /^Saved\. Classification: FOLLOWED · after-outcome check once its outcome is stored\.$/, "the served classification and mark");
+    assert.equal(await confirm.isDisabled(), true, "no second POST from the same dialog");
+    await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
+    await page.waitForFunction(() => document.querySelectorAll("#learning-decisions tr.lr-decision").length === 3 && /FOLLOWED/.test(document.querySelectorAll("#learning-decisions tr.lr-decision")[2].innerText));
+    assert.equal(await page.locator("dialog.lr-dialog").count(), 0);
+    assert.ok(requests.filter((request) => request.method === "POST").length === 1);
+    // The re-read scoreboard failed: the comparison says so; the scoreboard section keeps its own read and filters.
+    assert.match(await page.locator("#learning-decisions .lr-comparison").innerText(), /The scoreboard could not be read, so no comparison is shown/);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.locator('[data-control="learning-board-market"]').selectOption("usdm");
+    assert.equal(await page.locator("#learning-scoreboard tr.lr-group").count(), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("#672 L2 fail closed: a refused POST shows its served code and never 'Saved'; invalid candidates (an authority flag, a missing field) list nothing", async () => {
+  const { page } = await openResults({ post: (json) => json({ code: "SIGNAL_LINK_ORIGIN_REQUIRED", title: "Signal link request rejected" }, 403) });
+  try {
+    await page.locator(`#learning-decisions button.lr-link-button[data-entry="${ENTRY.unlinked}"]`).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator(".lr-candidate input").first().check();
+    await dialog.getByRole("button", { name: "Confirm link" }).click();
+    await dialog.locator(".lr-dialog-status.lr-error").waitFor();
+    assert.equal(await dialog.locator(".lr-dialog-status").innerText(), "Signal link request rejected [SIGNAL_LINK_ORIGIN_REQUIRED]");
+    assert.doesNotMatch(await dialog.innerText(), /Saved/);
+  } finally {
+    await page.close();
+  }
+  for (const [name, change] of [["an authority flag", { execution_authorized: true }], ["already_linked missing", { already_linked: undefined }], ["a status the API does not serve", { outcome_status: "won" }]]) {
+    const bad = await openResults({ routes: { "/signal-candidates": (json) => { const body = candidates(); Object.assign(body.items[1], change); return json(body); } } });
+    try {
+      await bad.page.locator(`#learning-decisions button.lr-link-button[data-entry="${ENTRY.unlinked}"]`).click();
+      const dialog = bad.page.getByRole("dialog");
+      assert.match(await dialog.locator("[role=alert]").innerText(), /Invalid signal candidates response/, name);
+      assert.equal(await dialog.locator(".lr-candidate").count(), 0, `${name}: no candidate is listed`);
+      assert.equal(await dialog.getByRole("button", { name: "Confirm link" }).isDisabled(), true);
+    } finally {
+      await bad.page.close();
+    }
   }
 });
 
 test("#672 L3 fail closed and empty: an API error shows its served code and reason and no figures; empty stores say what will appear", async () => {
   const failing = await openResults({ routes: {
     "/signal-outcomes/scoreboard": (json) => json({ code: "SIGNAL_OUTCOMES_STORAGE_UNAVAILABLE", title: "Signal outcome request rejected" }, 503),
-    "/signal-outcomes": (json) => json({ label: "RESEARCH — NOT PROVEN", total: 0, items: [] }),
+    "/signal-outcomes": (json) => json({ label: "RESEARCH — NOT PROVEN", total: 0, items: [], pending: [], pending_total: 0, pending_scan_complete: true }),
     "/decision-journal": (json) => json({ items: [], next_cursor: null }),
   } });
   try {
     const board = failing.page.locator("#learning-scoreboard");
     assert.match(await board.locator("[role=alert]").innerText(), /^Signal outcome request rejected \[SIGNAL_OUTCOMES_STORAGE_UNAVAILABLE\]$/);
     assert.equal(await board.locator("table").count(), 0, "no stale figures");
-    assert.match(await failing.page.locator("#learning-outcomes").innerText(), /No settled signal outcomes yet\. A signal appears here once/);
+    assert.match(await failing.page.locator("#learning-outcomes").innerText(), /No signal outcomes and no pending signals yet\. A signal appears here once/);
     assert.match(await failing.page.locator("#learning-decisions").innerText(), /The scoreboard could not be read, so no comparison is shown[\s\S]*No journal decisions are recorded yet/);
     assert.doesNotMatch(await failing.page.locator("#learning-decisions").innerText(), /counts/, "no claim about counts that are not shown");
     assert.match(await failing.page.locator("#results-status").innerText(), /Scored by the local research API/, "the U8 score is unaffected");
@@ -202,5 +302,20 @@ test("#672 L3 fail closed and empty: an API error shows its served code and reas
     assert.equal(await tampered.page.locator("#learning-outcomes table").count(), 0);
   } finally {
     await tampered.page.close();
+  }
+  // LM1d fields are required: an outcome without its served replayed-exit lookup is not shown.
+  const noLookup = await openResults({ routes: { "/signal-outcomes": (json) => { const body = outcomes(); delete body.items[1].stored_exit_lookup; return json(body); } } });
+  try {
+    assert.match(await noLookup.page.locator("#learning-outcomes [role=alert]").innerText(), /Invalid signal outcomes response/);
+  } finally {
+    await noLookup.page.close();
+  }
+  // 1170 px: wide learning tables scroll inside their card, never the page.
+  const narrow = await openResults({ width: 1170 });
+  try {
+    const { scrollW, clientW } = await narrow.page.evaluate(() => ({ scrollW: document.documentElement.scrollWidth, clientW: document.documentElement.clientWidth }));
+    assert.ok(scrollW <= clientW, `no sideways page scroll at 1170 (${scrollW} > ${clientW})`);
+  } finally {
+    await narrow.page.close();
   }
 });

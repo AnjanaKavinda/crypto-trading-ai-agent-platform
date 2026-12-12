@@ -191,16 +191,18 @@ reports) and My results (research records and decision journal), under a
 status header showing RESEARCH mode, live trading OFF and 1h data freshness
 from the stored snapshots. Each tab loads its existing page on first view.
 
-My results also shows the learning screens (#672, read only), under the owner
-score: the signal scoreboard (per strategy version, market, coin and
-timeframe; trade figures after costs and funding, BTC-trend, volatility and
-NO_TRADE/EXIT splits, labels exactly as served), the settled signal outcomes
-(filters, detail, "View on chart" for Spot coins) and my decisions vs signals
-(each journal decision with its C-112 classification and the signal's
-outcome, and the scoreboard's comparison per group). Linking a decision to a
-signal, the "linked after outcome" mark, the "replayed exit differs" flag and
-pending signals are labelled "not served yet" until the API serves them
-(#676); nothing is computed in the browser in their place.
+My results also shows the learning screens (#672), under the owner score: the
+signal scoreboard (per strategy version, market, coin and timeframe; trade
+figures after costs and funding, BTC-trend, volatility and NO_TRADE/EXIT
+splits, labels exactly as served), the signal outcomes (settled with filters,
+detail, the served "replayed exit differs" flag and "View on chart" for Spot
+coins; pending signals with no result) and my decisions vs signals (each
+journal decision with its C-112 classification, the signal's outcome and the
+served "linked after outcome" mark, and the scoreboard's comparison per group
+with its excluded-after-outcome counts). "Link to signal" lists the API's
+signal candidates (LM1d, #676) and saves through the existing C-112 POST only
+after "Confirm link"; that is the screen's only write. Nothing is computed in
+the browser: marks, flags, statuses and the classification are the API's.
 
 Open `http://127.0.0.1:5173` for the read-only asset workspace, or
 `http://127.0.0.1:5173/watchlist.html` for the Spot market overview. The

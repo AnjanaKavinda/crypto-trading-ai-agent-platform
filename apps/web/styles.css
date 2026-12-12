@@ -1080,7 +1080,8 @@ body:not([data-market="futures"]) .futures-view { display: none; }
   .order-flow-desk .ladder-slot .tape-list { overflow-x: hidden; }
 }
 /* #672 learning screens in My results (read only). */
-.learning-body { display: grid; gap: .5rem; }
+/* minmax(0, 1fr): a wide table scrolls inside its card, never the page (1170 px). */
+.learning-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .lr-filters { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
 .lr-filter { display: inline-flex; gap: .35rem; align-items: center; font-size: .78rem; color: var(--muted); }
 .lr-table-wrap { overflow-x: auto; }
@@ -1104,7 +1105,24 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .lr-facts { display: grid; grid-template-columns: max-content 1fr; gap: .15rem .8rem; margin: .3rem 0; font-size: .78rem; }
 .lr-facts dt { color: var(--muted); }
 .lr-facts dd { margin: 0; overflow-wrap: anywhere; }
-.lr-not-served { display: inline-block; padding: 0 .4rem; border: 1px dashed #475569; border-radius: .3rem; color: #94a3b8; font-size: .72rem; }
+.lr-flag { display: inline-block; padding: 0 .4rem; border-radius: .3rem; background: #3a2508; color: #fbbf24; font-size: .72rem; white-space: nowrap; }
+.lr-status-pending { background: #1e293b; color: #cbd5e1; }
+.lr-status-open { background: #13233b; color: #8cc4ff; }
+.lr-excluded { color: #fbbf24; }
+.lr-link-button { padding: .1rem .5rem; font-size: .75rem; }
+.lr-link-more { margin-top: .25rem; }
+/* LM1d link dialog (design board: Link to signal, #672 L2). */
+.lr-dialog { width: min(640px, calc(100vw - 32px)); max-height: min(86vh, 760px); padding: .9rem; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: .6rem; box-shadow: 0 20px 60px #000c; }
+.lr-dialog::backdrop { background: #0009; }
+.lr-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.lr-dialog-head h3 { margin: 0; font-size: .95rem; }
+.lr-dialog-decision { margin: .4rem 0; font-size: .8rem; color: #7ee2a0; }
+.lr-candidates { display: grid; gap: .35rem; max-height: 46vh; overflow-y: auto; margin: .4rem 0; }
+.lr-candidate { display: flex; gap: .5rem; align-items: flex-start; padding: .4rem .55rem; border: 1px solid var(--border); border-radius: .4rem; font-size: .8rem; cursor: pointer; }
+.lr-candidate:has(input:checked) { border-color: var(--accent); background: #142033; }
+.lr-candidate:has(input:disabled) { cursor: default; opacity: .75; }
+.lr-dialog-status { min-height: 1.2rem; font-size: .8rem; margin: .3rem 0; }
+.lr-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; }
 .lr-class { display: inline-block; padding: 0 .4rem; border-radius: .3rem; font-size: .72rem; font-weight: 700; }
 .lr-class-followed { background: #10241a; color: #7ee2a0; }
 .lr-class-skipped { background: #13233b; color: #8cc4ff; }

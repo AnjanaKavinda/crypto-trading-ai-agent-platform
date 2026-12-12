@@ -1,26 +1,29 @@
-// #672 UI Bundle 12 — learning screens in My results (LM1a–c, #650), read only.
+// #672 UI Bundle 12 — learning screens in My results (LM1a–d, #650 / #676).
 // Three sections under the existing U8 score:
-//   1. Signal scoreboard   GET /api/research/signal-outcomes/scoreboard (LM1b)
-//   2. Signal outcomes     GET /api/research/signal-outcomes (C-111, settled)
+//   1. Signal scoreboard   GET /api/research/signal-outcomes/scoreboard (LM1b;
+//      LM1d: excluded_after_outcome counts)
+//   2. Signal outcomes     GET /api/research/signal-outcomes?include_pending=true
+//      (C-111 settled, LM1d: replayed-exit flag and pending signals)
 //   3. Decisions vs signals GET /api/research/decision-journal (C-107) and
-//      GET /api/research/decision-journal/{entry_id}/signal-links (C-112),
-//      with the scoreboard's owner-decision comparison (LM1c).
+//      GET /api/research/decision-journal/{entry_id}/signal-links (C-112, LM1d:
+//      linked_after_outcome), with the scoreboard's owner-decision comparison.
+//      "Link to signal" lists GET .../signal-candidates (LM1d) and saves with the
+//      existing POST .../signal-links after an explicit confirmation — the only write.
 // Values are shown exactly as served (decimal strings; display rounding keeps
-// the exact value in the element title). Nothing is recalculated, and nothing
-// is written: owner-answer:lm1c-after-outcome (#516) defers the link dialog,
-// the "linked after outcome" mark, the "replayed exit differs" flag and pending
-// signals until the API serves them (#676); each shows "not served yet".
+// the exact value in the element title). Nothing is recalculated in the
+// browser: the after-outcome marks, the replayed-exit flag, outcome statuses
+// and the classification are the API's.
 import { API_ORIGIN } from "./runtime-config.mjs";
 import { listSupportedSymbols } from "./research-api.mjs";
 import { percent, plain } from "./owner-results.mjs";
 
 export const SCOREBOARD_PATH = "/api/research/signal-outcomes/scoreboard";
-export const OUTCOMES_PATH = "/api/research/signal-outcomes";
+export const OUTCOMES_PATH = "/api/research/signal-outcomes?include_pending=true";
 export const JOURNAL_PATH = "/api/research/decision-journal";
 export const linksPath = (entryId) => `${JOURNAL_PATH}/${encodeURIComponent(entryId)}/signal-links`;
+export const candidatesPath = (entryId) => `${JOURNAL_PATH}/${encodeURIComponent(entryId)}/signal-candidates`;
 export const SIGNAL_PATH = (signalId) => `/api/signals/${encodeURIComponent(signalId)}`;
-export const NOT_SERVED = "not served yet";
-export const NOT_SERVED_TITLE = "The research API does not serve this yet (#676); nothing is computed in the browser.";
+export const AFTER_OUTCOME_WARNING = "outcome already known — will not count in the comparison";
 export const CLASSIFICATIONS = Object.freeze(["FOLLOWED", "SKIPPED", "ACTED_AGAINST", "DIRECTION_NOT_RECORDED"]);
 const SIDES = Object.freeze(["BUY", "SELL", "EXIT", "NO_TRADE"]);
 const CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
@@ -35,6 +38,11 @@ const isCount = (value) => Number.isInteger(value) && value >= 0;
 // serialized in full). The scoreboard serves none, so none is required there.
 export const AUTHORITY_FLAGS = Object.freeze(["qualification_authorized", "approval_authorized", "execution_authorized"]);
 export const noAuthority = (record) => Boolean(record) && AUTHORITY_FLAGS.every((flag) => record[flag] === false);
+// LM1d rows that are views, not records (a candidate, a pending signal) serve no
+// authority flags; one that appears anyway must still be exactly false.
+const noServedAuthority = (row) => Boolean(row) && AUTHORITY_FLAGS.every((flag) => !(flag in row) || row[flag] === false);
+const isFlag = (value) => value === null || typeof value === "boolean";
+const optionalText = (value) => value === null || isText(value);
 
 // ---------- reads (GET only; a failed read keeps the served code and reason) ----------
 export class LearningReadError extends Error {
@@ -51,6 +59,22 @@ export async function readJson(fetcher, path) {
   } catch {
     throw new LearningReadError(0, null, "The local research API is unreachable. Nothing is shown");
   }
+  return served(response);
+}
+// The one write: POST .../signal-links (C-112), sent only from the dialog's
+// explicit "Confirm link". A failure keeps the served code; a lost reply is
+// reported as unconfirmed, never as saved.
+export async function postLink(fetcher, entryId, signalId) {
+  let response;
+  try {
+    response = await fetcher(API_ORIGIN + linksPath(entryId), { method: "POST", credentials: "omit", cache: "no-store",
+      headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ signal_id: signalId }) });
+  } catch {
+    throw new LearningReadError(0, null, "No reply from the local research API: the link is not confirmed. Re-open My results to see whether it was stored");
+  }
+  return served(response);
+}
+async function served(response) {
   if (!response.ok) {
     let code = null;
     let reason = response.status === 403 ? "Available only in the local research environment"
@@ -89,15 +113,31 @@ export function validateScoreboard(board) {
       && validHorizons(group.no_trade_horizons)
       && (group.owner_decisions === null || group.owner_decisions === undefined || (typeof group.owner_decisions === "object"
         && Object.entries(group.owner_decisions).every(([tag, item]) => CLASSIFICATIONS.includes(tag) && isCount(item?.decisions)
-          && (item.compared === false || (optionalDecimal(item.mean_signal_net_return) && validHorizons(item.signal_horizons)))))));
+          && isCount(item.excluded_after_outcome)
+          && (item.compared === false || (optionalDecimal(item.mean_signal_net_return) && validHorizons(item.signal_horizons)))))))
+    && (board.decision_links === null || board.decision_links === undefined
+      || ["current", "pending_outcome", "excluded_after_outcome"].every((key) => isCount(board.decision_links[key])));
   if (!ok) throw invalid("scoreboard");
   return board;
 }
+// LM1d: why a replayed-exit flag is or is not served (signal_outcome_api.replay_exit).
+export const EXIT_LOOKUPS = Object.freeze(["FOUND", "NONE_STORED", "NOT_SCANNED", "NOT_APPLICABLE"]);
+const validReplay = (item) => EXIT_LOOKUPS.includes(item.stored_exit_lookup)
+  && (item.kind === "TRADE") === (item.stored_exit_lookup !== "NOT_APPLICABLE")
+  && (item.stored_exit_lookup === "FOUND"
+    ? typeof item.replay_exit_differs === "boolean" && isText(item.stored_exit_time)
+    : item.replay_exit_differs === null && item.stored_exit_time === null);
+const SIGNAL_KEYS = ["signal_id", "strategy_id", "strategy_version", "market", "symbol", "timeframe"];
+const validPending = (row) => noServedAuthority(row) && row.status === "pending" && SIDES.includes(row.side) && isText(row.label)
+  && [...SIGNAL_KEYS, "signal_close_time", "signal_created_at"].every((key) => isText(row[key]));
 export function validateOutcomes(list) {
   const ok = list && typeof list.label === "string" && isCount(list.total) && Array.isArray(list.items)
-    && list.items.every((item) => noAuthority(item) && ["TRADE", "HORIZON"].includes(item.kind)
-      && ["signal_id", "strategy_id", "strategy_version", "market", "symbol", "timeframe", "signal_close_time", "side"].every((key) => isText(item[key]))
-      && ["net_return", "gross_return", "funding_return", "return_1", "return_5", "return_20"].every((key) => optionalDecimal(item[key])));
+    && list.items.every((item) => noAuthority(item) && ["TRADE", "HORIZON"].includes(item.kind) && SIDES.includes(item.side)
+      && [...SIGNAL_KEYS, "signal_close_time"].every((key) => isText(item[key]))
+      && ["net_return", "gross_return", "funding_return", "return_1", "return_5", "return_20"].every((key) => optionalDecimal(item[key]))
+      && validReplay(item))
+    && Array.isArray(list.pending) && isCount(list.pending_total) && typeof list.pending_scan_complete === "boolean"
+    && list.pending.every(validPending);
   if (!ok) throw invalid("signal outcomes");
   return list;
 }
@@ -107,12 +147,38 @@ export function validateJournalPage(page) {
   if (!ok) throw invalid("decision journal");
   return page;
 }
+// LM1d: linked_after_outcome is true / false once the signal's outcome is
+// stored (with outcome_known_at), null while none is.
+const validLink = (link) => noAuthority(link) && CLASSIFICATIONS.includes(link.classification) && isText(link.signal?.artifact_id)
+  && isText(link.decision?.artifact_id) && isText(link.recorded_at) && SIDES.includes(link.signal_side)
+  && isFlag(link.linked_after_outcome) && optionalText(link.outcome_known_at)
+  && (link.linked_after_outcome === null) === (link.outcome_known_at === null);
 export function validateLinks(links) {
-  const ok = links && Array.isArray(links.items)
-    && links.items.every((link) => link && CLASSIFICATIONS.includes(link.classification) && isText(link.signal?.artifact_id)
-      && isText(link.decision?.artifact_id) && isText(link.recorded_at) && isText(link.signal_side) && noAuthority(link));
+  const ok = links && Array.isArray(links.items) && links.items.every(validLink);
   if (!ok) throw invalid("decision–signal links");
   return links;
+}
+// LM1d candidates: the signals the POST would accept. Each status, the
+// "if linked now" mark and already_linked are the API's; none is derived here.
+export const OUTCOME_STATUSES = Object.freeze(["settled", "open", "pending"]);
+const validCandidate = (row) => noServedAuthority(row) && SIDES.includes(row.side) && OUTCOME_STATUSES.includes(row.outcome_status)
+  && [...SIGNAL_KEYS, "candle_close_time", "created_at"].every((key) => isText(row[key]))
+  && typeof row.already_linked === "boolean" && isFlag(row.linked_after_outcome_if_linked_now) && optionalText(row.outcome_known_at)
+  && (row.outcome_status === "settled") === (row.outcome_known_at !== null)
+  && (row.linked_after_outcome_if_linked_now === null) === (row.outcome_known_at === null);
+export function validateCandidates(body) {
+  const ok = body && isText(body.label) && isText(body.decision_recorded_at) && isCount(body.limit) && Array.isArray(body.items)
+    && (body.match === null || (body.match && isText(body.match.market) && optionalText(body.match.symbol) && isText(body.match.timeframe)))
+    && body.items.every(validCandidate);
+  if (!ok) throw invalid("signal candidates");
+  return body;
+}
+// The POST reply: the stored link for exactly this decision and signal.
+export function validateSaved(body, entryId, signalId) {
+  const ok = body && typeof body.created === "boolean" && body.link && validLink(body.link)
+    && body.link.decision.artifact_id === entryId && body.link.signal.artifact_id === signalId;
+  if (!ok) throw invalid("saved link");
+  return body;
 }
 
 // ---------- display helpers ----------
@@ -128,12 +194,6 @@ function value(document, served, format = percent, className = "lr-num") {
   const node = el(document, "span", format(served), className);
   node.title = `Exact backend value: ${served}`;
   if (format === percent) node.classList.add(Number(served) > 0 ? "lr-up" : Number(served) < 0 ? "lr-down" : "lr-flat");
-  return node;
-}
-export function notServed(document, what) {
-  const node = el(document, "span", NOT_SERVED, "lr-not-served");
-  node.title = `${what}: ${NOT_SERVED_TITLE}`;
-  node.dataset.deferred = what;
   return node;
 }
 export const marketName = (market) => (market === "usdm" ? "Futures" : market === "spot" ? "Spot" : market);
@@ -302,26 +362,60 @@ function outcomeDetail(document, item) {
     if (shown instanceof Object && "nodeType" in shown) value_.append(shown); else value_.textContent = String(shown);
     list.append(el(document, "dt", name), value_);
   }
-  box.append(list);
-  const flag = el(document, "p", "Replayed exit vs the stored EXIT record: ");
-  flag.append(notServed(document, "Replayed exit differs flag"));
-  box.append(flag, el(document, "p", item.label ?? "", "lr-foot"));
+  box.append(list, el(document, "p", `Replayed exit vs the stored EXIT record: ${exitText(item)}`, "lr-exit-check"), el(document, "p", item.label ?? "", "lr-foot"));
   return box;
+}
+// LM1d replayed-exit flag, as served (stored_exit_lookup says why it is absent).
+// Both times are the API's; the browser compares nothing.
+function exitText(item) {
+  switch (item.stored_exit_lookup) {
+    case "FOUND": return `${item.replay_exit_differs ? "differs" : "the same"} — stored EXIT signal closed ${utc(item.stored_exit_time)} UTC; replayed exit ${utc(item.exit_time)} UTC.`;
+    case "NONE_STORED": return "no stored EXIT signal after this entry.";
+    case "NOT_SCANNED": return "not checked — the API's bounded scan of later signals stopped before finding one.";
+    default: return "not applicable (a NO_TRADE / EXIT horizon).";
+  }
+}
+function exitFlag(document, item) {
+  if (item.replay_exit_differs === true) {
+    const chip = el(document, "span", "replayed exit differs", "lr-flag");
+    chip.title = `Replayed exit vs the stored EXIT record: ${exitText(item)}`;
+    return chip;
+  }
+  const node = el(document, "span", item.stored_exit_lookup === "NOT_SCANNED" ? "not checked" : "—", "lr-muted");
+  node.title = `Replayed exit vs the stored EXIT record: ${exitText(item)}`;
+  return node;
+}
+// A pending signal (no outcome stored yet): its served facts and no result.
+function pendingRow(document, row, symbols) {
+  const tr = el(document, "tr", undefined, "lr-pending");
+  tr.dataset.signal = row.signal_id;
+  cell(document, tr, utc(row.signal_close_time));
+  cell(document, tr, strategyName(row));
+  cell(document, tr, `${row.symbol} ${row.timeframe}${row.market === "usdm" ? " (Futures)" : ""}`);
+  cell(document, tr, row.side);
+  cell(document, tr, el(document, "span", row.status, "lr-status lr-status-pending"));
+  cell(document, tr, el(document, "span", "—", "lr-none")).title = "No outcome is stored yet, so there is no result.";
+  cell(document, tr, "—");
+  cell(document, tr, chartLink(document, row, symbols));
+  return tr;
 }
 export function renderOutcomes(document, parent, list, { filters = {}, symbols = [], selected = null, onSelect = () => {} } = {}) {
   validateOutcomes(list);
   parent.replaceChildren();
-  const pending = el(document, "p", "Pending signals (no outcome stored yet): ");
-  pending.append(notServed(document, "Pending signals"));
-  pending.className = "lr-muted";
-  if (!list.items.length) {
-    parent.append(el(document, "p", "No settled signal outcomes yet. A signal appears here once the candles that decide it have closed and the daily check has stored its outcome.", "lr-empty"), pending);
+  if (!list.items.length && !list.pending.length) {
+    parent.append(el(document, "p", "No signal outcomes and no pending signals yet. A signal appears here once it is stored, and settles once the candles that decide it have closed and the daily check has stored its outcome.", "lr-empty"));
     return;
   }
-  const shown = list.items.filter((item) => (!filters.strategy || item.strategy_id === filters.strategy) && (!filters.symbol || item.symbol === filters.symbol)
-    && (!filters.market || item.market === filters.market) && (!filters.status || filters.status === "settled"));
+  const match = (item) => (!filters.strategy || item.strategy_id === filters.strategy) && (!filters.symbol || item.symbol === filters.symbol)
+    && (!filters.market || item.market === filters.market);
+  const settled = filters.status === "pending" ? [] : list.items.filter(match);
+  const pending = filters.status === "settled" ? [] : list.pending.filter(match);
+  // Newest signal first across both lists (display order only; each list is served newest first).
+  const shown = [...settled.map((item) => ({ item })), ...pending.map((row) => ({ row }))]
+    .sort((a, b) => Date.parse((b.item ?? b.row).signal_close_time) - Date.parse((a.item ?? a.row).signal_close_time));
   const { wrap, body } = table(document, ["Signal time (UTC)", "Strategy", "Coin", "Side", "Outcome", "Result", "Flags", ""], "Signal outcomes");
-  for (const item of shown) {
+  for (const { item, row: waiting } of shown) {
+    if (waiting) { body.append(pendingRow(document, waiting, symbols)); continue; }
     const row = el(document, "tr", undefined, "lr-outcome");
     row.dataset.signal = item.signal_id;
     row.tabIndex = 0;
@@ -332,7 +426,7 @@ export function renderOutcomes(document, parent, list, { filters = {}, symbols =
     cell(document, row, item.side);
     cell(document, row, el(document, "span", item.kind === "TRADE" ? `settled · ${item.exit_reason ?? "exit"}` : "settled · horizon", "lr-status"));
     cell(document, row, outcomeResult(document, item));
-    cell(document, row, notServed(document, "Replayed exit differs flag"));
+    cell(document, row, exitFlag(document, item));
     cell(document, row, chartLink(document, item, symbols));
     const open = () => onSelect(item.signal_id);
     row.addEventListener("click", (event) => { if (!event.target.closest("a")) open(); });
@@ -348,24 +442,28 @@ export function renderOutcomes(document, parent, list, { filters = {}, symbols =
     }
   }
   parent.append(wrap);
-  if (!shown.length) parent.append(el(document, "p", "No settled outcome matches these filters.", "lr-empty"));
-  parent.append(el(document, "p", `Showing ${shown.length} of ${list.items.length} read (${list.total} stored), newest signal first. ${list.label}`, "lr-foot"), pending);
+  if (!shown.length) parent.append(el(document, "p", "No signal matches these filters.", "lr-empty"));
+  const scan = list.pending_scan_complete ? "" : " The API scanned only the newest signals without an outcome; older ones are not counted here.";
+  parent.append(
+    el(document, "p", `Showing ${settled.length} settled of ${list.items.length} read (${list.total} stored) and ${pending.length} pending of ${list.pending.length} read (${list.pending_total} found), newest signal first.${scan} ${list.label}`, "lr-foot"),
+    el(document, "p", "\"Replayed exit differs\": the API's outcome replay found a different exit than the stored EXIT signal (LM1d); both are shown in the signal's detail. \"Pending\": no outcome is stored yet, so there is no result.", "lr-foot"),
+  );
 }
 
 // ---------- 3. my decisions vs signals ----------
 function comparison(document, board) {
   const box = el(document, "div", undefined, "lr-comparison");
-  const groups = (board?.groups ?? []).filter((group) => group.owner_decisions && Object.values(group.owner_decisions).some((item) => item.decisions > 0));
-  const note = el(document, "p", "Links made after the outcome was known: ", "lr-muted");
-  note.append(notServed(document, "Linked after outcome mark"));
-  if (board === null) { box.append(el(document, "p", "The scoreboard could not be read, so no comparison is shown.", "lr-muted"), note); return box; }
-  // Only where counts are shown: they are as served and include every current link.
-  note.append(" — the counts are exactly as served and include every current link.");
+  const groups = (board?.groups ?? []).filter((group) => group.owner_decisions
+    && Object.values(group.owner_decisions).some((item) => item.decisions > 0 || item.excluded_after_outcome > 0));
+  if (board === null) { box.append(el(document, "p", "The scoreboard could not be read, so no comparison is shown.", "lr-muted")); return box; }
   if (board.decision_links === null || board.decision_links === undefined) {
     box.append(el(document, "p", "The decision–signal link store is not available on this API, so no comparison is served.", "lr-muted"));
     return box;
   }
-  box.append(el(document, "p", `Current decision–signal links: ${board.decision_links.current} (${board.decision_links.pending_outcome} waiting for their signal's outcome).`));
+  const served = board.decision_links;
+  box.append(el(document, "p", `Current decision–signal links: ${served.current} (${served.pending_outcome} waiting for their signal's outcome; ${served.excluded_after_outcome} linked after the outcome was known, shown but not counted).`));
+  // Only where counts are shown: they are exactly as served.
+  const note = el(document, "p", "Counts and means are exactly as served. The API leaves out of every comparison a link made after its signal's outcome was known (\"linked after outcome\").", "lr-muted");
   if (!groups.length) {
     box.append(el(document, "p", "No linked decision has a settled signal outcome yet. The comparison appears once a linked signal's outcome is stored.", "lr-empty"), note);
     return box;
@@ -382,6 +480,7 @@ function comparison(document, board) {
         if (item.signal_trades) { content.append(` · mean ${TRADE_BASIS} `); content.append(value(document, item.mean_signal_net_return)); }
         if (item.signal_horizons?.signals) { content.append(` · mean after 20 bars, ${HORIZON_BASIS} `); content.append(value(document, item.signal_horizons.mean_return_20)); }
       }
+      if (item?.excluded_after_outcome) content.append(el(document, "span", ` · ${item.excluded_after_outcome} linked after outcome, not counted`, "lr-excluded"));
       cell(document, row, content).dataset.classification = tag;
     }
     body.append(row);
@@ -393,7 +492,27 @@ function outcomeText(document, outcome) {
   if (!outcome) return el(document, "span", "no outcome stored", "lr-muted");
   return outcomeResult(document, outcome);
 }
-export function renderDecisions(document, parent, { entries, links, outcomes, signals = new Map(), board = null }) {
+// LM1d mark on a link, as served: true → shown, not counted; null → decided once the outcome is stored.
+function linkMark(document, link) {
+  const node = el(document, "span", `linked ${utc(link.recorded_at)} UTC`);
+  if (link.linked_after_outcome === true) {
+    const chip = el(document, "span", "linked after outcome", "lr-flag");
+    chip.title = `The signal's outcome was known at ${utc(link.outcome_known_at)} UTC, before this link was recorded.`;
+    node.append(" ", chip, el(document, "span", " not counted", "lr-muted"));
+  } else if (link.linked_after_outcome === null) {
+    node.append(el(document, "span", " · after-outcome check once its outcome is stored", "lr-muted"));
+  }
+  return node;
+}
+function linkButton(document, entry, text, onLink) {
+  const button = el(document, "button", text, "lr-link-button");
+  button.type = "button";
+  button.dataset.entry = entry.entry_id;
+  button.setAttribute("aria-haspopup", "dialog");
+  button.addEventListener("click", () => onLink(entry));
+  return button;
+}
+export function renderDecisions(document, parent, { entries, links, outcomes, signals = new Map(), board = null, onLink = null }) {
   parent.replaceChildren(comparison(document, board));
   if (!entries.length) {
     parent.append(el(document, "p", "No journal decisions are recorded yet. Record a decision from Charts or Today; it appears here with its linked signal and classification.", "lr-empty"));
@@ -404,7 +523,7 @@ export function renderDecisions(document, parent, { entries, links, outcomes, si
     const coin = entry.snapshot_observation ? `${entry.snapshot_observation.instrument_id} ${entry.snapshot_observation.timeframe}` : "—";
     const served = links.get(entry.entry_id);
     const rows = served instanceof Error ? [served] : served?.length ? served : [null];
-    for (const link of rows) {
+    for (const [index, link] of rows.entries()) {
       const row = el(document, "tr", undefined, "lr-decision");
       row.dataset.entry = entry.entry_id;
       cell(document, row, utc(entry.recorded_at));
@@ -420,9 +539,7 @@ export function renderDecisions(document, parent, { entries, links, outcomes, si
         cell(document, row, "—");
         cell(document, row, "—");
         cell(document, row, "—");
-        const action = el(document, "span", "Link to signal: ");
-        action.append(notServed(document, "Link to signal"));
-        cell(document, row, action);
+        cell(document, row, onLink ? linkButton(document, entry, "Link to signal", onLink) : el(document, "span", "no link yet", "lr-muted"));
         body.append(row);
         continue;
       }
@@ -432,14 +549,112 @@ export function renderDecisions(document, parent, { entries, links, outcomes, si
       cell(document, row, signal ? `${strategyName(signal)} · ${signal.symbol} ${signal.timeframe} · ${link.signal_side}` : `${link.signal_side} · ${signalId.slice(0, 8)}…`).title = `Signal ${signalId}`;
       cell(document, row, el(document, "span", link.classification, `lr-class lr-class-${link.classification.toLowerCase()}`));
       cell(document, row, outcomeText(document, outcome));
-      const linked = el(document, "span", `linked ${utc(link.recorded_at)} UTC · after outcome: `);
-      linked.append(notServed(document, "Linked after outcome mark"));
-      cell(document, row, linked);
+      const linked = cell(document, row, linkMark(document, link));
+      // A decision may be linked to more than one signal: the last row offers another.
+      if (onLink && index === rows.length - 1) { const more = el(document, "div", undefined, "lr-link-more"); more.append(linkButton(document, entry, "Link another", onLink)); linked.append(more); }
       row.dataset.classification = link.classification;
+      if (link.linked_after_outcome === true) row.dataset.afterOutcome = "true";
       body.append(row);
     }
   }
-  parent.append(wrap, el(document, "p", "Classification is the backend's fixed rule (C-112), shown as served. Linking a decision to a signal is not served on this screen yet.", "lr-foot"));
+  parent.append(wrap, el(document, "p", "Classification is the backend's fixed rule (C-112), shown as served. A link records when it was made; the API marks a link made after its signal's outcome was known and leaves it out of the comparison.", "lr-foot"));
+}
+
+// ---------- link dialog (LM1d candidates; the existing C-112 POST) ----------
+function candidateLabel(document, row) {
+  const label = el(document, "span", undefined, "lr-candidate-text");
+  label.append(el(document, "strong", `${strategyName(row)} · ${row.side}`), ` ${marketName(row.market)} ${row.symbol} ${row.timeframe} · ${utc(row.candle_close_time)} UTC `,
+    el(document, "span", row.outcome_status, `lr-status lr-status-${row.outcome_status}`));
+  if (row.already_linked) label.append(" ", el(document, "span", "already linked", "lr-label"));
+  if (row.linked_after_outcome_if_linked_now === true) {
+    const warn = el(document, "span", AFTER_OUTCOME_WARNING, "lr-flag lr-after-outcome");
+    warn.title = `Outcome known at ${utc(row.outcome_known_at)} UTC (served).`;
+    label.append(" ", warn);
+  }
+  return label;
+}
+// Opens the dialog for one decision. Reads the served candidates; nothing is
+// sent until "Confirm link"; the reply's classification and mark are shown as served.
+export async function openLinkDialog({ document, fetcher, entry, onSaved = () => {} }) {
+  const dialog = el(document, "dialog", undefined, "lr-dialog");
+  dialog.setAttribute("aria-labelledby", "lr-dialog-title");
+  const head = el(document, "div", undefined, "lr-dialog-head");
+  const close = el(document, "button", "✕", "lr-dialog-close");
+  close.type = "button";
+  close.setAttribute("aria-label", "Close");
+  const title = el(document, "h3", "Link decision to a signal");
+  title.id = "lr-dialog-title";
+  head.append(title, close);
+  const coin = entry.snapshot_observation ? `${entry.snapshot_observation.instrument_id} ${entry.snapshot_observation.timeframe}` : "no instrument recorded";
+  const list = el(document, "div", undefined, "lr-candidates");
+  list.setAttribute("role", "radiogroup");
+  list.setAttribute("aria-label", "Signal candidates");
+  list.append(el(document, "p", "Reading the signal candidates…", "lr-muted"));
+  const status = el(document, "p", undefined, "lr-dialog-status");
+  status.setAttribute("role", "status");
+  const cancel = el(document, "button", "Cancel");
+  cancel.type = "button";
+  const confirm = el(document, "button", "Confirm link", "primary lr-confirm");
+  confirm.type = "button";
+  confirm.disabled = true;
+  const actions = el(document, "div", undefined, "lr-dialog-actions");
+  actions.append(cancel, confirm);
+  dialog.append(head, el(document, "p", `Decision: ${entry.declared_action} · ${coin} · recorded ${utc(entry.recorded_at)} UTC`, "lr-dialog-decision"), list,
+    el(document, "p", "Linking time: now (stored with the link). Classification is set by the backend's fixed rule, not chosen here. A link made after the selected signal's outcome is known is shown but does not count as a prospective decision.", "lr-muted"),
+    status, actions);
+  document.body.append(dialog);
+  let saved = false;
+  let sent = false; // a POST was sent: on close the decisions are re-read, even if its reply was lost
+  const finish = () => { dialog.close?.(); dialog.remove(); if (sent) onSaved(); };
+  close.addEventListener("click", finish);
+  cancel.addEventListener("click", finish);
+  dialog.addEventListener("close", () => { if (dialog.isConnected) finish(); });
+  if (typeof dialog.showModal === "function") dialog.showModal(); else dialog.setAttribute("open", "");
+  let candidates;
+  try {
+    candidates = validateCandidates(await readJson(fetcher, candidatesPath(entry.entry_id)));
+  } catch (error) {
+    list.replaceChildren(el(document, "p", error.message, "lr-error"));
+    list.firstChild.setAttribute("role", "alert");
+    return dialog;
+  }
+  list.replaceChildren();
+  if (!candidates.items.length) list.append(el(document, "p", "No signal the API would accept for this decision (signals stored at or before the decision, on its coin and timeframe).", "lr-empty"));
+  let chosen = null;
+  for (const row of candidates.items) {
+    const option = el(document, "label", undefined, "lr-candidate");
+    option.dataset.signal = row.signal_id;
+    const radio = el(document, "input");
+    radio.type = "radio";
+    radio.name = "lr-candidate";
+    radio.value = row.signal_id;
+    radio.disabled = row.already_linked;
+    radio.addEventListener("change", () => { chosen = row.signal_id; confirm.disabled = false; status.textContent = ""; });
+    option.append(radio, candidateLabel(document, row));
+    list.append(option);
+  }
+  confirm.addEventListener("click", async () => {
+    if (!chosen || saved) return;
+    confirm.disabled = true;
+    status.className = "lr-dialog-status";
+    status.textContent = "Saving the link…";
+    sent = true;
+    try {
+      const reply = validateSaved(await postLink(fetcher, entry.entry_id, chosen), entry.entry_id, chosen);
+      saved = true;
+      const link = reply.link;
+      status.replaceChildren(`${reply.created ? "Saved" : "Already stored (nothing new written)"}. Classification: `,
+        el(document, "span", link.classification, `lr-class lr-class-${link.classification.toLowerCase()}`),
+        link.linked_after_outcome === true ? " · linked after outcome — not counted in the comparison." : link.linked_after_outcome === null ? " · after-outcome check once its outcome is stored." : ".");
+      for (const radio of list.querySelectorAll("input")) radio.disabled = true;
+      cancel.textContent = "Close";
+    } catch (error) {
+      status.className = "lr-dialog-status lr-error";
+      status.textContent = error.message.startsWith("Invalid saved link") ? "The API's reply could not be confirmed. Re-open My results to see whether the link was stored." : error.message;
+      confirm.disabled = false;
+    }
+  });
+  return dialog;
 }
 
 // ---------- bootstrap ----------
@@ -473,44 +688,56 @@ export async function bootstrapLearning({ document, fetcher = globalThis.fetch }
     outcomes = served;
     const list = el(document, "div");
     const draw = () => renderOutcomes(document, list, outcomes, { filters: outcomeFilters, symbols, selected, onSelect: (id) => { selected = selected === id ? null : id; draw(); } });
-    const unique = (key) => [...new Set(outcomes.items.map((item) => item[key]))];
+    const unique = (key) => [...new Set([...outcomes.items, ...outcomes.pending].map((item) => item[key]))];
     const bar = el(document, "div", undefined, "lr-filters");
     bar.append(
       select(document, "Strategy", [["", "all"], ...unique("strategy_id").map((s) => [s, s])], (v) => { outcomeFilters.strategy = v; draw(); }, "learning-outcome-strategy"),
       select(document, "Coin", [["", "all"], ...unique("symbol").map((s) => [s, s])], (v) => { outcomeFilters.symbol = v; draw(); }, "learning-outcome-coin"),
       select(document, "Market", [["", "all"], ...unique("market").map((m) => [m, marketName(m)])], (v) => { outcomeFilters.market = v; draw(); }, "learning-outcome-market"),
-      select(document, "Status", [["", "all"], ["settled", "settled"]], (v) => { outcomeFilters.status = v; draw(); }, "learning-outcome-status"),
+      select(document, "Status", [["", "all"], ["settled", "settled"], ["pending", "pending"]], (v) => { outcomeFilters.status = v; draw(); }, "learning-outcome-status"),
     );
     outcomesBox.replaceChildren(bar, list);
     draw();
   }).catch((error) => failClosed(document, outcomesBox, error));
   // 3. Decisions vs signals (after the outcomes and the scoreboard, which it reads from).
   await Promise.all([boardRead, outcomesRead]);
-  try {
-    const page = validateJournalPage(await readJson(fetcher, `${JOURNAL_PATH}?limit=20`));
-    const links = new Map();
-    await Promise.all(page.items.map(async (entry) => {
-      try {
-        links.set(entry.entry_id, validateLinks(await readJson(fetcher, linksPath(entry.entry_id))).items);
-      } catch (error) {
-        links.set(entry.entry_id, error);
-      }
-    }));
-    const byOutcome = new Map((outcomes?.items ?? []).map((item) => [item.signal_id, item]));
-    // Linked signals without a stored outcome: their served C-110 record names the strategy and coin.
-    const missing = [...new Set([...links.values()].flatMap((items) => (Array.isArray(items) ? items : []).map((link) => link.signal.artifact_id)).filter((id) => !byOutcome.has(id)))];
-    const signals = new Map();
-    await Promise.all(missing.map(async (id) => {
-      try {
-        const served = await readJson(fetcher, SIGNAL_PATH(id));
-        const record = served?.signal;
-        // Same rule for the C-110 record: a non-conforming one is not used (the row keeps the link's side and id).
-        if (noAuthority(record) && isText(record.strategy_id) && isText(record.symbol) && isText(record.timeframe)) signals.set(id, record);
-      } catch { /* the row keeps the link's own side and id */ }
-    }));
-    renderDecisions(document, decisionsBox, { entries: page.items, links, outcomes: byOutcome, signals, board });
-    if (page.next_cursor) decisionsBox.append(el(document, "p", "Showing the 20 most recent decisions.", "lr-foot"));
-  } catch (error) {
-    failClosed(document, decisionsBox, error);
+  let comparisonBoard = board; // the comparison keeps its own read; section 1 is never redrawn from a re-read
+  await loadDecisions();
+  // After a link is saved, the decisions and the comparison are re-read (the scoreboard
+  // section above keeps its own read; nothing is patched in the browser).
+  async function reloadDecisions() {
+    decisionsBox.replaceChildren(el(document, "p", "Reading from the local research API…", "lr-muted"));
+    try { comparisonBoard = validateScoreboard(await readJson(fetcher, SCOREBOARD_PATH)); } catch { comparisonBoard = null; }
+    await loadDecisions();
+  }
+  async function loadDecisions() {
+    try {
+      const page = validateJournalPage(await readJson(fetcher, `${JOURNAL_PATH}?limit=20`));
+      const links = new Map();
+      await Promise.all(page.items.map(async (entry) => {
+        try {
+          links.set(entry.entry_id, validateLinks(await readJson(fetcher, linksPath(entry.entry_id))).items);
+        } catch (error) {
+          links.set(entry.entry_id, error);
+        }
+      }));
+      const byOutcome = new Map((outcomes?.items ?? []).map((item) => [item.signal_id, item]));
+      // Linked signals without a stored outcome: their served C-110 record names the strategy and coin.
+      const missing = [...new Set([...links.values()].flatMap((items) => (Array.isArray(items) ? items : []).map((link) => link.signal.artifact_id)).filter((id) => !byOutcome.has(id)))];
+      const signals = new Map();
+      await Promise.all(missing.map(async (id) => {
+        try {
+          const served = await readJson(fetcher, SIGNAL_PATH(id));
+          const record = served?.signal;
+          // Same rule for the C-110 record: a non-conforming one is not used (the row keeps the link's side and id).
+          if (noAuthority(record) && isText(record.strategy_id) && isText(record.symbol) && isText(record.timeframe)) signals.set(id, record);
+        } catch { /* the row keeps the link's own side and id */ }
+      }));
+      const onLink = (entry) => openLinkDialog({ document, fetcher, entry, onSaved: reloadDecisions });
+      renderDecisions(document, decisionsBox, { entries: page.items, links, outcomes: byOutcome, signals, board: comparisonBoard, onLink });
+      if (page.next_cursor) decisionsBox.append(el(document, "p", "Showing the 20 most recent decisions.", "lr-foot"));
+    } catch (error) {
+      failClosed(document, decisionsBox, error);
+    }
   }
 }
