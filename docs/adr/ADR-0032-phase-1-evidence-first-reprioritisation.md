@@ -41,7 +41,16 @@ research tool.
 Phase 1 progress is tracked with two primary measures:
 
 1. days until the first real-data strategy verdict (PASS, FAIL or INCONCLUSIVE);
-2. number of prospectively recorded owner decisions (including NO_TRADE/ABSTAIN).
+2. ~~number of prospectively recorded owner decisions (including NO_TRADE/ABSTAIN).~~
+   Superseded 2026-12-12, see the amendment below.
+
+**Amendment 2026-12-12 (owner-answer:measure-2 on #516).** Measure 2 is now:
+a follow or skip decision recorded for every research signal from a strategy
+at FORWARD_TESTING or better, linked to that signal before its outcome is
+known. The daily discretionary journal is optional practice; Phase 1 progress
+is not measured by it. Until a strategy reaches FORWARD_TESTING, NO_TRADE is
+the platform's decision and nothing needs recording. Live trading stays
+disabled, and the deterministic engine remains the only signal source.
 
 New analysis breadth (new methodologies, agents, data sources, chart views) is
 paused until the first verdict exists, unless the owner explicitly asks.
@@ -98,7 +107,9 @@ one active implementation at a time.
 
 1. Lean strategy verdict lane (first strategy: EMA20/EMA50 trend with ATR stop).
 2. Owner runs it on real Binance Spot history; verdict recorded.
-3. Owner database migrated (existing backup-first gate) and daily journalling started.
+3. Owner database migrated (existing backup-first gate) and daily journalling started
+   (amended 2026-12-12: daily journalling is optional practice, not a delivery
+   step; see the measure-2 amendment in §1).
 4. Minimal owner-reported trade outcome capture (fills, fees, net result).
 5. Evaluation of owner decisions against the pre-registered protocol.
 6. Spot operational gate, then Futures research (Phase 1).
