@@ -266,6 +266,9 @@ test("R2: one forward card per strategy; served figures, 'Unavailable: needs <AP
   try {
     const card = page.locator('#research-forward .forward-card[data-strategy="trend-daily-regime"]');
     await card.waitFor({ timeout: 20000 });
+    // #673: the building placeholder ("building… 0 s") has the same data-strategy;
+    // read only once every forward card has finished loading.
+    await page.waitForFunction(() => document.querySelectorAll("#research-forward .forward-card").length > 0 && !document.querySelector("#research-forward .forward-building"), null, { timeout: 20000 });
     const text = await card.innerText();
     assert.match(text, /SIMULATED research evidence — not an order/);
     assert.match(text, /Stage\s+FAIL — failed its historical study/);
