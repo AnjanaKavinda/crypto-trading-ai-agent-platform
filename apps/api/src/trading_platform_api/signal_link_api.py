@@ -34,10 +34,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_platform_api.contracts.serialization import canonical_json_dumps
 from trading_platform_api.learning.decision_journal import (
+    FuturesDecisionJournalEntry,
     ResearchDecisionJournalEntry,
     SnapshotDecisionJournalEntry,
 )
-from trading_platform_api.learning.signal_link import DecisionSignalLink
+from trading_platform_api.learning.signal_link import DecisionSignalLink, link_action
 from trading_platform_api.lineage.codec import LineageError, LineageKey
 from trading_platform_api.lineage.store import SqlAlchemyLineageStore
 from trading_platform_api.lineage.tables import records
@@ -57,7 +58,11 @@ MAX_BODY = 8192
 # from at most CANDIDATE_SCAN signals created before the decision.
 MAX_CANDIDATES = 200
 CANDIDATE_SCAN = 2000
-Decision = ResearchDecisionJournalEntry | SnapshotDecisionJournalEntry
+Decision = (
+    ResearchDecisionJournalEntry
+    | SnapshotDecisionJournalEntry
+    | FuturesDecisionJournalEntry
+)
 
 
 def error(status: int, code: str) -> StrategySignalApiError:
@@ -82,8 +87,11 @@ def view(
 
 
 def decision_match(decision: Decision) -> tuple[str, str | None, str] | None:
-    """(market, symbol, timeframe) of a C-107v2 decision; None for C-107v1,
+    """(market, symbol, timeframe) of a C-107v2 or v3 decision; None for C-107v1,
     which records no instrument. An unknown instrument matches no signal."""
+    if isinstance(decision, FuturesDecisionJournalEntry):
+        observed_futures = decision.futures_observation
+        return ("usdm", observed_futures.symbol, observed_futures.interval)
     if not isinstance(decision, SnapshotDecisionJournalEntry):
         return None
     observed = decision.snapshot_observation
@@ -156,13 +164,18 @@ class SignalLinkStore:
         versions = [
             v
             for v in await self._ids(session, "C-107", str(entry_id))
-            if v in ("1", "2")
+            if v in ("1", "2", "3")
         ]
         if len(versions) != 1:
             raise error(404, "JOURNAL_ENTRY_NOT_FOUND")
         decision = await store.get(LineageKey("C-107", str(entry_id), versions[0]))
         if not isinstance(
-            decision, (ResearchDecisionJournalEntry, SnapshotDecisionJournalEntry)
+            decision,
+            (
+                ResearchDecisionJournalEntry,
+                SnapshotDecisionJournalEntry,
+                FuturesDecisionJournalEntry,
+            ),
         ):
             raise LineageError("Not a journal entry.")
         return decision
@@ -293,7 +306,10 @@ class SignalLinkStore:
                     signal=VersionReference(
                         "C-110", signal.signal_id, "1", signal.content_sha256
                     ),
-                    declared_action=decision.declared_action,
+                    declared_action=link_action(
+                        decision.declared_action,
+                        getattr(decision, "direction", None),
+                    ),
                     signal_side=signal.side,
                     decision_recorded_at=decision.recorded_at,
                     signal_created_at=signal.created_at,

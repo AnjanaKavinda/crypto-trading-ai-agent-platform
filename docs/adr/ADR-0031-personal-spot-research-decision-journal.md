@@ -195,3 +195,23 @@ amendment adds one source; everything else in this ADR still applies.
 - **Not included.** Strategy-record links remain v1 (automatic records are
   E2g). C-108 trade outcomes still link only to C-107v1 entries; linking them
   to v2 trade intents is a separate small change.
+
+## Amendment 2 — Futures decisions with direction (owner-approved 2026-12-12)
+
+`owner-answer:futures-decisions` on #516 (#673): A2, b OK, C1, defaults OK.
+
+- **C-107 schema 3:** a declaration on the validated Futures research files on
+  screen. Their facts are embedded (symbol, interval, window, and per file
+  sha256, `fetched_at`, range and rows); there is no new contract.
+- **Binding:** the decision binds only to the research data, never to live
+  candles. A file that changed after viewing is refused.
+- **Freshness (A2):** refused when the last research candle closed more than
+  26 hours before recording; the boundary itself is accepted.
+- **Direction:** a trade intent records LONG or SHORT; ABSTAIN records none.
+  Spot remains long only: a Spot SHORT is refused.
+- **Classification:** LM1c classifies directional decisions against BUY and
+  SELL signals. Undirected v1/v2 entries keep `DIRECTION_NOT_RECORDED` against
+  SELL.
+- **Unchanged:** v1 and v2 entries, their identities and their reads. Same
+  append-only, idempotency, correction and fail-closed rules; no authority.
+

@@ -13,8 +13,19 @@ NO_TRADE / EXIT           FOLLOWED        ACTED_AGAINST
 SELL (Futures short)      SKIPPED         DIRECTION_NOT_RECORDED
 ========================  ==============  ========================
 
-C-107 records no trade direction, so an intent against a SELL signal is
-counted but never compared with the outcome. A link cannot name a signal that
+C-107v1/v2 record no trade direction, so their intent against a SELL signal
+is counted but never compared with the outcome. A C-107v3 decision (#673,
+owner-answer:futures-decisions) records its direction; its link carries
+``EXTERNAL_TRADE_INTENT_LONG`` or ``EXTERNAL_TRADE_INTENT_SHORT``:
+
+========================  ==============  ==============
+signal side               INTENT_LONG     INTENT_SHORT
+========================  ==============  ==============
+BUY                       FOLLOWED        ACTED_AGAINST
+SELL (Futures short)      ACTED_AGAINST   FOLLOWED
+NO_TRADE / EXIT           ACTED_AGAINST   ACTED_AGAINST
+========================  ==============  ==============
+ A link cannot name a signal that
 was created after the decision was recorded (no hindsight links). A correction
 is a new link that supersedes the old one; nothing is edited. A link is a
 declaration for learning only: no qualification, approval or execution
@@ -31,7 +42,12 @@ from trading_platform_api.contracts.serialization import canonical_sha256
 from trading_platform_api.strategy.contracts import VersionReference
 
 LINK_NAMESPACE = UUID("8c2f6d41-0b7e-5a93-9d14-3e5f7a2c6b80")
-ACTIONS = ("ABSTAIN", "EXTERNAL_TRADE_INTENT")
+ACTIONS = (
+    "ABSTAIN",
+    "EXTERNAL_TRADE_INTENT",
+    "EXTERNAL_TRADE_INTENT_LONG",
+    "EXTERNAL_TRADE_INTENT_SHORT",
+)
 CLASSIFICATIONS = (
     "FOLLOWED",
     "SKIPPED",
@@ -47,7 +63,23 @@ _TABLE = {
     ("EXIT", "EXTERNAL_TRADE_INTENT"): "ACTED_AGAINST",
     ("SELL", "ABSTAIN"): "SKIPPED",
     ("SELL", "EXTERNAL_TRADE_INTENT"): "DIRECTION_NOT_RECORDED",
+    # Directional decisions (C-107v3, #673).
+    ("BUY", "EXTERNAL_TRADE_INTENT_LONG"): "FOLLOWED",
+    ("BUY", "EXTERNAL_TRADE_INTENT_SHORT"): "ACTED_AGAINST",
+    ("SELL", "EXTERNAL_TRADE_INTENT_LONG"): "ACTED_AGAINST",
+    ("SELL", "EXTERNAL_TRADE_INTENT_SHORT"): "FOLLOWED",
+    ("NO_TRADE", "EXTERNAL_TRADE_INTENT_LONG"): "ACTED_AGAINST",
+    ("NO_TRADE", "EXTERNAL_TRADE_INTENT_SHORT"): "ACTED_AGAINST",
+    ("EXIT", "EXTERNAL_TRADE_INTENT_LONG"): "ACTED_AGAINST",
+    ("EXIT", "EXTERNAL_TRADE_INTENT_SHORT"): "ACTED_AGAINST",
 }
+
+
+def link_action(declared_action: str, direction: str | None) -> str:
+    """The action a link records: a directional intent names its direction."""
+    if declared_action == "EXTERNAL_TRADE_INTENT" and direction is not None:
+        return f"{declared_action}_{direction}"
+    return declared_action
 
 
 def classify(signal_side: str, declared_action: str) -> str:
@@ -93,8 +125,15 @@ class DecisionSignalLink:
         if type(self.decision) is not VersionReference or (
             self.decision.artifact_type,
             self.decision.version,
-        ) not in {("C-107", "1"), ("C-107", "2")}:
-            raise ValueError("Exact C-107v1 or C-107v2 decision required.")
+        ) not in {("C-107", "1"), ("C-107", "2"), ("C-107", "3")}:
+            raise ValueError("Exact C-107v1, v2 or v3 decision required.")
+        directional = type(self.declared_action) is str and (
+            self.declared_action.startswith("EXTERNAL_TRADE_INTENT_")
+        )
+        if directional != (
+            self.decision.version == "3" and self.declared_action != "ABSTAIN"
+        ):
+            raise ValueError("Exactly the C-107v3 intents carry a direction.")
         if type(self.signal) is not VersionReference or (
             self.signal.artifact_type,
             self.signal.version,

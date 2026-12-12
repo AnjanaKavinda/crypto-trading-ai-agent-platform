@@ -637,6 +637,12 @@ Read the outcomes with `GET /api/research/signal-outcomes` (`?strategy_id=&symbo
 
 Every group is labelled "research — not proven" unless its latest signal was at FORWARD_PASS. The scoreboard is for learning and for proposing pre-registered studies; it never makes a signal actionable.
 
+**Futures decisions (C-107v3, #673):** record a decision on the Futures research data shown with `POST /api/research/decision-journal`. Send `market: "usdm"`, `symbol`, `interval`, `limit` (the window shown), `viewed_files` (dataset → the `file_sha256` the Futures API served), `declared_action`, `direction` (`LONG`/`SHORT` for `EXTERNAL_TRADE_INTENT`, none for `ABSTAIN`) and `declared_at`.
+- **Refusals:** a file that changed since viewing (`JOURNAL_FUTURES_DATA_CHANGED`), and research data whose last candle closed more than 26 hours before recording (`JOURNAL_FUTURES_DATA_STALE`).
+- **Live candles** after the research data are never recorded.
+- **Spot** is long only: `direction: SHORT` on a Spot snapshot request is refused (`JOURNAL_SPOT_SHORT_REFUSED`).
+- **Linking:** a link from a directional decision classifies SHORT on SELL and LONG on BUY as FOLLOWED, the opposite as ACTED_AGAINST.
+
 **Decision links (LM1c):** link a journal decision to the signal it considered with `POST /api/research/decision-journal/{entry_id}/signal-links` and body `{"signal_id": "<C-110 id>"}`. `GET` on the same path lists the decision's current links. A signal created after the decision was recorded is refused. To correct a link, send `supersedes_link_id` and `correction_reason`.
 - **Classification:**
   - BUY: ABSTAIN is SKIPPED, a trade intent is FOLLOWED.
