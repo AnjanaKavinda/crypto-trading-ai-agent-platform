@@ -266,8 +266,12 @@ python -m trading_platform_api.research record-verdict research-output\ema-trend
   - **gold:** protocol digest, plus G1–G3 strategy digests, exactly once each;
   - **tournament:** the full frozen v1 protocol and the full frozen C1–C9 rules, each exactly once.
     One verdict is stored per candidate, with the S1/S2/S3 hurdle results in its reasons, plus a `C<n>-S5` gold-check entry.
-- **Refused:** anything else gets 422 with the specific reason. `intraday-futures-v1`
-  has no report format yet; its import comes with the IF1 runner.
+  - **IF1 (`intraday-futures-v1.json`, holdout stage only):** the frozen v1
+    protocol digest, the report's own `report_sha256` and the frozen development
+    result. One verdict per test (six), each with its development (D) and
+    holdout (H) hurdles; `code_commit` is served as `null` with "not recorded in
+    report" when the report carries none. A development-only report is refused.
+- **Refused:** anything else gets 422 with the specific reason.
 - **Listing:** `GET /api/research/forward/verdicts` lists these under
   `protocol_verdicts`; `items` still holds the protocol v2 verdicts. Each protocol
   verdict also carries `timeframe`, `instruments` and `instruments_by_set` (the
