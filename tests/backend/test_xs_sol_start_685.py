@@ -144,3 +144,47 @@ def test_listing_starts_are_unchanged(tmp_path: Path) -> None:
             )
             problem = study._start_problem(path, start, symbol, "klines_1d", x.PROTOCOL)
             assert (problem is None) is accepted, (symbol, problem)
+
+
+def _sol_file(path: Path, start: str) -> int:
+    """A SYNTHETIC SOLUSDT 1d file from ``start``, no listing header."""
+    day, first = 86_400_000, x.ms(start)
+    rows = [
+        [str(t), "30", "31", "29", "30", "1", str(t + day - 1)]
+        for t in range(first, first + 5 * day, day)
+    ]
+    path.write_text(
+        format_dataset(
+            rows, symbol="SOLUSDT", dataset="klines", fetched_at=FETCHED, interval="1d"
+        ),
+        encoding="utf-8",
+    )
+    return first
+
+
+def test_real_protocol_sol_exception_only_at_2020_10_01(tmp_path: Path) -> None:
+    """claude-note:fxs-sol-start-check: the earliest read is computed from the
+    real protocol (first rebalance 2021-01-04; the Sunday candle is skipped,
+    so the last close used is 2021-01-02; minus XS-84's 84 days = 2020-10-10)
+    and a later SOLUSDT start is refused with both timestamps named."""
+    first = study.mondays(
+        x.ms(x.PROTOCOL.development_start), x.ms(x.PROTOCOL.development_end_exclusive)
+    )[0]
+    assert x.iso(first) == "2021-01-04T00:00:00Z"
+    assert x.iso(first - 2 * 86_400_000) == "2021-01-02T00:00:00Z"
+    assert x.iso(study.earliest_read_ms(x.PROTOCOL)) == "2020-10-10T00:00:00Z"
+    path = tmp_path / "SOLUSDT_klines_1d.csv"
+    start = _sol_file(path, "2020-10-01")
+    assert study._start_problem(path, start, "SOLUSDT", "klines_1d", x.PROTOCOL) is None
+    # Only SOLUSDT has the exception, and only at its recorded date.
+    assert dict(x.PROTOCOL.late_starts) == {"SOLUSDT": "2020-10-01"}
+    later = _sol_file(path, "2020-10-02")
+    assert "not at its listing" in str(
+        study._start_problem(path, later, "SOLUSDT", "klines_1d", x.PROTOCOL)
+    )
+    # A recorded start after the computed earliest read is refused, naming both.
+    late = replace(x.PROTOCOL, late_starts=(("SOLUSDT", "2020-10-11"),))
+    after = _sol_file(path, "2020-10-11")
+    problem = study._start_problem(path, after, "SOLUSDT", "klines_1d", late)
+    assert problem is not None
+    assert "2020-10-11T00:00:00Z" in problem and "2020-10-10T00:00:00Z" in problem
