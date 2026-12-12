@@ -151,7 +151,9 @@ test("F1 + H1: Futures Single chart draws the OF2 perpetual candles, labelled 'R
     // Review on #657: the heading names the perpetual, and Record my decision offers no recording control on Futures.
     assert.equal(await page.locator("#chart-heading").innerText(), "BTCUSDT PERP");
     await page.locator("#of-tab-decision").click();
-    assert.equal(await page.locator("#decision-note").innerText(), "Record my decision — Spot only: decisions are recorded against a validated Spot snapshot; Futures research data is not a recordable snapshot yet.");
+    // #673: this SYNTHETIC body serves no file digests, so the panel fails closed (no recording control).
+    await page.waitForFunction(() => /does not serve everything a decision records/.test(document.querySelector("#decision-note")?.textContent ?? ""));
+    assert.equal(await page.locator("#decision-note").innerText(), "Record my decision — the Futures research data on screen does not serve everything a decision records (each file's digest and the window), so no decision can be recorded on it.");
     assert.equal(await page.locator("#decision-body").locator("input, select, textarea, button").count(), 0, "no recording control on Futures");
     // Back to Spot: the chip shows the Spot snapshot again, and the panel records against the snapshot on screen.
     await page.locator('#of-market [data-market="spot"]').click();

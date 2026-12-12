@@ -143,7 +143,13 @@ export function validateOutcomes(list) {
 }
 export function validateJournalPage(page) {
   const ok = page && Array.isArray(page.items) && (page.next_cursor === null || isText(page.next_cursor))
-    && page.items.every((entry) => noAuthority(entry) && isText(entry.entry_id) && isText(entry.recorded_at) && isText(entry.declared_action));
+    && page.items.every((entry) => noAuthority(entry) && isText(entry.entry_id) && isText(entry.recorded_at) && isText(entry.declared_action)
+      // C-107v3 (#673): a Futures entry serves its symbol, interval and a direction paired with its
+      // action (ABSTAIN: none; a trade intent: LONG or SHORT). A Spot entry serves no direction (#687 review).
+      && (entry.futures_observation === undefined
+        ? entry.direction === undefined || entry.direction === null
+        : isText(entry.futures_observation?.symbol) && isText(entry.futures_observation.interval)
+          && (entry.declared_action === "ABSTAIN" ? entry.direction === null : ["LONG", "SHORT"].includes(entry.direction))));
   if (!ok) throw invalid("decision journal");
   return page;
 }
@@ -512,6 +518,14 @@ function linkButton(document, entry, text, onLink) {
   button.addEventListener("click", () => onLink(entry));
   return button;
 }
+// The decision's coin and action as served: Spot (C-107v2 snapshot) or Futures
+// (C-107v3, #673: research data with its direction).
+export function decisionCoin(entry) {
+  if (entry.snapshot_observation) return `${entry.snapshot_observation.instrument_id} ${entry.snapshot_observation.timeframe}`;
+  if (entry.futures_observation) return `${entry.futures_observation.symbol} ${entry.futures_observation.interval} (Futures)`;
+  return null;
+}
+export const decisionText = (entry) => (entry.direction ? `${entry.declared_action} · ${entry.direction}` : entry.declared_action);
 export function renderDecisions(document, parent, { entries, links, outcomes, signals = new Map(), board = null, onLink = null }) {
   parent.replaceChildren(comparison(document, board));
   if (!entries.length) {
@@ -520,7 +534,7 @@ export function renderDecisions(document, parent, { entries, links, outcomes, si
   }
   const { wrap, body } = table(document, ["Decision (UTC)", "Coin", "My decision", "Linked signal", "Classification", "Outcome", "Link"], "My decisions vs signals");
   for (const entry of entries) {
-    const coin = entry.snapshot_observation ? `${entry.snapshot_observation.instrument_id} ${entry.snapshot_observation.timeframe}` : "—";
+    const coin = decisionCoin(entry) ?? "—";
     const served = links.get(entry.entry_id);
     const rows = served instanceof Error ? [served] : served?.length ? served : [null];
     for (const [index, link] of rows.entries()) {
@@ -528,7 +542,7 @@ export function renderDecisions(document, parent, { entries, links, outcomes, si
       row.dataset.entry = entry.entry_id;
       cell(document, row, utc(entry.recorded_at));
       cell(document, row, coin);
-      cell(document, row, entry.declared_action);
+      cell(document, row, decisionText(entry));
       if (link instanceof Error) {
         const td = cell(document, row, link.message, "lr-error");
         td.colSpan = 4;
@@ -585,7 +599,7 @@ export async function openLinkDialog({ document, fetcher, entry, onSaved = () =>
   const title = el(document, "h3", "Link decision to a signal");
   title.id = "lr-dialog-title";
   head.append(title, close);
-  const coin = entry.snapshot_observation ? `${entry.snapshot_observation.instrument_id} ${entry.snapshot_observation.timeframe}` : "no instrument recorded";
+  const coin = decisionCoin(entry) ?? "no instrument recorded";
   const list = el(document, "div", undefined, "lr-candidates");
   list.setAttribute("role", "radiogroup");
   list.setAttribute("aria-label", "Signal candidates");
@@ -599,7 +613,7 @@ export async function openLinkDialog({ document, fetcher, entry, onSaved = () =>
   confirm.disabled = true;
   const actions = el(document, "div", undefined, "lr-dialog-actions");
   actions.append(cancel, confirm);
-  dialog.append(head, el(document, "p", `Decision: ${entry.declared_action} · ${coin} · recorded ${utc(entry.recorded_at)} UTC`, "lr-dialog-decision"), list,
+  dialog.append(head, el(document, "p", `Decision: ${decisionText(entry)} · ${coin} · recorded ${utc(entry.recorded_at)} UTC`, "lr-dialog-decision"), list,
     el(document, "p", "Linking time: now (stored with the link). Classification is set by the backend's fixed rule, not chosen here. A link made after the selected signal's outcome is known is shown but does not count as a prospective decision.", "lr-muted"),
     status, actions);
   document.body.append(dialog);
