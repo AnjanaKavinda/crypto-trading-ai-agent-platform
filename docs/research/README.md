@@ -1130,6 +1130,11 @@ Approved in `owner-answer:V2-design` on #516 (1A, 2 OK, 3A, 4A, 5A, target Sharp
 
 Implements the [owner-approved pre-registration](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7577006244) (`owner-answer:F-XS`), with [Amendment 1](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7613307595) and the build details in `claude-question:fxs-build-details`. It runs on the V2 framework above.
 - **Candidates:** XS-28, XS-84 and XS-28v on the 13 USDⓈ-M perpetuals.
+- **Amendment 2 ([owner-answer:fxs-sol-start](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7645149932), #685):** SOLUSDT's candle and mark files are accepted from **2020-10-01**. Its file records no listing, so it needs this recorded late start.
+  - The preflight accepts the late start only when the file's first row is exactly that date and the date is no later than the earliest timestamp the study reads: **2020-10-10 00:00 UTC**. That is the first rebalance (Monday 2021-01-04) minus the skipped day and the day before it, minus XS-84's 84-day lookback.
+  - A later start is refused with both timestamps.
+  - The report records the late start under `input_late_starts`.
+  - Every other symbol keeps the warm-up or listing rule.
 - **Rebalance:** every Monday 00:00 UTC, long the top 3 and short the bottom 3, 50% of equity per leg, at 1x isolated, with 1,000 USDT.
 - **Costs:** taker fee 5 bps; slippage 3 bps (BTC, ETH) or 5 bps; funding as settled; maintenance-tier liquidation. Every result is also reported at 1.5x fees and slippage.
 
