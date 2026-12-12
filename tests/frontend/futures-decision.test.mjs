@@ -46,4 +46,11 @@ test("#673 C-107v3 entry: direction, files and authority fail closed; My results
   assert.equal(decisionCoin(entry), "BTCUSDT 4h (Futures)");
   assert.equal(decisionText(entry), "EXTERNAL_TRADE_INTENT · SHORT");
   assert.throws(() => validateJournalPage({ items: [{ ...entry, direction: "UP" }], next_cursor: null }), /Invalid decision journal/);
+  // #687 review (Codex): the action and direction must pair as served (ABSTAIN ⇔ none; a trade intent ⇔ LONG / SHORT).
+  for (const changes of [{ declared_action: "ABSTAIN", direction: "LONG" }, { direction: null }, { direction: undefined }]) {
+    assert.throws(() => validateJournalPage({ items: [{ ...entry, ...changes }], next_cursor: null }), /Invalid decision journal/, JSON.stringify(changes));
+  }
+  assert.doesNotThrow(() => validateJournalPage({ items: [{ ...entry, declared_action: "ABSTAIN", direction: null }], next_cursor: null }));
+  const { futures_observation: _f, direction: _d, ...spot } = entry;
+  assert.throws(() => validateJournalPage({ items: [{ ...spot, direction: "SHORT" }], next_cursor: null }), /Invalid decision journal/, "a Spot entry serves no direction");
 });

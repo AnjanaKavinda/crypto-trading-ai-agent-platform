@@ -144,9 +144,12 @@ export function validateOutcomes(list) {
 export function validateJournalPage(page) {
   const ok = page && Array.isArray(page.items) && (page.next_cursor === null || isText(page.next_cursor))
     && page.items.every((entry) => noAuthority(entry) && isText(entry.entry_id) && isText(entry.recorded_at) && isText(entry.declared_action)
-      // C-107v3 (#673): a Futures entry serves its symbol, interval and direction (none on ABSTAIN).
-      && [undefined, null, "LONG", "SHORT"].includes(entry.direction)
-      && (entry.futures_observation === undefined || (isText(entry.futures_observation?.symbol) && isText(entry.futures_observation.interval))));
+      // C-107v3 (#673): a Futures entry serves its symbol, interval and a direction paired with its
+      // action (ABSTAIN: none; a trade intent: LONG or SHORT). A Spot entry serves no direction (#687 review).
+      && (entry.futures_observation === undefined
+        ? entry.direction === undefined || entry.direction === null
+        : isText(entry.futures_observation?.symbol) && isText(entry.futures_observation.interval)
+          && (entry.declared_action === "ABSTAIN" ? entry.direction === null : ["LONG", "SHORT"].includes(entry.direction))));
   if (!ok) throw invalid("decision journal");
   return page;
 }
