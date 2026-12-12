@@ -51,6 +51,8 @@ from trading_platform_api.research.forward_history import (
     merge_windows,
 )
 from trading_platform_api.research.protocol_verdict import (
+    CODE_COMMIT_NOT_RECORDED,
+    INTRADAY_FUTURES,
     SPOT_TREND_HOLDOUT,
     ProtocolStudyVerdictRecord,
     protocol_verdict_from_report,
@@ -103,6 +105,16 @@ def view(record: Verdict) -> dict[str, Any]:
             # FW1 item 8: the report records no commit; none is inferred.
             served["code_commit"] = None
             served["code_commit_note"] = "not recorded in report"
+        if record.report_kind == INTRADAY_FUTURES:
+            # #674: the commit the report carries, else none is inferred.
+            stated = [
+                reason.removeprefix("code_commit: ")
+                for reason in record.candidates[0].reasons
+                if reason.startswith("code_commit: ")
+                and reason != CODE_COMMIT_NOT_RECORDED
+            ]
+            served["code_commit"] = stated[0] if stated else None
+            served["code_commit_note"] = None if stated else "not recorded in report"
     return served
 
 
@@ -233,7 +245,8 @@ class ForwardService:
                     "Not a recognised study report: accepted are protocol v2 "
                     "walk-forward studies, spot-trend-holdout v1 "
                     "(ema-trend-atr-stop v1), funding-carry-8h v1, gold-study v1, "
-                    "spot-candidate-tournament v1 and futures-xs-trend v1.",
+                    "spot-candidate-tournament v1, intraday-futures-v1 (holdout "
+                    "stage) and futures-xs-trend v1.",
                 )
             hurdles = hurdles_record(report, record, recorded_at=recorded_at)
         except ValueError as exc:
