@@ -105,6 +105,11 @@ class XsProtocol:
     preregistration: str = f"{ISSUE}#issuecomment-7577006244"
     approval: str = f"{ISSUE}#issuecomment-7591148186"
     amendment_1: str = f"{ISSUE}#issuecomment-7613307595"
+    # owner-answer:fxs-sol-start (#685), made before any result: SOLUSDT
+    # inputs are accepted from this recorded start (its file records no
+    # listing), only when it is no later than the earliest timestamp read.
+    amendment_2: str = f"{ISSUE}#issuecomment-7645149932"
+    late_starts: tuple[tuple[str, str], ...] = (("SOLUSDT", "2020-10-01"),)
     symbols: tuple[str, ...] = SYMBOLS
     candidates: tuple[str, ...] = tuple(c.candidate_id for c in CANDIDATES)
     warmup_start: str = "2020-06-01"
