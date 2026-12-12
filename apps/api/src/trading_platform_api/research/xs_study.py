@@ -66,6 +66,7 @@ from trading_platform_api.research.xs_trend import (
     SetResult,
     XsProtocol,
     iso,
+    mondays,
     ms,
     run_set,
     strategy_digests,
@@ -108,17 +109,65 @@ def _files(root: Path, symbol: str) -> dict[str, Path]:
     }
 
 
-def _starts_ok(path: Path, first_ms: int, p: XsProtocol) -> bool:
-    """From the warm-up start, or from the perpetual's recorded listing."""
+def earliest_read_ms(p: XsProtocol) -> int:
+    """The earliest timestamp the study reads for any symbol (#685).
+
+    The 1h klines, marks and funding are read from the development start.
+    The daily closes go further back: the first rebalance (the first Monday
+    00:00 on or after the development start) scores each coin on the daily
+    closes of the ``lookback_days`` days ending at the day before the skipped
+    day, ``rebalance - 2 days - lookback days`` at the earliest (the
+    volatility-scaled score uses the same closes).
+    """
+    first = mondays(ms(p.development_start), ms(p.development_end_exclusive))[0]
+    longest = max(item.lookback_days for item in CANDIDATES)
+    return min(first - (2 + longest) * DAY_MS, ms(p.development_start))
+
+
+def _start_problem(
+    path: Path, first_ms: int, symbol: str, name: str, p: XsProtocol
+) -> str | None:
+    """From the warm-up start, from the perpetual's recorded listing, or from
+    the symbol's recorded late start (amendment 2) when that start is no later
+    than the earliest timestamp the study reads."""
     if first_ms <= ms(p.warmup_start):
-        return True
+        return None
+    late = dict(p.late_starts).get(symbol)
+    if late is not None and first_ms == ms(late):
+        needed = earliest_read_ms(p)
+        if first_ms <= needed:
+            return None
+        return (
+            f"{symbol} {name}: starts {iso(first_ms)} (its recorded late start),"
+            f" after {iso(needed)}, the earliest timestamp the study reads"
+        )
     with path.open("r", encoding="utf-8") as handle:
         header = handle.readline()
     meta = dict(
         part.split("=", 1) for part in header.removeprefix("# ").split() if "=" in part
     )
     listed = meta.get("first_candle")
-    return listed is not None and ms(listed.replace("Z", "")[:19]) == first_ms
+    if listed is not None and ms(listed.replace("Z", "")[:19]) == first_ms:
+        return None
+    return (
+        f"{symbol} {name}: starts {iso(first_ms)}, after the"
+        f" {p.warmup_start} warm-up start and not at its listing"
+    )
+
+
+def late_start_provenance(p: XsProtocol) -> list[dict[str, str]]:
+    """Amendment 2 as the report states it: each recorded late start and the
+    earliest timestamp it had to precede (#685)."""
+    needed = iso(earliest_read_ms(p))
+    return [
+        {
+            "symbol": symbol,
+            "start": iso(ms(start)),
+            "earliest_read": needed,
+            "amendment": p.amendment_2,
+        }
+        for symbol, start in p.late_starts
+    ]
 
 
 def preflight(
@@ -146,11 +195,9 @@ def preflight(
             step = DAY_MS if name == "klines_1d" else HOUR_MS
             if files[name].last_ms < end - step:
                 problems.append(f"{symbol} {name}: ends {iso(files[name].last_ms)}")
-            if not _starts_ok(paths[name], files[name].first_ms, p):
-                problems.append(
-                    f"{symbol} {name}: starts {iso(files[name].first_ms)}, after the"
-                    f" {p.warmup_start} warm-up start and not at its listing"
-                )
+            problem = _start_problem(paths[name], files[name].first_ms, symbol, name, p)
+            if problem is not None:
+                problems.append(problem)
         step = int(hours.removesuffix("h")) * HOUR_MS
         if files["funding"].last_ms < end - step:
             problems.append(f"{symbol} funding: ends {iso(files['funding'].last_ms)}")
@@ -624,6 +671,8 @@ def _header(p: XsProtocol, binding: Binding, margins: MarginSchedule) -> dict[st
         "protocol_sha256": p.content_sha256,
         "strategy_sha256": strategy_digests(),
         "provenance": binding.provenance,
+        # owner-answer:fxs-sol-start (#685): the recorded late starts.
+        "input_late_starts": late_start_provenance(p),
         "margin_sha256": binding.margin_sha256,
         "margin_source": margins.source,
         "margin_retrieved_at": margins.retrieved_at,
@@ -826,6 +875,11 @@ def to_markdown(report: Mapping[str, Any]) -> str:
         "",
         f"- Code commit: `{report['provenance']['code_commit']}` (clean tree)",
         f"- Protocol sha256: `{report['protocol_sha256']}`",
+        *(
+            f"- Late start (amendment 2): {item['symbol']} from {item['start']},"
+            f" before the earliest timestamp read, {item['earliest_read']}"
+            for item in report.get("input_late_starts", [])
+        ),
         f"- Trial ledger: N = {report['provenance']['ledger_n']}, sha256 `{report['provenance']['ledger_sha256']}`; deflated-Sharpe trials {report['deflated_sharpe_trials']}",
         f"- Design: T = {report['design']['T']}, z_gate = {report['design']['z_gate']}, MDS80 = {report['design']['mds80']} (target Sharpe {report['design']['target_sharpe']})",
         "",
