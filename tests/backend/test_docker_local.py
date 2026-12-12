@@ -82,6 +82,7 @@ READ_ID = "00000000-0000-4000-8000-000000000001"
         f"/api/research/decision-journal/{READ_ID}",
         f"/api/research/decision-journal/requests/{READ_ID}",
         f"/api/research/decision-journal/{READ_ID}/signal-links",
+        f"/api/research/decision-journal/{READ_ID}/signal-candidates",
         "/api/research/owner-outcomes",
         f"/api/research/owner-outcomes/{READ_ID}",
         f"/api/research/owner-outcomes/requests/{READ_ID}",
