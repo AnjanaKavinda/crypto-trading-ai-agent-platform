@@ -266,6 +266,15 @@ class SignalLinkStore:
                     raise LineageError("Not a signal record.")
                 if signal.created_at > decision.recorded_at:
                     raise error(422, "SIGNAL_AFTER_DECISION")
+                # #673 (Codex on #682): a directional Futures decision is
+                # compared only with a signal on its own market, symbol and
+                # interval. v1/v2 links keep their unchanged rules.
+                if isinstance(decision, FuturesDecisionJournalEntry) and (
+                    signal.market,
+                    signal.symbol,
+                    signal.timeframe,
+                ) != decision_match(decision):
+                    raise error(422, "SIGNAL_SCOPE_MISMATCH")
                 history = [
                     item
                     for item in await self._links(session)

@@ -116,6 +116,18 @@ def test_futures_decision_freshness_change_and_round_trip(
             assert await later.read(entry.entry_id, entry.content_sha256, "3") == entry
             page = await later.page(100, None)
             assert str(entry.entry_id) in {str(i["entry_id"]) for i in page["items"]}
+            # Codex on #682: a directional decision is linked only to a signal
+            # on its own market, symbol and interval (a Spot 1d signal here).
+            from test_signal_outcome import FakeStrategy, signal_at, walk
+            from trading_platform_api.signal_link_api import LinkBody, SignalLinkStore
+            from trading_platform_api.signal_store import SignalStore
+
+            spot = signal_at(FakeStrategy(), walk(60), 30)  # created in 2024
+            await SignalStore(sessions).append(spot)
+            links = SignalLinkStore(sessions, clock=lambda: FRESH_UNTIL)
+            with pytest.raises(StrategySignalApiError) as scope:
+                await links.link(entry.entry_id, LinkBody(signal_id=spot.signal_id))
+            assert scope.value.code == "SIGNAL_SCOPE_MISMATCH"
             # A correction names the v3 parent.
             fixed = await service(FRESH_UNTIL).save_futures(
                 _request(
