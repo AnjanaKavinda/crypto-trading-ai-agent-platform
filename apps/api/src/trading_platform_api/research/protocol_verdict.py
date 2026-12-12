@@ -658,7 +658,12 @@ def _intraday(
     from trading_platform_api.research.intraday_futures import (
         PROTOCOL,
         RULE_NAMES,
+        _hurdle,
+        development_hurdles,
+        holdout_hurdles,
+        verdict_for,
     )
+    from trading_platform_api.research.report import _jsonable
 
     protocol_sha256 = digest(asdict(PROTOCOL))
     binding = report.get("binding")
@@ -707,12 +712,56 @@ def _intraday(
         if type(commit) is str and commit
         else CODE_COMMIT_NOT_RECORDED
     )
+    blank: dict[str, Any] = {
+        "trades": 0,
+        "expectancy": 0,
+        "bootstrap_lower_bound": None,
+        "max_drawdown": 0,
+        "windows": [],
+        "net_return": 0,
+    }
+    template = _jsonable(
+        development_hurdles(blank, blank, PROTOCOL) + holdout_hurdles(blank, PROTOCOL)
+    )
     candidates = []
     for test_id in sorted(verdicts):
         verdict = verdicts[test_id]
-        hurdles = verdict["hurdles"]
+        hurdles = verdict.get("hurdles") if type(verdict) is dict else None
         if type(hurdles) is not list:
             raise ValueError(f"The IF1 {test_id} hurdles are malformed.")
+        # Re-derive, never copy (Codex #688): the hurdles must be exactly the
+        # frozen v1 ones, each `met` must follow from its value, and the
+        # verdict must follow from the hurdles.
+        if [
+            (item.get("data_set"), item.get("hurdle"), item.get("comparator"))
+            for item in hurdles
+            if type(item) is dict
+        ] != [
+            (item["data_set"], item["hurdle"], item["comparator"]) for item in template
+        ] or any(
+            item.get("threshold") != expected["threshold"]
+            for item, expected in zip(hurdles, template, strict=True)
+        ):
+            raise ValueError(
+                f"The IF1 {test_id} hurdles are not the frozen v1 hurdles."
+            )
+        recomputed = [
+            _hurdle(
+                item["data_set"],
+                item["hurdle"],
+                _figure(item.get("value"), test_id),
+                item["comparator"],
+                _figure(item["threshold"], test_id),
+            )
+            for item in hurdles
+        ]
+        if any(
+            item.get("met") is not again["met"]
+            for item, again in zip(hurdles, recomputed, strict=True)
+        ) or verdict.get("verdict") != verdict_for(recomputed):
+            raise ValueError(
+                f"The IF1 {test_id} verdict does not follow from its hurdles."
+            )
         missed = tuple(
             f"{item['data_set']}_{item['hurdle']} not met"
             for item in hurdles
@@ -752,6 +801,21 @@ def _intraday(
         files=tuple(files),
         recorded_at=recorded_at,
     )
+
+
+def _figure(value: Any, test_id: str) -> Decimal | None:
+    """An IF1 hurdle figure as served (int, Decimal string or null)."""
+    if value is None:
+        return None
+    if type(value) is bool or type(value) not in (int, str):
+        raise ValueError(f"The IF1 {test_id} hurdle figures are malformed.")
+    try:
+        figure = Decimal(value)
+    except InvalidOperation:
+        raise ValueError(f"The IF1 {test_id} hurdle figures are malformed.") from None
+    if not figure.is_finite():
+        raise ValueError(f"The IF1 {test_id} hurdle figures are malformed.")
+    return figure
 
 
 def served_scope(record: ProtocolStudyVerdictRecord) -> dict[str, Any]:

@@ -176,6 +176,47 @@ def test_a_digest_mismatch_is_refused(change, message: str) -> None:
         protocol_verdict_from_report(report, report_sha256="1" * 64, recorded_at=NOW)
 
 
+def _rehash(report: dict) -> dict:
+    report["report_sha256"] = digest(
+        {k: v for k, v in report.items() if k != "report_sha256"}
+    )
+    return report
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        # Codex #688: a verdict changed to PASS with failing hurdles, self-hash refreshed.
+        (
+            lambda r: r["verdicts"]["I1-15m"].update(verdict="PASS_TO_FORWARD"),
+            "does not follow from its hurdles",
+        ),
+        # A hurdle marked met although its value misses the threshold.
+        (
+            lambda r: r["verdicts"]["I1-15m"]["hurdles"][1].update(met=True),
+            "does not follow from its hurdles",
+        ),
+        # A relaxed threshold, or a dropped hurdle: not the frozen v1 hurdles.
+        (
+            lambda r: r["verdicts"]["I1-15m"]["hurdles"][3].update(threshold="0.50"),
+            "not the frozen v1 hurdles",
+        ),
+        (
+            lambda r: r["verdicts"]["I1-15m"]["hurdles"].pop(),
+            "not the frozen v1 hurdles",
+        ),
+    ],
+)
+def test_a_verdict_is_re_derived_from_its_hurdles(change, message: str) -> None:
+    report = if1_report()
+    assert report["verdicts"]["I1-15m"]["verdict"] == "FAIL"
+    change(report)
+    with pytest.raises(ValueError, match=message):
+        protocol_verdict_from_report(
+            _rehash(report), report_sha256="1" * 64, recorded_at=NOW
+        )
+
+
 def test_postgresql_import_is_idempotent_by_digest(
     fresh_database, tmp_path: Path
 ) -> None:
