@@ -176,9 +176,9 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_twenty_four_versions() -> None:
+def test_shipped_ledger_counts_twenty_eight_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 27 and t.trial_count(rows) == 24
+    assert len(rows) == 31 and t.trial_count(rows) == 28
     assert len(digest) == 64
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
     assert no_count == {"C9", "C2-S5", "R1"}
@@ -203,7 +203,7 @@ def test_shipped_ledger_counts_twenty_four_versions() -> None:
     assert len({row.version_key for row in if1}) == 6
     # F-XS (claude-note:fxs-development-review on #516): three versions, FAIL
     # on development; holdout not run (owner-answer:fxs-holdout-rule).
-    fxs = rows[24:]
+    fxs = rows[24:27]
     assert [row.candidate for row in fxs] == ["XS-28", "XS-84", "XS-28v"]
     assert {row.protocol_id for row in fxs} == {"futures-xs-trend"}
     assert {row.verdict for row in fxs} == {"FAIL"}
@@ -212,9 +212,29 @@ def test_shipped_ledger_counts_twenty_four_versions() -> None:
     }
     assert all(row.strategy_sha256 for row in fxs)
     assert len({row.version_key for row in fxs}) == 3
-    assert t.require(t.LEDGER_PATH, 24)["ledger_n"] == 24
-    with pytest.raises(t.LedgerError, match="expects at least 25"):
-        t.require(t.LEDGER_PATH, 25)
+    # F-VT (claude-note:fvt-final-review on #516): four versions, holdout run
+    # once; VT-EMA and VT-EMA-S UNDERPOWERED, never actionable.
+    fvt = rows[27:]
+    assert [row.candidate for row in fvt] == [
+        "VT-EMA",
+        "VT-TS84",
+        "VT-EMA-S",
+        "VT-TS84-S",
+    ]
+    assert {row.protocol_id for row in fvt} == {"futures-vt-trend"}
+    assert [row.verdict for row in fvt] == [
+        "UNDERPOWERED",
+        "FAIL",
+        "UNDERPOWERED",
+        "FAIL",
+    ]
+    assert {row.code_commit for row in fvt} == {
+        "edccb12ac52fc9a4fd81ea98450555c8d02ca9b8"
+    }
+    assert len({row.version_key for row in fvt}) == 4
+    assert t.require(t.LEDGER_PATH, 28)["ledger_n"] == 28
+    with pytest.raises(t.LedgerError, match="expects at least 29"):
+        t.require(t.LEDGER_PATH, 29)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -225,7 +245,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 24  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 28  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]

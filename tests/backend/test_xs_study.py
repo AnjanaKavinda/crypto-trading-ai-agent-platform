@@ -163,9 +163,9 @@ def setup(tmp_path: Path, **kwargs) -> tuple[Path, Path, Path]:
 
 
 def ledger_with_if1(folder: Path, versions: int = 6) -> Path:
-    """The shipped ledger WITHOUT its IF1 and F-XS rows, plus ``versions``
+    """The shipped ledger WITHOUT its IF1, F-XS and F-VT rows, plus ``versions``
     SYNTHETIC IF1 rows (not IF1's result), so each test controls the owner's
-    gate (IF1 recorded before F-XS runs). The IF1 and F-XS rows are the shipped
+    gate (IF1 recorded before F-XS runs). Those rows are the shipped
     ledger's last rows, so the remaining chain is intact."""
     from trading_platform_api.research import trial_ledger
 
@@ -173,7 +173,8 @@ def ledger_with_if1(folder: Path, versions: int = 6) -> Path:
     rows = [
         row
         for row in shipped
-        if row.protocol_id not in ("intraday-futures-v1", "futures-xs-trend")
+        if row.protocol_id
+        not in ("intraday-futures-v1", "futures-xs-trend", "futures-vt-trend")
     ]
     tests = [(r, i) for r in ("I1", "I2", "I3") for i in ("15m", "1h")][:versions]
     for rule, interval in tests:
