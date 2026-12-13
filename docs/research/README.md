@@ -1441,3 +1441,67 @@ validate must run again.
 - **Build details:** the report lists the mechanics the approved text left
   open (`vt_trend.BUILD_DETAILS`), for example how coin-weeks, tiers and the
   random-filter control are measured.
+
+## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
+
+The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.
+
+**Base trades.** These are IF1's I1-1h breakout trades, unchanged, replayed on BTCUSDT and ETHUSDT separately with IF1's own replay code.
+- The runner refuses to run unless IF1's protocol digest is `1192c1ec…36dd`, the digest at IF1's run commit `e879cfa`.
+- It runs at IF1's 40-digit Decimal precision.
+- There is one list per cost level: 0.16 % round trip, and 0.24 % at 1.5×. IF1 replays each level as its own book, and the slippage moves the stop, so the two lists differ (BTCUSDT: 713 against 715 in IF1's development run).
+- The sandbox screens use the 1× list.
+
+**Data: its own folder, so IF1's inputs are never rewritten.** The features need the taker-buy columns that perpetual klines carry since #698. Re-fetch BTCUSDT and ETHUSDT 1h klines, 1h mark and funding from IF1's 2020-06-01 warm-up start. `--no-premium` skips the premium index, which the study does not read. The study reuses IF1's margin file.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --perp-only --no-premium `
+  --symbols BTCUSDT,ETHUSDT --timeframe 1h --start 2020-06-01 --include-mark `
+  --data research-data/futures/short-term
+```
+
+**Sandbox: 2021-01-01 → 2023-12-31 only.**
+- **Cut copies.** Each run first writes copies of the six input files into `<out>/sandbox-inputs/`, cut at 2024-01-01.
+  - Only each row's timestamp is read to find the cut, and the source files are never modified.
+  - Each copy keeps its provenance fields, gets its own `content_sha256`, and the record keeps the source file's sha256.
+  - The screens then validate and read only those copies. An input holding a 2024+ row is refused.
+- **Trades in the window.** No entry is filled at or after 2024-01-01. A position still open closes at the last close before 2024.
+- **Ideas.** An idea is one feature variant plus one exit (`base`, `24h` or `48h`). The 24h and 48h exits keep the 2×ATR14 stop and exit at the open 24h or 48h after entry, skipping overlapping base entries.
+  - **The seven feature variants:** `taker_1`, `taker_4`, `taker_24`, `funding`, `vol_regime`, `htf_trend` and `session`. Each uses only bars closed at or before the signal bar's close.
+  - **The idea file** is written by the owner's session and posted on #711 before the first screen:
+
+    ```json
+    {"study": "futures-short-term-quality-v1",
+     "ideas": [{"name": "taker-1h-base", "feature": "taker_1", "exit": "base",
+                "description": "Taker-buy share of the signal bar, signed by side, at the base exit"}]}
+    ```
+
+- **The screened-ideas log.** The runner keeps an append-only, hash-chained log in `<out>/screened-ideas.jsonl` across all runs.
+  - It refuses before reading any data once 12 distinct ideas (feature + exit) would be passed.
+  - A changed variant is a new idea and needs a new name.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research short-term `
+  --protocol futures-short-term-quality-v1 --stage sandbox `
+  --data research-data/futures/short-term --margin-tiers research-data/futures/if1-margin-tiers.json `
+  --ideas research-output/short-term-ideas.json --out research-output/short-term
+```
+
+Each screen writes `<out>/screens/<name>.json`. It lists trades, net return per trade at 1× and win rate by tier, overall, per year, per coin and per year×coin. There are no verdicts. The base trade lists and their digests are in `<out>/base-trades-2021-2023.json`.
+
+**Graduate: once.** The selection rule is fixed in `owner-answer:711-ambiguities` 3–6.
+- **Score.** The score is the idea whose strong-minus-weak net return per trade is above zero in all six year×coin cells, with the largest pooled difference. The strong end is the better end, chosen on 2021–2023:
+  - continuous features: T1 or T3, with tercile cuts pooled across both coins;
+  - `htf_trend`: with or against;
+  - `session`: ranked by net return per trade.
+- **Filters.** At most two filters are chosen. Each must be an idea screened at the score's exit, from a different feature family; the three taker variants are one family. Dropping its worst tier must raise net return per trade in each of 2021, 2022 and 2023, coins pooled, on all base trades at that exit. When more than two qualify, the two largest improvements are chosen.
+- **Nothing graduates** when no idea qualifies.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research short-term `
+  --protocol futures-short-term-quality-v1 --stage graduate --out research-output/short-term
+```
+
+It writes `<out>/graduation-record.json` exclusively and prints its sha256. **Post that sha256 on #516 before any 2024+ row is read.** The sealed stage (part 2) refuses without a matching record. Both stages record the clean code commit and refuse a modified tree.
+
+**Identity check (part 2's preflight).** Before the sealed claim, the per-coin replay must reproduce IF1's own per-symbol I1-1h trade count and expectancy exactly: every coin, both of IF1's windows and both cost levels. IF1 skipped no I1-1h entry for margin (`claude-note:711-if1-identity-figures`). The IF1 report must be the recorded one (sha256 `473227ba…e004`). A mismatch refuses, with no claim spent.
