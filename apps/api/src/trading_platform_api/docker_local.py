@@ -33,6 +33,7 @@ ORIGINLESS_GET_PATHS = frozenset(
         "/api/research/signal-engine/schedule",
         "/api/research/signal-engine/registry",
         "/api/research/readiness",
+        "/api/research/recorder/days",
     }
 )
 _UUID = r"[0-9A-Fa-f-]{32,36}"
@@ -47,6 +48,7 @@ ORIGINLESS_GET_PATTERNS = tuple(
         rf"/api/signals/{_UUID}",
         rf"/api/research/signal-outcomes(/{_UUID}|/scoreboard)?",
         r"/api/research/futures/(symbols|[A-Z0-9]{2,20})",
+        r"/api/research/recorder/(spot|usdm)/(BTCUSDT|ETHUSDT)/(footprint|book)",
     )
 )
 
