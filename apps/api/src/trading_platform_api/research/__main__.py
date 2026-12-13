@@ -244,6 +244,32 @@ def _parser() -> argparse.ArgumentParser:
         default=Path("."),
         help="This repository checkout (its clean commit is recorded; V2 4A).",
     )
+    short = commands.add_parser(
+        "short-term",
+        help="#711 short-term Futures signal quality: sandbox screens, then graduate.",
+    )
+    short.add_argument(
+        "--protocol", required=True, choices=("futures-short-term-quality-v1",)
+    )
+    short.add_argument(
+        "--stage",
+        required=True,
+        choices=("sandbox", "graduate"),
+        help="sandbox: screen the named ideas on 2021-2023 only (up to 12 in all); "
+        "graduate: apply the selection rule once and write the graduation record.",
+    )
+    short.add_argument(
+        "--data", type=Path, default=Path("research-data/futures/short-term")
+    )
+    short.add_argument("--ideas", type=Path, help="The named idea file (sandbox).")
+    short.add_argument("--margin-tiers", type=Path, help="IF1's margin file (sandbox).")
+    short.add_argument("--out", type=Path, default=Path("research-output/short-term"))
+    short.add_argument(
+        "--repo",
+        type=Path,
+        default=Path("."),
+        help="This repository checkout (its clean commit is recorded; V2 4A).",
+    )
     tiers = commands.add_parser(
         "if1-margin-tiers",
         help="Write the IF1 margin file from the carry file and the 8 perps' tier 1.",
@@ -548,6 +574,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"F-XS {candidate_id}: {item['status']} ({item['reason']})")
         print(f"wrote {args.out / 'futures-xs-trend-v1.json'} and Markdown")
         return 0
+    if args.command == "short-term":
+        return run_short_term_command(args)
     if args.command == "futures-vt":
         from trading_platform_api.research.provenance import ProvenanceError
         from trading_platform_api.research.vt_study import VALIDATE_NAME, run_validate
@@ -930,6 +958,43 @@ def run_recorder_pull_command(args: argparse.Namespace) -> int:
         print(f"{item['status']} {item['day']}{detail}")
     print("Recorded (OF5) — not evidence.")
     return 1 if any(item["status"] == "REJECTED" for item in results) else 0
+
+
+def run_short_term_command(args: argparse.Namespace) -> int:
+    """#711 part 1: research only; nothing here is a verdict or actionable."""
+    from trading_platform_api.research.provenance import ProvenanceError
+    from trading_platform_api.research.short_term import run_graduate, run_sandbox
+
+    try:
+        if args.stage == "sandbox":
+            if args.ideas is None or args.margin_tiers is None:
+                print("--ideas and --margin-tiers are required.", file=sys.stderr)
+                return 2
+            result = run_sandbox(
+                args.data, args.out, args.margin_tiers, args.ideas, repo=args.repo
+            )
+            for item in result["screened"]:
+                print(
+                    f"screened {item['name']} ({item['key']}): {item['trades']} trades"
+                )
+            print(
+                f"distinct ideas screened: {result['distinct_ideas']} of {result['cap']}"
+            )
+            print(
+                f"wrote {args.out / 'screens'} and {args.out / 'screened-ideas.jsonl'}"
+            )
+            return 0
+        record, digest = run_graduate(args.out, repo=args.repo)
+    except (StudyError, ProvenanceError) as exc:
+        print(f"short-term {args.stage} refused (fail closed): {exc}", file=sys.stderr)
+        return 1
+    if record["graduates"]:
+        filters = ", ".join(item["idea"] for item in record["filters"]) or "none"
+        print(f"graduates: score {record['score']['idea']}; filters {filters}")
+    else:
+        print(f"nothing graduates ({record['selection']['reason']})")
+    print(f"graduation record sha256 {digest}: post it on #516 before any 2024+ run")
+    return 0
 
 
 if __name__ == "__main__":
