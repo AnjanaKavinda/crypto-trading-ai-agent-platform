@@ -27,7 +27,7 @@ import re
 from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
 from hashlib import sha256
 from pathlib import Path
@@ -1506,8 +1506,14 @@ def build_margin_tiers(
     perp_path: Path,
     out_path: Path,
     p: IntradayProtocol = PROTOCOL,
+    effective_from: str | None = None,
 ) -> dict[str, Any]:
     """Write the IF1 margin file (owner-answer:if1-margin-tiers, #516).
+
+    ``effective_from`` (YYYY-MM-DD, optional) only widens the tiers' start
+    EARLIER than the IF1 warm-up start, with identical values, for a study
+    whose range begins before it (F-VT's 2020 holdout,
+    owner-answer:fvt-margin-dates on #516). Without it the file is unchanged.
 
     Carry Amendment 1 rule over all 13 symbols: the highest tier-1 maintenance
     rate and the smallest tier-1 cap among the carry file's five symbols and
@@ -1556,6 +1562,20 @@ def build_margin_tiers(
             f"Combined tier-1 cap {cap} USDT is below 4 x capital"
             f" ({p.capital_usdt * 4} USDT; carry Amendment 1)."
         )
+    start = p.warmup_start
+    if effective_from is not None:
+        try:
+            date.fromisoformat(effective_from)
+        except ValueError as exc:
+            raise StudyError(
+                f"--effective-from must be YYYY-MM-DD: {effective_from}"
+            ) from exc
+        if len(effective_from) != 10 or effective_from > p.warmup_start:
+            raise StudyError(
+                f"--effective-from {effective_from} may only move the start earlier"
+                f" than {p.warmup_start}."
+            )
+        start = effective_from
     document = {
         "source": source,
         "retrieved_at": perp["retrieved_at"],
@@ -1575,11 +1595,22 @@ def build_margin_tiers(
                 for symbol, (r, c) in sorted(inputs.items())
             },
             "combined": {"maintenance_rate": str(rate), "notional_cap": str(cap)},
+            **(
+                {
+                    "effective_from_widened": {
+                        "from": f"{p.warmup_start}T00:00:00Z",
+                        "to": f"{start}T00:00:00Z",
+                        "recorded_in": "owner-answer:fvt-margin-dates on #516",
+                    }
+                }
+                if start != p.warmup_start
+                else {}
+            ),
         },
         "tiers": [
             {
                 "symbol": symbol,
-                "effective_from": f"{p.warmup_start}T00:00:00Z",
+                "effective_from": f"{start}T00:00:00Z",
                 "effective_until": f"{p.holdout_end_exclusive}T00:00:00Z",
                 "notional_floor": "0",
                 "notional_cap": str(cap),
