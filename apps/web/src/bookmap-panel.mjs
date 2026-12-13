@@ -8,6 +8,7 @@
 // is no history before connect ("History needs the recorder (OF5)"). Live
 // view — not evidence: nothing is stored or sent.
 import { bookLevels } from "./live-feed.mjs";
+import { NOT_PULLED_TEXT, OUTSIDE_BOOK_TEXT, RECORDER_LABEL, UNVERIFIED_TEXT } from "./recorder-history.mjs";
 import { autoGroupMultiple, GROUPINGS, groupStep, heatReference, ladderRows, nextHeatReference, shortSize } from "./bookmap-data.mjs";
 import { autoPriceRange, axisLabel, BUBBLE_MIN_NOTIONALS, bubbleMaxPx, bubbleSize, nextBubbleReference, LABEL_PERCENTILE, mergeOverlappingBubbles, mergeSmallBubbles, MIN_WINDOW_MS, percentileRanks, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
 
@@ -74,6 +75,12 @@ export function bookmapWindow({ presetMs }) {
 // (with "no history" under it when that fits too), "upright", or "none"
 // (narrower than one text line).
 export const BEFORE_CONNECT_TEXT = "before connect";
+// #705 (review): the recorded book layer's cache key: the window step, the
+// connect time, the full price projection (mode, top, bottom) and the pane,
+// so any projection change (log, linear or %; pan, zoom or scale) redraws it.
+export function recordedLayerKey({ left, connectedAt, projection, heatH, width, ref, tableKey, count }) {
+  return [Math.floor(left / 5000), connectedAt, projection.effective, projection.top, projection.bottom, heatH, width, ref, tableKey, count].join("|");
+}
 export function beforeConnectLabel(context, x, heatH) {
   context.fillStyle = "#9aa7b5";
   context.font = "14px system-ui, sans-serif";
@@ -384,6 +391,74 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     for (let y = 0; y < heatH; y += 1) pixels[y * width + x] = pixels[y * width + x - 1];
   };
 
+  // #705: recorded book snapshots in [left, connectedAt), painted on an
+  // offscreen canvas (rebuilt when the window moves a 5 s step, the scale or
+  // the data change) and copied in; returns whether any snapshot was drawn.
+  let recordedLayer = null;
+  const drawRecordedBook = ({ x, left, connectedAt, timeToX, projection, heatH, market, symbol }) => {
+    const { priceToY } = projection;
+    const view = extras.recordedBook?.({ market, symbol, from: Math.floor(left / 5000) * 5000, to: connectedAt });
+    root.dataset.recordedBook = view?.status ?? "none";
+    if (!view || view.status !== "ready") return false;
+    const states = new Set(view.pages.map((page) => page.state));
+    const ok = view.snapshots.filter((item) => item.status === "OK");
+    root.dataset.recordedSnapshots = String(ok.length);
+    root.dataset.recordedGaps = String(view.snapshots.length - ok.length);
+    root.dataset.recordedPages = view.pages.map((page) => page.state).join(",");
+    const width = Math.max(1, Math.ceil(x));
+    const key = recordedLayerKey({ left, connectedAt, projection, heatH, width, ref, tableKey, count: view.snapshots.length });
+    if (!recordedLayer || recordedLayer.key !== key) {
+      const canvasEl = recordedLayer?.canvas ?? document.createElement("canvas");
+      canvasEl.width = width;
+      canvasEl.height = Math.max(1, Math.round(heatH));
+      const layer = canvasEl.getContext?.("2d");
+      if (layer && table) {
+        layer.clearRect(0, 0, canvasEl.width, canvasEl.height);
+        const scale = 1 / (ref || 1);
+        const every = 5000;
+        for (const snap of ok) {
+          const x0 = timeToX(snap.t);
+          const x1 = Math.min(x, timeToX(snap.t + every));
+          if (x1 <= 0 || x0 >= x) continue;
+          for (const [price, size] of snap.rows) {
+            if (!(size > 0)) continue;
+            const yTop = priceToY(price + view.row);
+            const yBottom = priceToY(price);
+            const v = table[Math.min(255, Math.floor(Math.sqrt(size * scale) * 255))];
+            layer.fillStyle = `rgb(${v & 255},${(v >>> 8) & 255},${(v >>> 16) & 255})`;
+            layer.fillRect(Math.max(0, x0), Math.min(yTop, yBottom), Math.max(1, x1 - Math.max(0, x0)), Math.max(1, Math.abs(yBottom - yTop)));
+          }
+        }
+      }
+      recordedLayer = { key, canvas: canvasEl };
+      root.dataset.recordedProjection = `${projection.effective}|${projection.top}|${projection.bottom}`;
+    }
+    if (ok.length) context.drawImage?.(recordedLayer.canvas, 0, 0);
+    // Labels: what this is, rows outside the recorded range, and the not-pulled / unverified pages.
+    context.font = "11px system-ui, sans-serif";
+    context.textAlign = "left";
+    const lines = [];
+    if (ok.length) lines.push([RECORDER_LABEL, "#c4b5fd"]);
+    if (states.has("not-pulled")) lines.push([`Recorded book: ${NOT_PULLED_TEXT}`, "#94a3b8"]);
+    if (states.has("unverified")) lines.push([`Recorded book: ${UNVERIFIED_TEXT}`, "#fca5a5"]);
+    if (states.has("error")) lines.push(["Recorded book: unreadable; nothing is drawn", "#fca5a5"]);
+    if (view.snapshots.length > ok.length) lines.push([`${view.snapshots.length - ok.length} GAP snapshot(s) left blank`, "#94a3b8"]);
+    const latest = ok.at(-1);
+    if (latest) {
+      const topY = priceToY(latest.hi + view.row);
+      const bottomY = priceToY(latest.lo);
+      if (Math.min(topY, bottomY) > 44) { context.fillStyle = "#64748b"; context.fillText(OUTSIDE_BOOK_TEXT, 6, Math.min(topY, bottomY) - 6); }
+      if (heatH - Math.max(topY, bottomY) > 18) { context.fillStyle = "#64748b"; context.fillText(OUTSIDE_BOOK_TEXT, 6, Math.max(topY, bottomY) + 14); }
+      root.dataset.recordedRange = `${latest.lo}-${latest.hi}`;
+    }
+    lines.forEach(([text, color], row) => {
+      context.fillStyle = "rgba(11,15,20,0.85)";
+      context.fillRect(4, 4 + row * 15, Math.min(x - 8, context.measureText(text).width + 8), 14);
+      context.fillStyle = color;
+      context.fillText(text, 8, 15 + row * 15);
+    });
+    return ok.length > 0 || lines.length > 0;
+  };
   const drawEmpty = (width, heightPx, text) => {
     context.fillStyle = "#0b0f14";
     context.fillRect(0, 0, width, heightPx);
@@ -524,6 +599,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     context.rect(0, 0, L.plotRight, L.heatH);
     context.clip();
     // #663 K12: before connect nothing exists: blank, hatched and labelled.
+    let recordedShown = false;
     root.dataset.beforeConnect = "0";
     root.dataset.beforeConnectLabel = "none";
     if (state.connectedAt && state.connectedAt > left) {
@@ -541,6 +617,10 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       context.clip();
       context.stroke();
       context.restore();
+      // #705: recorded (OF5) book history before connect (5 s snapshots, rows
+      // exactly as served, same colour scale as the live heat); GAP snapshots
+      // and rows outside the recorded range stay blank and labelled.
+      recordedShown = drawRecordedBook({ x, left, connectedAt: state.connectedAt, timeToX, projection, heatH: L.heatH, market: state.market, symbol: state.symbol });
       context.strokeStyle = "#5eead4";
       context.setLineDash([3, 3]);
       context.beginPath();
@@ -567,7 +647,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       // #667 M3: labelled whenever the blank area is there (it was only drawn
       // wider than 150 px, so in Scalp 2m or a narrow panel it vanished):
       // across when the words fit, else upright along the blank strip.
-      root.dataset.beforeConnectLabel = beforeConnectLabel(context, x, L.heatH);
+      root.dataset.beforeConnectLabel = recordedShown ? "recorded" : beforeConnectLabel(context, x, L.heatH);
     }
     // Last-trade line and bubbles (per 4 px bin and side) from the tape.
     let bubbles = 0;

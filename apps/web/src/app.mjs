@@ -23,6 +23,7 @@ import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refr
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT, ZOOM_STEP } from "./chart-engine.mjs";
 import { barData, candleVolumeProfile, footprintBars, footprintInitialBars, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, profileCandles, VP_TAG_GAP, vpStripWidth } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
+import { createRecorderHistory, mergeRecordedFootprint, recordedStatusText } from "./recorder-history.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
 import { afterWarmup, axisTitle, BOLLINGER_STYLE, legendPoint, loadLegendOpen, maPeriod, maWarmup, saveLegendOpen } from "./chart-readability.mjs";
@@ -1474,7 +1475,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const priceHeight = layoutState.fullscreen && main
     ? Math.max(280, window.innerHeight - 230 - panesHeight)
     : Math.max(ctx.compact ? 160 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
-  const footprintState = footprintLayer ? ctx.footprintState?.(snapshot) ?? null : null;
+  // #705: recorded (OF5) footprint for the candles on this chart (BTC / ETH), merged with the live cells.
+  const recordedView = footprintLayer ? ctx.recordedFootprint?.(snapshot, { from: Date.parse(allCandles[0].source.open_time), to: Date.parse(lastCandle.source.close_time) }) ?? null : null;
+  const footprintState = footprintLayer ? mergeRecordedFootprint(ctx.footprintState?.(snapshot) ?? null, recordedView) : null;
+  const recordedText = recordedView ? recordedStatusText(recordedView, ctx.recordedDays?.()) : null;
   const barsFor = footprintLayer ? (rows, candles) => footprintBars(rows, candles, footprintState?.footprint) : ctx.barsFor;
   const bars = barsFor ? barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
   // Bundle 13: about 15 candles on entering the footprint (fewer on a narrow plot); the user's zoom is kept after that.
@@ -1631,7 +1635,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       if (footprintLayer) {
         const right = width - ((ladderShown || footprintColumn) && !ctx.compact ? LADDER_STRIP : 0);
         if (ctx.needsCard) Object.assign(ctx.needsCard.root.style, { left: `${Math.round(width - LADDER_STRIP)}px`, width: `${LADDER_STRIP}px` });
-        const drawn = drawFootprint(document, geometry, footprintState, { step: ctx.footprintStep?.() ?? "auto", profile: footprintVp ? { right, width: footprintVpStrip } : null, label: main });
+        const drawn = drawFootprint(document, geometry, footprintState, { step: ctx.footprintStep?.() ?? "auto", profile: footprintVp ? { right, width: footprintVpStrip } : null, label: main, recordedText });
         ctx.footprintRowStep = drawn.rowStep;
         // The DOM ladder follows the footprint's row size.
         if (ctx.ladder && ladderState && ctx.ladderStep !== drawn.rowStep) {
@@ -1803,7 +1807,13 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     legendLine.append(line);
     ctx.depthLegend = line;
   }
-  legendLine.hidden = !rowsActive.length && !notDrawn && !depth && !footprintHidden.length;
+  // #705: the recorded (OF5) state on the Single footprint (days drawn, not pulled, unverified).
+  if (main && recordedText) {
+    const line = element("span", recordedText, "legend-label legend-recorded");
+    line.id = "chart-recorded-status";
+    legendLine.append(line);
+  }
+  legendLine.hidden = !rowsActive.length && !notDrawn && !depth && !footprintHidden.length && !(main && recordedText);
 
   // Pane headers: title, values and tools (collapse, move) on each sub-pane.
   host.paneHeaders = [];
@@ -2354,6 +2364,10 @@ export async function mountCharts({ desk }) {
   MAIN_CHART.offerLive = () => live.setEnabled(true);
   // Bundle 13: the Single footprint's cells: the live trades of this chart's
   // market, symbol and timeframe only (else none: nothing is estimated).
+  // #705: the recorded order-flow store (read-only API; redraws when a read lands).
+  const recorder = createRecorderHistory({ onChange: () => redrawChart() });
+  MAIN_CHART.recordedFootprint = (shown, range) => recorder.footprint({ market: futuresView() ? "futures" : "spot", symbol: shown?.symbol, timeframe: shown?.timeframe, ...range });
+  MAIN_CHART.recordedDays = () => recorder.days();
   MAIN_CHART.footprintState = (shown) => {
     if (!live.enabled()) return null;
     const state = live.state();
@@ -2467,7 +2481,9 @@ export async function mountCharts({ desk }) {
       document.querySelector(`[data-control="bookmap-tab-${instrumentId}"]`)?.focus();
     },
   };
-  const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn }, tabs: bookmapTabs });
+  // #705: recorded book history (5 s snapshots) for the Bookmap's before-connect area.
+  const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn }, tabs: bookmapTabs,
+    recordedBook: (range) => recorder.book(range) });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
     id, view: panelView, compact: true, height: 0, initialBars: 24,
     // #660 B3: the footprint's Reset goes to a readable zoom, not every candle (Bundle 13: renderChart sizes it).
@@ -2476,6 +2492,8 @@ export async function mountCharts({ desk }) {
     transparent: id === "liquidation",
     // Bundle 13: the footprint layer, its cells and the VP toggle (renderChart).
     footprintState: id === "footprint" ? () => (live.enabled() ? live.state() : null) : undefined,
+    recordedFootprint: id === "footprint" ? (shown, range) => recorder.footprint({ market: panelMarket(), symbol: shown?.symbol, timeframe: shown?.timeframe, ...range }) : undefined,
+    recordedDays: id === "footprint" ? () => recorder.days() : undefined,
     ladderNeedsLive: id === "footprint" ? () => ladderOn && !live.enabled() : undefined,
     offerLiveView: () => live.setEnabled(true),
     footprintStep: id === "footprint" ? () => footprintChoice : undefined,

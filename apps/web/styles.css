@@ -737,6 +737,14 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .footprint-vp-tag.vp-line-va { fill: #93c5fd; }
 .chart-container .footprint-live-label { fill: #67e8f9; font: 600 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
 .chart-container .footprint-live-label.needs-live { fill: #fbbf24; }
+/* #705: recorded (OF5) history on the footprint: GAP columns hatched (never filled), the recorded → live handover, the state line. */
+.chart-container .recorded-gap { fill-opacity: 1; stroke: #475569; stroke-width: .5; }
+.chart-container .recorded-gap-hatch { stroke: rgba(148,163,184,.35); stroke-width: 2; }
+.chart-container .recorded-gap-label { fill: #94a3b8; font: 600 9px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+.chart-container .recorded-until-line { stroke: #c4b5fd; stroke-width: 1; stroke-dasharray: 5 3; }
+.chart-container .recorded-until-label { fill: #c4b5fd; font: 600 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+.chart-container .footprint-cell.recorded { stroke: rgba(196,181,253,.45); }
+.chart-container .footprint-recorded-status { fill: #c4b5fd; font: 600 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
 .chart-container .footprint-vp-label { fill: #67e8f9; font: 600 9px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
 .chart-container .footprint-delta { font: 700 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
 .chart-container .footprint-delta.delta-up { fill: #7ee2a0; }
@@ -1178,3 +1186,6 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 /* #673 Futures decision: the direction group shows only for a trade intent. */
 .decision-direction[hidden] { display: none; }
 .futures-records { margin: .3rem 0; font-weight: 600; }
+
+/* #705: the recorded (OF5) state in the Single footprint legend. */
+.chart-container .legend-recorded { color: #c4b5fd; }
