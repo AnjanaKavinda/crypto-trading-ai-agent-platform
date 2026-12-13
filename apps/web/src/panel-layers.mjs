@@ -6,6 +6,7 @@
 import { bucketSize, liquidationModel, liquidationRows } from "./panel-models.mjs";
 import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_VP_LABEL, footprintCandle, footprintCoverage, footprintLayout, footprintProfile } from "./chart-series.mjs";
 import { roundHalfAway } from "./chart-readability.mjs";
+import { RECORDER_LABEL } from "./recorder-history.mjs";
 
 const SHORT_REASON = Object.freeze({ "before-connect": "before connect", partial: "partial", "outside-buffer": "outside buffer" });
 // Bundle 13: the before-connect label, on two lines.
@@ -95,12 +96,25 @@ export const footprintTextFits = (text, width, rowHeight) => rowHeight >= FOOTPR
 // groups its rows to it).
 export const FOOTPRINT_LIVE_LABEL = "Footprint — Live view — not evidence · cells = real trades since connect";
 export const FOOTPRINT_NEEDS_LIVE = "Footprint: turn on Live view — cells are drawn from real trades since connect (never estimated)";
-export function drawFootprint(document, g, state, { step: choice = "auto", profile = null, label = false } = {}) {
+// #705: recorded history (state.recorded, from mergeRecordedFootprint): past
+// candles get their REAL recorded cells (exactly as served); a GAP bar is a
+// hatched column labelled "GAP — N min not recorded", never filled; a dashed
+// "recorded until HH:MM | live" line marks the handover. Rows are a multiple
+// of the recorded row (1 USDT BTC, 0.1 USDT ETH) while recorded cells are
+// drawn. options.recordedText: the recorded state line (days, 404 / 422).
+export const RECORDED_GAP_TEXT = (minutes) => `GAP — ${minutes} min not recorded`;
+let gapPatternCount = 0;
+export function drawFootprint(document, g, state, { step: choice = "auto", profile = null, label = false, recordedText = null } = {}) {
+  const liveOn = Boolean(state) && state.liveConnected !== false;
+  const recorded = state?.recorded ?? null;
   // Bundle 13 (Single view): the live label, or what the footprint needs.
-  if (label) g.svg.append(svg(document, "text", { x: g.left + 48, y: g.priceTop + g.priceHeight - 8, class: `footprint-live-label${state ? "" : " needs-live"}` }, state ? FOOTPRINT_LIVE_LABEL : FOOTPRINT_NEEDS_LIVE));
+  if (label) g.svg.append(svg(document, "text", { x: g.left + 48, y: g.priceTop + g.priceHeight - 8, class: `footprint-live-label${liveOn ? "" : " needs-live"}` }, liveOn ? FOOTPRINT_LIVE_LABEL : FOOTPRINT_NEEDS_LIVE));
+  // The recorded state line (the Single chart shows it in its legend instead).
+  if (recordedText && !label) g.svg.append(svg(document, "text", { x: g.left + 48, y: g.priceTop + g.priceHeight - 8, class: "footprint-recorded-status" }, recordedText));
   connectLine(document, g, state, (ms) => `connected ${utc(ms).slice(0, 5)} UTC`, true);
   const footprint = state?.footprint ?? new Map();
-  const step = footprintStep(choice, g, footprint);
+  const auto = footprintStep(choice, g, footprint);
+  const step = recorded?.row > 0 ? Number((Math.ceil(auto / recorded.row - 1e-9) * recorded.row).toPrecision(12)) : auto;
   const pxPerPrice = g.priceHeight / Math.max(1e-12, g.priceMax - g.priceMin);
   const layout = footprintLayout({ slot: Math.max(4, g.spacing * 0.92), pxPerPrice, step });
   const group = svg(document, "g", { class: "footprint-layer", "data-bucket": layout.rowStep, "data-numbers": layout.numbers });
@@ -121,17 +135,43 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
   };
   let before = null;
   const shownCells = [];
+  let shownRecorded = 0;
+  let patternId = null;
+  const slots = new Map(); // candle open → centre (the handover is placed on the candle slots)
   g.candles.forEach((candle, index) => {
     const center = g.xOf(index);
     if (!Number.isFinite(center)) return;
-    const cells = footprint.get(Date.parse(candle.source.open_time));
-    const coverage = footprintCoverage({ openTime: Date.parse(candle.source.open_time), closeTime: Date.parse(candle.source.close_time) }, context);
+    const open = Date.parse(candle.source.open_time);
+    slots.set(open, center);
+    const cells = footprint.get(open);
+    const isRecorded = Boolean(cells && recorded?.cells?.get(open) === cells);
+    const gapMinutes = !cells?.size ? recorded?.gaps?.get(open) : undefined;
+    if (gapMinutes) {
+      // A recorded GAP: a hatched column, never filled.
+      if (!patternId) {
+        gapPatternCount += 1;
+        patternId = `recorded-gap-${gapPatternCount}`;
+        const pattern = svg(document, "pattern", { id: patternId, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+        pattern.append(svg(document, "line", { x1: 0, y1: 0, x2: 0, y2: 6, class: "recorded-gap-hatch" }));
+        group.append(pattern);
+      }
+      const left = center - g.spacing * 0.46;
+      const column = svg(document, "rect", { x: left, y: g.priceTop, width: Math.max(1, g.spacing * 0.92), height: g.priceHeight, class: "recorded-gap", fill: `url(#${patternId})`, "data-gap-minutes": gapMinutes, "data-open": open });
+      column.append(svg(document, "title", {}, `${RECORDED_GAP_TEXT(gapMinutes)} · ${RECORDER_LABEL}`));
+      group.append(column);
+      if (g.spacing >= 18) {
+        const text = svg(document, "text", { x: center, y: g.priceTop + 30, class: "recorded-gap-label", "text-anchor": "end", transform: `rotate(-90 ${center} ${g.priceTop + 30})` }, RECORDED_GAP_TEXT(gapMinutes));
+        group.append(text);
+      }
+      return;
+    }
+    const coverage = isRecorded ? { kind: "full", label: null } : footprintCoverage({ openTime: open, closeTime: Date.parse(candle.source.close_time) }, context);
     if (!cells?.size) {
       if (coverage.kind === "before-connect") before = { center };
       else if (coverage.label) (wide ? boundary : quiet).set(coverage.kind, wide ? { candle, center, coverage } : { center, label: coverage.label });
       return;
     }
-    if (center >= g.left && center <= g.left + g.plotWidth) shownCells.push(cells);
+    if (center >= g.left && center <= g.left + g.plotWidth) { shownCells.push(cells); if (isRecorded) shownRecorded += 1; }
     // A candle that started before connect: its cells only cover the time since.
     // Bundle 13b: on wide slots it is placed after the cells, above the top cell.
     const partial = coverage.kind === "partial";
@@ -164,11 +204,11 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
       const shade = (0.14 + 0.55 * Math.sqrt((row.bid + row.ask) / largest)).toFixed(3);
       const cell = svg(document, "rect", {
         x, y: top, width: layout.cellsWidth, height: h, style: `fill: rgba(59,130,246,${shade})`,
-        class: `footprint-cell${row.imbalance ? ` imbalance-${row.imbalance}` : ""}${row.poc ? " footprint-poc" : ""}`,
+        class: `footprint-cell${row.imbalance ? ` imbalance-${row.imbalance}` : ""}${row.poc ? " footprint-poc" : ""}${isRecorded ? " recorded" : ""}`,
         "data-bid": row.bid, "data-ask": row.ask, "data-low": row.low,
       });
       // Hover: the row's bid × ask (real trades since connect).
-      cell.append(svg(document, "title", {}, `${row.low}–${row.high}: bid ${row.bid} × ask ${row.ask} (trades since connect; live view, not evidence)`));
+      cell.append(svg(document, "title", {}, `${row.low}–${row.high}: bid ${row.bid} × ask ${row.ask} (${isRecorded ? RECORDER_LABEL : "trades since connect; live view, not evidence"})`));
       group.append(cell);
       const text = footprintCellText(row.bid, row.ask);
       if (footprintTextFits(text, layout.cellsWidth, layout.rowHeight)) {
@@ -223,8 +263,25 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
     const x = room ? Math.min(center, g.left + g.plotWidth - 4) : g.left + 4;
     group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${kind}`, "data-reason": kind, "text-anchor": room ? "end" : "start" }, room ? `${label} ←` : `← ${label}`));
   });
+  // The recorded → live handover: where the last recorded bar ends.
+  if (recorded?.until) {
+    const step = (recorded.minutes ?? 0) * 60_000;
+    const x = slots.has(recorded.until) ? slots.get(recorded.until) - g.spacing / 2
+      : slots.has(recorded.until - step) ? slots.get(recorded.until - step) + g.spacing / 2 : NaN;
+    if (x >= g.left && x <= rightEdge(g)) {
+      const handover = svg(document, "g", { class: "recorded-until", "data-until": recorded.until });
+      const text = `recorded until ${utc(recorded.until).slice(0, 5)} UTC${liveOn ? " | live" : ""}`;
+      handover.append(
+        svg(document, "line", { x1: x, x2: x, y1: g.priceTop, y2: g.priceTop + g.priceHeight, class: "recorded-until-line" }),
+        svg(document, "text", { x: x + 4, y: g.priceTop + g.priceHeight - 62, class: "recorded-until-label" }, text),
+      );
+      handover.firstChild.append(svg(document, "title", {}, `${text} · ${RECORDER_LABEL}`));
+      group.append(handover);
+    }
+  }
+  group.setAttribute("data-recorded", String(shownRecorded));
   g.svg.append(group);
-  if (profile) drawFootprintProfile(document, g, footprintProfile(shownCells, layout.rowStep), { ...profile, rowStep: layout.rowStep });
+  if (profile) drawFootprintProfile(document, g, footprintProfile(shownCells, layout.rowStep), { ...profile, rowStep: layout.rowStep, label: shownRecorded ? FOOTPRINT_VP_RECORDED_LABEL : FOOTPRINT_VP_LABEL });
   return { rowStep: layout.rowStep };
 }
 
@@ -236,10 +293,11 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
 // one row) only POC is labelled; otherwise the tags stack at least
 // VP_TAG_SPACING px apart (the lines stay at their prices).
 export const VP_TAG_SPACING = 11;
-export function drawFootprintProfile(document, g, vp, { right, width, rowStep = 0 }) {
+export const FOOTPRINT_VP_RECORDED_LABEL = "VP · recorded (OF5) + since connect";
+export function drawFootprintProfile(document, g, vp, { right, width, rowStep = 0, label = FOOTPRINT_VP_LABEL }) {
   const group = svg(document, "g", { class: "footprint-profile", "data-strip-left": right - width, "data-strip-right": right });
-  group.append(svg(document, "title", {}, `${FOOTPRINT_VP_LABEL}: real traded volume (bid + ask) per row, candles on screen. Live view — not evidence.`));
-  group.append(svg(document, "text", { x: right - 4, y: g.priceTop + g.priceHeight - 24, class: "footprint-vp-label", "text-anchor": "end" }, FOOTPRINT_VP_LABEL));
+  group.append(svg(document, "title", {}, `${label}: real traded volume (bid + ask) per row, candles on screen. ${label === FOOTPRINT_VP_LABEL ? "Live view" : "Recorded (OF5) and live view"} — not evidence.`));
+  group.append(svg(document, "text", { x: right - 4, y: g.priceTop + g.priceHeight - 24, class: "footprint-vp-label", "text-anchor": "end" }, label));
   if (!vp) { g.svg.append(group); return null; }
   group.setAttribute("data-poc", vp.poc);
   group.setAttribute("data-vah", vp.vah);
