@@ -1014,6 +1014,16 @@ def run_sandbox(
                 root, coin, checks[coin], window.end_ms, wanted
             ).items():
                 values[(coin, at)] = row
+        # Volatility-regime tercile cuts on every 2021-2023 base trade (1x),
+        # for the sealed report's descriptive results by regime (711-sealed 5).
+        regime = [
+            row["vol_regime"]
+            for row in values.values()
+            if row["vol_regime"] is not None
+        ]
+        regime_cuts = (
+            [str(c) for c in tercile_cuts(regime)] if len(regime) >= 3 else None
+        )
         lists: dict[str, dict[str, list[BaseTrade]]] = {
             "base": {c: base[c]["1x"] for c in COINS}
         }
@@ -1045,6 +1055,7 @@ def run_sandbox(
                     "study": STUDY_ID,
                     "code_commit": commit,
                     "inputs_sha256": inputs_sha256,
+                    "regime_cuts": {"vol_regime": regime_cuts},
                     "window": {
                         "start": SANDBOX_START,
                         "end_exclusive": SANDBOX_END_EXCLUSIVE,
@@ -1200,6 +1211,7 @@ def run_graduate(
         "screened_ideas_log_sha256": sha256((out / LOG_NAME).read_bytes()).hexdigest(),
         "base_trades_sha256": sha256((out / BASE_TRADES_NAME).read_bytes()).hexdigest(),
         "inputs_sha256": base_file["inputs_sha256"],
+        "regime_cuts": base_file.get("regime_cuts"),
         "ideas": [
             {k: row[k] for k in ("name", "key", "description", "screen_sha256")}
             for row in {r["key"]: r for r in log}.values()

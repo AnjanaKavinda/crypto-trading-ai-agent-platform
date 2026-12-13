@@ -1,0 +1,268 @@
+"""#711 part 2: the sealed stage of futures-short-term-quality-v1.
+
+All candles, marks, funding, taker volumes, records and ledger rows here are
+SYNTHETIC; nothing is real market data and no result here is a study result.
+"""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_intraday_futures import PROTOCOL as TEST_IF1
+from test_intraday_futures import write_data, write_margins
+from test_short_term_711 import COMMIT, add_taker, git
+from trading_platform_api.research import intraday_futures as if1
+from trading_platform_api.research import short_term as st
+from trading_platform_api.research import short_term_sealed as sm
+from trading_platform_api.research import trial_ledger
+from trading_platform_api.research.carry_inputs import load_margin_schedule
+from trading_platform_api.research.report import StudyError
+
+D = Decimal
+
+
+def record(**overrides: Any) -> dict[str, Any]:
+    """A SYNTHETIC graduation record: score taker_1 (strong T3), no filter."""
+    value = {
+        "study": st.STUDY_ID,
+        "graduates": True,
+        "ideas_screened": 3,
+        "score": {
+            "idea": "taker1-base",
+            "feature": "taker_1",
+            "exit": "base",
+            "cuts": ["-0.05", "0.05"],
+            "strong": "T3",
+            "weak": "T1",
+        },
+        "filters": [],
+        "regime_cuts": {"vol_regime": ["0.8", "1.2"]},
+    }
+    value.update(overrides)
+    return value
+
+
+def write_record(path: Path, **overrides: Any) -> str:
+    path.write_text(json.dumps(record(**overrides)))
+    return sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def btc_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(st, "COINS", ("BTCUSDT",))
+
+
+def _data(tmp_path: Path):
+    write_data(tmp_path)
+    add_taker(tmp_path)
+    margins = load_margin_schedule(write_margins(tmp_path / "m.json"), TEST_IF1.symbols)
+    checks, problems = if1.preflight(tmp_path, margins, TEST_IF1)
+    assert problems == []
+    checks["BTCUSDT"]["klines_1h"] = if1.check_file(
+        if1.kline_path(tmp_path, "BTCUSDT", "klines", "1h"), "BTCUSDT", "klines", "1h"
+    )
+    window = if1.SetWindow(
+        "sealed", if1._ms(TEST_IF1.development_start), if1._ms(TEST_IF1.holdout_start)
+    )
+    return checks, margins, window
+
+
+# -------------------------------------------------------------------- preflight
+
+
+def test_record_must_match_the_posted_sha_and_graduate(tmp_path: Path) -> None:
+    path = tmp_path / "record.json"
+    digest = write_record(path)
+    assert sm.load_record(path, digest)["graduates"] is True
+    with pytest.raises(StudyError, match="posted on #516"):
+        sm.load_record(path, "0" * 64)
+    nothing = tmp_path / "nothing.json"
+    with pytest.raises(StudyError, match="nothing graduated"):
+        sm.load_record(nothing, write_record(nothing, graduates=False))
+
+
+def test_trials_are_ledger_plus_screened_ideas(tmp_path: Path) -> None:
+    rows, _ = trial_ledger.load()
+    assert sm.ledger_trials(record()) == trial_ledger.trial_count(rows) + 3
+    own = trial_ledger.next_row(
+        rows,
+        study_id=st.STUDY_ID,
+        protocol_id=st.STUDY_ID,
+        protocol_version="1",
+        candidate="SYNTHETIC-1",
+        strategy_id="synthetic-1",
+        strategy_version="1",
+        strategy_sha256=None,
+        market="usdm",
+        timeframe="1h",
+        data_set="SYNTHETIC test row",
+        run_date="2026-12-13",
+        verdict="FAIL",
+        report_sha256=None,
+        code_commit=None,
+        counts_toward_n=True,
+        source="https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7676986156",
+        note="SYNTHETIC test row.",
+    )
+    path = tmp_path / "ledger.jsonl"
+    path.write_text(trial_ledger.render([*rows, own]), encoding="ascii")
+    with pytest.raises(StudyError, match="not the record's 3"):
+        sm.ledger_trials(record(), path)  # 1 own row, 3 screened ideas
+    assert (
+        sm.ledger_trials(record(ideas_screened=1), path)
+        == trial_ledger.trial_count(rows) + 1
+    )
+
+
+def test_sealed_runs_once_through_a_claim_after_the_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, out = tmp_path / "data", tmp_path / "out"
+    data.mkdir()
+    path = tmp_path / "record.json"
+    digest = write_record(path)
+    margins = write_margins(tmp_path / "m.json")
+    monkeypatch.setattr(sm, "load_margin_schedule", lambda *_: None)
+    monkeypatch.setattr(sm, "sealed_checks", lambda *_: {})
+    monkeypatch.setattr(st, "identity_check", lambda *a, **k: [{"match": True}])
+    calls = []
+
+    def fake_evaluate(*args: Any) -> dict[str, Any]:
+        assert (data / sm.CLAIM_NAME).exists()  # claimed before any evaluation
+        calls.append(args)
+        return {"verdict": "UNDERPOWERED", "reasons": ["SAMPLE_MINIMUM_NOT_MET"]}
+
+    monkeypatch.setattr(sm, "evaluate", fake_evaluate)
+    report_path = tmp_path / "if1.json"
+    # a record that does not match: refused, nothing claimed
+    with pytest.raises(StudyError):
+        sm.run_sealed(
+            data, out, margins, path, "0" * 64, report_path, repo=tmp_path, git=git
+        )
+    assert not (data / sm.CLAIM_NAME).exists()
+    report = sm.run_sealed(
+        data, out, margins, path, digest, report_path, repo=tmp_path, git=git
+    )
+    assert report["actionable"] is False and report["code_commit"] == COMMIT
+    assert json.loads((out / sm.REPORT_NAME).read_text())["verdict"] == "UNDERPOWERED"
+    with pytest.raises(StudyError, match="already claimed"):
+        sm.run_sealed(
+            data, out, margins, path, digest, report_path, repo=tmp_path, git=git
+        )
+    assert len(calls) == 1
+
+
+# ------------------------------------------------------------- book and tests
+
+
+def test_book_reproduces_every_replayed_trade(tmp_path: Path, btc_only: None) -> None:
+    checks, margins, window = _data(tmp_path)
+    trades = st.base_trades(tmp_path, "BTCUSDT", checks["BTCUSDT"], window, margins)
+    for level in st.LEVELS:
+        run = sm.run_book(
+            tmp_path, checks, margins, window, {"BTCUSDT": trades[level]}, level
+        )
+        assert [(t.entry_ms, t.exit_ms, t.net_return) for t in run.trades] == [
+            (t.entry_ms, t.exit_ms, t.net) for t in trades[level]
+        ]
+        # one equity value per UTC day close in the window, from 1,000 USDT
+        days = (window.end_ms - window.start_ms) // sm.DAY_MS
+        assert run.daily_equity[0] == D(1000) and len(run.daily_equity) == days + 1
+        assert len(run.returns) == days
+    subset = {"BTCUSDT": trades["1x"][::2]}
+    run = sm.run_book(tmp_path, checks, margins, window, subset, "1x")
+    assert len(run.trades) == len(subset["BTCUSDT"])
+
+
+def test_evaluate_trades_only_the_strong_tier(tmp_path: Path, btc_only: None) -> None:
+    checks, margins, window = _data(tmp_path)
+    result = sm.evaluate(tmp_path, checks, margins, record(), trials=31, window=window)
+    base = result["base"]["1x"]["trades"]
+    kept = result["filtered"]["1x"]["trades"]
+    tiers = result["tier_test"]["trades"]
+    assert kept == tiers["strong"] and base >= kept
+    assert result["quantile"] == D("0.05") / 31
+    assert result["random_filter_control"]["draws"] == 1000
+    # a one-month SYNTHETIC window cannot reach the 100-trade minimum
+    assert result["verdict"] == "UNDERPOWERED"
+    assert result["reasons"] == ["SAMPLE_MINIMUM_NOT_MET"]
+    assert set(result["by_group"]["base"]) == {"regime", "year", "coin", "side"}
+
+
+def test_tier_test_outcomes() -> None:
+    def tier(status: str, strong: str, weak: str, lower: str | None) -> dict[str, Any]:
+        return {
+            "status": status,
+            "mean_result": {"strong": D(strong), "weak": D(weak)},
+            "lower_bound": None if lower is None else D(lower),
+        }
+
+    assert sm.tier_outcome(tier("INCONCLUSIVE", "0.01", "0", None)) == "UNDERPOWERED"
+    assert sm.tier_outcome(tier("FAIL", "0.001", "0.002", "-0.01")) == "FAIL"
+    assert sm.tier_outcome(tier("FAIL", "0.003", "0.001", "-0.001")) == "UNDERPOWERED"
+    assert sm.tier_outcome(tier("PASS", "0.003", "0.001", "0.0005")) == "PASS"
+
+
+def good_result(**changes: Any) -> dict[str, Any]:
+    one = {
+        "trades": 150,
+        "days": 1069,
+        "mean_daily_net_return": D("0.001"),
+        "expectancy": D("0.004"),
+        "max_drawdown": D("0.1"),
+        "liquidations": 0,
+        "annualised_sharpe": D("1.9"),
+    }
+    value: dict[str, Any] = {
+        "filtered": {"1x": dict(one), "1.5x": dict(one)},
+        "random_filter_control": {"status": "PASS"},
+        "paired_edge_test": {"status": "PASS"},
+        "tier_test_outcome": "PASS",
+        "edge_lower_bound": D("0.0001"),
+    }
+    for key, item in changes.items():
+        if key == "one":
+            value["filtered"]["1x"].update(item)
+        else:
+            value[key] = item
+    return value
+
+
+def test_verdict_order() -> None:
+    assert sm.verdict(good_result()) == ("PASS_TO_FORWARD", [])
+    assert (
+        sm.verdict(good_result(unavailable="MARK_GAP_WHILE_HELD"))[0] == "UNAVAILABLE"
+    )
+    assert sm.verdict(good_result(one={"trades": 99})) == (
+        "UNDERPOWERED",
+        ["SAMPLE_MINIMUM_NOT_MET"],
+    )
+    # owner-answer:711-sealed 1: Sharpe < 0.5 with positive net is a FAIL
+    assert sm.verdict(good_result(one={"annualised_sharpe": D("0.4")})) == (
+        "FAIL",
+        ["SHARPE_BELOW_0.5"],
+    )
+    assert sm.verdict(good_result(tier_test_outcome="FAIL")) == ("FAIL", ["TIER_TEST"])
+    failing = good_result(
+        tier_test_outcome="UNDERPOWERED", random_filter_control={"status": "FAIL"}
+    )
+    assert sm.verdict(failing) == ("FAIL", ["RANDOM_FILTER_CONTROL"])  # FAIL first
+    assert sm.verdict(good_result(tier_test_outcome="UNDERPOWERED")) == (
+        "UNDERPOWERED",
+        ["TIER_TEST"],
+    )
+    assert sm.verdict(good_result(edge_lower_bound=D("-0.0001"))) == (
+        "UNDERPOWERED",
+        ["EDGE_TEST"],
+    )
+    assert sm.verdict(good_result(one={"max_drawdown": D("0.3"), "liquidations": 1}))[
+        1
+    ] == [
+        "MAX_DRAWDOWN",
+        "LIQUIDATION",
+    ]
