@@ -245,6 +245,17 @@ def make_sandbox_inputs(source_root: Path, out: Path) -> dict[str, Any]:
     return record
 
 
+def load_margins(path: Path) -> MarginSchedule:
+    """IF1's margin file, read with IF1's own symbol list (#711).
+
+    The study reuses IF1's file, which holds tiers for all 13 IF1 symbols;
+    reading it with only BTCUSDT and ETHUSDT refused the other 11 symbols'
+    tiers as invalid. A tier for a symbol outside IF1's list is still
+    refused, and BTCUSDT and ETHUSDT coverage over the study's dates is
+    checked by the stage's input checks."""
+    return load_margin_schedule(path, if1.PROTOCOL.symbols)
+
+
 def sandbox_checks(
     root: Path, margins: MarginSchedule
 ) -> dict[str, dict[str, if1.FileCheck]]:
@@ -993,9 +1004,9 @@ def run_sandbox(
     if (out / GRADUATION_NAME).exists():
         raise StudyError("The graduation record exists: the sandbox is closed.")
     check_cap(read_log(out), ideas, commit)  # before anything is read or computed
+    margins = load_margins(margin_path)
     inputs = make_sandbox_inputs(data, out)
     root = out / SANDBOX_INPUTS
-    margins = load_margin_schedule(margin_path, COINS)
     # One provenance fingerprint for this run: every input (source and cut
     # copy sha256) and the margin file; graduate requires it to be shared.
     inputs["margin_file_sha256"] = sha256(margin_path.read_bytes()).hexdigest()

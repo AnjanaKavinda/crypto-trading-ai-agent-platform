@@ -127,7 +127,7 @@ def test_sealed_runs_once_through_a_claim_after_the_preflight(
     path = tmp_path / "record.json"
     digest = write_record(path)
     margins = write_margins(tmp_path / "m.json")
-    monkeypatch.setattr(sm, "load_margin_schedule", lambda *_: None)
+    monkeypatch.setattr(st, "load_margins", lambda *_: None)
     monkeypatch.setattr(sm, "sealed_checks", lambda *_: {})
     monkeypatch.setattr(st, "identity_check", lambda *a, **k: [{"match": True}])
     monkeypatch.setattr(sm, "prepare_base", lambda *a, **k: "PREPARED")
@@ -300,7 +300,7 @@ def test_base_books_are_proven_before_the_claim_and_reused(
     data, out = tmp_path, tmp_path / "out"
     path = tmp_path / "record.json"
     digest = write_record(path)
-    monkeypatch.setattr(sm, "load_margin_schedule", lambda *_: margins)
+    monkeypatch.setattr(st, "load_margins", lambda *_: margins)
     monkeypatch.setattr(sm, "sealed_checks", lambda *_: checks)
     monkeypatch.setattr(st, "identity_check", lambda *a, **k: [])
     monkeypatch.setattr(sm, "sealed_window", lambda: window)
@@ -326,7 +326,7 @@ def test_a_failure_after_the_claim_is_recorded_as_unavailable(
     path = tmp_path / "record.json"
     digest = write_record(path)
     margins = write_margins(tmp_path / "m.json")
-    monkeypatch.setattr(sm, "load_margin_schedule", lambda *_: None)
+    monkeypatch.setattr(st, "load_margins", lambda *_: None)
     monkeypatch.setattr(sm, "sealed_checks", lambda *_: {})
     monkeypatch.setattr(st, "identity_check", lambda *a, **k: [])
     monkeypatch.setattr(sm, "prepare_base", lambda *a, **k: None)
