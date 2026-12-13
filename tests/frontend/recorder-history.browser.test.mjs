@@ -220,7 +220,7 @@ test("#705: Single footprint (Futures BTC 1h): recorded cells exactly as served,
       return [...document.querySelectorAll("#chart-container .footprint-cell")].filter((n) => gaps.some(([a, b]) => Number(n.getAttribute("x")) >= a && Number(n.getAttribute("x")) < b)).length;
     });
     assert.equal(cellsInGap, 0, "a GAP slot has no cells");
-    assert.match(drawn.status, /^recorded \(OF5\) — not evidence · 2 days drawn · \d+ not pulled yet — run recorder-pull · 1 unverified \(nothing drawn\) · Recorded days: 2 \(last \d{4}-\d{2}-\d{2}\)$/);
+    assert.match(drawn.status, /^recorded \(OF5\) — not evidence · 2 days drawn · \d+ days? not pulled yet — run recorder-pull · 1 unverified \(nothing drawn\) · Recorded days: 2 \(last \d{4}-\d{2}-\d{2}\)$/);
     assert.match(drawn.handover, /^recorded until \d\d:\d\d UTC$/, "live off: no '| live'");
     // The handover line sits on the boundary of the first unrecorded candle (its GAP slot), not elsewhere.
     const placed = await page.evaluate(() => {

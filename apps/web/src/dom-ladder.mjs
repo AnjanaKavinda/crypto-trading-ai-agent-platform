@@ -20,6 +20,16 @@ export function saveLadderOn(storage, on) {
   try { storage?.setItem(LADDER_KEY, on ? "on" : "off"); } catch { /* convenience only */ }
 }
 
+// Polish #2: a ladder size. From 0.001 up (and a true zero) it is shortSize;
+// a smaller non-zero size (Spot BTC rests 0.00011 lots) shows two significant
+// digits instead of "0.000" (never rounded to zero). The exact book value, rounded only.
+export function ladderSize(value) {
+  const number = Math.abs(value);
+  if (!Number.isFinite(number) || number === 0 || number >= 0.001) return shortSize(value);
+  const decimals = Math.min(20, Math.ceil(-Math.log10(number)) + 1);
+  return value.toFixed(decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+}
+
 // Bars drawn on a 2D context in the strip [x, x + width): each row spans
 // exactly the price group's [y(low + step), y(low)] on the chart's scale.
 // #635 C8: a size label is skipped when it would overlap a neighbour's (the
@@ -42,7 +52,7 @@ export function drawLadderRows(context, rows, { x, width, height, lastY = null }
     if (labelled.has(row)) {
       context.fillStyle = "#f8fafc";
       context.textAlign = "left";
-      context.fillText(shortSize(row.size), x + 3, row.y + row.height / 2);
+      context.fillText(ladderSize(row.size), x + 3, row.y + row.height / 2);
     }
   }
   // Bundle 13: the current price marker (last trade, else the book mid) across the strip.
@@ -147,7 +157,7 @@ export function createPowerBox({ document, onTape = null, onLive = null, ticks =
     target.bid.style.width = `${percent.bid}%`;
     target.ask.style.width = `${percent.ask}%`;
     target.percent.textContent = `${percent.bid}/${percent.ask}`;
-    target.text.textContent = `${leftLabel} ${shortSize(left)} ${percent.bid}% · ${rightLabel} ${shortSize(right)} ${percent.ask}%`;
+    target.text.textContent = `${leftLabel} ${ladderSize(left)} ${percent.bid}% · ${rightLabel} ${ladderSize(right)} ${percent.ask}%`;
     target.row.dataset.bid = String(percent.bid);
     target.row.dataset.ask = String(percent.ask);
   };
@@ -277,12 +287,15 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
   host.stage.before(power.root);
   let lastDraw = 0;
   let pending = null;
+  let destroyed = false;
   const ladder = {
     canvas,
     power,
     rows: [],
     // state: the live feed state; step: the price grouping; strip: px.
     update(state, { step, strip = LADDER_STRIP } = {}) {
+      // Polish #3: a throttled update left over after destroy() draws nothing (and never re-reserves the strip).
+      if (destroyed) return;
       const nowMs = Date.now();
       if (nowMs - lastDraw < MIN_INTERVAL_MS) {
         pending ??= setTimeout(() => { pending = null; ladder.update(state, { step, strip }); }, MIN_INTERVAL_MS);
@@ -299,6 +312,7 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
       // The bars are drawn above the column; the strip above the chart keeps its details (N, T&S).
       power.root.classList.toggle("power-in-column", visible);
       if (outside) host.setRightGutter?.(visible ? strip : 0);
+      else host.setLadderStrip?.(visible ? strip : 0);
       if (!visible) { ladder.rows = []; return; }
       const width = strip;
       const height = Math.round(g.paneHeight);
@@ -326,7 +340,7 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
       power.update({ book: state.book, tape: state.tape });
       column.set({ ...power.values(), symbol: state.symbol });
     },
-    destroy() { canvas.remove(); column.root.remove(); power.root.remove(); if (outside) host.setRightGutter?.(0); },
+    destroy() { destroyed = true; clearTimeout(pending); pending = null; canvas.remove(); column.root.remove(); power.root.remove(); if (outside) host.setRightGutter?.(0); else host.setLadderStrip?.(0); },
   };
   return ladder;
 }
