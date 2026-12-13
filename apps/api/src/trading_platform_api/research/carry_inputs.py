@@ -181,6 +181,11 @@ def _futures_rows(
         if not GOLD_KEYS <= extra:
             raise StudyError(f"{path.name}: provenance mismatch")
         extra = extra - GOLD_KEYS
+    # F-VT (#679): a perpetual-only fetch that skipped the premium index says
+    # so; a premium file can never carry it.
+    skipped = meta.get("premium") == "skipped" and dataset != "premium"
+    if skipped:
+        extra = extra - {"premium"}
     if extra and (
         dataset != "funding"
         or extra != snap_keys
@@ -191,7 +196,10 @@ def _futures_rows(
     if (
         not header.startswith("# ")
         or len(meta)
-        != 6 + len(extra) + (len(GOLD_KEYS) if symbol in LISTED_SYMBOLS else 0)
+        != 6
+        + len(extra)
+        + (len(GOLD_KEYS) if symbol in LISTED_SYMBOLS else 0)
+        + int(skipped)
         or meta["venue"] != "BINANCE-USDM"
         or meta["symbol"] != symbol
         or meta["dataset"] != dataset
