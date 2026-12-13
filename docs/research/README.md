@@ -1488,7 +1488,7 @@ The study was pre-registered in `claude-question:short-term-prereg` on #516 and 
   --ideas research-output/short-term-ideas.json --out research-output/short-term
 ```
 
-Each screen writes `<out>/screens/<name>.json`. It lists trades, net return per trade at 1× and win rate by tier, overall, per year, per coin and per year×coin. There are no verdicts. The base trade lists and their digests are in `<out>/base-trades-2021-2023.json`.
+Each screen writes `<out>/screens/<name>-<sha256 prefix>.json`, which is never overwritten: a re-screen writes a new file. Each log row records the run's inputs fingerprint (every source and cut-copy sha256, plus the margin file). `graduate` refuses unless the screens and the base trades share one commit and one fingerprint. It lists trades, net return per trade at 1× and win rate by tier, overall, per year, per coin and per year×coin. There are no verdicts. The base trade lists and their digests are in `<out>/base-trades-2021-2023.json`.
 
 **Graduate: once.** The selection rule is fixed in `owner-answer:711-ambiguities` 3–6.
 - **Score.** The score is the idea whose strong-minus-weak net return per trade is above zero in all six year×coin cells, with the largest pooled difference. The strong end is the better end, chosen on 2021–2023:

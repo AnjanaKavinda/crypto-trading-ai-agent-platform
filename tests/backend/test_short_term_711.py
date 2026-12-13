@@ -370,7 +370,9 @@ def test_selection_rule_score_filters_and_nothing_graduates() -> None:
 def test_graduation_record_is_written_once_with_its_digest(tmp_path: Path) -> None:
     out = tmp_path / "out"
     (out / "screens").mkdir(parents=True)
-    (out / st.BASE_TRADES_NAME).write_text(json.dumps({"code_commit": COMMIT}))
+    (out / st.BASE_TRADES_NAME).write_text(
+        json.dumps({"code_commit": COMMIT, "inputs_sha256": "i" * 64})
+    )
     screen = {
         **fake_screen(
             "taker_1",
@@ -387,6 +389,7 @@ def test_graduation_record_is_written_once_with_its_digest(tmp_path: Path) -> No
             "name": "taker1-base",
             "key": "taker_1@base",
             "code_commit": COMMIT,
+            "inputs_sha256": "i" * 64,
             "description": "SYNTHETIC",
             "screen_file": "screens/taker1-base.json",
             "screen_sha256": sha256(text.encode()).hexdigest(),
@@ -450,7 +453,9 @@ def test_rescreen_only_at_the_same_commit_and_graduate_refuses_mixed(
         st.check_cap(log, [idea], "d" * 40)
     out = tmp_path / "out"
     (out / "screens").mkdir(parents=True)
-    (out / st.BASE_TRADES_NAME).write_text(json.dumps({"code_commit": "d" * 40}))
+    (out / st.BASE_TRADES_NAME).write_text(
+        json.dumps({"code_commit": "d" * 40, "inputs_sha256": "i" * 64})
+    )
     text = json.dumps(
         fake_screen(
             "taker_1",
@@ -465,11 +470,54 @@ def test_rescreen_only_at_the_same_commit_and_graduate_refuses_mixed(
             "name": "t",
             "key": "taker_1@base",
             "code_commit": COMMIT,
+            "inputs_sha256": "i" * 64,
             "description": "SYNTHETIC",
             "screen_file": "screens/t.json",
             "screen_sha256": sha256(text.encode()).hexdigest(),
         },
     )
     with pytest.raises(StudyError, match="different code commits"):
+        st.run_graduate(out, repo=tmp_path, git=git)
+    assert not (out / st.GRADUATION_NAME).exists()
+
+
+# ------------------------------------------------------------- Codex #712
+
+
+def test_screens_are_immutable_and_graduate_refuses_mixed_inputs(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "screens"
+    folder.mkdir()
+    first, one = st.write_screen(folder, "idea", '{"a": 1}')
+    second, two = st.write_screen(folder, "idea", '{"a": 2}')  # a re-screen
+    assert first != second and first.read_text() == '{"a": 1}'  # never overwritten
+    assert st.write_screen(folder, "idea", '{"a": 1}') == (first, one)  # identical
+    out = tmp_path / "out"
+    (out / "screens").mkdir(parents=True)
+    (out / st.BASE_TRADES_NAME).write_text(
+        json.dumps({"code_commit": COMMIT, "inputs_sha256": "j" * 64})
+    )
+    text = json.dumps(
+        fake_screen(
+            "taker_1",
+            "base",
+            {"T1": cells("-0.001"), "T2": cells("0"), "T3": cells("0.002")},
+        )
+    )
+    path, digest = st.write_screen(out / "screens", "t", text)
+    st.append_log(
+        out,
+        {
+            "name": "t",
+            "key": "taker_1@base",
+            "code_commit": COMMIT,
+            "inputs_sha256": "i" * 64,  # screened on other inputs (or margin file)
+            "description": "SYNTHETIC",
+            "screen_file": f"screens/{path.name}",
+            "screen_sha256": digest,
+        },
+    )
+    with pytest.raises(StudyError, match="different inputs"):
         st.run_graduate(out, repo=tmp_path, git=git)
     assert not (out / st.GRADUATION_NAME).exists()

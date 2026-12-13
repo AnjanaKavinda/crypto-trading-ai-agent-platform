@@ -996,6 +996,12 @@ def run_sandbox(
     inputs = make_sandbox_inputs(data, out)
     root = out / SANDBOX_INPUTS
     margins = load_margin_schedule(margin_path, COINS)
+    # One provenance fingerprint for this run: every input (source and cut
+    # copy sha256) and the margin file; graduate requires it to be shared.
+    inputs["margin_file_sha256"] = sha256(margin_path.read_bytes()).hexdigest()
+    inputs_sha256 = sha256(
+        json.dumps(inputs, sort_keys=True).encode("utf-8")
+    ).hexdigest()
     checks = sandbox_checks(root, margins)
     window = sandbox_window()
     with localcontext() as context:
@@ -1038,6 +1044,7 @@ def run_sandbox(
                     "label": LABEL,
                     "study": STUDY_ID,
                     "code_commit": commit,
+                    "inputs_sha256": inputs_sha256,
                     "window": {
                         "start": SANDBOX_START,
                         "end_exclusive": SANDBOX_END_EXCLUSIVE,
@@ -1078,8 +1085,7 @@ def run_sandbox(
                 **result,
             }
             text = _dump(body)
-            path = folder / f"{idea.name}.json"
-            path.write_text(text, encoding="utf-8", newline="\n")
+            path, text_sha = write_screen(folder, idea.name, text)
             append_log(
                 out,
                 {
@@ -1092,7 +1098,8 @@ def run_sandbox(
                     "screened_at": stamp,
                     "code_commit": commit,
                     "screen_file": f"screens/{path.name}",
-                    "screen_sha256": sha256(text.encode("utf-8")).hexdigest(),
+                    "screen_sha256": text_sha,
+                    "inputs_sha256": inputs_sha256,
                 },
             )
             done.append({"name": idea.name, "key": idea.key, "trades": len(trades)})
@@ -1103,6 +1110,20 @@ def run_sandbox(
         "cap": MAX_IDEAS,
         "digests": digests,
     }
+
+
+def write_screen(folder: Path, name: str, text: str) -> tuple[Path, str]:
+    """Immutable per screening: the file name carries the content's sha256, so a
+    re-screen never overwrites an earlier logged screen (Codex #712)."""
+    digest_ = sha256(text.encode("utf-8")).hexdigest()
+    path = folder / f"{name}-{digest_[:16]}.json"
+    try:
+        with path.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    except FileExistsError:
+        if path.read_text("utf-8") != text:
+            raise StudyError(f"{path} exists with other content") from None
+    return path, digest_
 
 
 def _latest_screens(
@@ -1153,18 +1174,17 @@ def run_graduate(
     screens, log = _latest_screens(out)
     latest = {row["key"]: row for row in log}
     try:
-        base_commit = json.loads((out / BASE_TRADES_NAME).read_text("utf-8")).get(
-            "code_commit"
-        )
+        base_file = json.loads((out / BASE_TRADES_NAME).read_text("utf-8"))
     except (OSError, ValueError):
-        base_commit = None
-    commits = {row.get("code_commit") for row in latest.values()} | {base_commit}
-    if len(commits) != 1 or None in commits:
-        raise StudyError(
-            "graduate refused: the screens and the base trades come from different"
-            f" code commits ({', '.join(sorted(str(c) for c in commits))}); nothing"
-            " was written"
-        )
+        base_file = {}
+    for field, what in (("code_commit", "code commits"), ("inputs_sha256", "inputs")):
+        found = {row.get(field) for row in latest.values()} | {base_file.get(field)}
+        if len(found) != 1 or None in found:
+            raise StudyError(
+                "graduate refused: the screens and the base trades come from"
+                f" different {what} ({', '.join(sorted(str(c) for c in found))});"
+                " nothing was written"
+            )
     with localcontext() as context:
         context.prec = PRECISION
         choice = select(screens)
@@ -1179,6 +1199,7 @@ def run_graduate(
         "ideas_screened": len({row["key"] for row in log}),
         "screened_ideas_log_sha256": sha256((out / LOG_NAME).read_bytes()).hexdigest(),
         "base_trades_sha256": sha256((out / BASE_TRADES_NAME).read_bytes()).hexdigest(),
+        "inputs_sha256": base_file["inputs_sha256"],
         "ideas": [
             {k: row[k] for k in ("name", "key", "description", "screen_sha256")}
             for row in {r["key"]: r for r in log}.values()
