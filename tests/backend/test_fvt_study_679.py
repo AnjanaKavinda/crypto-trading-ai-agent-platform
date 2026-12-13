@@ -462,11 +462,16 @@ def write_files(root: Path, *, crash: bool = False) -> tuple[Path, Path, Path]:
 def ledger(
     folder: Path, fxs_versions: int = 3, drop_to: int | None = None, filler: int = 0
 ) -> Path:
-    """The shipped ledger without any F-XS rows, plus SYNTHETIC F-XS rows."""
+    """The shipped ledger without its F-XS and F-VT rows (its last rows, so the
+    chain stays intact), plus SYNTHETIC F-XS rows."""
     from trading_platform_api.research import trial_ledger
 
     shipped, _ = trial_ledger.load()
-    rows = [r for r in shipped if r.protocol_id != "futures-xs-trend"]
+    rows = [
+        r
+        for r in shipped
+        if r.protocol_id not in ("futures-xs-trend", "futures-vt-trend")
+    ]
     if drop_to is not None:
         rows = rows[:drop_to]
     names = [("futures-xs-trend", f"XS-{i}") for i in range(fxs_versions)]
