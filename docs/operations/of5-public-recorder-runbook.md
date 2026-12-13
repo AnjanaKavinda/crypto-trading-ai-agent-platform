@@ -146,15 +146,29 @@ Run step 6 (update) with the `--build-arg CODE_COMMIT=...` line shown there. Sum
 
 ### 8b. First build for the days already recorded (dry run first)
 
+The build must not slow the live recorder on the 1-vCPU server. It always runs at the lowest CPU priority (`nice -n 19`) and the idle I/O class (`ionice -c3`).
+
+Put `nice` and `ionice` **after** `docker exec`. A priority set in front of `docker exec` applies only to the docker client: Docker starts the process inside the container itself, so the build would still run at normal priority.
+
+`ionice -c3` takes effect only where the disk's I/O scheduler honours it (BFQ). On other schedulers it is harmless and `nice -n 19` still applies.
+
+Run it at a quiet hour; 02:15 UTC is a good default.
+
 ```bash
 docker exec public-recorder python -m trading_platform_api.recorder \
   maintain --out /data --dry-run          # days to build; would_delete; would_delete_after_build
-docker exec public-recorder nice -n 10 python -m trading_platform_api.recorder \
-  summarize --out /data --day 2026-12-11  # one day first: a few minutes on 1 vCPU
+before=$(wc -l < /srv/recorder/gaps.jsonl)  # recorder gaps so far
+date -u +%FT%TZ                             # build start
+docker exec public-recorder nice -n 19 ionice -c3 python -m trading_platform_api.recorder \
+  summarize --out /data --day 2026-12-11    # one day first: a few minutes on 1 vCPU
+date -u +%FT%TZ                             # build end
+tail -n +$((before + 1)) /srv/recorder/gaps.jsonl   # recorder gaps recorded during the build
 cat /srv/recorder/summaries/2026-12-11/manifest.json | head -80
 ```
 
 `would_delete_after_build` lists the old raw days that a real run would first summarise and then delete, if their new summaries verify.
+
+**After the build, check `gaps.jsonl`.** The `tail` line should print nothing. If it prints any gap between the build start and end, post those lines on #699 with the two times, and do not enable step 8c yet. The one gap that is not caused by the build is Binance's planned 24-hour `DISCONNECTED`, and only when it lines up with the connection's 24-hour cycle.
 
 Post the `files` part of `manifest.json` for 2026-12-11 on #699. It shows the measured sizes and these counts:
 - `minutes_ok` / `minutes_gap` and `trade_id_breaks`;
@@ -165,16 +179,17 @@ Claude checks these before you enable retention. A large `trade_id_breaks` count
 
 ### 8c. Enable daily maintenance
 
-On the server, `crontab -e`, add one line (01:20 UTC daily; change the hour if your server clock is not UTC):
+On the server, `crontab -e`, add one line. It runs daily at 02:15 UTC, a quiet hour, at the lowest CPU and I/O priority inside the container. If your server clock is not UTC, change the hour.
 
 ```cron
-20 1 * * * docker exec public-recorder nice -n 10 python -m trading_platform_api.recorder maintain --out /data >> $HOME/recorder-maintain.log 2>&1
+15 2 * * * docker exec public-recorder nice -n 19 ionice -c3 python -m trading_platform_api.recorder maintain --out /data >> $HOME/recorder-maintain.log 2>&1
 ```
 
 Check the next day:
 - `cat /srv/recorder/maintenance.json`;
 - `tail /srv/recorder/retention.jsonl`;
-- in `health.json`: `storage.nothing_deleted_reason`, and `disk.warning`, which reads `LOW_DISK` when free space is below 20 %.
+- in `health.json`: `storage.nothing_deleted_reason`, and `disk.warning`, which reads `LOW_DISK` when free space is below 20 %;
+- `gaps.jsonl` has no new gap between 02:15 UTC and the run's `updated_at` in `maintenance.json`.
 
 With retention on, the disk should settle at about 7–11 GB of raw files plus about 20 MB a day of summaries. That 20 MB figure is a synthetic estimate; 8b gives the measured one.
 
