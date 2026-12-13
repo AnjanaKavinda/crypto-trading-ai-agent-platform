@@ -11,7 +11,9 @@ whether strategies he would trade have a repeatable edge, and record his own
 decisions and results. Measure progress by:
 
 1. time to the first real-data strategy verdict (PASS / FAIL / INCONCLUSIVE);
-2. number of prospectively recorded owner decisions.
+2. follow/skip decisions recorded for every research signal from a strategy
+   at FORWARD_TESTING or better, linked before its outcome is known
+   (owner-answer:measure-2 on #516; the daily journal is optional practice).
 
 Keep three evidence tracks separate: platform readiness, strategy evidence,
 owner's actual results.
