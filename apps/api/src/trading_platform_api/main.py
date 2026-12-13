@@ -30,6 +30,12 @@ from trading_platform_api.futures_api import create_futures_router
 from trading_platform_api.health import create_router as create_health_router
 from trading_platform_api.journal_api import JournalService, create_journal_router
 from trading_platform_api.lineage.archive_storage import LocalFilesystemObjectStore
+from trading_platform_api.notifications import (
+    DispatchStore,
+    Notifier,
+    TelegramTransport,
+    telegram_config,
+)
 from trading_platform_api.persistence import (
     create_async_engine_instance,
     create_async_session_factory,
@@ -230,11 +236,14 @@ def create_app(
     @asynccontextmanager
     async def lifespan(started: FastAPI):
         scheduler = getattr(started.state, "signal_scheduler", None)
-        task = (
-            None if scheduler is None else asyncio.create_task(scheduler.run_forever())
-        )
+        notifier = getattr(started.state, "notifier", None)
+        tasks = [
+            asyncio.create_task(service.run_forever())
+            for service in (notifier, scheduler)
+            if service is not None
+        ]
         yield
-        if task is not None:
+        for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -312,6 +321,23 @@ def create_app(
         allowed_origin = os.environ.get("TRADING_PLATFORM_FRONTEND_ORIGIN")
     allowed_origin = validate_local_origin(allowed_origin)
     app.state.allowed_origin = allowed_origin
+    # #690: one-way Telegram notifications, off by default; they ride on the
+    # candle-close scheduler and never change what the API does without them.
+    app.state.notifier = None
+    telegram, app.state.notifications_disabled_reason = telegram_config(os.environ)
+    if telegram is not None:
+        if app.state.signal_scheduler is None or session_factory is None:
+            app.state.notifications_disabled_reason = "SCHEDULER_NOT_RUNNING"
+        else:
+            app.state.notifier = Notifier(
+                telegram,
+                TelegramTransport(telegram),
+                DispatchStore(session_factory),
+                app.state.signal_store,
+                origin=allowed_origin,
+                scheduler=app.state.signal_scheduler,
+            )
+            app.state.signal_scheduler.notifier = app.state.notifier
     if allowed_origin is not None:
         app.add_middleware(
             CORSMiddleware,

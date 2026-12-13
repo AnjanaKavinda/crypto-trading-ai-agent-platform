@@ -406,3 +406,29 @@ research_journal_requests = Table(
         ondelete="RESTRICT",
     ),
 )
+
+# #690: append-only record of which Telegram notifications were claimed, sent
+# or failed (one row per message key and event). Never holds the bot token.
+NOTIFICATION_EVENTS = (
+    "CLAIMED",
+    "SENT",
+    "FAILED",
+    "REPEAT_CLAIMED",
+    "REPEAT_SENT",
+    "REPEAT_FAILED",
+    "ABANDONED",
+)
+notification_dispatches = Table(
+    "notification_dispatches",
+    metadata,
+    Column("message_key", String(160), primary_key=True),
+    Column("event", String(16), primary_key=True),
+    Column("occurred_at", DateTime(timezone=True), nullable=False),
+    Column("text", Text, nullable=True),
+    Column("detail", String(64), nullable=True),
+    CheckConstraint(
+        "event IN ('CLAIMED', 'SENT', 'FAILED', 'REPEAT_CLAIMED', "
+        "'REPEAT_SENT', 'REPEAT_FAILED', 'ABANDONED')",
+        name="ck_notification_dispatch_event",
+    ),
+)
