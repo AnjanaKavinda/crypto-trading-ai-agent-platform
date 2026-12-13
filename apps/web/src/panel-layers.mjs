@@ -255,20 +255,26 @@ export function drawFootprintProfile(document, g, vp, { right, width, rowStep = 
       class: `footprint-vp-bin${row.inValueArea ? " vp-value-area" : ""}${row.poc ? " vp-poc" : ""}`, "data-volume": row.volume,
     }));
   }
+  // All three lines are drawn (the value-area bounds stay visible); with a
+  // one-row value area only POC gets a text tag.
   const onlyPoc = rowStep > 0 && vp.vah - vp.val <= rowStep * (1 + 1e-9);
-  const marks = (onlyPoc ? [["POC", vp.poc, "vp-line-poc"]] : [["VAH", vp.vah, "vp-line-va"], ["POC", vp.poc, "vp-line-poc"], ["VAL", vp.val, "vp-line-va"]])
+  const marks = [["VAH", vp.vah, "vp-line-va"], ["POC", vp.poc, "vp-line-poc"], ["VAL", vp.val, "vp-line-va"]]
     .map(([title, price, className]) => ({ title, className, y: g.priceY(price) }))
     .filter(({ y }) => y !== null && y >= g.priceTop && y <= g.priceTop + g.priceHeight)
     .sort((a, b) => a.y - b.y);
-  let previous = -Infinity;
-  for (const { title, className, y } of marks) {
-    const tagY = Math.max(y - 3, previous + VP_TAG_SPACING);
-    previous = tagY;
-    group.append(
-      svg(document, "line", { x1: right - width, x2: right, y1: y, y2: y, class: `footprint-vp-line ${className}` }),
-      svg(document, "text", { x: right - width + 2, y: tagY, class: `footprint-vp-tag ${className}` }, title),
-    );
+  for (const { className, y } of marks) group.append(svg(document, "line", { x1: right - width, x2: right, y1: y, y2: y, class: `footprint-vp-line ${className}` }));
+  // Tags stack downward VP_TAG_SPACING apart; a stack that would pass the
+  // pane bottom is laid out upward from it instead (never clipped).
+  const tagged = marks.filter(({ title }) => !onlyPoc || title === "POC");
+  const lowest = g.priceTop + g.priceHeight - 2;
+  const tops = [];
+  tagged.forEach(({ y }, index) => tops.push(Math.max(y - 3, index ? tops[index - 1] + VP_TAG_SPACING : -Infinity)));
+  for (let index = tops.length - 1; index >= 0; index -= 1) {
+    tops[index] = Math.min(tops[index], index === tops.length - 1 ? lowest : tops[index + 1] - VP_TAG_SPACING);
   }
+  tagged.forEach(({ title, className }, index) => {
+    group.append(svg(document, "text", { x: right - width + 2, y: Math.max(g.priceTop + 9, tops[index]), class: `footprint-vp-tag ${className}` }, title));
+  });
   g.svg.append(group);
   return vp;
 }

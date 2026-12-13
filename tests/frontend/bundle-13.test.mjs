@@ -116,10 +116,10 @@ test("VP since connect in its strip: bars from the drawn cells only, POC / VAH /
 import { drawFootprintProfile, VP_TAG_SPACING } from "../../apps/web/src/panel-layers.mjs";
 import { createColumnPower, createLadderNeedsCard, sizeUnit } from "../../apps/web/src/dom-ladder.mjs";
 
-const profileScene = (vp, rowStep) => {
+const profileScene = (vp, rowStep, priceHeight = 400) => {
   const document = fakeDocument();
   const svg = document.make("svg");
-  const g = { svg, priceTop: 0, priceHeight: 400, priceY: (price) => (110 - price) * 20 };
+  const g = { svg, priceTop: 0, priceHeight, priceY: (price) => (110 - price) * 20 };
   drawFootprintProfile(document, g, vp, { right: 500, width: 80, rowStep });
   return all(svg);
 };
@@ -130,6 +130,9 @@ test("13b: VAH / POC / VAL tags never overlap: only POC when the value area is o
   // Value area = the POC row alone (VAL 100, VAH 101, row 1): POC only.
   const single = tags(profileScene({ rows: [row], pocLow: 100, pocHigh: 101, poc: 100.5, val: 100, vah: 101 }, 1));
   assert.deepEqual(single.map((tag) => tag.text), ["POC"]);
+  // #702 review: the VAH and VAL lines stay (only their text is skipped).
+  const singleLines = profileScene({ rows: [row], pocLow: 100, pocHigh: 101, poc: 100.5, val: 100, vah: 101 }, 1).filter((node) => cls(node).startsWith("footprint-vp-line"));
+  assert.deepEqual(singleLines.map(cls).sort(), ["footprint-vp-line vp-line-poc", "footprint-vp-line vp-line-va", "footprint-vp-line vp-line-va"]);
   // Two rows of 0.25 USDT (5 px each): the three tags stack at least VP_TAG_SPACING apart.
   const rows = [{ ...row, low: 100.25, high: 100.5 }, { ...row, low: 100, high: 100.25, poc: false }];
   const stacked = tags(profileScene({ rows, pocLow: 100.25, pocHigh: 100.5, poc: 100.375, val: 100, vah: 100.5 }, 0.25));
@@ -187,4 +190,14 @@ test("13b: live view off: the column card says Needs book, BOOK / AGGR '—', an
   assert.deepEqual(nodes.filter((node) => node.className === "column-power-text").map((node) => node.textContent), ["—", "—"]);
   nodes.find((node) => node.dataset.control === "column-live").listeners.click();
   assert.equal(asked, 1);
+});
+
+test("#702 review: a tag stack near the pane bottom is laid out upward and stays inside the pane (synthetic)", () => {
+  // Levels at 90.25–90.5 (y 390–395) in a 400 px pane: stacking downward would pass 400.
+  const row = { low: 90.25, high: 90.5, volume: 5, bid: 2, ask: 3, poc: true, inValueArea: true };
+  const rows = [row, { ...row, low: 90, high: 90.25, poc: false }];
+  const placed = tags(profileScene({ rows, pocLow: 90.25, pocHigh: 90.5, poc: 90.375, val: 90, vah: 90.5 }, 0.25, 400));
+  assert.deepEqual(placed.map((tag) => tag.text), ["VAH", "POC", "VAL"]);
+  assert.ok(placed.every((tag) => tag.y <= 398 && tag.y >= 9), JSON.stringify(placed));
+  for (let i = 1; i < placed.length; i += 1) assert.ok(placed[i].y - placed[i - 1].y >= VP_TAG_SPACING, JSON.stringify(placed));
 });
