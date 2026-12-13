@@ -975,6 +975,31 @@ $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
   where `research fetch` writes) read-only at `/futures-research` in the api
   container and sets the root to it. Run `docker compose up -d` again after
   changing it.
+- **XAUUSDT (#713):** read from `<root>/xau-forward/um-futures/`, the files
+  the daily check's XAU forward step validates and stores. Served at `1h`
+  (with mark) and `1d` (no mark is stored at 1d, so `mark_unavailable_reason`
+  is `MARK_NOT_STORED_AT_1D`). Any other interval → 422
+  `FUTURES_INTERVAL_NOT_VALIDATED`. `/symbols` lists this in
+  `symbol_intervals`.
+- Every response carries `order_flow`: `recorded: true` for BTCUSDT and
+  ETHUSDT only (the OF5 recorder); otherwise `recorded: false` with the
+  reason, so the desk can say so instead of showing empty panels.
+
+### Gold research candles API (PAXGUSDT, #713)
+
+Read-only, local research mode only, same root as OF2.
+
+- `GET /api/research/gold/PAXGUSDT?interval=4h&limit=500` (`1h` or `4h`;
+  2–1000): the latest `limit` candles from `<root>/gold/PAXGUSDT_<interval>.csv`
+  (the validated gold-study files), as exact decimal strings, with the file's
+  SHA-256, `fetched_at`, first/last time, row count and the candles the
+  exchange closed early (`accepted_exchange_events`, Gold Amendment 1).
+- Every read re-validates the whole file with the gold study's reader. Fail
+  closed: root not set → 503 `GOLD_DATA_NOT_CONFIGURED`; file missing → 404
+  `GOLD_DATA_NOT_FOUND`; file failing validation → 422 `GOLD_DATA_INVALID`;
+  other interval → 422 `GOLD_INTERVAL_NOT_VALIDATED`; other symbol → 404.
+- The files are not refreshed daily: the series ends at the file's
+  `fetched_at` (`temporal_context: RESEARCH_SNAPSHOT`). Never live data.
 
 ### Gold study v1 (EX3)
 

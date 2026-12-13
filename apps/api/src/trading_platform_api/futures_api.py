@@ -12,6 +12,11 @@ E11b amendment rules) through the same loader as the carry study, and fails
 closed: an unconfigured root is 503, a missing file 404, a file that does not
 validate 422. Nothing is repaired, filled or fetched here.
 
+#713: XAUUSDT is read from ``<root>/xau-forward/um-futures/`` (the files the
+XAU forward daily check validates and stores) at 1h and 1d only; any other
+interval is refused. Every response says whether order flow is recorded for
+the symbol (the OF5 recorder covers BTCUSDT and ETHUSDT only).
+
 This is RESEARCH DATA as of each file's ``fetched_at``, not current market
 data; symbols are the E11a research symbols only. No order path, no keys, no
 account data.
@@ -46,6 +51,29 @@ DEFAULT_LIMIT = 500
 MAX_LIMIT = 1000
 CANDLE_DATASETS = ("klines", "premium", "mark")
 REQUIRED = ("klines", "premium", "funding")
+# #713: XAUUSDT is read from the R1 forward folder the daily check validates
+# and stores (``<root>/xau-forward/um-futures``), at the intervals it stores.
+XAU_SYMBOL = "XAUUSDT"
+XAU_FOLDER = "xau-forward"
+XAU_INTERVALS = ("1h", "1d")
+# The OF5 recorder covers these symbols only (recorder/runner.py).
+ORDER_FLOW_SYMBOLS = ("BTCUSDT", "ETHUSDT")
+
+
+def order_flow(symbol: str) -> dict[str, Any]:
+    """Whether the OF5 recorder records order flow for ``symbol`` (#713)."""
+    if symbol in ORDER_FLOW_SYMBOLS:
+        return {"recorded": True, "reason": None}
+    return {
+        "recorded": False,
+        "reason": "ORDER_FLOW_NOT_RECORDED (the recorder covers BTCUSDT and "
+        "ETHUSDT only)",
+    }
+
+
+def data_root(root: Path, symbol: str) -> Path:
+    """The folder holding ``symbol``'s validated files under the research root."""
+    return root / XAU_FOLDER if symbol == XAU_SYMBOL else root
 
 
 def error(status: int, code: str, detail: str) -> StrategySignalApiError:
@@ -183,7 +211,11 @@ def futures_view(
         loaded["mark"] = load_dataset(root, symbol, "mark", interval)
         mark_reason = None
     except FileNotFoundError:
-        mark_reason = "MARK_FILE_NOT_FETCHED (fetch with --include-mark)"
+        mark_reason = (
+            "MARK_NOT_STORED_AT_1D (the XAU forward check stores mark at 1h only)"
+            if symbol == XAU_SYMBOL
+            else "MARK_FILE_NOT_FETCHED (fetch with --include-mark)"
+        )
     perp = loaded["klines"].rows[-limit:]
     first_ms = int(perp[0][0])
     end_ms = int(perp[-1][0]) + step
@@ -219,6 +251,7 @@ def futures_view(
         ),
         "mark_unavailable_reason": mark_reason,
         "provenance": [_provenance(name, item) for name, item in loaded.items()],
+        "order_flow": order_flow(symbol),
         "authority": {
             "qualification_authorized": False,
             "approval_authorized": False,
@@ -239,6 +272,7 @@ def create_futures_router() -> APIRouter:
                 "label": LABEL,
                 "symbols": list(DATA_SYMBOLS),
                 "intervals": list(FUTURES_INTERVALS),
+                "symbol_intervals": {XAU_SYMBOL: list(XAU_INTERVALS)},
                 "research_only": True,
             },
             headers={"Cache-Control": "no-store"},
@@ -264,6 +298,13 @@ def create_futures_router() -> APIRouter:
                 "FUTURES_SYMBOL_NOT_RESEARCH",
                 "Only the E11a research symbols are served.",
             )
+        if symbol == XAU_SYMBOL and interval not in XAU_INTERVALS:
+            raise error(
+                422,
+                "FUTURES_INTERVAL_NOT_VALIDATED",
+                f"XAUUSDT is validated at {', '.join(XAU_INTERVALS)} only "
+                "(the files the XAU forward check stores).",
+            )
         raw_root = os.environ.get(ROOT_ENV)
         if not raw_root:
             raise error(
@@ -272,7 +313,9 @@ def create_futures_router() -> APIRouter:
                 f"Set {ROOT_ENV} to the research data folder.",
             )
         try:
-            content = futures_view(Path(raw_root), symbol, limit, interval)
+            content = futures_view(
+                data_root(Path(raw_root), symbol), symbol, limit, interval
+            )
         except FileNotFoundError as exc:
             raise error(
                 404,
