@@ -214,8 +214,9 @@ test("B3: the DOM bar at price P is drawn at the price axis's y for P; power % a
     for (const row of await power.locator(".power-row").all()) {
       assert.equal(Number(await row.getAttribute("data-bid")) + Number(await row.getAttribute("data-ask")), 100);
     }
-    // #631 R0.1: two thin bars by default; "more" opens the totals, N and T&S.
-    assert.match(await power.innerText(), /Book[\s\S]*Aggr[\s\S]*75\/25/);
+    // #631 R0.1, as amended by Bundle 13b: the two bars sit above the DOM-at-price
+    // column (BOOK / AGGR, with the size unit); "more" still opens the totals, N and T&S.
+    assert.match(await page.locator("#chart-container .dom-ladder-power").innerText(), /BOOK[\s\S]*AGGR[\s\S]*buy 75% 25% sell[\s\S]*sizes in BTC/);
     await power.locator('[data-control="power-more"]').click();
     assert.match(await power.innerText(), /Near-book power[\s\S]*Aggressive power[\s\S]*buy 3\.0 75%[\s\S]*sell 1\.0 25%/);
     assert.equal(await power.locator('[data-control="power-ticks"]').inputValue(), "10");

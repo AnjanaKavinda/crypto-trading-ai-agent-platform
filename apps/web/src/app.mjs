@@ -7,6 +7,9 @@ import { futuresDecisionTarget, mountJournal, snapshotDecisionEligibility } from
 import { markerAnchors, markerDetailHeader, markerFieldDisplay, markersBindingError, MARKER_LABELS, sizingInputs, tradeDetails } from "./strategy-markers.mjs";
 import { mountIndicatorDialog } from "./indicator-dialog.mjs";
 import { BROWSER_STUDY_IDS, rowActive, rowsForSet, studySettings } from "./indicator-catalog.mjs";
+// Bundle 13b: indicator rows drawn on the Single footprint (price overlays that
+// read on a footprint, and the Volume, RSI, MACD and ATR panes).
+export const FOOTPRINT_ROWS = Object.freeze(["ma", "wma", "bollinger", "vwap", "anchored-vwap", "prev-hl", "volume", "rsi", "macd", "atr"]);
 import { browserStudy } from "./study-series.mjs";
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
@@ -23,7 +26,7 @@ import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
 import { afterWarmup, axisTitle, BOLLINGER_STYLE, legendPoint, loadLegendOpen, maPeriod, maWarmup, saveLegendOpen } from "./chart-readability.mjs";
-import { attachDomLadder, createPowerBox, depthStatus, drawLadderRows, LADDER_STRIP, PANEL_LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
+import { attachDomLadder, createLadderNeedsCard, createPowerBox, depthStatus, drawLadderRows, LADDER_STRIP, PANEL_LADDER_STRIP, ladderFitsRange, loadLadderOn, saveLadderOn } from "./dom-ladder.mjs";
 import { bookLevels } from "./live-feed.mjs";
 // The visible price range of a chart host (top and bottom of its price pane).
 const chartPriceRange = (host) => {
@@ -1259,7 +1262,17 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // The toolbar (Reset, Auto / Log / %) redraws with the caller's preferences,
   // so the footprint stays selected; only the drawing uses the candle copy.
   const toolbarPreferences = preferences;
-  if (footprintView) preferences = { ...preferences, visible: [], beginnerVisible: [], volume: false, beginnerVolume: false, chartStyle: "candles" };
+  // Bundle 13b: the Single footprint keeps the indicators that read on a
+  // footprint (FOOTPRINT_ROWS); the others are named in the legend, never
+  // hidden silently. The volume profile is the footprint's own (real trades
+  // since connect, VP toggle), so the candle-proxy one is not drawn twice.
+  const footprintHidden = footprintView
+    ? rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)) && !FOOTPRINT_ROWS.includes(row.id) && row.id !== "volume-profile" && row.kind !== "live")
+    : [];
+  if (footprintView) {
+    const keep = new Set(rowsForSet("pro").filter((row) => FOOTPRINT_ROWS.includes(row.id) || row.kind === "live").flatMap((row) => row.ids));
+    preferences = { ...preferences, visible: (preferences.visible ?? []).filter((id) => keep.has(id)), beginnerVisible: (preferences.beginnerVisible ?? []).filter((id) => keep.has(id)), chartStyle: "candles" };
+  }
   const entering = footprintView !== Boolean(ctx.wasFootprint);
   ctx.wasFootprint = footprintView;
   const liveOnly = snapshot.data_quality?.status === "LIVE";
@@ -1429,7 +1442,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // screen whenever the time range changes; "Whole snapshot" keeps all of them.
   const vpSettings = studySettings("volume-profile", preferences.studySettings?.["volume-profile"]);
   // #667 M6: the profile includes the live candles too while they are shown (display only).
-  const wholeProfile = enabled.includes("volume-profile") && studyData && !ctx.compact ? candleVolumeProfile(allCandles, { rows: vpSettings.rows }) : null;
+  const wholeProfile = enabled.includes("volume-profile") && studyData && !ctx.compact && !footprintView ? candleVolumeProfile(allCandles, { rows: vpSettings.rows }) : null;
   const profileFor = (range) => (wholeProfile && vpSettings.range === "Visible range"
     ? candleVolumeProfile(profileCandles({ validated: allCandles, range, mode: vpSettings.range }), { rows: vpSettings.rows })
     : wholeProfile);
@@ -1437,13 +1450,17 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const vpStrip = vpStripWidth((host.stage.clientWidth || target.clientWidth || 0) - 70);
   // #631 R0.2: on the main chart the ladder strip hides while the book spans
   // under ~10% of the visible price range (the Bookmap and footprint keep it).
-  const ladderWide = Boolean(ladderState && main && ctx.host?.chart && !ladderFitsRange(chartPriceRange(ctx.host), bookLevels(ladderState.book)));
+  // Bundle 13b: the Single footprint keeps its DOM-at-price column (no
+  // zoom-dependent hiding), reserved while the ladder is on, live or not, so
+  // the live book arriving never moves the latest candle under the ladder.
+  const ladderWide = Boolean(ladderState && main && !footprintView && ctx.host?.chart && !ladderFitsRange(chartPriceRange(ctx.host), bookLevels(ladderState.book)));
+  const footprintColumn = footprintView && Boolean(ctx.ladderOn?.());
   ctx.ladderWide = ladderWide;
   const ladderShown = Boolean(ladderState) && !ladderWide;
   // #660 B4: panels draw their depth in a gutter outside the price axis, so their plot reserves nothing for it.
   // Bundle 13: the footprint's own profile strip (real trades since connect).
   const footprintVpStrip = footprintVp ? Math.max(60, Math.min(120, Math.round(((host.stage.clientWidth || target.clientWidth || 0) - 70) * 0.1))) : 0;
-  const rightStrip = (ladderShown && !ctx.compact ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + VP_TAG_GAP : 0) + footprintVpStrip;
+  const rightStrip = ((ladderShown || footprintColumn) && !ctx.compact ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + VP_TAG_GAP : 0) + footprintVpStrip;
   ctx.ladderStrip = ctx.compact ? PANEL_LADDER_STRIP : LADDER_STRIP;
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
@@ -1487,7 +1504,19 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   }
   // Bundle 13: with the live view off, the DOM ladder says "Needs book" (BOOK /
   // AGGR "—" and a Live view button) above the chart: no empty or stale bars.
-  if (ctx.ladderNeedsLive?.()) {
+  const needsLive = Boolean(ctx.ladderNeedsLive?.());
+  // Single footprint, live view off: the "Needs book" card in the column (screenshot 8).
+  if (needsLive && footprintColumn) {
+    if (!ctx.needsCard || !host.stage.contains(ctx.needsCard.root)) {
+      ctx.needsCard?.root.remove();
+      ctx.needsCard = createLadderNeedsCard({ document, onLive: () => ctx.offerLiveView?.() });
+      host.stage.append(ctx.needsCard.root);
+    }
+  } else if (ctx.needsCard) {
+    ctx.needsCard.root.remove();
+    ctx.needsCard = null;
+  }
+  if (needsLive && !footprintColumn) {
     if (!ctx.needsBook || !target.contains(ctx.needsBook.root)) {
       ctx.needsBook?.root.remove();
       ctx.needsBook = createPowerBox({ document, onLive: () => ctx.offerLiveView?.() });
@@ -1600,7 +1629,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         timeX: (ms) => g.chart.timeScale().logicalToCoordinate((ms - firstOpen) / timeframeMs - 0.5),
       };
       if (footprintLayer) {
-        const right = width - (ladderShown && !ctx.compact ? LADDER_STRIP : 0);
+        const right = width - ((ladderShown || footprintColumn) && !ctx.compact ? LADDER_STRIP : 0);
+        if (ctx.needsCard) Object.assign(ctx.needsCard.root.style, { left: `${Math.round(width - LADDER_STRIP)}px`, width: `${LADDER_STRIP}px` });
         const drawn = drawFootprint(document, geometry, footprintState, { step: ctx.footprintStep?.() ?? "auto", profile: footprintVp ? { right, width: footprintVpStrip } : null, label: main });
         ctx.footprintRowStep = drawn.rowStep;
         // The DOM ladder follows the footprint's row size.
@@ -1749,6 +1779,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     tag.title = "Computed in the browser on the Futures research candles (display only, not evidence).";
     legendLine.append(tag);
   }
+  if (footprintHidden.length) {
+    const names = footprintHidden.map((row) => row.name);
+    const note = element("span", `${names.length} indicator${names.length === 1 ? "" : "s"} hidden in Footprint view — switch to Candlesticks to see them: ${names.join(", ")}`, "legend-label legend-footprint-hidden");
+    note.title = "These draw over candle bodies or need the candle chart; the footprint keeps moving averages, VWAP, Bollinger Bands, previous highs / lows, the volume profile (since connect) and the Volume, RSI, MACD and ATR panes.";
+    legendLine.append(note);
+  }
   if (notDrawn) {
     // Bundle 13: on live panels the note names them and says where the full set is.
     const missing = rowsChosen.filter((row) => !rowsActive.includes(row)).map((row) => row.name);
@@ -1767,7 +1803,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     legendLine.append(line);
     ctx.depthLegend = line;
   }
-  legendLine.hidden = !rowsActive.length && !notDrawn && !depth;
+  legendLine.hidden = !rowsActive.length && !notDrawn && !depth && !footprintHidden.length;
 
   // Pane headers: title, values and tools (collapse, move) on each sub-pane.
   host.paneHeaders = [];
@@ -2342,6 +2378,7 @@ export async function mountCharts({ desk }) {
   // Bundle 13: live view off → the ladder's "Needs book" state with a Live view button.
   const ladderNeedsLive = () => ladderOn && !live.enabled();
   MAIN_CHART.ladderNeedsLive = ladderNeedsLive;
+  MAIN_CHART.ladderOn = () => ladderOn;
   MAIN_CHART.offerLiveView = () => live.setEnabled(true);
   MAIN_CHART.depthStatus = ({ symbol, wide }) => depthStatus({ on: ladderOn, liveEnabled: live.enabled(), state: live.state(), market: futuresView() ? "futures" : "spot", symbol, wide });
   ladderToggle = {

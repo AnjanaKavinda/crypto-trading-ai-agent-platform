@@ -97,7 +97,7 @@ export const FOOTPRINT_LIVE_LABEL = "Footprint — Live view — not evidence ·
 export const FOOTPRINT_NEEDS_LIVE = "Footprint: turn on Live view — cells are drawn from real trades since connect (never estimated)";
 export function drawFootprint(document, g, state, { step: choice = "auto", profile = null, label = false } = {}) {
   // Bundle 13 (Single view): the live label, or what the footprint needs.
-  if (label) g.svg.append(svg(document, "text", { x: g.left + 8, y: g.priceTop + 36, class: `footprint-live-label${state ? "" : " needs-live"}` }, state ? FOOTPRINT_LIVE_LABEL : FOOTPRINT_NEEDS_LIVE));
+  if (label) g.svg.append(svg(document, "text", { x: g.left + 48, y: g.priceTop + g.priceHeight - 8, class: `footprint-live-label${state ? "" : " needs-live"}` }, state ? FOOTPRINT_LIVE_LABEL : FOOTPRINT_NEEDS_LIVE));
   connectLine(document, g, state, (ms) => `connected ${utc(ms).slice(0, 5)} UTC`, true);
   const footprint = state?.footprint ?? new Map();
   const step = footprintStep(choice, g, footprint);
@@ -133,11 +133,9 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
     }
     if (center >= g.left && center <= g.left + g.plotWidth) shownCells.push(cells);
     // A candle that started before connect: its cells only cover the time since.
-    if (coverage.kind === "partial") {
-      const high = g.priceY(candle.values.high.numeric);
-      if (wide && high !== null) reasonLabel(coverage, center, Math.max(g.priceTop + 11, high - 6));
-      else quiet.set(coverage.kind, { center, label: coverage.label });
-    }
+    // Bundle 13b: on wide slots it is placed after the cells, above the top cell.
+    const partial = coverage.kind === "partial";
+    if (partial && !wide) quiet.set(coverage.kind, { center, label: coverage.label });
     const left = center - g.spacing * 0.46;
     const { values } = candle;
     const up = values.close.numeric >= values.open.numeric;
@@ -186,6 +184,10 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
     if (Number.isFinite(cellsTop) && Number.isFinite(cellsBottom)) {
       group.append(svg(document, "rect", { x: x - 1, y: cellsTop - 1, width: layout.cellsWidth + 2, height: cellsBottom - cellsTop + 1, class: `footprint-border ${up ? "up" : "down"}` }));
     }
+    if (partial && wide) {
+      const top = Math.min(wickTop ?? Infinity, cellsTop);
+      if (Number.isFinite(top)) reasonLabel(coverage, center, Math.max(g.priceTop + 11, top - 6));
+    }
     // Delta and volume under the lowest row (or the candle low).
     const lowest = Math.max(...rows.map((row) => g.priceY(row.low) ?? -Infinity), wickBottom ?? -Infinity);
     if (Number.isFinite(lowest) && layout.cellsWidth >= 24) {
@@ -222,7 +224,7 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
     group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${kind}`, "data-reason": kind, "text-anchor": room ? "end" : "start" }, room ? `${label} ←` : `← ${label}`));
   });
   g.svg.append(group);
-  if (profile) drawFootprintProfile(document, g, footprintProfile(shownCells, layout.rowStep), profile);
+  if (profile) drawFootprintProfile(document, g, footprintProfile(shownCells, layout.rowStep), { ...profile, rowStep: layout.rowStep });
   return { rowStep: layout.rowStep };
 }
 
@@ -230,7 +232,11 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
 // bars growing from the right, the POC row orange, the value area brighter,
 // POC / VAH / VAL lines labelled, and "VP since connect" beneath. Nothing is
 // drawn without real cells (never estimated).
-export function drawFootprintProfile(document, g, vp, { right, width }) {
+// Bundle 13b: when the value area is the POC row alone (VAH and VAL within
+// one row) only POC is labelled; otherwise the tags stack at least
+// VP_TAG_SPACING px apart (the lines stay at their prices).
+export const VP_TAG_SPACING = 11;
+export function drawFootprintProfile(document, g, vp, { right, width, rowStep = 0 }) {
   const group = svg(document, "g", { class: "footprint-profile", "data-strip-left": right - width, "data-strip-right": right });
   group.append(svg(document, "title", {}, `${FOOTPRINT_VP_LABEL}: real traded volume (bid + ask) per row, candles on screen. Live view — not evidence.`));
   group.append(svg(document, "text", { x: right - 4, y: g.priceTop + g.priceHeight - 24, class: "footprint-vp-label", "text-anchor": "end" }, FOOTPRINT_VP_LABEL));
@@ -249,12 +255,18 @@ export function drawFootprintProfile(document, g, vp, { right, width }) {
       class: `footprint-vp-bin${row.inValueArea ? " vp-value-area" : ""}${row.poc ? " vp-poc" : ""}`, "data-volume": row.volume,
     }));
   }
-  for (const [title, price, className] of [["POC", vp.poc, "vp-line-poc"], ["VAH", vp.vah, "vp-line-va"], ["VAL", vp.val, "vp-line-va"]]) {
-    const y = g.priceY(price);
-    if (y === null || y < g.priceTop || y > g.priceTop + g.priceHeight) continue;
+  const onlyPoc = rowStep > 0 && vp.vah - vp.val <= rowStep * (1 + 1e-9);
+  const marks = (onlyPoc ? [["POC", vp.poc, "vp-line-poc"]] : [["VAH", vp.vah, "vp-line-va"], ["POC", vp.poc, "vp-line-poc"], ["VAL", vp.val, "vp-line-va"]])
+    .map(([title, price, className]) => ({ title, className, y: g.priceY(price) }))
+    .filter(({ y }) => y !== null && y >= g.priceTop && y <= g.priceTop + g.priceHeight)
+    .sort((a, b) => a.y - b.y);
+  let previous = -Infinity;
+  for (const { title, className, y } of marks) {
+    const tagY = Math.max(y - 3, previous + VP_TAG_SPACING);
+    previous = tagY;
     group.append(
       svg(document, "line", { x1: right - width, x2: right, y1: y, y2: y, class: `footprint-vp-line ${className}` }),
-      svg(document, "text", { x: right - width + 2, y: y - 3, class: `footprint-vp-tag ${className}` }, title),
+      svg(document, "text", { x: right - width + 2, y: tagY, class: `footprint-vp-tag ${className}` }, title),
     );
   }
   g.svg.append(group);

@@ -905,6 +905,19 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 /* #614 B3 DOM side ladder: a strip between the plot and the price axis. */
 .dom-ladder-strip { position: absolute; z-index: 3; pointer-events: none; }
 .dom-ladder-strip[hidden], .dom-power[hidden] { display: none; }
+/* Bundle 13b: BOOK / AGGR bars above the DOM-at-price column (screenshot 7) and the live-off card (screenshot 8). */
+.dom-ladder-power { position: absolute; top: 0; z-index: 4; display: grid; gap: 2px; padding: 3px 4px; background: rgba(11,15,20,.92); border-bottom: 1px solid #1f2a37; font: 600 9px var(--mono); color: #cbd5e1; pointer-events: auto; }
+.dom-ladder-power[hidden] { display: none; }
+.dom-ladder-power .column-power-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 4px; }
+.dom-ladder-power .column-power-name { color: #e6edf3; }
+.dom-ladder-power .power-meter { width: auto; height: 5px; }
+.dom-ladder-power .column-power-text { grid-column: 1 / -1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dom-ladder-power.compact .column-power-row { grid-template-columns: minmax(0, 1fr); }
+.dom-ladder-power .column-power-unit { color: var(--muted); }
+.dom-power.power-in-column .power-row { display: none; }
+.dom-ladder-needs { position: absolute; top: 0; bottom: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 18px 4px 0; background: rgba(11,15,20,.92); border-left: 1px solid #1f2a37; text-align: center; font-size: .66rem; color: #cbd5e1; }
+.dom-ladder-needs .dom-ladder-needs-text { margin: 0; color: var(--muted); }
+.dom-ladder-needs .dom-ladder-power { position: static; width: 100%; background: none; border: 0; }
 /* #614 B4 Bookmap symbol tabs. */
 .bm-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--border); padding-bottom: .3rem; }
 .bm-tabs[hidden] { display: none; }
