@@ -1505,4 +1505,55 @@ Each screen writes `<out>/screens/<name>-<sha256 prefix>.json`, which is never o
 
 It writes `<out>/graduation-record.json` exclusively and prints its sha256. **Post that sha256 on #516 before any 2024+ row is read.** The sealed stage (part 2) refuses without a matching record. Both stages record the clean code commit and refuse a modified tree.
 
+**Sealed test (part 2): once, 2024-01-01 → 2026-12-04** (`owner-answer:711-sealed`).
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research short-term `
+  --protocol futures-short-term-quality-v1 --stage sealed `
+  --data research-data/futures/short-term --margin-tiers research-data/futures/if1-margin-tiers.json `
+  --graduation-record research-output/short-term/graduation-record.json `
+  --graduation-sha256 <the sha256 posted on #516> `
+  --if1-report research-output/intraday-futures/intraday-futures-v1.json `
+  --out research-output/short-term
+```
+
+- **Preflight, before the claim.** Nothing is claimed if any of these fails:
+  - a clean commit;
+  - the record matching the posted sha256, with `graduates: true`;
+  - the trial N = ledger rows outside this study + the record's screened ideas (any rows of this study already in the ledger must equal that count);
+  - the full files through 2026-12-05, with taker columns, settlements and margin coverage;
+  - the identity check (below);
+  - the base book check: the unfiltered base trades at the score's exit, run in the sealed book at both cost levels, must reproduce every replayed trade with no mark gap. No feature, score or filter is used, and the two runs are reused after the claim.
+- **The claim.** `.futures-short-term-quality-v1-sealed.claim.json` in the data folder; a second run is refused. If anything fails after the claim, the report is still written, with verdict UNAVAILABLE, the reason, the inputs and `actionable: false`, and the command exits non-zero.
+- **The tested strategy.** It trades the base trades at the score's exit whose score is in the frozen strong tier and that are in no filter's dropped tier.
+  - It runs in one book: 50 % of equity per coin, 1× isolated, 1,000 USDT, funding as settled, liquidation on the 1h mark.
+  - Every simulated trade must reproduce its replayed net return.
+  - It runs at 1× and at 1.5× from each level's own list.
+  - The first scored signal closes at 2024-01-01 01:00.
+- **Hurdles.**
+  - At least 100 strong-tier trades and 500 days.
+  - Mean daily net return and expectancy above zero at 1× and at 1.5×.
+  - Annualised Sharpe of at least 0.5.
+  - Maximum drawdown of at most 25 %, and no liquidation.
+  - Edge: a stationary block bootstrap on daily net returns (mean block 10, seed 20261213) with a lower bound above zero at quantile 0.05/N.
+- **Selectivity tests.** All three run on every sealed base trade at the score's exit, at 1×:
+  - **Tier test:** per-trade net return, quantile 0.05/N, mean block 2, at least 30 trades per tier.
+  - **Random-filter control:** 1,000 equal-weight random drops of the same count; the filter must beat at least 95 % of them.
+  - **Paired edge test:** daily filtered minus base, in the same book, quantile 0.05/N.
+- **Verdict, in this order.**
+  1. UNAVAILABLE: a held bar or settlement without a mark.
+  2. UNDERPOWERED: a sample minimum missed.
+  3. FAIL, on any of:
+     - net at or below zero at 1× or 1.5×;
+     - a drawdown or liquidation breach;
+     - Sharpe below 0.5;
+     - the random-filter control or the paired test failing;
+     - a tier-test point estimate at or below zero.
+  4. UNDERPOWERED: the edge test missed, the tier test INCONCLUSIVE, or its lower bound at or below zero.
+  5. Otherwise PASS_TO_FORWARD. It is never actionable; forward confirmation in the signal lab comes first.
+- **The report.** `futures-short-term-quality-v1-sealed.json` holds:
+  - the side-by-side base and filtered figures;
+  - descriptive results by volatility regime (the sandbox cuts), year, coin and side;
+  - whether the aggTrades condition is met.
+
 **Identity check (part 2's preflight).** Before the sealed claim, the per-coin replay must reproduce IF1's own per-symbol I1-1h trade count and expectancy exactly: every coin, both of IF1's windows and both cost levels. IF1 skipped no I1-1h entry for margin (`claude-note:711-if1-identity-figures`). The IF1 report must be the recorded one (sha256 `473227ba…e004`). A mismatch refuses, with no claim spent.

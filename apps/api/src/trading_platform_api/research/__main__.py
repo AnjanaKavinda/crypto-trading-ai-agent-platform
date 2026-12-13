@@ -254,9 +254,10 @@ def _parser() -> argparse.ArgumentParser:
     short.add_argument(
         "--stage",
         required=True,
-        choices=("sandbox", "graduate"),
+        choices=("sandbox", "graduate", "sealed"),
         help="sandbox: screen the named ideas on 2021-2023 only (up to 12 in all); "
-        "graduate: apply the selection rule once and write the graduation record.",
+        "graduate: apply the selection rule once and write the graduation record; "
+        "sealed: test the graduate once on 2024-01-01 -> 2026-12-04 (claimed once).",
     )
     short.add_argument(
         "--data", type=Path, default=Path("research-data/futures/short-term")
@@ -983,6 +984,35 @@ def run_short_term_command(args: argparse.Namespace) -> int:
             print(
                 f"wrote {args.out / 'screens'} and {args.out / 'screened-ideas.jsonl'}"
             )
+            return 0
+        if args.stage == "sealed":
+            from trading_platform_api.research.short_term_sealed import run_sealed
+
+            needed = (
+                args.margin_tiers,
+                args.graduation_record,
+                args.graduation_sha256,
+                args.if1_report,
+            )
+            if any(item is None for item in needed):
+                print(
+                    "--margin-tiers, --graduation-record, --graduation-sha256 and"
+                    " --if1-report are required.",
+                    file=sys.stderr,
+                )
+                return 2
+            report = run_sealed(
+                args.data,
+                args.out,
+                args.margin_tiers,
+                args.graduation_record,
+                args.graduation_sha256,
+                args.if1_report,
+                repo=args.repo,
+            )
+            print(f"sealed verdict: {report['verdict']} {report['reasons']}")
+            print("research only: never actionable; a pass needs forward confirmation")
+            print(f"wrote {args.out / 'futures-short-term-quality-v1-sealed.json'}")
             return 0
         record, digest = run_graduate(args.out, repo=args.repo)
     except (StudyError, ProvenanceError) as exc:
