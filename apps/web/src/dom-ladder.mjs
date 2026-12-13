@@ -131,7 +131,10 @@ export function createPowerBox({ document, onTape = null, onLive = null, ticks =
     needs.append(liveButton);
   }
   root.prepend(needs);
+  // Bundle 13b: the last shown percents, for the bars above the DOM-at-price column.
+  const latest = { near: null, aggressive: null };
   const show = (target, percent, left, right, leftLabel, rightLabel) => {
+    latest[target === near ? "near" : "aggressive"] = percent ?? null;
     if (!percent) {
       target.bid.style.width = "50%";
       target.ask.style.width = "50%";
@@ -152,6 +155,7 @@ export function createPowerBox({ document, onTape = null, onLive = null, ticks =
   return {
     root,
     clear,
+    values: () => ({ ...latest }),
     setNeedsBook(on) {
       needs.hidden = !on;
       root.dataset.needsBook = String(Boolean(on));
@@ -180,6 +184,80 @@ export function createPowerBox({ document, onTape = null, onLive = null, ticks =
   };
 }
 
+// Bundle 13b (screenshot 7): BOOK (near-book bid / ask %) and AGGR (taker
+// buy / sell % since connect, last N s) as two labelled bars above the
+// DOM-at-price column, and the size unit (the coin). "—" without values.
+// Live view — not evidence.
+export const sizeUnit = (symbol) => String(symbol ?? "").toUpperCase().replace(/(USDT|USDC|BUSD|USD)$/, "") || null;
+export function createColumnPower({ document, compact = false }) {
+  const node = (tag, className, text) => {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  };
+  const root = node("div", `dom-ladder-power${compact ? " compact" : ""}`);
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", "DOM at price: BOOK and AGGR power. Live view — not evidence.");
+  const row = (name, title, left, right) => {
+    const el = node("div", "column-power-row");
+    el.title = title;
+    const meter = node("div", "power-meter");
+    const bid = node("span", "power-bid");
+    const ask = node("span", "power-ask");
+    meter.append(bid, ask);
+    const text = node("span", "column-power-text", "—");
+    el.append(node("span", "column-power-name", name), meter, text);
+    root.append(el);
+    return { el, bid, ask, text, left, right };
+  };
+  const book = row("BOOK", "Near-book power: resting bid vs ask size within ±N exchange ticks of the mid", "bid", "ask");
+  const aggr = row("AGGR", "Aggressive power: taker buy vs sell volume in the last N seconds since connect", "buy", "sell");
+  const unit = node("span", "column-power-unit", "");
+  root.append(unit);
+  const set = (target, percent) => {
+    target.el.dataset.value = percent ? `${percent.bid}/${percent.ask}` : "";
+    target.bid.style.width = percent ? `${percent.bid}%` : "0";
+    target.ask.style.width = percent ? `${percent.ask}%` : "0";
+    target.text.textContent = !percent ? "—" : compact ? `${percent.bid}/${percent.ask}` : `${target.left} ${percent.bid}% ${percent.ask}% ${target.right}`;
+  };
+  return {
+    root,
+    set({ near = null, aggressive = null, symbol = null } = {}) {
+      set(book, near);
+      set(aggr, aggressive);
+      const coin = sizeUnit(symbol);
+      unit.textContent = coin ? `sizes in ${coin}` : "";
+    },
+  };
+}
+
+// Bundle 13b (screenshot 8): live view off on the Single footprint: the
+// DOM-at-price column says "Needs book" with a Live view button; BOOK and
+// AGGR "—"; no empty or stale bars.
+export function createLadderNeedsCard({ document, onLive }) {
+  const node = (tag, className, text) => {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  };
+  const root = node("div", "dom-ladder-needs");
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", "DOM ladder at price: needs the live book. Live view — not evidence.");
+  const badge = node("span", "readiness-badge", "Needs book");
+  badge.dataset.tone = "blocked";
+  const button = node("button", "bm-button power-live", "○ Live view");
+  button.type = "button";
+  button.dataset.control = "column-live";
+  button.setAttribute("aria-label", "Turn on Live view (public stream; live view, not evidence)");
+  button.addEventListener("click", () => onLive?.());
+  const power = createColumnPower({ document, compact: true });
+  power.set();
+  root.append(badge, node("p", "dom-ladder-needs-text", NEEDS_BOOK_TEXT), button, power.root);
+  return { root };
+}
+
 // The ladder on a Lightweight Charts host: a canvas over the strip the chart
 // keeps free (rightOffsetPixels) next to the price axis, plus the power box.
 // #660 B4: `outside` (the 3 panels) puts the strip in a gutter right of the
@@ -192,7 +270,9 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", "DOM side ladder: resting asks (red, above) and bids (green, below) at their prices. Live view — not evidence.");
   const power = createPowerBox({ document, onTape });
-  host.stage.append(canvas);
+  const column = createColumnPower({ document, compact: outside });
+  column.root.hidden = true;
+  host.stage.append(canvas, column.root);
   // The power strip sits just above the chart, outside the plot.
   host.stage.before(power.root);
   let lastDraw = 0;
@@ -215,6 +295,9 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
       const visible = Boolean(state?.book && state.book.status === "LIVE" && g && step > 0);
       canvas.hidden = !visible;
       power.root.hidden = !visible;
+      column.root.hidden = !visible;
+      // The bars are drawn above the column; the strip above the chart keeps its details (N, T&S).
+      power.root.classList.toggle("power-in-column", visible);
       if (outside) host.setRightGutter?.(visible ? strip : 0);
       if (!visible) { ladder.rows = []; return; }
       const width = strip;
@@ -222,6 +305,8 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
       canvas.width = width;
       canvas.height = height;
       canvas.style.left = `${Math.round(outside ? g.width : g.plotWidth - strip)}px`;
+      column.root.style.left = canvas.style.left;
+      column.root.style.width = `${width}px`;
       canvas.style.top = "0px";
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
@@ -239,8 +324,9 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
       const lastY = Number.isFinite(lastPrice) ? g.priceY(lastPrice) : null;
       if (context) canvas.dataset.labels = String(drawLadderRows(context, rows, { x: 0, width, height, lastY }));
       power.update({ book: state.book, tape: state.tape });
+      column.set({ ...power.values(), symbol: state.symbol });
     },
-    destroy() { canvas.remove(); power.root.remove(); if (outside) host.setRightGutter?.(0); },
+    destroy() { canvas.remove(); column.root.remove(); power.root.remove(); if (outside) host.setRightGutter?.(0); },
   };
   return ladder;
 }

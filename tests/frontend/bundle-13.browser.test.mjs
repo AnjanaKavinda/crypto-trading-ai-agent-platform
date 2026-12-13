@@ -314,3 +314,81 @@ test("Bundle 13 (#696 review): Single footprint: Reset and Auto / Log / % keep t
     await page.close();
   }
 });
+
+// Bundle 13b (live check of #696): the Single footprint keeps its DOM-at-price
+// column, so the live book arriving never puts the latest candle's cells under
+// the ladder; BOOK / AGGR are two labelled bars above the column; live view off
+// shows the "Needs book" card in the column.
+test("Bundle 13b: Single footprint: column reserved (cells clear of the ladder after connect), BOOK / AGGR bars with the size unit, Needs book card when off", async () => {
+  const { page, sockets } = await openDesk({ market: "futures", timeframe: "1h", futures: futuresApi, width: 1440, preferences: { mode: "pro", visible: [], volume: false, signals: false, chartStyle: "footprint" } });
+  const errors = errorsOf(page);
+  try {
+    const card = page.locator("#chart-container .dom-ladder-needs");
+    await card.waitFor();
+    assert.match(await card.innerText(), /Needs book[\s\S]*Turn on Live view to draw the book at price\.[\s\S]*BOOK[\s\S]*—[\s\S]*AGGR[\s\S]*—/);
+    assert.equal(await page.locator("#chart-container .dom-power-needs").count(), 0, "one Needs book (in the column), not the strip too");
+    const rangeBefore = await page.locator("#chart-container .chart-view-range").innerText();
+    await card.locator('[data-control="column-live"]').click();
+    await page.waitForFunction(() => ["SYNCING", "LIVE"].includes(document.querySelector("#live-chip").dataset.state));
+    const ws = () => sockets.find((item) => /@depth@100ms/.test(item.url))?.ws;
+    for (let wait = 0; wait < 50 && !ws(); wait += 1) await page.waitForTimeout(100);
+    const send = (data) => ws().send(JSON.stringify({ stream: "synthetic", data }));
+    send({ e: "depthUpdate", E: Date.now(), U: 99, u: 102, pu: 98, b: [["99.98", "2"]], a: [["100.02", "4"]] });
+    await trade(send, 25, 0.3);
+    await page.waitForFunction(() => document.querySelector("#chart-container .dom-ladder-strip:not([hidden])") && document.querySelectorAll("#chart-container .footprint-cell").length > 0, null, { timeout: 15000 });
+    await page.waitForFunction(() => /\d+%/.test(document.querySelector("#chart-container .dom-ladder-power")?.textContent ?? ""), null, { timeout: 10000 });
+    assert.equal(await card.count(), 0, "the card goes once the book is live");
+    const column = await page.locator("#chart-container .dom-ladder-power").innerText();
+    assert.match(column, /BOOK[\s\S]*bid \d+% \d+% ask[\s\S]*AGGR[\s\S]*buy \d+% \d+% sell[\s\S]*sizes in BTC/);
+    // The view did not jump, and every cell ends left of the ladder column.
+    const shown = (text) => { const [, from, to] = text.match(/Showing candles (\d+)–(\d+)/); return Number(to) - Number(from) + 1; };
+    const after = shown(await page.locator("#chart-container .chart-view-range").innerText());
+    assert.ok(Math.abs(after - shown(rangeBefore)) <= 1, `zoom kept: ${shown(rangeBefore)} → ${after} candles`);
+    const geometry = await page.evaluate(() => ({
+      ladder: document.querySelector("#chart-container .dom-ladder-strip").getBoundingClientRect().left,
+      cells: Math.max(...[...document.querySelectorAll("#chart-container .footprint-cell")].map((node) => node.getBoundingClientRect().right)),
+    }));
+    assert.ok(geometry.cells <= geometry.ladder + 0.5, `cells end at ${geometry.cells}, ladder starts at ${geometry.ladder}`);
+    // Disconnected again: the bars show "—" in the card, nothing stale.
+    await page.locator("#live-chip").click();
+    await card.waitFor();
+    assert.deepEqual(await card.locator(".column-power-text").allInnerTexts(), ["—", "—"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+// Bundle 13b addendum (item 4): the Single footprint keeps the indicators that
+// read on a footprint and names the hidden ones; never hidden silently.
+test("Bundle 13b: Single footprint keeps MAs, VWAP, Bollinger and the Volume / RSI / ATR panes; names the hidden ones; Candlesticks draws them all", async () => {
+  const visible = ["ema-20", "vwap", "bollinger-bands-20", "rsi-14", "atr-14", "supertrend", "stochastic-14-3"];
+  const { page } = await openDesk({ market: "futures", timeframe: "1h", futures: futuresApi, width: 1440, preferences: { mode: "pro", visible, volume: true, signals: false, chartStyle: "footprint" } });
+  const errors = errorsOf(page);
+  const model = () => page.evaluate(() => {
+    const c = document.querySelector("#chart-container");
+    return { overlays: c.chartModel.overlays.map((o) => o.className ?? o.key), panes: c.chartModel.panes.map((p) => p.id), layer: Boolean(c.querySelector(".footprint-layer")),
+      hidden: c.querySelector(".legend-footprint-hidden")?.textContent ?? null };
+  });
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container .footprint-layer") && document.querySelector("#chart-container")?.chartModel?.panes?.length);
+    const fp = await model();
+    assert.ok(fp.layer);
+    for (const name of ["ema-20", "vwap", "bollinger"]) assert.ok(fp.overlays.some((key) => String(key).includes(name)), `${name} kept: ${fp.overlays}`);
+    assert.ok(!fp.overlays.some((key) => /supertrend/.test(key)), "Supertrend hidden on the footprint");
+    assert.deepEqual(fp.panes.filter((id) => ["volume", "rsi-14", "atr-14"].includes(id)).sort(), ["atr-14", "rsi-14", "volume"]);
+    assert.ok(!fp.panes.some((id) => /stoch/.test(id)), "Stochastic hidden on the footprint");
+    assert.equal(fp.hidden, "2 indicators hidden in Footprint view — switch to Candlesticks to see them: Stochastic / Stoch RSI, Supertrend");
+    // Candlesticks: all of them, no footprint note.
+    await page.locator("#chart-type-menu > summary").click();
+    await page.locator('[data-control="style-menu-candles"]').click();
+    await page.waitForFunction(() => !document.querySelector("#chart-container .footprint-layer"));
+    const candles = await model();
+    // (Stochastic is backend-only: on Futures research data the existing note says it is not drawn.)
+    assert.ok(candles.overlays.some((key) => /supertrend/.test(key)), JSON.stringify(candles));
+    assert.equal(candles.hidden, null);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
