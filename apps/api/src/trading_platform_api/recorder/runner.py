@@ -15,6 +15,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from trading_platform_api.recorder.sequencer import DepthSequencer
@@ -26,6 +27,12 @@ SYMBOLS = ("BTCUSDT", "ETHUSDT")
 HEARTBEAT_SECONDS = 10
 SNAPSHOT_LIMIT = 1000
 MAX_BACKOFF_SECONDS = 60
+# #706: an extra recorded REST snapshot when the last trade price comes within
+# EDGE_FRACTION of the half-range from an edge of the last snapshot's price
+# range (or leaves it), at most once per ADAPTIVE_MIN_SECONDS per book. It only
+# refreshes the range a summary can list; live sequencing is unchanged.
+EDGE_FRACTION = Decimal("0.25")
+ADAPTIVE_MIN_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -109,6 +116,10 @@ class Recorder:
         self._resyncing: set[tuple[str, str]] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._snapshot_hour: str | None = None
+        self._coverage: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}
+        self._adaptive_at: dict[tuple[str, str], float] = {}
+        self.adaptive_snapshots = 0
+        self._adaptive_inflight: set[tuple[str, str]] = set()
 
     # ---- message handling (pure enough to test without sockets) ----------
 
@@ -122,6 +133,9 @@ class Recorder:
             data = json.loads(raw).get("data") or {}
         except (ValueError, AttributeError):
             self._gap(conn.market, None, "UNPARSEABLE_MESSAGE", conn.name)
+            return
+        if data.get("e") == "aggTrade":
+            self._near_edge(conn.market, str(data.get("s", "")), data.get("p"), recv)
             return
         if data.get("e") != "depthUpdate":
             return
@@ -165,6 +179,43 @@ class Recorder:
 
     # ---- snapshots --------------------------------------------------------
 
+    def _near_edge(self, market: str, symbol: str, price: Any, recv: datetime) -> None:
+        """#706: request one extra recorded snapshot when the price nears the
+        edge of the last snapshot's range (never more often than the minimum
+        interval per book; nothing is applied to the live sequence check)."""
+        key = (market, symbol)
+        coverage = self._coverage.get(key)
+        if coverage is None or key in self._resyncing or key in self._adaptive_inflight:
+            return  # one adaptive request (with its retries) per book at a time
+        try:
+            last = Decimal(str(price))
+        except (InvalidOperation, ValueError):
+            return
+        low, high = coverage
+        half = (high - low) / 2
+        if half <= 0 or abs(last - (low + half)) < half * (1 - EDGE_FRACTION):
+            return
+        moment = recv.timestamp()
+        if moment - self._adaptive_at.get(key, float("-inf")) < ADAPTIVE_MIN_SECONDS:
+            return
+        self._adaptive_at[key] = moment
+        self.adaptive_snapshots += 1
+        self._adaptive_inflight.add(key)
+        task = asyncio.get_running_loop().create_task(
+            self._snapshot(market, symbol, apply=False)
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda _: self._adaptive_inflight.discard(key))
+
+    def _remember_coverage(self, market: str, symbol: str, body: Any) -> None:
+        try:
+            low = Decimal(str(body["bids"][-1][0]))
+            high = Decimal(str(body["asks"][-1][0]))
+        except (KeyError, IndexError, TypeError, InvalidOperation):
+            return
+        self._coverage[(market, symbol)] = (low, high)
+
     def resync(self, market: str, symbol: str) -> None:
         if (market, symbol) in self._resyncing:
             return
@@ -180,7 +231,8 @@ class Recorder:
             while True:
                 try:
                     text = await self.fetch_snapshot(market, symbol)
-                    last_id = int(json.loads(text)["lastUpdateId"])
+                    body = json.loads(text)
+                    last_id = int(body["lastUpdateId"])
                     break
                 except Exception as exc:  # noqa: BLE001 - recorded as a gap
                     self._gap(market, symbol, f"SNAPSHOT_FAILED {type(exc).__name__}")
@@ -192,6 +244,7 @@ class Recorder:
                 f'"data":{text}}}'
             )
             self.store.write(market, "rest-snapshot", wrapper, recv_ms)
+            self._remember_coverage(market, symbol, body)
             if apply:
                 reason = self.books[(market, symbol)].apply_snapshot(last_id)
                 if reason is not None:
@@ -214,6 +267,7 @@ class Recorder:
             "messages_since_start": dict(self.counts),
             "books": {f"{m}:{s}": book.status for (m, s), book in self.books.items()},
             "gaps_total": self.gaps_total,
+            "adaptive_snapshots_since_start": self.adaptive_snapshots,
             "recent_gaps": self.recent_gaps,
             "note": "Public market data only; not evidence until validated.",
             **self._storage_health(),
