@@ -47,6 +47,7 @@ from trading_platform_api.research.study_verdict import (
     utc,
 )
 from trading_platform_api.research.v2_verdict_record import (
+    FUTURES_VT_TREND,
     FUTURES_XS_TREND,
     V2_VERDICT_NAMESPACE,
     V2StudyVerdictRecord,
@@ -744,8 +745,8 @@ def hurdle_rows(report: dict[str, Any]) -> tuple[HurdleRow, ...]:
     """The hurdle rows the report states; fails closed on a malformed part."""
     rows = _Rows()
     kind = report_kind(report)
-    if report.get("report_type") == FUTURES_XS_TREND:
-        kind = FUTURES_XS_TREND
+    if report.get("report_type") in (FUTURES_XS_TREND, FUTURES_VT_TREND):
+        kind = FUTURES_XS_TREND  # #679: F-VT states its hurdles the same way
     try:
         if kind == FUTURES_XS_TREND:
             _xs_trend(report, rows)

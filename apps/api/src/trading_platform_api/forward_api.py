@@ -246,7 +246,7 @@ class ForwardService:
                     "walk-forward studies, spot-trend-holdout v1 "
                     "(ema-trend-atr-stop v1), funding-carry-8h v1, gold-study v1, "
                     "spot-candidate-tournament v1, intraday-futures-v1 (holdout "
-                    "stage) and futures-xs-trend v1.",
+                    "stage), futures-xs-trend v1 and futures-vt-trend v1.",
                 )
             hurdles = hurdles_record(report, record, recorded_at=recorded_at)
         except ValueError as exc:
