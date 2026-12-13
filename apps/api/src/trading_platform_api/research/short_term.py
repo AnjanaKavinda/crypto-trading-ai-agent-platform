@@ -64,7 +64,7 @@ COINS = ("BTCUSDT", "ETHUSDT")
 BASE_RULE = "I1"
 BASE_INTERVAL = "1h"
 # digest(asdict(intraday_futures.PROTOCOL)) at IF1's run commit e879cfa.
-IF1_PROTOCOL_SHA256 = "1192c1ecd6974562f0875d6f88c1d167edfe80c43100489bab86632ddef136dd"
+IF1_PROTOCOL_SHA256 = "1192c1ecd6974562f0875d6f88c1d167edfe80c43100489bab86632ddef136dd"  # pragma: allowlist secret
 SANDBOX_START = "2021-01-01"
 SANDBOX_END_EXCLUSIVE = "2024-01-01"
 SEALED_START = "2024-01-01"
@@ -866,7 +866,7 @@ def select(screens: dict[str, dict[str, Any]]) -> dict[str, Any]:
 # compares the per-coin replay with IF1's own per-symbol I1-1h figures, which
 # IF1 has already reported (claude-note:711-if1-identity-figures).
 
-IF1_REPORT_SHA256 = "473227ba707e8907e7c7e943c930e9006f2cabd67ff8d4b2e109fd161304e004"
+IF1_REPORT_SHA256 = "473227ba707e8907e7c7e943c930e9006f2cabd67ff8d4b2e109fd161304e004"  # pragma: allowlist secret
 IF1_TEST = f"{BASE_RULE}-{BASE_INTERVAL}"
 
 
