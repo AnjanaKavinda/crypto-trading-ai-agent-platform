@@ -193,6 +193,39 @@ Check the next day:
 
 With retention on, the disk should settle at about 7–11 GB of raw files plus about 20 MB a day of summaries. That 20 MB figure is a synthetic estimate; 8b gives the measured one.
 
-### 8d. Pull to your PC
+### 8d. Pull to your PC (_OWNER_ setup, once)
 
-Coming in #699 part 2 (`recorder-pull` and the desk API). Until then, copy `summaries/` with `scp`/`rsync` and check each file against its `manifest.json` sha256.
+`recorder-pull` copies each new `summaries/<day>/` from the server to `research-data/recorder/<day>/`. It works in this order:
+1. It copies `manifest.json` first, then every file the manifest lists.
+2. It checks every file's sha256 against the manifest.
+3. It moves the day into place only when all of them match.
+
+A mismatch rejects the whole day, and nothing of it is kept. Raw files are never copied.
+
+The server's address, user and key path stay on your PC. Put them in your local `.env`, which is never committed:
+
+```bash
+RECORDER_SSH_HOST=<your server address>
+RECORDER_SSH_USER=<your login>
+RECORDER_SSH_KEY=C:/Users/<you>/.ssh/<your key>
+# optional: RECORDER_REMOTE_DIR=/srv/recorder/summaries
+```
+
+Connect once by hand with `ssh` first, so the server is in your `known_hosts`. The pull runs in batch mode with strict host-key checking: an unknown or changed host key fails closed, and no password prompt ever appears. Its output and the daily-check report never print the address, user or key.
+
+```bash
+python -m trading_platform_api.research recorder-pull     # PULLED / ALREADY_VERIFIED / REJECTED per day
+```
+
+**Daily check:** when the three `RECORDER_SSH_*` values are set, `daily-check` also runs the pull as one line ("recorder pull …"). A rejected day or an unreachable server is a PROBLEM. When they are not set, the step is skipped.
+
+**Desk API (read-only):** the local stack serves the pulled days, which it sees under `./research-data/recorder` through the existing research-data mount. Every response is labelled "recorded (OF5) — not evidence".
+- `GET /api/research/recorder/days`: the pulled days and whether each verifies.
+- `GET /api/research/recorder/{spot|usdm}/{BTCUSDT|ETHUSDT}/footprint?start=…&end=…&timeframe=1h&row=10`: footprint aggregated exactly from the per-minute summaries.
+  - `row` must be a multiple of 1 USDT (BTC) or 0.1 USDT (ETH).
+  - A bar containing any GAP minute is GAP, with no rows.
+- `GET /api/research/recorder/{market}/{symbol}/book?start=…&end=…&row=5&every=5`: 5 s book snapshots for the heatmap.
+  - A coarser row is listed only when it lies wholly inside the covered range.
+  - At most 4320 snapshots per request.
+
+A day that is not pulled returns 404. A day whose files do not match their manifest returns 422. Nothing is filled or fetched.
