@@ -185,3 +185,39 @@ def test_older_seven_column_files_and_premium_rules(tmp_path) -> None:
     path.write_text(premium, encoding="utf-8", newline="\n")
     with pytest.raises((StudyError, CandleDataError)):
         check_file(path, "BTCUSDT", "premium", "1h")
+
+
+def test_taker_quote_above_the_quote_volume_fails_closed() -> None:
+    """Codex #698: checked against provider field 7 before it is dropped."""
+
+    def wide(i: int) -> list:
+        row = kline(i)
+        row[10] = "150"  # taker-buy quote 150 > quote volume 100
+        return row
+
+    def response(request):
+        cursor = int(request.url.params["startTime"])
+        if request.url.path.endswith("fundingRate"):
+            return httpx.Response(200, json=[])
+        rows = [wide(i) for i in range(16)]
+        return httpx.Response(200, json=[r for r in rows if int(r[0]) >= cursor])
+
+    with httpx.Client(transport=httpx.MockTransport(response)) as http:
+        with pytest.raises(CandleDataError, match="quote volume"):
+            fetch_klines(
+                symbol="BTCUSDT",
+                timeframe="1h",
+                start=START,
+                now=NOW,
+                client=http,
+                pause_seconds=0,
+            )
+        with pytest.raises(CandleDataError, match="quote volume"):
+            fetch_futures_data(
+                symbol="BTCUSDT",
+                start=START,
+                now=NOW,
+                client=http,
+                pause_seconds=0,
+                perp_only=True,
+            )

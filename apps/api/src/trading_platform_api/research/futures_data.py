@@ -18,6 +18,7 @@ from trading_platform_api.research.candles import (
     CSV_HEADER,
     CSV_HEADER_TAKER,
     CandleDataError,
+    taker_quote_ok,
 )
 from trading_platform_api.research.fetch import fetch_klines
 from trading_platform_api.timeframes import (
@@ -938,8 +939,11 @@ def fetch_futures_data(
                                 # Taker-buy base and quote volume (fields 9,
                                 # 10), kept for perpetual klines (#516).
                                 if dataset == "klines" and len(item) >= 11:
+                                    taker_quote_ok(item)
                                     row += [str(item[9]), str(item[10])]
                             at = int(row[0])
+                        except CandleDataError:
+                            raise  # a specific provider-data refusal, kept as is
                         except (TypeError, KeyError, IndexError, ValueError) as exc:
                             raise CandleDataError(
                                 f"{symbol} {_stamp(cursor)}: malformed provider row"

@@ -262,6 +262,21 @@ def check_taker_buy(row: Sequence[str], line: int) -> None:
         )
 
 
+def taker_quote_ok(item: Sequence[Any]) -> None:
+    """A provider kline's taker-buy quote volume (field 10) must not exceed
+    its total quote volume (field 7); checked while field 7 is still present,
+    since files keep only the taker columns (Codex #698)."""
+    try:
+        taker, total = Decimal(str(item[10])), Decimal(str(item[7]))
+    except (InvalidOperation, IndexError) as exc:
+        raise CandleDataError("Malformed provider kline volume fields.") from exc
+    if not taker.is_finite() or not total.is_finite() or taker < 0 or taker > total:
+        raise CandleDataError(
+            "Provider kline: taker-buy quote volume is negative or exceeds the "
+            "quote volume (fails closed)."
+        )
+
+
 def format_candle_csv(
     *,
     source: str,
