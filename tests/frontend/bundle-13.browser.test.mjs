@@ -283,3 +283,34 @@ test("Bundle 13: live view off: the DOM ladder says Needs book with BOOK / AGGR 
     await page.close();
   }
 });
+
+// #696 review: Reset and the price-scale buttons redraw with the toolbar's
+// preferences; they must keep the footprint (they used to fall back to candles).
+test("Bundle 13 (#696 review): Single footprint: Reset and Auto / Log / % keep the footprint, live view off and on", async () => {
+  const { page, sockets } = await openDesk({ market: "futures", timeframe: "1h", futures: futuresApi, width: 1440, preferences: { mode: "pro", visible: [], volume: false, signals: false, chartStyle: "footprint" } });
+  const errors = errorsOf(page);
+  const action = (name) => page.locator(`#chart-container [data-chart-action="${name}"]`).click();
+  const footprintShown = () => page.evaluate(() => Boolean(document.querySelector("#chart-container .footprint-live-label")));
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container .footprint-live-label"));
+    // Live view off: nothing else redraws the chart after the click.
+    for (const name of ["reset", "scale-log", "scale-percent", "scale-auto"]) {
+      await action(name);
+      await page.waitForTimeout(300);
+      assert.equal(await footprintShown(), true, `live off: still the footprint after ${name}`);
+    }
+    assert.equal(await page.locator("#chart-type-menu > summary").innerText(), "Footprint");
+    const send = await liveOn(page, sockets);
+    await trade(send, 20, 0.3);
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container .footprint-cell").length > 0, null, { timeout: 15000 });
+    for (const name of ["reset", "scale-log", "scale-auto"]) {
+      await action(name);
+      await page.waitForTimeout(300);
+      assert.ok(await page.locator("#chart-container .footprint-cell").count() > 0, `live on: footprint cells kept after ${name}`);
+    }
+    assert.deepEqual(errors, []);
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});

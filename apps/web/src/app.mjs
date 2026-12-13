@@ -1256,6 +1256,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const footprintView = main && preferences.chartStyle === "footprint";
   const footprintLayer = footprintView || ctx.id === "footprint";
   const footprintVp = footprintLayer && Boolean(ctx.vpOn?.());
+  // The toolbar (Reset, Auto / Log / %) redraws with the caller's preferences,
+  // so the footprint stays selected; only the drawing uses the candle copy.
+  const toolbarPreferences = preferences;
   if (footprintView) preferences = { ...preferences, visible: [], beginnerVisible: [], volume: false, beginnerVolume: false, chartStyle: "candles" };
   const entering = footprintView !== Boolean(ctx.wasFootprint);
   ctx.wasFootprint = footprintView;
@@ -1941,7 +1944,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     offer.append(button, element("span", " (display only, never evidence)"));
     ctx.notes.append(offer);
   }
-  renderChartToolbar(snapshot, preferences, ctx);
+  renderChartToolbar(snapshot, toolbarPreferences, ctx);
 }
 
 // Zoom, pan, reset and price-scale mode for one chart (display only).
