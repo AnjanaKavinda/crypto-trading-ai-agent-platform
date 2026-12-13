@@ -209,14 +209,27 @@ def _parser() -> argparse.ArgumentParser:
     )
     vt = commands.add_parser(
         "futures-vt",
-        help="F-VT (futures-vt-trend-v1): check (a) validate stage; computes no result.",
+        help="Run the pre-registered F-VT study: validate (check (a)), development, holdout.",
     )
     vt.add_argument("--protocol", required=True, choices=("futures-vt-trend-v1",))
     vt.add_argument(
         "--stage",
         required=True,
-        choices=("validate",),
-        help="validate (check (a)) first; development and holdout follow in #679.",
+        choices=("validate", "development", "holdout"),
+        help="validate (check (a), no result); development (written once); then "
+        "holdout (claimed once, only with a passing validate and a qualifying base).",
+    )
+    vt.add_argument(
+        "--margin-tiers",
+        type=Path,
+        default=None,
+        help="Margin file covering BTCUSDT and ETHUSDT (development and holdout).",
+    )
+    vt.add_argument(
+        "--fxs-report",
+        type=Path,
+        default=None,
+        help="The F-XS development report, for the information-only correlation.",
     )
     vt.add_argument(
         "--daily", type=Path, default=Path("research-data/futures/fvt/daily")
@@ -510,6 +523,35 @@ def main(argv: list[str] | None = None) -> int:
         from trading_platform_api.research.provenance import ProvenanceError
         from trading_platform_api.research.vt_study import VALIDATE_NAME, run_validate
 
+        if args.stage != "validate":
+            from trading_platform_api.research.trial_ledger import LedgerError
+            from trading_platform_api.research.vt_study import run_vt_study
+
+            if args.margin_tiers is None:
+                print("--margin-tiers is required for this stage.", file=sys.stderr)
+                return 2
+            try:
+                report = run_vt_study(
+                    args.daily,
+                    args.hourly,
+                    args.out,
+                    args.margin_tiers,
+                    repo=args.repo,
+                    stage=args.stage,
+                    fxs_report=args.fxs_report,
+                )
+            except (StudyError, ProvenanceError, LedgerError) as exc:
+                print(f"F-VT not run or stopped (fail closed): {exc}", file=sys.stderr)
+                return 1
+            print(
+                f"F-VT trial ledger N = {report['provenance']['ledger_n']}; trials used"
+                f" = {report['deflated_sharpe_trials']} (ledger + F-VT's 4)"
+            )
+            print(f"F-VT holdout: {report['holdout'].get('status', 'RUN')}")
+            for candidate_id, item in report["verdicts"].items():
+                print(f"F-VT {candidate_id}: {item['status']} ({item['reason']})")
+            print(f"wrote {args.out / 'futures-vt-trend-v1.json'} and Markdown")
+            return 0
         try:
             record = run_validate(args.daily, args.hourly, args.out, repo=args.repo)
         except (StudyError, ProvenanceError) as exc:

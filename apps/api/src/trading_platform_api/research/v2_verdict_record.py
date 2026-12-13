@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
+from importlib import import_module
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -32,6 +33,9 @@ from trading_platform_api.research.provenance import (
 
 V2_VERDICT_NAMESPACE = UUID("6d1f9c3a-2e4b-5a87-9c60-4f2b8e1d7a35")
 FUTURES_XS_TREND = "FUTURES_XS_TREND"
+# #679: F-VT (futures-vt-trend v1) on the same V2 record.
+FUTURES_VT_TREND = "FUTURES_VT_TREND"
+V2_REPORT_KINDS = frozenset({FUTURES_XS_TREND, FUTURES_VT_TREND})
 # UNAVAILABLE: no verdict, required data missing (owner-answer:fxs-mark-gaps).
 V2_STATUSES = frozenset({"PASS_TO_FORWARD", "FAIL", "UNDERPOWERED", "UNAVAILABLE"})
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -83,7 +87,7 @@ class V2StudyVerdictRecord:
                 raise ValueError(f"{name} must be a sha256.")
         if not _COMMIT.fullmatch(str(self.code_commit)):
             raise ValueError("code_commit must be a full 40-hex git SHA.")
-        if self.report_kind != FUTURES_XS_TREND:
+        if self.report_kind not in V2_REPORT_KINDS:
             raise ValueError("Unknown V2 study report kind.")
         for name in ("ledger_n", "deflated_sharpe_trials"):
             value = getattr(self, name)
@@ -126,18 +130,20 @@ class V2StudyVerdictRecord:
 
 
 def is_v2_report(report: dict[str, Any]) -> bool:
-    return report.get("report_type") == FUTURES_XS_TREND
+    return report.get("report_type") in V2_REPORT_KINDS
 
 
 def v2_verdict_from_report(
     report: dict[str, Any], *, report_sha256: str, recorded_at: datetime
 ) -> V2StudyVerdictRecord:
-    """Build the C-109v4 record of an F-XS report; fails closed."""
-    from trading_platform_api.research.xs_trend import (
-        CANDIDATES,
-        PROTOCOL,
-        strategy_digests,
-    )
+    """Build the C-109v4 record of an F-XS or F-VT report; fails closed."""
+    kind = report.get("report_type")
+    if kind not in V2_REPORT_KINDS:
+        raise ValueError("Not a V2 study report.")
+    module = "vt_trend" if kind == FUTURES_VT_TREND else "xs_trend"
+    study: Any = import_module(f"trading_platform_api.research.{module}")
+    CANDIDATES, PROTOCOL = study.CANDIDATES, study.PROTOCOL
+    strategy_digests = study.strategy_digests
 
     try:
         check_report_provenance(report)
@@ -149,7 +155,9 @@ def v2_verdict_from_report(
         or digest(report.get("protocol")) != PROTOCOL.content_sha256
         or block["protocol_sha256"] != PROTOCOL.content_sha256
     ):
-        raise ValueError("The report's protocol digest is not futures-xs-trend v1.")
+        raise ValueError(
+            f"The report's protocol digest is not {PROTOCOL.protocol_id} v1."
+        )
     strategies = strategy_digests()
     if (
         report.get("strategy_sha256") != strategies
@@ -161,7 +169,16 @@ def v2_verdict_from_report(
     if type(claimed) is not str or claimed != digest(body):
         raise ValueError("The report's own report_sha256 does not match its content.")
     holdout = report.get("holdout")
-    if type(holdout) is not dict or "candidates" not in holdout:
+    # F-VT's conditional holdout: when no base qualifies, the development
+    # verdicts are final and H stays unseen (NOT_ALLOWED).
+    final_without_holdout = (
+        kind == FUTURES_VT_TREND
+        and type(holdout) is dict
+        and holdout.get("status") == "NOT_ALLOWED"
+    )
+    if type(holdout) is not dict or (
+        "candidates" not in holdout and not final_without_holdout
+    ):
         raise ValueError("The holdout was not run: no verdict to record.")
     verdicts = report.get("verdicts")
     if type(verdicts) is not dict:
@@ -195,7 +212,7 @@ def v2_verdict_from_report(
     return V2StudyVerdictRecord(
         report_sha256=report_sha256,
         report_self_sha256=claimed,
-        report_kind=FUTURES_XS_TREND,
+        report_kind=kind,
         protocol_id=str(report["protocol"]["protocol_id"]),
         protocol_version=str(report["protocol"]["version"]),
         protocol_sha256=PROTOCOL.content_sha256,

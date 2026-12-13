@@ -1305,9 +1305,9 @@ No parameter can be changed; a change is a new version. Research only: no tradin
 Pre-registered in `claude-note:F-VT-final` on #516 and approved in
 `owner-answer:F-VT`, `owner-answer:F-VT-risk` (per-coin volatility target
 0.10) and `owner-answer:F-VT-holdout-data`. Research only, with no trading
-authority. **Built in two parts.** This first part adds the data fetch and
-the validate stage (check (a)). The rules, the development and holdout stages,
-the selectivity tests and the verdict import follow in the next #679 PR.
+authority. Built in two parts: the data fetch and the validate stage
+(check (a)) in #695, and the rules, stages, selectivity tests and verdict
+import in the second #679 PR.
 
 **Data (two folders, #671).** Fetches into one folder with different
 `--start` dates are refused, so each folder has its own funding file. Both
@@ -1358,6 +1358,69 @@ of every file it checked. Post the outcome on #516: **the holdout locks from
 that comment.** If check (a) fails, the pre-registration goes back to the
 owner, and no date moves on its own.
 
-The holdout stage (next PR) refuses to claim H unless a passing validate
-record exists for exactly the same files. Any file changed in either folder
-means validate must run again.
+The holdout stage refuses to claim H unless a passing validate record
+exists for exactly the same files. Any file changed in either folder means
+validate must run again.
+
+**Run order: validate, development, then holdout only if allowed.**
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research futures-vt --protocol futures-vt-trend-v1 --stage development `
+  --margin-tiers research-data/futures/if1-margin-tiers.json --fxs-report research-output/futures-xs/futures-xs-trend-v1.json
+.venv\Scripts\python -m trading_platform_api.research futures-vt --protocol futures-vt-trend-v1 --stage holdout `
+  --margin-tiers research-data/futures/if1-margin-tiers.json --fxs-report research-output/futures-xs/futures-xs-trend-v1.json
+```
+
+- **Before any computation:**
+  - a clean tree at a full commit (V2 4A);
+  - every input valid and covering the set, with the warm-up;
+  - the margin file covering both coins;
+  - the trial ledger with N ≥ 24, including F-XS's three versions.
+
+  N is read from the ledger at run time and F-VT adds its four versions, so
+  it is expected to be 28. The edge test uses q = 5% / N.
+- **Candidates:**
+  - **VT-EMA:** long while EMA20 > EMA50, short while below.
+  - **VT-TS84:** the sign of the 84-day return.
+  - **VT-EMA-S and VT-TS84-S:** the base rule, flat in weeks where a coin's
+    Monday score is in the weak development tercile.
+- **Sizing:** per coin, 50% of equity × min(1, 0.10 ÷ 30-day volatility).
+  It trades on a direction change and at every Monday 00:00 UTC reset, the
+  difference only.
+- **Costs:** 5 bps taker fee, 3 bps slippage, funding as settled, and
+  liquidation on the 1h mark. The 1.5× run is judged.
+- **`development`** (2021-01-01 → 2026-12-04, written once):
+  - each candidate at 1× and 1.5× costs, plus the vol-matched always-long
+    benchmark and cash;
+  - the D hurdles and each candidate's development status;
+  - the strength tiers, fixed from development scores before the holdout;
+  - for a filter variant whose base is positive: the paired edge test, the
+    random-filter control and the side-by-side figures. When the base is not
+    positive, the variant is not tested.
+- **Conditional holdout:** the holdout runs only if a base candidate meets
+  every D hurdle or is step-5 UNDERPOWERED. Otherwise development marks it
+  `NOT_ALLOWED`, its statuses are final, and the report can be imported as
+  it is. H stays unseen.
+- **`holdout`** (2020-03-01 → 2020-12-31, claimed once):
+  - it needs the frozen development result and a passing validate record for
+    the same files;
+  - it writes the exclusive claim file in the `hourly` folder, then runs H
+    once;
+  - the report adds the H hurdles, check (b) (each candidate against the
+    benchmark, information only), the tier test for each tested filter, the
+    F-XS correlation table (information only) and the final verdicts.
+- **Verdicts, in order:**
+  1. UNAVAILABLE: a mark gap while a coin is held.
+  2. UNDERPOWERED: a sample minimum is missed.
+  3. PASS_TO_FORWARD: every D and H hurdle is met. A filter must also pass
+     its tests and improve both net profit and Sharpe.
+  4. FAIL: a non-positive mean at 1× or 1.5× costs, or a risk hurdle missed.
+  5. UNDERPOWERED: only the edge test is missed and MDS80 is above 1.0;
+     otherwise FAIL.
+
+  No verdict is actionable.
+- **Import:** `record-verdict` stores the report as C-109 schema 4
+  (`FUTURES_VT_TREND`), the same as F-XS.
+- **Build details:** the report lists the mechanics the approved text left
+  open (`vt_trend.BUILD_DETAILS`), for example how coin-weeks, tiers and the
+  random-filter control are measured.
