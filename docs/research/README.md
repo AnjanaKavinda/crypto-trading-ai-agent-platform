@@ -622,6 +622,29 @@ READY/PROBLEM per check and exits `1` on any PROBLEM. It refreshes and reads,
 then runs the signal engine (below), and last runs the signal-outcome job
 (LM1a, below); it never records a decision, journal entry or owner outcome.
 
+**Desk Futures data (#675).** Before the signal engine runs, the daily check
+also refreshes the desk's Futures research data in
+`research-data/futures/um-futures` (`--desk-futures-data`; the folder that
+contains `um-futures/`). Without this the desk's Futures funding, basis and
+"on research data" indicators are only as fresh as your last manual fetch.
+
+- **What:** the 14 research perpetuals (BTC, ETH, BNB, SOL, XRP, DOGE, ADA,
+  AVAX, LINK, LTC, DOT, TRX, BCH and XAUUSDT) at 1h, 4h and 1d: perpetual,
+  premium and mark candles plus funding. It uses the existing validated fetch,
+  perpetual only, with no Spot leg.
+- **Start dates:** each interval starts at the first candle its stored file
+  already starts at, so the desk's own start dates are kept. Fetch a symbol
+  and interval by hand once; until then the daily check reports it as a
+  problem and fetches nothing for that symbol.
+- **Fails closed per symbol:** every interval of a symbol is fetched and
+  checked before any of its files is written. A failure leaves that symbol's
+  files unchanged and is one PROBLEM line; the other symbols still refresh.
+- **Never shortens a file:** a new candle file must start where the stored
+  one starts and end no earlier, or nothing of that symbol is written. The
+  shared funding file keeps the #671 rule (the longer file is kept).
+- **Report:** one line per symbol with its last 1h candle and last funding
+  time. Expect a few minutes: each run fetches the full range again.
+
 ### Signal outcomes (LM1a, #650)
 
 The daily check's last step is `POST /api/research/signal-outcomes/run`. It appends a C-111 outcome for every stored signal whose deciding candles have closed: research and failed-strategy signals included, one outcome per signal, never edited.

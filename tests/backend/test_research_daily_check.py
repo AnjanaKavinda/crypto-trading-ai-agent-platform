@@ -317,6 +317,7 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
     assert passed == {
         "xau_data": Path("research-data/xau-forward"),
         "xau_margin_tiers": Path("docs/research/data/xau-margin-tiers.json"),
+        "desk_futures": Path("research-data/futures"),
     }
     [report] = tmp_path.glob("daily-check-*.md")
     text = report.read_text("utf-8")

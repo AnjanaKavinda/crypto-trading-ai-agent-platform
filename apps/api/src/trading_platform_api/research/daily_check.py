@@ -30,6 +30,7 @@ import httpx
 
 from trading_platform_api.research.candles import CandleDataError, parse_candle_csv
 from trading_platform_api.research.carry_inputs import load_margin_schedule
+from trading_platform_api.research.desk_futures import desk_futures_results
 from trading_platform_api.research.fetch import fetch_klines
 from trading_platform_api.research.forward import (
     FORWARD_STRATEGIES,
@@ -232,6 +233,7 @@ def run_daily_check(
     xau_data: Path | None = None,
     xau_margin_tiers: Path | None = None,
     futures_fetch: Callable[..., dict[str, str]] = fetch_futures_data,
+    desk_futures: Path | None = None,
 ) -> list[CheckResult]:
     base = base_url.rstrip("/")
     parts = urlsplit(base)
@@ -299,6 +301,12 @@ def run_daily_check(
             _xau_forward_check(
                 as_of, xau_data, xau_margin_tiers, futures_fetch, paxg_fetch
             )
+        )
+    if desk_futures is not None:
+        # #675: the desk's Futures research data, once a day, per symbol.
+        results.extend(
+            CheckResult(*item)
+            for item in desk_futures_results(desk_futures, as_of, futures_fetch)
         )
     results.extend(signal_engine_checks(base, origin, transport))
     results.append(signal_outcome_check(base, origin, transport))
