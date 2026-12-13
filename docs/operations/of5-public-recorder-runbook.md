@@ -27,6 +27,9 @@ server's address, passwords, SSH keys or provider credentials.
 | `manifests/<day>.jsonl` | One line per **closed** file: SHA-256, bytes, record count, first/last receive time. A data file with no manifest line (crash before close) is not trusted. |
 | `gaps.jsonl` | Every `DISCONNECTED`, `SEQUENCE_GAP`, `SNAPSHOT_NOT_BRIDGED` and `SNAPSHOT_FAILED`. Gaps are recorded, never filled or patched. |
 | `health.json` | Heartbeat, rewritten every 10 s. Shows connection states, last message times, message counts, book states (`LIVE` / `SYNCING` / `AWAITING_SNAPSHOT`) and recent gaps. |
+| `summaries/<day>/` | Per-day summaries (#699, step 8): per market and symbol, a per-minute footprint and 5 s book snapshots, plus `manifest.json` (sha256 of every summary file, the raw files read with their sha256, the day's recorder gaps, the code commit). Labelled "recorded (OF5) — not evidence". |
+| `maintenance.json` | The last `maintain` run: days summarised, summary errors, raw days deleted, old days kept and why, free disk. Also shown in `health.json` under `storage` and `disk`. |
+| `retention.jsonl` | One line per deleted raw day: day, files, bytes, time. |
 
 **Order-book rules (from Binance's documented sync procedure):**
 - Every disconnect or sequence break is a gap, followed by a fresh REST snapshot and a re-sync.
@@ -53,7 +56,8 @@ sudo usermod -aG docker "$USER"   # log out and back in once
 git clone https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform.git
 cd crypto-trading-ai-agent-platform
 git checkout dev                   # or the merged commit you approved
-docker build -f apps/api/Dockerfile.recorder -t public-recorder .
+docker build -f apps/api/Dockerfile.recorder \
+  --build-arg CODE_COMMIT=$(git rev-parse HEAD) -t public-recorder .
 sudo mkdir -p /srv/recorder && sudo chown 10001 /srv/recorder
 ```
 
@@ -92,13 +96,14 @@ docker exec public-recorder python -m trading_platform_api.recorder \
 du -sh /srv/recorder
 ```
 
-Post the `summary` JSON (bytes per market, files, records, gaps) on #603. Claude then posts the storage estimate and the retention and size options. **No retention setting is fixed before that measurement.** Until then, nothing is deleted automatically, so watch free disk space (`df -h /`).
+Post the `summary` JSON (bytes per market, files, records, gaps) on #603. Claude then posts the storage estimate and the retention and size options. **No retention setting is fixed before that measurement.** Measured on 2026-12-11/12: about 1.0–1.6 GB a day. The retention decision is `owner-answer:recorder-storage` on #516, set up in step 8. Until step 8 is enabled, nothing is deleted automatically, so watch free disk space (`df -h /`).
 
 ## 6. Update
 
 ```bash
 cd crypto-trading-ai-agent-platform && git pull
-docker build -f apps/api/Dockerfile.recorder -t public-recorder .
+docker build -f apps/api/Dockerfile.recorder \
+  --build-arg CODE_COMMIT=$(git rev-parse HEAD) -t public-recorder .
 docker stop public-recorder && docker rm public-recorder
 docker run -d --name public-recorder --restart unless-stopped \
   -v /srv/recorder:/data public-recorder
@@ -109,3 +114,68 @@ The stop and start appear in `gaps.jsonl` as a disconnect, and the next file is 
 ## 7. Backups and access
 
 Copy closed files off the server with `rsync`/`scp` from your own machine, using your SSH key. Check copies against `manifests/*.jsonl` (`sha256sum`). Never copy a file that has no manifest line yet.
+
+## 8. Summaries and 7-day raw retention (#699)
+
+`maintain` runs **beside** the recorder (`docker exec`) and never changes raw recording. It does two things:
+
+1. It builds `summaries/<day>/` for every finished UTC day that has none. A day counts as finished from 01:15 UTC the next day, once the next day's 00 h file is closed.
+2. It deletes a raw day only when **all** of these hold:
+   - the day is older than 7 days;
+   - its summaries exist and every file matches `manifest.json`;
+   - they were built from exactly the raw files that the day's recorder manifest lists.
+
+A data file with no manifest line is never deleted (`unlisted_kept`). Recorder manifests, `gaps.jsonl` and summaries are never deleted.
+
+**What a summary holds** (fixed, from `owner-answer:recorder-storage`):
+
+| Kind | Content | Rows |
+| --- | --- | --- |
+| footprint | Per minute: buy- and sell-aggressor base volume and trade count per price row, from aggregate trades. | BTC 1 USDT, ETH 0.1 USDT |
+| book | Every 5 s: bid and ask size per row within ±0.5 % of mid, from a book rebuilt with the recorder's sequence rules. Only rows inside the last REST snapshot's 1000-level range (`lo`/`hi`) are listed. | BTC 5 USDT, ETH 0.5 USDT |
+
+A minute or snapshot is `GAP` when its data cannot be proven complete, and the reason is given. GAPs are never filled or interpolated. The causes are:
+- an aggregate-trade id jump;
+- a book that is not synced, or a broken diff sequence;
+- no later event to confirm the data;
+- a `gaps.jsonl` entry.
+
+### 8a. Deploy
+
+Run step 6 (update) with the `--build-arg CODE_COMMIT=...` line shown there. Summaries are refused when the image has no commit, because the commit goes into every summary's provenance.
+
+### 8b. First build for the days already recorded (dry run first)
+
+```bash
+docker exec public-recorder python -m trading_platform_api.recorder \
+  maintain --out /data --dry-run          # lists days to build and raw days it would delete
+docker exec public-recorder nice -n 10 python -m trading_platform_api.recorder \
+  summarize --out /data --day 2026-12-11  # one day first: a few minutes on 1 vCPU
+cat /srv/recorder/summaries/2026-12-11/manifest.json | head -80
+```
+
+Post the `files` part of `manifest.json` for 2026-12-11 on #699. It shows the measured sizes and these counts:
+- `minutes_ok` / `minutes_gap` and `trade_id_breaks`;
+- `snapshots_ok` / `snapshots_gap`;
+- `median_band_covered_fraction`: the share of the ±0.5 % band that the 1000-level snapshots actually covered.
+
+Claude checks these before you enable retention. A large `trade_id_breaks` count on USDⓈ-M, or a low covered fraction on Spot, is reported there rather than hidden.
+
+### 8c. Enable daily maintenance
+
+On the server, `crontab -e`, add one line (01:20 UTC daily; change the hour if your server clock is not UTC):
+
+```cron
+20 1 * * * docker exec public-recorder nice -n 10 python -m trading_platform_api.recorder maintain --out /data >> $HOME/recorder-maintain.log 2>&1
+```
+
+Check the next day:
+- `cat /srv/recorder/maintenance.json`;
+- `tail /srv/recorder/retention.jsonl`;
+- in `health.json`: `storage.nothing_deleted_reason`, and `disk.warning`, which reads `LOW_DISK` when free space is below 20 %.
+
+With retention on, the disk should settle at about 7–11 GB of raw files plus about 20 MB a day of summaries. That 20 MB figure is a synthetic estimate; 8b gives the measured one.
+
+### 8d. Pull to your PC
+
+Coming in #699 part 2 (`recorder-pull` and the desk API). Until then, copy `summaries/` with `scp`/`rsync` and check each file against its `manifest.json` sha256.

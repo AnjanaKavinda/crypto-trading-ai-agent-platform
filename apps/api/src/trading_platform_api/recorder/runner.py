@@ -216,7 +216,21 @@ class Recorder:
             "gaps_total": self.gaps_total,
             "recent_gaps": self.recent_gaps,
             "note": "Public market data only; not evidence until validated.",
+            **self._storage_health(),
         }
+
+    def _storage_health(self) -> dict[str, Any]:
+        """Free disk and the last maintenance result (#699). Never raises: a
+        health extra must not stop the recorder."""
+        from trading_platform_api.recorder.retention import disk_status, storage_status
+
+        extra: dict[str, Any] = {}
+        try:
+            extra["disk"] = disk_status(self.store.root)
+        except OSError as exc:
+            extra["disk"] = {"warning": f"DISK_CHECK_FAILED {type(exc).__name__}"}
+        extra["storage"] = storage_status(self.store.root)
+        return extra
 
     async def heartbeat(self) -> None:
         while True:

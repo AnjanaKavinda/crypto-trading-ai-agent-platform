@@ -1,7 +1,12 @@
 # OF5 24/7 public-data recorder (#603). Public Binance streams only: no keys,
 # no account, no orders. Build from the repository root:
-#   docker build -f apps/api/Dockerfile.recorder -t public-recorder .
+#   docker build -f apps/api/Dockerfile.recorder \
+#     --build-arg CODE_COMMIT=$(git rev-parse HEAD) -t public-recorder .
+# CODE_COMMIT is written into every summary's provenance (#699); summaries
+# are refused when it is missing.
 FROM python:3.12-slim
+ARG CODE_COMMIT=""
+ENV RECORDER_CODE_COMMIT=${CODE_COMMIT}
 WORKDIR /app
 COPY pyproject.toml ./
 COPY apps/api/README.md apps/api/README.md
