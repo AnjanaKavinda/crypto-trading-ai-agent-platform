@@ -253,6 +253,13 @@ def _parser() -> argparse.ArgumentParser:
         help="Folder for the validated XAUUSDT R1 forward files (um-futures/ inside).",
     )
     check.add_argument(
+        "--desk-futures-data",
+        default=Path("research-data/futures"),
+        type=Path,
+        help="The desk's Futures research folder (um-futures/ inside), refreshed "
+        "at 1h/4h/1d from each stored file's start (#675).",
+    )
+    check.add_argument(
         "--xau-margin-tiers",
         default=Path("docs/research/data/xau-margin-tiers.json"),
         type=Path,
@@ -501,6 +508,7 @@ def main(argv: list[str] | None = None) -> int:
             base_url=args.base_url,
             xau_data=args.xau_data,
             xau_margin_tiers=args.xau_margin_tiers,
+            desk_futures=args.desk_futures_data,
         )
         path = daily_check.write_report(
             results, out=args.out, generated_at=generated_at, base_url=args.base_url
