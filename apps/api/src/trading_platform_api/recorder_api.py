@@ -137,7 +137,7 @@ def _row(text: str, base: Decimal, name: str) -> Decimal:
         row = Decimal(text)
     except InvalidOperation:
         raise error(422, "RECORDER_ROW_INVALID", f"{name} must be a number.") from None
-    if row <= 0 or row % base != 0:
+    if not row.is_finite() or row <= 0 or row % base != 0:
         raise error(
             422,
             "RECORDER_ROW_INVALID",

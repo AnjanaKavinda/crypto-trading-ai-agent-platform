@@ -897,10 +897,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 def run_recorder_pull_command(args: argparse.Namespace) -> int:
     """#699: copy and verify OF5 summaries; the server is never named in output."""
     from trading_platform_api.recorder.pull import (
@@ -934,3 +930,7 @@ def run_recorder_pull_command(args: argparse.Namespace) -> int:
         print(f"{item['status']} {item['day']}{detail}")
     print("Recorded (OF5) — not evidence.")
     return 1 if any(item["status"] == "REJECTED" for item in results) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

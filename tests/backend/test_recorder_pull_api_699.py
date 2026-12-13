@@ -192,6 +192,27 @@ def test_pull_config_comes_only_from_local_configuration(tmp_path: Path) -> None
     assert override is not None and override.host == "other.invalid"
 
 
+def test_recorder_pull_runs_as_a_module(tmp_path: Path) -> None:
+    """``python -m trading_platform_api.research recorder-pull`` reaches the
+    command (not configured here: it refuses with exit 2, no traceback)."""
+    import os
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RECORDER_")}
+    done = subprocess.run(
+        [sys.executable, "-m", "trading_platform_api.research", "recorder-pull"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 2, done.stderr
+    assert "recorder-pull not configured" in done.stderr
+    assert "Traceback" not in done.stderr
+
+
 # ---- desk API -----------------------------------------------------------------
 
 
@@ -265,6 +286,10 @@ def test_api_fails_closed(pulled: Path, monkeypatch: pytest.MonkeyPatch) -> None
             client.get(path, params={**window, "row": "1.5"}).json()["code"]
             == "RECORDER_ROW_INVALID"
         )
+        for bad in ("NaN", "Infinity", "-Infinity", "sNaN"):
+            rejected = client.get(path, params={**window, "row": bad})
+            assert rejected.status_code == 422
+            assert rejected.json()["code"] == "RECORDER_ROW_INVALID"
         missing = client.get(
             path,
             params={
