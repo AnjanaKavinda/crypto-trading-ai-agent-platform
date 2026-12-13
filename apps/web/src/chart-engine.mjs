@@ -105,18 +105,40 @@ export function createDeskChart(target, { document = globalThis.document, compac
   // bars arriving later never re-fit, so they cannot stretch the range.
   let pendingFit = false;
   let autoFit = false;
-  const touched = () => { userInput = Date.now(); pendingFit = false; autoFit = false; };
+  // Opt-in (model.refitOnNewBars, the footprint only): while the fit made on
+  // entering is untouched (no pan, zoom, key, toolbar or synced range), new
+  // candles and a change of the plot's width (e.g. the panels' depth gutter,
+  // which does not resize the stage) re-fit, counting the candles from the
+  // plot width at that moment (model.initialBarsFor), so the readable zoom
+  // cannot be widened after the fit. Every other chart keeps the rule above.
+  let followFit = false;
+  let fewerBars = null;
+  const touched = () => { userInput = Date.now(); pendingFit = false; autoFit = false; followFit = false; };
   const applyFit = ({ all = false } = {}) => {
     if (!chart || !model?.bars?.length || root.clientWidth <= 0) return;
     const count = model.bars.length;
-    // padLeft: a fixed window (e.g. 10 minutes) even before that much data exists.
-    const from = model.initialBars && !all ? (model.padLeft ? count - model.initialBars : Math.max(0, count - model.initialBars)) : 0;
+    const plot = chart.timeScale().width();
     // #614: a right strip (DOM ladder, volume profile) stays free of candles.
     // #660 B3: a small fixed pixel gap (plus the strip), never a share of a narrow plot.
     const strip = (model.rightStrip ?? 0) + RIGHT_GAP_PX;
-    const plot = chart.timeScale().width();
+    // The footprint counts its candles from the plot width when the fit runs
+    // (fewer if its real bar spacing proved too narrow, see below).
+    const following = model.refitOnNewBars && model.initialBarsFor && plot > 0;
+    const initialBars = following ? Math.min(model.initialBarsFor(plot - strip), fewerBars ?? Infinity) : model.initialBars;
+    // padLeft: a fixed window (e.g. 10 minutes) even before that much data exists.
+    const from = initialBars && !all ? (model.padLeft ? count - initialBars : Math.max(0, count - initialBars)) : 0;
     const span = (count - from) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0));
     chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: from - 0.5 + span });
+    // The footprint (model.minBarSpacing): the chart applies the range on its
+    // next frame; if the real bar spacing is under the readable minimum, fit
+    // one candle fewer (never under 6) while the view is still untouched.
+    if (following && !all && followFit && model.minBarSpacing && initialBars > 6) {
+      requestAnimationFrame?.(() => {
+        if (!chart || !followFit || chart.timeScale().options().barSpacing >= model.minBarSpacing - 0.5) { redrawOverlay(); return; }
+        fewerBars = initialBars - 1;
+        applyFit();
+      });
+    }
   };
   for (const type of ["wheel", "pointerdown", "keydown", "touchstart"]) stage.addEventListener(type, touched, { passive: true, capture: true });
   stage.addEventListener("pointermove", (event) => { if (event.buttons) touched(); }, { passive: true, capture: true });
@@ -137,6 +159,13 @@ export function createDeskChart(target, { document = globalThis.document, compac
       crosshair: { mode: CrosshairMode.Normal },
       handleScroll: true,
       handleScale: { axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true }, mouseWheel: true, pinch: true },
+    });
+    chart.timeScale().subscribeSizeChange(() => {
+      if (!followFit || !model?.refitOnNewBars) return;
+      fewerBars = null;
+      applyFit();
+      // The new bar spacing applies on the chart's next frame: draw the overlay (cells) then.
+      requestAnimationFrame?.(() => redrawOverlay());
     });
     series = new Map();
     main = next.style === "none" ? null : mainSeriesFor(chart, next.style);
@@ -259,6 +288,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     // priceLines, height, transparent, secondsVisible, keepRange }
     render(next) {
       const previous = chart ? chart.timeScale().getVisibleLogicalRange() : null;
+      const previousBars = model?.bars ?? [];
       const rebuilt = !chart || next.structure !== structure;
       if (rebuilt) build(next);
       model = next;
@@ -308,8 +338,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
       subHeights.forEach((height, index) => panesApi[index + 1]?.setStretchFactor(height));
       if (rebuilt) {
         if (next.keepRange && previous) chart.timeScale().setVisibleLogicalRange(previous);
-        else { pendingFit = true; autoFit = true; applyFit(); }
-      }
+        else { pendingFit = true; autoFit = true; followFit = Boolean(next.refitOnNewBars); fewerBars = null; applyFit(); }
+      } else if (next.refitOnNewBars && followFit && (previousBars.length !== next.bars.length || previousBars.at(-1)?.time !== next.bars.at(-1)?.time)) applyFit();
       // A test- and assistive-tech-readable summary of what is drawn.
       target.chartModel = {
         engine: ENGINE,
@@ -400,6 +430,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     setVisibleRange(range) {
       if (!chart || !range) return;
       syncing = true;
+      followFit = false;
       target.dataset.syncedFrom = String(range.from);
       try { chart.timeScale().setVisibleRange(range); } catch { /* range outside data */ }
       syncing = false;

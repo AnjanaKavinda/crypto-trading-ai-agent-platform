@@ -21,7 +21,7 @@ import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT, ZOOM_STEP } from "./chart-engine.mjs";
-import { barData, candleVolumeProfile, footprintBars, footprintInitialBars, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, profileCandles, VP_TAG_GAP, vpStripWidth } from "./chart-series.mjs";
+import { barData, candleVolumeProfile, footprintBars, footprintInitialBars, FOOTPRINT_MIN_SLOT_PX, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, profileCandles, VP_TAG_GAP, vpStripWidth } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
@@ -1488,6 +1488,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     height: priceHeight + panesHeight + 30,
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
     keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip,
+    // #707 follow-up: the footprint's readable zoom follows new candles until the user moves it.
+    refitOnNewBars: footprintLayer,
+    initialBarsFor: footprintLayer ? footprintInitialBars : null,
+    minBarSpacing: footprintLayer ? FOOTPRINT_MIN_SLOT_PX : null,
   });
   if (ladderShown) {
     if (!ctx.ladder || ctx.ladder.host !== host) {

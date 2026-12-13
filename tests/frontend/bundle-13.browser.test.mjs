@@ -392,3 +392,40 @@ test("Bundle 13b: Single footprint keeps MAs, VWAP, Bollinger and the Volume / R
     await page.close();
   }
 });
+
+// #707 follow-up (option A): the footprint's readable zoom follows width
+// changes and new candles only until the user moves it; after a pan it stays.
+test("Footprint re-fit: untouched, a width change re-fits to readable candles (latest at the right); after a pan, it does not re-fit", async () => {
+  const { page } = await openDesk({ market: "futures", timeframe: "1h", futures: futuresApi, width: 1440, preferences: { mode: "pro", visible: [], volume: false, signals: false, chartStyle: "footprint" } });
+  const errors = errorsOf(page);
+  const range = async () => {
+    const text = await page.locator("#chart-container .chart-view-range").innerText();
+    const [, from, to, of] = text.match(/Showing candles (\d+)–(\d+) of (\d+)/).map(Number);
+    return { from, to, of, count: to - from + 1 };
+  };
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container .footprint-layer"));
+    await page.waitForTimeout(400);
+    const wide = await range();
+    // Untouched: narrower window → re-fitted (fewer candles), the latest still at the right.
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await page.waitForFunction((count) => {
+      const match = document.querySelector("#chart-container .chart-view-range")?.textContent.match(/Showing candles (\d+)–(\d+)/);
+      return match && Number(match[2]) - Number(match[1]) + 1 < count;
+    }, wide.count, { timeout: 10000 });
+    const narrow = await range();
+    assert.equal(narrow.to, narrow.of, "the latest candle stays at the right");
+    // After a pan (toolbar ◀), a width change keeps the user's range.
+    await page.locator('#chart-container [data-chart-action="pan-left"]').click();
+    await page.waitForTimeout(300);
+    const panned = await range();
+    assert.ok(panned.to < panned.of, "panned back");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(800);
+    const after = await range();
+    assert.ok(after.from <= panned.from && after.to < after.of, `no re-fit after the pan: ${JSON.stringify({ panned, after })}`);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
