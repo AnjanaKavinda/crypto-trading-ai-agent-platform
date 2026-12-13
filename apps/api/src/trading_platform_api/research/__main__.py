@@ -317,6 +317,27 @@ def _parser() -> argparse.ArgumentParser:
         "owner-supplied values, owner-answer:xau-r1-tracker).",
     )
 
+    check.add_argument(
+        "--recorder-dest",
+        default=Path("research-data/recorder"),
+        type=Path,
+        help="Where recorder-pull puts OF5 summaries; the pull runs only when "
+        "RECORDER_SSH_HOST/USER/KEY are set (environment or .env) (#699).",
+    )
+
+    puller = commands.add_parser(
+        "recorder-pull",
+        help="Copy verified OF5 recorder summaries from the server over SSH (#699).",
+    )
+    puller.add_argument("--dest", default=Path("research-data/recorder"), type=Path)
+    puller.add_argument("--host", default=None, help="Default: RECORDER_SSH_HOST")
+    puller.add_argument("--user", default=None, help="Default: RECORDER_SSH_USER")
+    puller.add_argument("--key", default=None, help="Default: RECORDER_SSH_KEY")
+    puller.add_argument(
+        "--remote-dir", default=None, help="Default: RECORDER_REMOTE_DIR"
+    )
+    puller.add_argument("--env-file", default=Path(".env"), type=Path)
+
     engine = commands.add_parser(
         "signal-engine",
         help="Run the signal engine once through the local API (SIMULATED records).",
@@ -599,13 +620,26 @@ def main(argv: list[str] | None = None) -> int:
         for item in results:
             print(f"{'READY' if item.ready else 'PROBLEM'} {item.name}: {item.detail}")
         return 0 if all(item.ready for item in results) else 1
+    if args.command == "recorder-pull":
+        return run_recorder_pull_command(args)
     if args.command == "daily-check":
         generated_at = datetime.now(UTC)
+        from trading_platform_api.recorder.pull import SshTransport, load_config
+
+        pull_config = load_config()
+        recorder_pull = (
+            None
+            if pull_config is None
+            else lambda: daily_check.recorder_pull_check(
+                args.recorder_dest, SshTransport(pull_config)
+            )
+        )
         results = daily_check.run_daily_check(
             base_url=args.base_url,
             xau_data=args.xau_data,
             xau_margin_tiers=args.xau_margin_tiers,
             desk_futures=args.desk_futures_data,
+            recorder_pull=recorder_pull,
         )
         path = daily_check.write_report(
             results, out=args.out, generated_at=generated_at, base_url=args.base_url
@@ -861,6 +895,41 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  - {reason}")
     print(f"wrote {json_path}\nwrote {md_path}")
     return 0
+
+
+def run_recorder_pull_command(args: argparse.Namespace) -> int:
+    """#699: copy and verify OF5 summaries; the server is never named in output."""
+    from trading_platform_api.recorder.pull import (
+        PullError,
+        SshTransport,
+        load_config,
+        pull,
+    )
+
+    config = load_config(
+        host=args.host,
+        user=args.user,
+        key=args.key,
+        remote_dir=args.remote_dir,
+        env_file=args.env_file,
+    )
+    if config is None:
+        print(
+            "recorder-pull not configured: set RECORDER_SSH_HOST, RECORDER_SSH_USER "
+            "and RECORDER_SSH_KEY (environment or .env) or pass --host/--user/--key.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        results = pull(SshTransport(config), args.dest)
+    except PullError as exc:
+        print(f"recorder-pull failed (nothing changed): {exc}", file=sys.stderr)
+        return 1
+    for item in results:
+        detail = f" {item['detail']}" if item.get("detail") else ""
+        print(f"{item['status']} {item['day']}{detail}")
+    print("Recorded (OF5) — not evidence.")
+    return 1 if any(item["status"] == "REJECTED" for item in results) else 0
 
 
 if __name__ == "__main__":

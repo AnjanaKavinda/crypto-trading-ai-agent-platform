@@ -683,29 +683,48 @@ def _dispatch(
 # ---- verification (used by retention and later by the pull) -----------------------
 
 
-def verify_day(root: Path, day: str) -> str | None:
-    """None when ``summaries/<day>`` is complete and matches its manifest and
-    the day's current raw manifest; otherwise the reason."""
-    folder = root / "summaries" / day
+SUMMARY_FILE = re.compile(r"^(spot|usdm)-[A-Z0-9]+-(footprint|book)\.jsonl\.gz$")
+DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def read_verified_manifest(
+    folder: Path, day: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The day folder's manifest when every summary file matches its sha256
+    (on the server or after a pull); otherwise ``(None, reason)``."""
     path = folder / "manifest.json"
     if not path.exists():
-        return "NO_SUMMARY"
+        return None, "NO_SUMMARY"
     try:
         manifest = json.loads(path.read_text("utf-8"))
-    except ValueError:
-        return "SUMMARY_MANIFEST_UNREADABLE"
+    except (OSError, ValueError):
+        return None, "SUMMARY_MANIFEST_UNREADABLE"
+    if not isinstance(manifest, dict):
+        return None, "SUMMARY_MANIFEST_UNREADABLE"
     if manifest.get("schema") != SCHEMA or manifest.get("day") != day:
-        return "SUMMARY_MANIFEST_MISMATCH"
+        return None, "SUMMARY_MANIFEST_MISMATCH"
     expected = len(MARKETS) * len(SYMBOLS) * 2
     files = manifest.get("files") or []
     if len(files) != expected:
-        return "SUMMARY_INCOMPLETE"
+        return None, "SUMMARY_INCOMPLETE"
     for item in files:
-        target = folder / str(item.get("file"))
+        name = str(item.get("file"))
+        if not SUMMARY_FILE.fullmatch(name):
+            return None, f"SUMMARY_FILE_NAME_UNEXPECTED {name}"
+        target = folder / name
         if not target.exists():
-            return f"SUMMARY_FILE_MISSING {item.get('file')}"
+            return None, f"SUMMARY_FILE_MISSING {name}"
         if _file_sha256(target) != item.get("sha256"):
-            return f"SUMMARY_FILE_SHA256_MISMATCH {item.get('file')}"
+            return None, f"SUMMARY_FILE_SHA256_MISMATCH {name}"
+    return manifest, None
+
+
+def verify_day(root: Path, day: str) -> str | None:
+    """None when ``summaries/<day>`` is complete and matches its manifest and
+    the day's current raw manifest; otherwise the reason."""
+    manifest, reason = read_verified_manifest(root / "summaries" / day, day)
+    if manifest is None:
+        return reason
     raw_now = {(e["file"], e["sha256"]) for e in manifest_entries(root, day)}
     raw_read = {(e["file"], e["sha256"]) for e in manifest.get("raw_files") or []}
     if raw_now != raw_read:

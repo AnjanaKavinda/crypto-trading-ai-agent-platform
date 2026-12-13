@@ -311,6 +311,9 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
         return run(FakeTransport(responses))
 
     monkeypatch.setattr(daily_check, "run_daily_check", fake_run)
+    for key in ("RECORDER_SSH_HOST", "RECORDER_SSH_USER", "RECORDER_SSH_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.chdir(tmp_path)  # no .env here: the recorder pull is not configured
     assert main(["daily-check", "--out", str(tmp_path)]) == 1
     # R1 on XAUUSDT (#633): the CLI passes its data folder and the committed
     # owner-supplied margin file by default.
@@ -318,6 +321,7 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
         "xau_data": Path("research-data/xau-forward"),
         "xau_margin_tiers": Path("docs/research/data/xau-margin-tiers.json"),
         "desk_futures": Path("research-data/futures"),
+        "recorder_pull": None,  # #699: runs only when RECORDER_SSH_* are configured
     }
     [report] = tmp_path.glob("daily-check-*.md")
     text = report.read_text("utf-8")

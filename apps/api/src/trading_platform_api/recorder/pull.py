@@ -1,0 +1,231 @@
+"""Copy verified recorder summaries from the server to the PC (#699, part 2).
+
+``python -m trading_platform_api.research recorder-pull`` lists the server's
+``summaries/`` folder over SSH, copies each day it does not yet hold verified
+(``manifest.json`` first, then every file it lists) with ``scp``, checks every
+file's sha256 against the manifest, and only then moves the day into
+``research-data/recorder/<day>/``. A mismatch rejects the whole day: nothing
+of it is kept.
+
+The server's address, user and key path come only from local configuration:
+command-line arguments, the environment, or the repository's ``.env`` file
+(``RECORDER_SSH_HOST``, ``RECORDER_SSH_USER``, ``RECORDER_SSH_KEY``,
+optional ``RECORDER_REMOTE_DIR``). They are never written to a file, a report
+or a message: errors name "the server" and redact those values. SSH runs in
+batch mode with strict host-key checking, so an unknown host fails closed.
+
+Copied data is labelled "recorded (OF5) — not evidence".
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from trading_platform_api.recorder.summaries import (
+    DAY,
+    SUMMARY_FILE,
+    read_verified_manifest,
+)
+
+DEFAULT_REMOTE_DIR = "/srv/recorder/summaries"
+DEFAULT_DEST = Path("research-data/recorder")
+KEYS = (
+    "RECORDER_SSH_HOST",
+    "RECORDER_SSH_USER",
+    "RECORDER_SSH_KEY",
+    "RECORDER_REMOTE_DIR",
+)
+TIMEOUT_SECONDS = 300
+
+
+class PullError(RuntimeError):
+    """The server could not be reached or listed; nothing is changed."""
+
+
+@dataclass(frozen=True)
+class PullConfig:
+    host: str
+    user: str
+    key: Path
+    remote_dir: str = DEFAULT_REMOTE_DIR
+
+    def redact(self, text: str) -> str:
+        for secret in (self.host, self.user, str(self.key)):
+            if secret:
+                text = text.replace(secret, "<redacted>")
+        return text
+
+
+def _env_file(path: Path) -> dict[str, str]:
+    """Only the four recorder keys from a ``KEY=VALUE`` file (nothing exported)."""
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for line in path.read_text("utf-8").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key.strip() in KEYS:
+            values[key.strip()] = value.strip().strip("'\"")
+    return values
+
+
+def load_config(
+    *,
+    host: str | None = None,
+    user: str | None = None,
+    key: str | None = None,
+    remote_dir: str | None = None,
+    env_file: Path = Path(".env"),
+    environ: dict[str, str] | None = None,
+) -> PullConfig | None:
+    """Arguments, then the environment, then ``.env``; None when not configured."""
+    env = dict(os.environ if environ is None else environ)
+    stored = _env_file(env_file)
+
+    def pick(given: str | None, name: str) -> str:
+        return (given or env.get(name) or stored.get(name) or "").strip()
+
+    chosen_host = pick(host, "RECORDER_SSH_HOST")
+    chosen_user = pick(user, "RECORDER_SSH_USER")
+    chosen_key = pick(key, "RECORDER_SSH_KEY")
+    if not (chosen_host and chosen_user and chosen_key):
+        return None
+    return PullConfig(
+        chosen_host,
+        chosen_user,
+        Path(chosen_key).expanduser(),
+        pick(remote_dir, "RECORDER_REMOTE_DIR") or DEFAULT_REMOTE_DIR,
+    )
+
+
+class Transport(Protocol):
+    def list_days(self) -> list[str]: ...
+
+    def fetch(self, day: str, name: str, target: Path) -> None: ...
+
+
+Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
+
+
+def _run(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        list(command),
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+class SshTransport:
+    """``ssh``/``scp`` with the owner's key; batch mode, strict host keys."""
+
+    def __init__(self, config: PullConfig, runner: Runner = _run) -> None:
+        self.config = config
+        self.runner = runner
+
+    def _options(self) -> list[str]:
+        return [
+            "-i",
+            str(self.config.key),
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ConnectTimeout=20",
+        ]
+
+    def _call(self, command: list[str], what: str) -> str:
+        try:
+            done = self.runner(command)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PullError(f"{what} failed: {type(exc).__name__}") from None
+        if done.returncode != 0:
+            lines = (done.stderr or "").strip().splitlines()
+            detail = self.config.redact(lines[-1]) if lines else ""
+            raise PullError(
+                f"{what} failed (exit {done.returncode}) {detail[:200]}".strip()
+            )
+        return done.stdout
+
+    def list_days(self) -> list[str]:
+        target = f"{self.config.user}@{self.config.host}"
+        output = self._call(
+            [
+                "ssh",
+                *self._options(),
+                target,
+                f"ls -1 {shlex.quote(self.config.remote_dir)}",
+            ],
+            "Listing the server's summaries",
+        )
+        return sorted(
+            n.strip() for n in output.splitlines() if DAY.fullmatch(n.strip())
+        )
+
+    def fetch(self, day: str, name: str, target: Path) -> None:
+        if not DAY.fullmatch(day) or not (
+            name == "manifest.json" or SUMMARY_FILE.fullmatch(name)
+        ):
+            raise PullError(f"Refused an unexpected remote name {day}/{name}.")
+        remote = f"{self.config.user}@{self.config.host}:{self.config.remote_dir}/{day}/{name}"
+        self._call(
+            ["scp", "-q", *self._options(), remote, str(target)],
+            f"Copying {day}/{name}",
+        )
+
+
+def local_status(dest: Path, day: str) -> str | None:
+    """None when ``dest/<day>`` verifies against its manifest; else the reason."""
+    return read_verified_manifest(dest / day, day)[1]
+
+
+def pull(
+    transport: Transport, dest: Path, days: Sequence[str] | None = None
+) -> list[dict[str, Any]]:
+    """Copy and verify every server day not yet held verified; one result per day."""
+    dest.mkdir(parents=True, exist_ok=True)
+    wanted = transport.list_days() if days is None else list(days)
+    results: list[dict[str, Any]] = []
+    for day in wanted:
+        if not DAY.fullmatch(day):
+            results.append(
+                {"day": day, "status": "REJECTED", "detail": "not a UTC day"}
+            )
+            continue
+        if local_status(dest, day) is None:
+            results.append({"day": day, "status": "ALREADY_VERIFIED"})
+            continue
+        work = dest / f".{day}.pulling"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        try:
+            transport.fetch(day, "manifest.json", work / "manifest.json")
+            manifest = json.loads((work / "manifest.json").read_text("utf-8"))
+            for item in manifest.get("files") or []:
+                name = str(item.get("file"))
+                if not SUMMARY_FILE.fullmatch(name):
+                    raise PullError(f"Unexpected file name in the manifest: {name}")
+                transport.fetch(day, name, work / name)
+            _, reason = read_verified_manifest(work, day)
+            if reason is not None:
+                raise PullError(reason)
+            final = dest / day
+            if final.exists():
+                shutil.rmtree(final)  # an unverified earlier copy
+            os.replace(work, final)
+            results.append(
+                {"day": day, "status": "PULLED", "files": len(manifest["files"])}
+            )
+        except (PullError, OSError, ValueError, AttributeError) as exc:
+            shutil.rmtree(work, ignore_errors=True)
+            results.append({"day": day, "status": "REJECTED", "detail": str(exc)})
+    return results

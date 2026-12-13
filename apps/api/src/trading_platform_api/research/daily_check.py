@@ -234,6 +234,7 @@ def run_daily_check(
     xau_margin_tiers: Path | None = None,
     futures_fetch: Callable[..., dict[str, str]] = fetch_futures_data,
     desk_futures: Path | None = None,
+    recorder_pull: Callable[[], CheckResult] | None = None,
 ) -> list[CheckResult]:
     base = base_url.rstrip("/")
     parts = urlsplit(base)
@@ -308,6 +309,9 @@ def run_daily_check(
             CheckResult(*item)
             for item in desk_futures_results(desk_futures, as_of, futures_fetch)
         )
+    if recorder_pull is not None:
+        # #699: copy new OF5 recorder summaries, when the pull is configured.
+        results.append(recorder_pull())
     results.extend(signal_engine_checks(base, origin, transport))
     results.append(signal_outcome_check(base, origin, transport))
     return results
@@ -668,3 +672,24 @@ def write_report(
         encoding="utf-8",
     )
     return path
+
+
+def recorder_pull_check(dest: Path, transport: Any) -> CheckResult:
+    """#699: one daily-check line for ``recorder-pull`` (never names the server)."""
+    from trading_platform_api.recorder.pull import PullError, pull
+
+    name = "recorder pull (OF5 summaries, recorded — not evidence)"
+    try:
+        results = pull(transport, dest)
+    except PullError as exc:
+        return CheckResult(name, False, str(exc))
+    rejected = [r for r in results if r["status"] == "REJECTED"]
+    pulled = [r["day"] for r in results if r["status"] == "PULLED"]
+    if rejected:
+        detail = "; ".join(f"{r['day']} REJECTED {r.get('detail')}" for r in rejected)
+        return CheckResult(name, False, detail)
+    held = sum(1 for r in results if r["status"] == "ALREADY_VERIFIED")
+    days = f" ({', '.join(pulled)})" if pulled else ""
+    return CheckResult(
+        name, True, f"pulled {len(pulled)} day(s){days}; {held} already verified"
+    )
