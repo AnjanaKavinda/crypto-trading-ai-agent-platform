@@ -18,7 +18,7 @@ import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT, ZOOM_STEP } from "./chart-engine.mjs";
-import { barData, candleVolumeProfile, footprintBars, FOOTPRINT_INITIAL_BARS, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, profileCandles, VP_TAG_GAP, vpStripWidth } from "./chart-series.mjs";
+import { barData, candleVolumeProfile, footprintBars, footprintInitialBars, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, profileCandles, VP_TAG_GAP, vpStripWidth } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
@@ -1230,6 +1230,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   if (blocked) {
     ctx.host?.destroy();
     ctx.host = null;
+    ctx.ladder?.destroy();
+    ctx.ladder = null;
     const text = element("p", blocked.text, "empty-state futures-blocked");
     text.setAttribute("role", "status");
     if (blocked.code) {
@@ -1246,14 +1248,29 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const override = ctx.liveOverride?.();
   if (override) snapshot = override;
   if (!snapshot) return;
+  // Bundle 13: the footprint chart type (Single view) and the Footprint panel:
+  // bid × ask cells from REAL trades since connect over the candles (no
+  // indicator overlays or panes there; the full set is on the other chart
+  // types), and the "VP" toggle's volume profile from those trades.
+  const main = ctx === MAIN_CHART;
+  const footprintView = main && preferences.chartStyle === "footprint";
+  const footprintLayer = footprintView || ctx.id === "footprint";
+  const footprintVp = footprintLayer && Boolean(ctx.vpOn?.());
+  // The toolbar (Reset, Auto / Log / %) redraws with the caller's preferences,
+  // so the footprint stays selected; only the drawing uses the candle copy.
+  const toolbarPreferences = preferences;
+  if (footprintView) preferences = { ...preferences, visible: [], beginnerVisible: [], volume: false, beginnerVolume: false, chartStyle: "candles" };
+  const entering = footprintView !== Boolean(ctx.wasFootprint);
+  ctx.wasFootprint = footprintView;
   const liveOnly = snapshot.data_quality?.status === "LIVE";
   target.dataset.liveOnly = String(liveOnly);
   const chartView = ctx.view;
-  const main = ctx === MAIN_CHART;
   const uid = main ? "" : `-${ctx.id}`;
   const empty = (text) => {
     ctx.host?.destroy();
     ctx.host = null;
+    ctx.ladder?.destroy();
+    ctx.ladder = null;
     target.replaceChildren(element("p", text, "empty-state"));
   };
   const response = snapshot.candles?.length ? snapshotCandles(snapshot) : { candles: [], error: null };
@@ -1424,21 +1441,28 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   ctx.ladderWide = ladderWide;
   const ladderShown = Boolean(ladderState) && !ladderWide;
   // #660 B4: panels draw their depth in a gutter outside the price axis, so their plot reserves nothing for it.
-  const rightStrip = (ladderShown && !ctx.compact ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + VP_TAG_GAP : 0);
+  // Bundle 13: the footprint's own profile strip (real trades since connect).
+  const footprintVpStrip = footprintVp ? Math.max(60, Math.min(120, Math.round(((host.stage.clientWidth || target.clientWidth || 0) - 70) * 0.1))) : 0;
+  const rightStrip = (ladderShown && !ctx.compact ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + VP_TAG_GAP : 0) + footprintVpStrip;
   ctx.ladderStrip = ctx.compact ? PANEL_LADDER_STRIP : LADDER_STRIP;
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
   const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
-    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : "", `strip${rightStrip}`].join("#");
+    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : "", `strip${rightStrip}`, footprintView ? "footprint" : ""].join("#");
   const sameSnapshot = ctx.lastSnapshot === chartRangeKey(snapshot);
   ctx.lastSnapshot = chartRangeKey(snapshot);
   const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
   const priceHeight = layoutState.fullscreen && main
     ? Math.max(280, window.innerHeight - 230 - panesHeight)
     : Math.max(ctx.compact ? 160 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
-  const bars = ctx.barsFor ? ctx.barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
+  const footprintState = footprintLayer ? ctx.footprintState?.(snapshot) ?? null : null;
+  const barsFor = footprintLayer ? (rows, candles) => footprintBars(rows, candles, footprintState?.footprint) : ctx.barsFor;
+  const bars = barsFor ? barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
+  // Bundle 13: about 15 candles on entering the footprint (fewer on a narrow plot); the user's zoom is kept after that.
+  const footprintBarsShown = footprintLayer ? footprintInitialBars((host.stage.clientWidth || target.clientWidth || 0) - 70 - rightStrip - (ladderShown && ctx.compact ? PANEL_LADDER_STRIP : 0)) : null;
+  ctx.footprintBarsShown = footprintBarsShown;
   // F1: the volume profile's POC, VAH and VAL are labelled lines on the axis.
   const profileLines = wholeProfile ? volumeProfileGeometry(profile ?? wholeProfile, { plotWidth: 0, priceY: () => null }).lines : [];
   host.render({
@@ -1446,7 +1470,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines],
     height: priceHeight + panesHeight + 30,
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
-    keepRange: sameSnapshot, initialBars: ctx.initialBars, resetBars: ctx.resetBars ?? null, rightStrip,
+    keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip,
   });
   if (ladderShown) {
     if (!ctx.ladder || ctx.ladder.host !== host) {
@@ -1454,11 +1478,26 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       ctx.ladder = attachDomLadder(host, { document, onTape: () => ctx.onTape?.(), outside: Boolean(ctx.compact) });
       ctx.ladder.host = host;
     }
-    ctx.ladderStep = defaultPriceStep(Number(lastCandle.values.close.numeric));
+    // Bundle 13: on the footprint the ladder groups to the footprint's rows.
+    ctx.ladderStep = (footprintLayer && ctx.footprintRowStep) || defaultPriceStep(Number(lastCandle.values.close.numeric));
     ctx.ladder.update(ladderState, { step: ctx.ladderStep, strip: ctx.ladderStrip });
   } else if (ctx.ladder) {
     ctx.ladder.destroy();
     ctx.ladder = null;
+  }
+  // Bundle 13: with the live view off, the DOM ladder says "Needs book" (BOOK /
+  // AGGR "—" and a Live view button) above the chart: no empty or stale bars.
+  if (ctx.ladderNeedsLive?.()) {
+    if (!ctx.needsBook || !target.contains(ctx.needsBook.root)) {
+      ctx.needsBook?.root.remove();
+      ctx.needsBook = createPowerBox({ document, onLive: () => ctx.offerLiveView?.() });
+      ctx.needsBook.root.classList.add("dom-power-needs");
+      ctx.needsBook.setNeedsBook(true);
+      host.stage.before(ctx.needsBook.root);
+    }
+  } else if (ctx.needsBook) {
+    ctx.needsBook.root.remove();
+    ctx.needsBook = null;
   }
 
   // Overlay SVG (above the candles): clip, live boundary, gap, SMC shapes,
@@ -1549,17 +1588,27 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       renderDrawings(svg, { drawings: loadDrawings(localStorage, drawingKey), pending: drawingState.pending, timeX, priceY: g.priceY, formatPrice, left: 0, right: width });
       if (!futures) renderStrategyMarkers(svg, snapshot, allCandles, xOfIndex, g.priceY, preferences);
     }
-    if (ctx.layer) {
+    if (ctx.layer || footprintLayer) {
       const from = Math.max(0, Math.floor(g.range.from));
       const to = Math.min(allCandles.length - 1, Math.ceil(g.range.to));
       const firstOpen = Date.parse(allCandles[0].source.open_time);
-      ctx.layer({
+      const geometry = {
         svg, stage: host.under, over: host.over, width: g.width, height: g.height, left: 0, plotWidth: width, priceTop: top, priceHeight: height,
         priceY: g.priceY, xOf: (index) => xOfIndex(from + index), candles: allCandles.slice(from, to + 1), allCandles,
         view: { start: from }, liveStart, spacing: g.spacing, priceDecimals,
         priceMin: g.priceAt(height) ?? 0, priceMax: g.priceAt(top) ?? 0,
         timeX: (ms) => g.chart.timeScale().logicalToCoordinate((ms - firstOpen) / timeframeMs - 0.5),
-      });
+      };
+      if (footprintLayer) {
+        const right = width - (ladderShown && !ctx.compact ? LADDER_STRIP : 0);
+        const drawn = drawFootprint(document, geometry, footprintState, { step: ctx.footprintStep?.() ?? "auto", profile: footprintVp ? { right, width: footprintVpStrip } : null, label: main });
+        ctx.footprintRowStep = drawn.rowStep;
+        // The DOM ladder follows the footprint's row size.
+        if (ctx.ladder && ladderState && ctx.ladderStep !== drawn.rowStep) {
+          ctx.ladderStep = drawn.rowStep;
+          ctx.ladder.update(ladderState, { step: ctx.ladderStep, strip: ctx.ladderStrip });
+        }
+      } else ctx.layer(geometry);
     }
   });
 
@@ -1701,7 +1750,11 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     legendLine.append(tag);
   }
   if (notDrawn) {
-    const note = element("span", `${notDrawn} indicator${notDrawn === 1 ? "" : "s"} not drawn on ${futures ? "Futures research data" : "live panels"}`, "legend-label legend-not-drawn");
+    // Bundle 13: on live panels the note names them and says where the full set is.
+    const missing = rowsChosen.filter((row) => !rowsActive.includes(row)).map((row) => row.name);
+    const note = element("span", futures
+      ? `${notDrawn} indicator${notDrawn === 1 ? "" : "s"} not drawn on Futures research data`
+      : `Not drawn on live panels: ${missing.join(", ")}. The full set is in Single view.`, "legend-label legend-not-drawn");
     note.title = futures ? "MACD, Stochastic, CCI and realized volatility come from the backend for validated Spot snapshots only." : "Indicators need a validated snapshot; live-only candles are display only.";
     legendLine.append(note);
   }
@@ -1891,7 +1944,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     offer.append(button, element("span", " (display only, never evidence)"));
     ctx.notes.append(offer);
   }
-  renderChartToolbar(snapshot, preferences, ctx);
+  renderChartToolbar(snapshot, toolbarPreferences, ctx);
 }
 
 // Zoom, pan, reset and price-scale mode for one chart (display only).
@@ -1936,7 +1989,7 @@ function renderChartToolbar(snapshot, preferences, ctx) {
     button("zoom-out", "−", "Zoom out (also mouse wheel or - key on the chart)", () => host.zoom(ZOOM_STEP)),
     button("pan-left", "◀", "Show earlier candles (also drag the chart or Shift+←)", () => host.pan(-10)),
     button("pan-right", "▶", "Show later candles (also drag the chart or Shift+→)", () => host.pan(10)),
-    button("reset", "Reset", ctx.resetBars ? `Show the last ${ctx.resetBars} candles with the Auto scale (also double-click the chart)` : "Show every candle with the Auto scale (also double-click the chart)", () => {
+    button("reset", "Reset", (ctx.footprintBarsShown ?? ctx.resetBars) ? `Show the last ${ctx.footprintBarsShown ?? ctx.resetBars} candles with the Auto scale (also double-click the chart)` : "Show every candle with the Auto scale (also double-click the chart)", () => {
       chartView.scale = "auto";
       host.reset();
       renderChart(snapshot, preferences, ctx);
@@ -2263,6 +2316,14 @@ export async function mountCharts({ desk }) {
     ? liveDisplayCandles("futures", futuresSymbol(), chartTimeframe())
     : liveDisplayCandles("spot", liveTimeframe ? selectedSymbol() : snapshot?.symbol, chartTimeframe()));
   MAIN_CHART.offerLive = () => live.setEnabled(true);
+  // Bundle 13: the Single footprint's cells: the live trades of this chart's
+  // market, symbol and timeframe only (else none: nothing is estimated).
+  MAIN_CHART.footprintState = (shown) => {
+    if (!live.enabled()) return null;
+    const state = live.state();
+    return state && state.market === (futuresView() ? "futures" : "spot") && state.symbol === shown?.symbol && state.interval === shown?.timeframe ? state : null;
+  };
+  MAIN_CHART.vpOn = () => shownIndicators(preferences).includes("volume-profile");
   MAIN_CHART.liveError = () => live.state()?.klineError ?? null;
   // #614 B3: the DOM side ladder (tool-rail toggle, remembered per browser):
   // the live book when it is this chart's market and symbol.
@@ -2278,6 +2339,10 @@ export async function mountCharts({ desk }) {
   };
   MAIN_CHART.ladderBook = ladderBook(() => (futuresView() ? "futures" : "spot"));
   MAIN_CHART.onTape = openTape;
+  // Bundle 13: live view off → the ladder's "Needs book" state with a Live view button.
+  const ladderNeedsLive = () => ladderOn && !live.enabled();
+  MAIN_CHART.ladderNeedsLive = ladderNeedsLive;
+  MAIN_CHART.offerLiveView = () => live.setEnabled(true);
   MAIN_CHART.depthStatus = ({ symbol, wide }) => depthStatus({ on: ladderOn, liveEnabled: live.enabled(), state: live.state(), market: futuresView() ? "futures" : "spot", symbol, wide });
   ladderToggle = {
     on: () => ladderOn,
@@ -2355,7 +2420,7 @@ export async function mountCharts({ desk }) {
   const singleTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: true });
   const bookmapTape = createTimeAndSales({ document, getState: () => (live.enabled() ? live.state() : null), open: false });
   // Bookmap add-ons (Time & Sales, DOM side ladder): #614 B2 and B3.
-  const bookmapPower = createPowerBox({ document, onTape: () => bookmapTape.open() });
+  const bookmapPower = createPowerBox({ document, onTape: () => bookmapTape.open(), onLive: () => live.setEnabled(true) });
   const bookmapTabs = {
     // #614 B4: the approved research symbols (the API allowlist), Spot only.
     symbols: () => (panelMarket() === "spot" ? symbols.map((item) => ({ instrumentId: item.instrument_id, label: pairLabel(item.symbol) })) : []),
@@ -2367,21 +2432,22 @@ export async function mountCharts({ desk }) {
   };
   const bookmapExtras = () => ({ tape: bookmapTape, ladder: { drawRows: drawLadderRows, power: bookmapPower, on: () => ladderOn }, tabs: bookmapTabs });
   const panelCtx = Object.fromEntries(PANEL_IDS.map((id) => [id, {
-    id, view: panelView, compact: true, height: 0, initialBars: id === "footprint" ? FOOTPRINT_INITIAL_BARS : 24,
-    // #660 B3: the footprint's Reset goes to a readable zoom, not every candle.
-    resetBars: id === "footprint" ? FOOTPRINT_INITIAL_BARS : null,
+    id, view: panelView, compact: true, height: 0, initialBars: 24,
+    // #660 B3: the footprint's Reset goes to a readable zoom, not every candle (Bundle 13: renderChart sizes it).
+    resetBars: null,
     // #652 L2: the liquidation bands sit under the candles (transparent chart over them).
     transparent: id === "liquidation",
-    barsFor: id === "footprint" ? (bars, candles) => footprintBars(bars, candles, live.state()?.footprint) : undefined,
+    // Bundle 13: the footprint layer, its cells and the VP toggle (renderChart).
+    footprintState: id === "footprint" ? () => (live.enabled() ? live.state() : null) : undefined,
+    ladderNeedsLive: id === "footprint" ? () => ladderOn && !live.enabled() : undefined,
+    offerLiveView: () => live.setEnabled(true),
+    footprintStep: id === "footprint" ? () => footprintChoice : undefined,
+    vpOn: id === "footprint" ? () => shownIndicators(preferences).includes("volume-profile") : undefined,
     ladderBook: id === "heatmap" ? undefined : ladderBook(panelMarket),
     onTape: openTape,
     target: () => panelHosts[id]?.chart,
     liveCandles: () => liveDisplayCandles(panelMarket(), panelMarket() === "futures" ? live.target().symbol : snapshot?.symbol, panelInterval()),
-    layer: (geometry) => {
-      const state = live.state();
-      if (id === "footprint") drawFootprint(document, geometry, state, { step: footprintChoice });
-      else drawLiquidation(document, geometry, state);
-    },
+    layer: id === "footprint" ? undefined : (geometry) => drawLiquidation(document, geometry, live.state()),
     rerender: () => renderPanelCharts(),
     liveError: () => live.state()?.klineError ?? null,
     // Shared crosshair and time range across the three panels.
@@ -2603,8 +2669,32 @@ export async function mountCharts({ desk }) {
     renderLiveStudies();
     markerState.choice = resolveChoice(selected.timeframe);
     renderMarkerArea(snapshot);
+    renderVpToggle();
     if (snapshot && redraw) renderChart(snapshot, preferences);
   };
+  // Bundle 13: the "VP" toggle turns the volume profile indicator on or off
+  // (the existing indicator state, Pro set): the candle-proxy profile on the
+  // candle chart, the real-trade profile since connect on the footprint.
+  function renderVpToggle() {
+    const button = $("#vp-toggle");
+    if (!button) return;
+    const pro = preferences.mode === "pro";
+    const on = pro && shownIndicators(preferences).includes("volume-profile");
+    button.disabled = !pro;
+    button.setAttribute("aria-pressed", String(on));
+    button.replaceChildren("VP ", element("span", on ? "on" : "off", "vp-state"));
+    button.title = pro
+      ? `Volume profile ${on ? "on" : "off"} in the active view (candle chart: candle proxy; footprint: real trades since connect)`
+      : "The volume profile is in the Pro set: switch to Pro to use it";
+    button.setAttribute("aria-label", button.title);
+  }
+  $("#vp-toggle")?.addEventListener("click", () => {
+    if (preferences.mode !== "pro") return;
+    const ids = activeSeries(preferences);
+    const next = ids.includes("volume-profile") ? ids.filter((id) => id !== "volume-profile") : [...ids, "volume-profile"];
+    setPreferences(withActiveSeries(preferences, next), false);
+    redrawChart();
+  });
   const setPreferences = (next, redraw = true) => {
     preferences = next;
     savePreferences(localStorage, preferences);

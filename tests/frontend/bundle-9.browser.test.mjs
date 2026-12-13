@@ -231,7 +231,8 @@ test("L1/L2/L3/L5: Futures liquidation panel: bands clipped to the plot under th
     assert.ok(check.max <= 0.35 + 1e-9, `opacity ${check.max}`);
     assert.equal(check.overBands, 0, "no band in the overlay above the candles");
     assert.equal(check.chips, 0, "no indicator chips on a live panel");
-    assert.match(check.legend, /3 indicators not drawn on live panels/);
+    // Bundle 13: the note names them and says where the full set is.
+    assert.match(check.legend, /Not drawn on live panels: Moving average, RSI, Volume\. The full set is in Single view\./);
     const footer = await page.locator("#panel-chart-liquidation").locator("xpath=ancestor::*[contains(@class,'panel-chart-host')]").locator(".live-block, [data-kind='liquidations']").first().innerText().catch(() => "");
     const text = footer || (await page.locator('#of-panels [data-panel="liquidation"]').innerText());
     assert.match(text, /model estimate drawn from live candles since connect; forced-order dots are observed since connect; no history before connect \(needs a recorder\)/);

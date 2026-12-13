@@ -7,6 +7,8 @@ export const CHART_STYLES = Object.freeze([
   { id: "hollow", label: "Hollow Candles", group: "Price" },
   { id: "line", label: "Line", group: "Line" },
   { id: "step", label: "Step Line", group: "Line" },
+  // Bundle 13: the footprint chart type (Single view): live cells from real trades since connect.
+  { id: "footprint", label: "Footprint", group: "Order flow" },
 ].map(Object.freeze));
 
 export function closePath(candles, xOf, yOf, step = false) {

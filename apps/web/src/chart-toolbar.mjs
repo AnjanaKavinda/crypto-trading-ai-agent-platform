@@ -136,15 +136,8 @@ export function mountChartToolbar({ document, state, update, select, signals, se
       styles.panel.append(line);
       if (preferences.favoriteStyles.includes(style.id)) styleShortcuts.append(choose(true));
     }
-    // #660 C3: the disabled Footprint item keeps its whole badge (its own
-    // column, not the 32 px favourite one) and says where Footprint is.
-    const footprint = node("div", undefined, "menu-choice menu-choice-badge");
-    const footprintButton = button("Footprint", "Footprint is in the 3-panel layout", () => {}, "style-menu-footprint");
-    footprintButton.disabled = true;
-    footprintButton.title = "Footprint is in the 3-panel layout (live view, trades since connect).";
-    footprint.append(footprintButton, node("span", "preview", "readiness-badge"));
-    footprint.querySelector(".readiness-badge").dataset.tone = "blocked";
-    styles.panel.append(footprint, node("p", "Footprint is in the 3-panel layout.", "card-note menu-reason"),
+    // Bundle 13: Footprint is a chart type (live view, real trades since connect; never estimated).
+    styles.panel.append(node("p", "Footprint: live view — not evidence. Cells come from real trades since connect; earlier candles have none (never estimated).", "card-note menu-reason"),
       node("p", "Volume candles, Heikin Ashi, Renko and Range are not implemented.", "card-note"));
     if (focused) [...document.querySelectorAll("[data-control]")].find((el) => el.dataset.control === focused)?.focus({ preventScroll: true });
     $("pro-signals").setAttribute("aria-pressed", String(preferences.signals));

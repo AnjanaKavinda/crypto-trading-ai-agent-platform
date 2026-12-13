@@ -21,7 +21,7 @@ function fakeDocument() {
 }
 const all = (node) => [node, ...node.children.flatMap(all)];
 
-test("R0.4 footprint labels: 'partial' sits above its candle (clear of Δ/V); 'before connect' is shown once, at the boundary", () => {
+test("R0.4 footprint labels: 'partial' sits above its candle (clear of Δ/V); 'before connect' is shown once, at the boundary (Bundle 13: never estimated)", () => {
   const document = fakeDocument();
   const svg = document.make("svg");
   const MIN = 60_000;
@@ -39,7 +39,10 @@ test("R0.4 footprint labels: 'partial' sits above its candle (clear of Δ/V); 'b
   const texts = all(svg).filter((node) => node.tag === "text");
   const reason = (kind) => texts.filter((node) => node.attributes["data-reason"] === kind);
   assert.equal(reason("before-connect").length, 1, "shown once");
-  assert.equal(Number(reason("before-connect")[0].attributes.x), g.xOf(1), "at the boundary: the last candle before connect");
+  // Bundle 13: one two-line label; it ends at the boundary candle's right edge when it fits, else starts at the plot edge (here: 160 px of room).
+  const [before] = reason("before-connect");
+  assert.deepEqual([Number(before.attributes.x), before.attributes["text-anchor"]], [g.left + 4, "start"]);
+  assert.match(all(before).map((node) => node.textContent ?? "").join(" "), /before connect — no trades recorded,.*so no footprint \(never estimated\)/);
   const [partial] = reason("partial");
   assert.ok(partial, "the straddling candle is labelled partial");
   assert.ok(Number(partial.attributes.y) < priceY(106), "above the candle's high");
