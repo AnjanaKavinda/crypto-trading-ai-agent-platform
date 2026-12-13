@@ -130,9 +130,11 @@ def test_sealed_runs_once_through_a_claim_after_the_preflight(
     monkeypatch.setattr(sm, "load_margin_schedule", lambda *_: None)
     monkeypatch.setattr(sm, "sealed_checks", lambda *_: {})
     monkeypatch.setattr(st, "identity_check", lambda *a, **k: [{"match": True}])
+    monkeypatch.setattr(sm, "prepare_base", lambda *a, **k: "PREPARED")
     calls = []
 
-    def fake_evaluate(*args: Any) -> dict[str, Any]:
+    def fake_evaluate(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        assert kwargs["prepared"] == "PREPARED"  # the pre-claim base runs are reused
         assert (data / sm.CLAIM_NAME).exists()  # claimed before any evaluation
         calls.append(args)
         return {"verdict": "UNDERPOWERED", "reasons": ["SAMPLE_MINIMUM_NOT_MET"]}
@@ -266,3 +268,88 @@ def test_verdict_order() -> None:
         "MAX_DRAWDOWN",
         "LIQUIDATION",
     ]
+
+
+# ------------------------------------------------------- claude-review:716
+
+
+def test_base_books_are_proven_before_the_claim_and_reused(
+    tmp_path: Path, btc_only: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks, margins, window = _data(tmp_path)
+    real = sm.run_book
+    calls: list[str] = []
+
+    def counting(*args: Any, **kwargs: Any) -> sm.BookRun:
+        calls.append(args[-1])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sm, "run_book", counting)
+    prepared = sm.prepare_base(tmp_path, checks, margins, record(), window)
+    assert calls == ["1x", "1.5x"] and set(prepared.base_books) == {"1x", "1.5x"}
+    sm.evaluate(tmp_path, checks, margins, record(), 31, window, prepared=prepared)
+    assert len(calls) == 4  # only the two filtered books are new after the claim
+
+    def broken(*args: Any, **kwargs: Any) -> sm.BookRun:
+        raise StudyError("BTCUSDT: the book does not reproduce the replayed trade")
+
+    monkeypatch.setattr(sm, "run_book", broken)
+    with pytest.raises(StudyError, match="before the claim"):
+        sm.prepare_base(tmp_path, checks, margins, record(), window)
+    # wired into run_sealed before the claim: nothing is claimed
+    data, out = tmp_path, tmp_path / "out"
+    path = tmp_path / "record.json"
+    digest = write_record(path)
+    monkeypatch.setattr(sm, "load_margin_schedule", lambda *_: margins)
+    monkeypatch.setattr(sm, "sealed_checks", lambda *_: checks)
+    monkeypatch.setattr(st, "identity_check", lambda *a, **k: [])
+    monkeypatch.setattr(sm, "sealed_window", lambda: window)
+    with pytest.raises(StudyError, match="before the claim"):
+        sm.run_sealed(
+            data,
+            out,
+            tmp_path / "m.json",
+            path,
+            digest,
+            tmp_path / "if1.json",
+            repo=tmp_path,
+            git=git,
+        )
+    assert not (data / sm.CLAIM_NAME).exists()
+
+
+def test_a_failure_after_the_claim_is_recorded_as_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, out = tmp_path / "data", tmp_path / "out"
+    data.mkdir()
+    path = tmp_path / "record.json"
+    digest = write_record(path)
+    margins = write_margins(tmp_path / "m.json")
+    monkeypatch.setattr(sm, "load_margin_schedule", lambda *_: None)
+    monkeypatch.setattr(sm, "sealed_checks", lambda *_: {})
+    monkeypatch.setattr(st, "identity_check", lambda *a, **k: [])
+    monkeypatch.setattr(sm, "prepare_base", lambda *a, **k: None)
+
+    def failing(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise StudyError("ETHUSDT: the book does not reproduce the replayed trade")
+
+    monkeypatch.setattr(sm, "evaluate", failing)
+    with pytest.raises(sm.SealedRunFailed, match="recorded as UNAVAILABLE"):
+        sm.run_sealed(
+            data,
+            out,
+            margins,
+            path,
+            digest,
+            tmp_path / "if1.json",
+            repo=tmp_path,
+            git=git,
+        )
+    assert (data / sm.CLAIM_NAME).exists()  # the run is spent ...
+    report = json.loads((out / sm.REPORT_NAME).read_text())  # ... and recorded
+    assert report["verdict"] == "UNAVAILABLE"
+    assert report["reasons"] == [
+        "POST_CLAIM_ERROR: ETHUSDT: the book does not reproduce the replayed trade"
+    ]
+    assert report["actionable"] is False and "margin_file" in report["inputs"]

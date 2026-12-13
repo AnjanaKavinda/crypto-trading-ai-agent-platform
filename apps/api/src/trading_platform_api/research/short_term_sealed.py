@@ -501,20 +501,28 @@ def verdict(result: dict[str, Any]) -> tuple[str, list[str]]:
     return "PASS_TO_FORWARD", []
 
 
-def evaluate(
+@dataclass
+class Prepared:
+    """The unfiltered base lists and their two books, proven before the claim."""
+
+    lists: dict[str, dict[str, list[st.BaseTrade]]]
+    base_books: dict[str, BookRun]
+
+
+def prepare_base(
     root: Path,
     checks: dict[str, dict[str, if1.FileCheck]],
     margins: MarginSchedule,
     record: dict[str, Any],
-    trials: int,
     window: if1.SetWindow | None = None,
-) -> dict[str, Any]:
-    """Everything after the claim: base trades, features, tiers, the books,
-    the tests and the verdict."""
+) -> Prepared:
+    """Pre-claim (claude-review:716): the base trade lists at the score's exit
+    and the base book at both cost levels. No feature, score or filter is
+    used, so nothing new is revealed (IF1 reported these base results). A book
+    that does not reproduce its trades, or a mark gap, refuses with nothing
+    claimed."""
     window = window or sealed_window()
-    exit_name = record["score"]["exit"]
-    hold = st.EXITS[exit_name]
-    quantile = FAMILY_ALPHA / D(trials)
+    hold = st.EXITS[record["score"]["exit"]]
     with localcontext() as context:
         context.prec = st.PRECISION
         lists: dict[str, dict[str, list[st.BaseTrade]]] = {"1x": {}, "1.5x": {}}
@@ -528,6 +536,35 @@ def evaluate(
                         root, coin, checks[coin], window, margins, replayed[level], hold
                     )
                 )
+        try:
+            books = {
+                level: run_book(root, checks, margins, window, lists[level], level)
+                for level in st.LEVELS
+            }
+        except StudyError as exc:  # includes MarkGap
+            raise StudyError(
+                f"base book check failed before the claim (nothing claimed): {exc}"
+            ) from None
+    return Prepared(lists, books)
+
+
+def evaluate(
+    root: Path,
+    checks: dict[str, dict[str, if1.FileCheck]],
+    margins: MarginSchedule,
+    record: dict[str, Any],
+    trials: int,
+    window: if1.SetWindow | None = None,
+    prepared: Prepared | None = None,
+) -> dict[str, Any]:
+    """Everything after the claim: features, tiers, the filtered books, the
+    tests and the verdict (the base lists and books come from the preflight)."""
+    window = window or sealed_window()
+    prepared = prepared or prepare_base(root, checks, margins, record, window)
+    lists = prepared.lists
+    quantile = FAMILY_ALPHA / D(trials)
+    with localcontext() as context:
+        context.prec = st.PRECISION
         values: dict[tuple[str, int], dict[str, Any]] = {}
         for coin in st.COINS:
             wanted = {
@@ -551,14 +588,14 @@ def evaluate(
             for level in st.LEVELS
         }
         result: dict[str, Any] = {"trials": trials, "quantile": quantile}
-        books: dict[str, dict[str, BookRun]] = {"filtered": {}, "base": {}}
+        books: dict[str, dict[str, BookRun]] = {
+            "filtered": {},
+            "base": dict(prepared.base_books),
+        }
         try:
             for level in st.LEVELS:
                 books["filtered"][level] = run_book(
                     root, checks, margins, window, selected[level], level
-                )
-                books["base"][level] = run_book(
-                    root, checks, margins, window, lists[level], level
                 )
         except MarkGap as exc:
             result["unavailable"] = f"MARK_GAP_WHILE_HELD: {exc}"
@@ -676,6 +713,7 @@ def run_sealed(
     with localcontext() as context:
         context.prec = st.PRECISION
         identity = st.identity_check(data, checks, margins, if1_report)
+    prepared = prepare_base(data, checks, margins, record)
     claim = data / CLAIM_NAME
     try:
         with claim.open("x", encoding="utf-8", newline="\n") as handle:
@@ -695,7 +733,13 @@ def run_sealed(
             )
     except FileExistsError:
         raise StudyError("the sealed test was already claimed; no repeat run") from None
-    result = evaluate(data, checks, margins, record, trials)
+    failure: str | None = None
+    try:
+        result = evaluate(data, checks, margins, record, trials, prepared=prepared)
+    except StudyError as exc:
+        # The run is spent; it is still recorded (claude-review:716).
+        failure = str(exc)
+        result = {"verdict": "UNAVAILABLE", "reasons": [f"POST_CLAIM_ERROR: {exc}"]}
     report = {
         "label": LABEL,
         "study": st.STUDY_ID,
@@ -721,4 +765,13 @@ def run_sealed(
     text = json.dumps(_jsonable(report), sort_keys=True, indent=2) + "\n"
     with (out / REPORT_NAME).open("x", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
+    if failure is not None:
+        raise SealedRunFailed(
+            f"the sealed run failed after the claim and is recorded as UNAVAILABLE"
+            f" in {out / REPORT_NAME}: {failure}"
+        )
     return report
+
+
+class SealedRunFailed(StudyError):
+    """The claim was spent; the report records UNAVAILABLE and the reason."""

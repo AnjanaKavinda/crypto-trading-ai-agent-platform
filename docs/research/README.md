@@ -1522,8 +1522,9 @@ It writes `<out>/graduation-record.json` exclusively and prints its sha256. **Po
   - the record matching the posted sha256, with `graduates: true`;
   - the trial N = ledger rows outside this study + the record's screened ideas (any rows of this study already in the ledger must equal that count);
   - the full files through 2026-12-05, with taker columns, settlements and margin coverage;
-  - the identity check (below).
-- **The claim.** `.futures-short-term-quality-v1-sealed.claim.json` in the data folder; a second run is refused.
+  - the identity check (below);
+  - the base book check: the unfiltered base trades at the score's exit, run in the sealed book at both cost levels, must reproduce every replayed trade with no mark gap. No feature, score or filter is used, and the two runs are reused after the claim.
+- **The claim.** `.futures-short-term-quality-v1-sealed.claim.json` in the data folder; a second run is refused. If anything fails after the claim, the report is still written, with verdict UNAVAILABLE, the reason, the inputs and `actionable: false`, and the command exits non-zero.
 - **The tested strategy.** It trades the base trades at the score's exit whose score is in the frozen strong tier and that are in no filter's dropped tier.
   - It runs in one book: 50 % of equity per coin, 1× isolated, 1,000 USDT, funding as settled, liquidation on the 1h mark.
   - Every simulated trade must reproduce its replayed net return.
