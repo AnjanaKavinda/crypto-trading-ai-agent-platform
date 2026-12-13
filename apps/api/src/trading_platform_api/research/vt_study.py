@@ -656,7 +656,14 @@ def final_verdict(
         if filter_result["status"] == "INCONCLUSIVE":
             return v2.Verdict(v2.UNDERPOWERED, "TIER_TEST_INCONCLUSIVE")
         return v2.Verdict(v2.FAIL, "FILTER_NOT_PASSED")
-    if dev_status.status == v2.PASS_TO_FORWARD:
+    if dev_status.status == v2.FAIL:
+        return dev_status
+    # Step 4 / 5 over D and H together (Codex #697): step 5 holds only when the
+    # edge test is the only miss, so any missed H hurdle is a FAIL.
+    missed_h = [h for h in h_hurdles if not h["met"]]
+    if missed_h:
+        if any(h["kind"] == "RISK" for h in missed_h):
+            return v2.Verdict(v2.FAIL, "RISK_HURDLE_NOT_MET")
         return v2.Verdict(v2.FAIL, "H_HURDLE_NOT_MET")
     return dev_status
 
@@ -942,7 +949,10 @@ def _fxs_correlation(
             "status": "UNAVAILABLE",
             "reason": "no F-XS report given (--fxs-report)",
         }
-    report = json.loads(fxs_report.read_text(encoding="utf-8"))
+    try:
+        report = json.loads(fxs_report.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {"status": "UNAVAILABLE", "reason": f"F-XS report unreadable: {exc}"}
     start, end = p.correlation_start, p.correlation_end_exclusive
 
     def series(daily: Sequence[Sequence[Any]]) -> dict[str, Decimal]:
@@ -953,10 +963,16 @@ def _fxs_correlation(
             if start < t1[:10] <= end
         }
 
-    fxs = {
-        cid: series(item["costs_1x"]["daily_equity"])
-        for cid, item in report["development"]["candidates"].items()
-    }
+    try:
+        fxs = {
+            cid: series(item["costs_1x"]["daily_equity"])
+            for cid, item in report["development"]["candidates"].items()
+        }
+    except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
+        return {
+            "status": "UNAVAILABLE",
+            "reason": "the F-XS report lacks its development daily equity",
+        }
     table: dict[str, Any] = {}
     for cid, item in development["candidates"].items():
         if not item.get("tested"):
@@ -1150,6 +1166,9 @@ def _holdout(
             "Holdout refused: no base candidate qualifies (conditional holdout), or "
             "it already ran. Nothing was claimed."
         )
+    # Information only, from development data: computed before the one-time
+    # claim so an unusable optional F-XS report can never strand it (Codex #697).
+    correlation = _fxs_correlation(fxs_report, development, p)
     claim = hourly / CLAIM_NAME
     try:
         _write(
@@ -1272,9 +1291,7 @@ def _holdout(
             "actionable": False,
             "hurdles": d_h + h_h,
         }
-    holdout["fxs_correlation_information_only"] = _fxs_correlation(
-        fxs_report, development, p
-    )
+    holdout["fxs_correlation_information_only"] = correlation
     report["holdout"] = _jsonable(holdout)
     report["verdicts"] = _jsonable(verdicts)
     report.pop("report_sha256", None)

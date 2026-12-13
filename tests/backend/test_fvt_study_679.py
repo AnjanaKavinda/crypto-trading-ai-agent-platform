@@ -660,3 +660,30 @@ def test_import_accepts_a_final_development_report(tmp_path, monkeypatch) -> Non
         v2_verdict_from_report(
             report, report_sha256="1" * 64, recorded_at=datetime.now(UTC)
         )
+
+
+def test_an_underpowered_development_fails_on_a_missed_holdout_hurdle() -> None:
+    """Codex #697: step 5 needs the edge test to be the only miss over D and H."""
+    edge = with_missed(ALL_D, "D_EDGE_LOWER_BOUND")
+    status = dev_status(edge, mds80="1.5")
+    assert status.status == "UNDERPOWERED"
+    risk_h = ALL_H + [hurdle("H_MAX_DRAWDOWN", "RISK", False)]
+    assert study.final_verdict(edge, risk_h, status, runs=CLEAN).reason == (
+        "RISK_HURDLE_NOT_MET"
+    )
+    other_h = with_missed(ALL_H, "H_NET_RETURN")
+    assert study.final_verdict(edge, other_h, status, runs=CLEAN).reason == (
+        "H_HURDLE_NOT_MET"
+    )
+    assert study.final_verdict(edge, ALL_H, status, runs=CLEAN).reason == (
+        "EDGE_GATE_NOT_MET_DESIGN_UNDERPOWERED"
+    )
+
+
+def test_an_unusable_fxs_report_is_unavailable_not_an_error(tmp_path) -> None:
+    """Codex #697: computed before the claim, and never raises."""
+    bad = tmp_path / "fxs.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert study._fxs_correlation(bad, {"candidates": {}}, P)["status"] == "UNAVAILABLE"
+    bad.write_text(json.dumps({"development": {}}), encoding="utf-8")
+    assert study._fxs_correlation(bad, {"candidates": {}}, P)["status"] == "UNAVAILABLE"
