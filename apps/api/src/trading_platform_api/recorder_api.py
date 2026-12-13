@@ -326,6 +326,11 @@ def book_view(
                     "status": "OK",
                     "bid": line["bid"],
                     "ask": line["ask"],
+                    **(
+                        {"outside_covered_range": line["outside_covered_range"]}
+                        if line.get("outside_covered_range")
+                        else {}
+                    ),
                     "lo": _amount(first),
                     "hi": _amount(last),
                     "rows": [

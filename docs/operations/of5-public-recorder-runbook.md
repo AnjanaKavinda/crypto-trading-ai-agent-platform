@@ -34,6 +34,7 @@ server's address, passwords, SSH keys or provider credentials.
 **Order-book rules (from Binance's documented sync procedure):**
 - Every disconnect or sequence break is a gap, followed by a fresh REST snapshot and a re-sync.
 - Each hour also records one REST snapshot per book. That lets every hourly file be rebuilt on its own.
+- An extra REST snapshot is recorded when the last trade price comes within 25 % of the half-range from an edge of the last snapshot's price range, at most once a minute per book (#706). `health.json` counts them in `adaptive_snapshots_since_start`.
 - Binance closes every stream connection after about 24 hours. Each of those reconnects appears as a short `DISCONNECTED` gap. That is expected, and it is recorded honestly.
 
 ## 1. Provision (_OWNER_)
@@ -132,7 +133,7 @@ A data file with no manifest line is never deleted (`unlisted_kept`). Recorder m
 | Kind | Content | Rows |
 | --- | --- | --- |
 | footprint | Per minute: buy- and sell-aggressor base volume and trade count per price row, from aggregate trades. | BTC 1 USDT, ETH 0.1 USDT |
-| book | Every 5 s: bid and ask size per row within ±0.5 % of mid, from a book rebuilt with the recorder's sequence rules. Only rows inside the last REST snapshot's 1000-level range (`lo`/`hi`) are listed. | BTC 5 USDT, ETH 0.5 USDT |
+| book | Every 5 s: bid and ask size per row within ±0.5 % of mid, from a book rebuilt with the recorder's sequence rules. Only rows inside the last REST snapshot's 1000-level range (`lo`/`hi`) are listed. When one side has no level inside that range (the price has moved to or past its edge), the line is still listed with the covered rows nearest that edge and `outside_covered_range: "ask"` or `"bid"`; best bid and ask are then `null`, never estimated (#706). | BTC 5 USDT, ETH 0.5 USDT |
 
 A minute or snapshot is `GAP` when its data cannot be proven complete, and the reason is given. GAPs are never filled or interpolated. The causes are:
 - an aggregate-trade id jump;
@@ -173,9 +174,36 @@ cat /srv/recorder/summaries/2026-12-11/manifest.json | head -80
 Post the `files` part of `manifest.json` for 2026-12-11 on #699. It shows the measured sizes and these counts:
 - `minutes_ok` / `minutes_gap` and `trade_id_breaks`;
 - `snapshots_ok` / `snapshots_gap`;
-- `median_band_covered_fraction`: the share of the ±0.5 % band that the 1000-level snapshots actually covered.
+- `median_band_covered_fraction`: the share of the ±0.5 % band that the 1000-level snapshots actually covered (at most 1 since #706; before that, row rounding could push it slightly above 1);
+- `snapshots_partial`: snapshots listed with one side `outside_covered_range` (counted within `snapshots_ok`).
 
 Claude checks these before you enable retention. A large `trade_id_breaks` count on USDⓈ-M, or a low covered fraction on Spot, is reported there rather than hidden.
+
+### 8b2. After #706: rebuild the summaries for the raw days still on the server
+
+Summaries built before #706 (schema `of5-recorder-summary-v1`) listed a whole-snapshot `EMPTY_SIDE` GAP where one side had moved outside the covered range. Rebuild them from the raw files, which are all still on the server because retention is off. A rebuild replaces a v1 summary folder only after the new build has completed; the raw files are untouched. A v1 summary never verifies, so retention could never delete its raw day anyway.
+
+1. Deploy the new image (step 6 with `--build-arg CODE_COMMIT=...`). From then on the recorder also takes the adaptive snapshots.
+2. List what will be rebuilt:
+
+   ```bash
+   docker exec public-recorder python -m trading_platform_api.recorder maintain --out /data --dry-run
+   ```
+
+   `summaries_to_build` should name every recorded day, including 2026-12-11.
+3. Rebuild one day at a time at the lowest priority, checking `gaps.jsonl` as in 8b:
+
+   ```bash
+   for day in 2026-12-11 2026-12-12 2026-12-13; do   # every day listed in step 2
+     before=$(wc -l < /srv/recorder/gaps.jsonl)
+     docker exec public-recorder nice -n 19 ionice -c3 python -m trading_platform_api.recorder \
+       summarize --out /data --day "$day"
+     tail -n +$((before + 1)) /srv/recorder/gaps.jsonl
+   done
+   ```
+
+4. Post the `files` counts of each new `manifest.json` on #699, together with `adaptive_snapshots_since_start` from `health.json`. The counts are `snapshots_ok`, `snapshots_partial`, `snapshots_gap` and `median_band_covered_fraction`. Days recorded **before** the new image keep the hourly-only snapshots, so their partial counts stay high; days recorded after it should show far fewer.
+5. Once Claude has checked the counts, enable step 8c.
 
 ### 8c. Enable daily maintenance
 

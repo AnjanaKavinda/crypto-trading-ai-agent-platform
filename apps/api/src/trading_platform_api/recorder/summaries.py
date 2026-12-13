@@ -55,7 +55,7 @@ from trading_platform_api.recorder.sequencer import (
     DepthSequencer,
 )
 
-SCHEMA = "of5-recorder-summary-v1"
+SCHEMA = "of5-recorder-summary-v2"  # v2: OUTSIDE_COVERED_RANGE sides (#706)
 LABEL = "recorded (OF5) — not evidence"
 MARKETS = ("spot", "usdm")
 SCALE = 10**8  # prices are held as integer ticks of 1e-8
@@ -306,6 +306,7 @@ class Book:
     gaps: int = 0
     coverage: list[Decimal] = field(default_factory=list)
     resyncs: int = 0
+    partial: int = 0
 
     def __post_init__(self) -> None:
         self.row = int(BOOK_ROW[self.symbol] * SCALE)
@@ -336,18 +337,56 @@ class Book:
         self.out.write((json.dumps(line, separators=(",", ":")) + "\n").encode())
 
     def _rows(self, book: Replay) -> dict[str, Any]:
+        """One snapshot line from a LIVE book (#706).
+
+        Every level inside the last REST snapshot's range [lo, hi] is known
+        exactly. Both sides inside it: rows within ±BOOK_BAND of mid, with the
+        exact best bid and ask. One side has no level inside it (the price has
+        moved towards or past the range's edge): that side's market is
+        ``OUTSIDE_COVERED_RANGE``; the covered rows nearest that edge are
+        still listed (exact: the other side truly has no level inside the
+        range), and best bid and ask are unknown (null), never estimated.
+        """
+        if not book.bids and not book.asks:
+            return {"status": GAP, "reason": "OUTSIDE_COVERED_RANGE"}
         if not book.bids or not book.asks:
-            return {"status": GAP, "reason": "EMPTY_SIDE"}
+            outside = "ask" if not book.asks else "bid"
+            edge = Decimal(book.hi if outside == "ask" else book.lo)
+            listed = self._band(book, edge)
+            if listed is None:
+                return {"status": GAP, "reason": "NO_COVERED_ROW"}
+            self.partial += 1
+            return {
+                "status": OK,
+                "bid": None,
+                "ask": None,
+                "outside_covered_range": outside,
+                **listed,
+            }
         best_bid, best_ask = max(book.bids), min(book.asks)
         if best_bid >= best_ask:
             return {"status": GAP, "reason": "CROSSED_BOOK"}
         mid = Decimal(best_bid + best_ask) / 2
-        low = int(mid * (1 - BOOK_BAND))
-        high = int(mid * (1 + BOOK_BAND))
+        listed = self._band(book, mid, track=True)
+        if listed is None:
+            return {"status": GAP, "reason": "NO_COVERED_ROW"}
+        return {
+            "status": OK,
+            "bid": _price(best_bid),
+            "ask": _price(best_ask),
+            **listed,
+        }
+
+    def _band(
+        self, book: Replay, centre: Decimal, track: bool = False
+    ) -> dict[str, Any] | None:
+        """Rows wholly inside both ±BOOK_BAND of ``centre`` and [lo, hi]."""
+        low_exact, high_exact = centre * (1 - BOOK_BAND), centre * (1 + BOOK_BAND)
+        low, high = int(low_exact), int(high_exact)
         first = max(low - low % self.row, book.lo + (-book.lo) % self.row)
         last = min(high - high % self.row, book.hi - book.hi % self.row - self.row)
         if last < first:
-            return {"status": GAP, "reason": "NO_COVERED_ROW"}
+            return None
         rows: dict[int, list[Decimal]] = {}
         for side, index in ((book.bids, 0), (book.asks, 1)):
             for price, quantity in side.items():
@@ -355,11 +394,14 @@ class Book:
                     row = price - price % self.row
                     cell = rows.setdefault(row, [Decimal(0), Decimal(0)])
                     cell[index] += Decimal(quantity)
-        self.coverage.append(Decimal(last + self.row - first) / (2 * BOOK_BAND * mid))
+        if track:
+            # The share of the ±band actually listed, clipped to the band
+            # (row rounding no longer pushes it above 1).
+            covered = min(high_exact, Decimal(last + self.row)) - max(
+                low_exact, Decimal(first)
+            )
+            self.coverage.append(max(Decimal(0), covered) / (high_exact - low_exact))
         return {
-            "status": OK,
-            "bid": _price(best_bid),
-            "ask": _price(best_ask),
             "lo": _price(first),
             "hi": _price(last + self.row),
             "rows": [
@@ -482,7 +524,7 @@ def build_day(root: Path, day: str, commit: str) -> dict[str, Any]:
     if not COMMIT.fullmatch(commit):
         raise SummaryError("The code commit is not a full 40-hex git SHA.")
     target = root / "summaries" / day
-    if target.exists():
+    if target.exists() and not outdated_summary(target):
         raise SummaryError(f"Summaries for {day} already exist.")
     entries = manifest_entries(root, day)
     if not entries:
@@ -537,7 +579,16 @@ def build_day(root: Path, day: str, commit: str) -> dict[str, Any]:
         (work / "manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", "utf-8"
         )
-        os.replace(work, target)
+        if target.exists():
+            # An older-schema summary (#706): replaced only by a complete new
+            # build; derived data, the raw files are untouched.
+            retired = root / "summaries" / f".{day}.retired"
+            shutil.rmtree(retired, ignore_errors=True)
+            os.replace(target, retired)
+            os.replace(work, target)
+            shutil.rmtree(retired, ignore_errors=True)
+        else:
+            os.replace(work, target)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
         raise
@@ -620,6 +671,7 @@ def _build_market(
                 "book",
                 {
                     "snapshots_ok": book.ok,
+                    "snapshots_partial": book.partial,  # within ok (#706)
                     "snapshots_gap": book.gaps,
                     "rest_snapshots_applied": book.resyncs,
                     "median_band_covered_fraction": (
@@ -733,13 +785,24 @@ def verify_day(root: Path, day: str) -> str | None:
 
 
 def buildable_days(root: Path, now: datetime) -> list[str]:
-    """Recorded days with no summary whose next UTC hour 00 file should be closed."""
+    """Recorded days whose next UTC hour 00 file should be closed and that have
+    no summary, or one under an older schema (rebuilt from the raw files)."""
     days = sorted(p.stem for p in (root / "manifests").glob("*.jsonl"))
     ready = []
     for day in days:
         closes = datetime.fromisoformat(day).replace(tzinfo=UTC) + timedelta(
             hours=25, minutes=15
         )
-        if now >= closes and not (root / "summaries" / day).exists():
+        target = root / "summaries" / day
+        if now >= closes and (not target.exists() or outdated_summary(target)):
             ready.append(day)
     return ready
+
+
+def outdated_summary(folder: Path) -> bool:
+    """True for a summary folder written under an older schema (#706)."""
+    try:
+        manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return False  # incomplete or unreadable: left for the owner, never replaced
+    return isinstance(manifest, dict) and manifest.get("schema") != SCHEMA
