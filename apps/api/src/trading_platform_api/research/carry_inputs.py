@@ -13,7 +13,12 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from trading_platform_api.research.candles import CSV_HEADER, Candle, parse_candle_csv
+from trading_platform_api.research.candles import (
+    CSV_HEADER,
+    CSV_HEADER_TAKER,
+    Candle,
+    parse_candle_csv,
+)
 from trading_platform_api.research.futures_data import (
     FUNDING_SNAP_TOLERANCE_MS,
     HOUR_MS,
@@ -212,9 +217,14 @@ def _futures_rows(
     reader = csv.reader(io.StringIO(body))
     columns = tuple(next(reader))
     expected = (
-        ("funding_time_ms", "funding_rate") if dataset == "funding" else CSV_HEADER
+        (("funding_time_ms", "funding_rate"),)
+        if dataset == "funding"
+        # Perpetual klines may carry taker-buy volume (#516); older files do not.
+        else (CSV_HEADER, CSV_HEADER_TAKER)
+        if dataset == "klines"
+        else (CSV_HEADER,)
     )
-    if columns != expected:
+    if columns not in expected:
         raise StudyError(f"{path.name}: invalid CSV columns")
     rows = list(reader)
     if not rows:

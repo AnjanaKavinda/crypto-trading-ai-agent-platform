@@ -13,6 +13,7 @@ import time
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -23,6 +24,7 @@ from trading_platform_api.research.candles import (
     CandleDataError,
     format_candle_csv,
     parse_candle_csv,
+    taker_quote_ok,
 )
 
 DEFAULT_BASE_URL = "https://data-api.binance.vision"
@@ -60,7 +62,7 @@ def fetch_klines(
     step_ms = TIMEFRAME_SECONDS[timeframe] * 1000
     cursor = int(start.astimezone(UTC).timestamp() * 1000)
     cursor += (-cursor) % step_ms
-    rows: list[tuple[int, str, str, str, str, str, int]] = []
+    rows: list[tuple[Any, ...]] = []
     owned = client is None
     http = client or httpx.Client(timeout=20.0)
     try:
@@ -82,8 +84,14 @@ def fetch_klines(
                 open_ms, close_ms = int(item[0]), int(item[6])
                 if close_ms >= cutoff_ms:
                     continue
+                # Taker-buy base and quote volume (fields 9, 10) are kept when
+                # the provider row carries them (#516 Futures focus plan).
+                taker = (item[9], item[10]) if len(item) >= 11 else ()
+                if taker:
+                    taker_quote_ok(item)
                 rows.append(
                     (open_ms, item[1], item[2], item[3], item[4], item[5], close_ms)
+                    + taker
                 )
             if len(page) < _PAGE:
                 break

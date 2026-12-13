@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import csv
 import io
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from typing import Any
 
 TIMEFRAME_SECONDS = {"1h": 3600, "4h": 14400, "1d": 86400}
 APPROVED_SPOT_SYMBOLS = {
@@ -42,6 +44,11 @@ RESEARCH_ONLY_SPOT_SYMBOLS = {
     "PAXGUSDT": "PAXG-USDT-SPOT",
 }
 CSV_HEADER = ("open_time_ms", "open", "high", "low", "close", "volume", "close_time_ms")
+# Taker-buy volume (Binance kline fields 9 and 10), kept since the Futures focus
+# plan on #516: free provider data that was discarded. Files written before it
+# keep the 7-column header and stay valid.
+TAKER_COLUMNS = ("taker_buy_base_volume", "taker_buy_quote_volume")
+CSV_HEADER_TAKER = CSV_HEADER + TAKER_COLUMNS
 MAX_CANDLES = 200_000
 
 
@@ -158,7 +165,7 @@ def parse_candle_csv(
 
     reader = csv.reader(io.StringIO("\n".join(lines[1:])))
     header = tuple(next(reader))
-    if header != CSV_HEADER:
+    if header not in (CSV_HEADER, CSV_HEADER_TAKER):
         raise CandleDataError("The CSV column header is not the expected header.")
     step_ms = TIMEFRAME_SECONDS[timeframe] * 1000
     candles: list[Candle] = []
@@ -167,8 +174,8 @@ def parse_candle_csv(
     missing: list[datetime] = []
     for offset, row in enumerate(reader):
         line = offset + 3
-        if len(row) != len(CSV_HEADER):
-            raise CandleDataError(f"line {line}: expected {len(CSV_HEADER)} fields.")
+        if len(row) != len(header):
+            raise CandleDataError(f"line {line}: expected {len(header)} fields.")
         open_ms = int(row[0]) if row[0].isdigit() else -1
         if open_ms < 0:
             raise CandleDataError(f"line {line}: open_time_ms must be an integer.")
@@ -215,6 +222,8 @@ def parse_candle_csv(
             raise CandleDataError(f"line {line}: prices must be positive.")
         if low > min(opening, close) or high < max(opening, close):
             raise CandleDataError(f"line {line}: OHLC values are inconsistent.")
+        if header == CSV_HEADER_TAKER:
+            check_taker_buy(row, line)
         candles.append(Candle(open_time, opening, high, low, close, volume))
         previous_ms = open_ms
         if len(candles) > MAX_CANDLES:
@@ -239,20 +248,54 @@ def parse_candle_csv(
     )
 
 
+def check_taker_buy(row: Sequence[str], line: int) -> None:
+    """Taker-buy base and quote volume: finite, >= 0, base <= volume."""
+    taker_base = _decimal(row[7], TAKER_COLUMNS[0], line)
+    taker_quote = _decimal(row[8], TAKER_COLUMNS[1], line)
+    if (
+        taker_base < 0
+        or taker_quote < 0
+        or taker_base > _decimal(row[5], "volume", line)
+    ):
+        raise CandleDataError(
+            f"line {line}: taker-buy volume is negative or exceeds the volume."
+        )
+
+
+def taker_quote_ok(item: Sequence[Any]) -> None:
+    """A provider kline's taker-buy quote volume (field 10) must not exceed
+    its total quote volume (field 7); checked while field 7 is still present,
+    since files keep only the taker columns (Codex #698)."""
+    try:
+        taker, total = Decimal(str(item[10])), Decimal(str(item[7]))
+    except (InvalidOperation, IndexError) as exc:
+        raise CandleDataError("Malformed provider kline volume fields.") from exc
+    if not taker.is_finite() or not total.is_finite() or taker < 0 or taker > total:
+        raise CandleDataError(
+            "Provider kline: taker-buy quote volume is negative or exceeds the "
+            "quote volume (fails closed)."
+        )
+
+
 def format_candle_csv(
     *,
     source: str,
     symbol: str,
     timeframe: str,
     fetched_at: datetime,
-    rows: list[tuple[int, str, str, str, str, str, int]],
+    rows: Sequence[tuple[Any, ...]],
 ) -> str:
-    """Write provider rows verbatim with the provenance header."""
+    """Write provider rows verbatim with the provenance header (7 columns, or
+    9 with taker-buy volume; every row of one document has the same width)."""
+    widths = {len(row) for row in rows}
+    if widths - {len(CSV_HEADER), len(CSV_HEADER_TAKER)} or len(widths) > 1:
+        raise CandleDataError("Candle rows have an unexpected or mixed width.")
+    header = CSV_HEADER_TAKER if widths == {len(CSV_HEADER_TAKER)} else CSV_HEADER
     stamp = fetched_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     out = [
         f"# source={source} venue=BINANCE-SPOT symbol={symbol} "
         f"timeframe={timeframe} fetched_at={stamp}",
-        ",".join(CSV_HEADER),
+        ",".join(header),
     ]
     out.extend(",".join(str(value) for value in row) for row in rows)
     return "\n".join(out) + "\n"

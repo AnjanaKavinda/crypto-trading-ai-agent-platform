@@ -562,6 +562,23 @@ inconsistent OHLC values, an unapproved symbol or a missing provenance header.
 Nothing is repaired or interpolated. If a symbol's history has a gap, choose a
 later `--start`.
 
+**Taker-buy volume (#516, Futures focus plan).** Binance's free taker-buy
+volume, previously discarded, is now kept. Spot candle files and perpetual
+`klines` files fetched from now on have two extra columns,
+`taker_buy_base_volume,taker_buy_quote_volume` (Binance kline fields 9 and
+10), after `close_time_ms`.
+
+- Both values must be finite and ≥ 0, and the base value can't exceed the
+  candle's volume. Otherwise the file is rejected.
+- Premium-index and mark files keep 7 columns, because Binance publishes no
+  meaningful taker volume for them.
+- Files written before this change keep the 7-column header and stay valid.
+  Every reader accepts both headers, but one file never mixes widths.
+- New files have new content digests. A study that bound older files is
+  unaffected until its files are fetched again.
+- Nothing uses the values yet. A strategy or filter that reads taker-buy
+  volume needs its own pre-registration.
+
 **Known Binance outage candles.** Binance 4h Spot history contains outage
 candles that end early (their `close_time_ms` is before the regular 4h close)
 up to 2021-09-29 04:00 UTC. They are rejected with a
