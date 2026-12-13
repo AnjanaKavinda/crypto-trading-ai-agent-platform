@@ -205,7 +205,7 @@ def test_gold_report_mismatch_fails_closed(mutate: object, match: str) -> None:
 
 
 def test_unknown_report_types_are_refused_with_a_specific_reason() -> None:
-    """IF1 has no runner or report format yet, so its report is unknown here."""
+    """Documents without a known runner shape (e.g. no IF1 binding) stay unknown."""
     service = ForwardService(lambda: None)  # type: ignore[arg-type, return-value]
     for document in (
         {"report_type": "INTRADAY_FUTURES_STUDY", "protocol": {}},

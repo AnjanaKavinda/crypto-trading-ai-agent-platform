@@ -1132,3 +1132,6 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .lr-error { color: #fca5a5; }
 .lr-empty, .lr-foot { color: var(--muted); font-size: .78rem; margin: .2rem 0; }
 .lr-chart-link { white-space: nowrap; }
+/* #673 Futures decision: the direction group shows only for a trade intent. */
+.decision-direction[hidden] { display: none; }
+.futures-records { margin: .3rem 0; font-weight: 600; }

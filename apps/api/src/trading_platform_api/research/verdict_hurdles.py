@@ -32,6 +32,7 @@ from trading_platform_api.contracts.serialization import canonical_sha256
 from trading_platform_api.research.protocol_verdict import (
     FUTURES_CARRY,
     GOLD_STUDY,
+    INTRADAY_FUTURES,
     PROTOCOL_VERDICT_NAMESPACE,
     SPOT_TREND_HOLDOUT,
     TOURNAMENT,
@@ -723,6 +724,22 @@ def _xs_trend(report: dict[str, Any], rows: _Rows) -> None:
             )
 
 
+def _intraday(report: dict[str, Any], rows: _Rows) -> None:
+    """IF1 (#674): each test's D and H hurdles, as the report states them."""
+    for cid, verdict in sorted(report["verdicts"].items()):
+        for item in verdict["hurdles"]:
+            stage = str(item["data_set"])
+            rows.add(
+                cid,
+                {"D": "development", "H": "holdout"}[stage],
+                f"{stage}_{item['hurdle']}",
+                item["value"],
+                str(item["comparator"]),
+                item["threshold"],
+                item["met"],
+            )
+
+
 def hurdle_rows(report: dict[str, Any]) -> tuple[HurdleRow, ...]:
     """The hurdle rows the report states; fails closed on a malformed part."""
     rows = _Rows()
@@ -734,6 +751,8 @@ def hurdle_rows(report: dict[str, Any]) -> tuple[HurdleRow, ...]:
             _xs_trend(report, rows)
         elif kind == FUTURES_CARRY:
             _carry(report, rows)
+        elif kind == INTRADAY_FUTURES:
+            _intraday(report, rows)
         elif kind == GOLD_STUDY:
             _gold(report, rows)
         elif kind == TOURNAMENT:

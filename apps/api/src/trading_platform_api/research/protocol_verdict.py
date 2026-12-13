@@ -9,8 +9,10 @@ candidate with its strategy digest, every bound data file digest and the
 report date. Each kind is checked against its own frozen definitions; anything
 else fails closed with a specific reason.
 
-``intraday-futures-v1`` (IF1) has no runner or report format yet; its importer
-is added with its runner, so an IF1 report is refused here as unknown.
+``intraday-futures-v1`` (IF1, #674): the holdout-stage report the IF1 runner
+writes (``research intraday-study --stage holdout``), one verdict per test
+(rule x interval) with its D and H hurdles. A development-only report has no
+verdict and is refused.
 
 Research evidence only: it grants no qualification, approval or execution
 authority and never feeds the forward stage of a protocol v2 candidate.
@@ -28,7 +30,8 @@ from trading_platform_api.contracts.serialization import canonical_sha256
 from trading_platform_api.research.study_verdict import _digest, _text, utc
 
 PROTOCOL_VERDICT_NAMESPACE = UUID("3e9b6a52-71c4-5d0f-a8e3-2b5c9d1f7e64")
-MAX_FILES = 64
+# IF1 binds 5 files for each of its 13 symbols plus the margin file (#674).
+MAX_FILES = 128
 MAX_CANDIDATES = 20
 FUTURES_CARRY = "FUTURES_CARRY"
 GOLD_STUDY = "GOLD_STUDY"
@@ -51,11 +54,14 @@ SPOT_TREND_HOLDOUT = "SPOT_TREND_HOLDOUT"
 SPOT_TREND_PROTOCOL_SHA256 = "4ab04210f174187f2a1aa2cafcd98182099ece64f0e6601161a36352c5a6bac5"  # pragma: allowlist secret
 SPOT_TREND_STRATEGY_SHA256 = "534253499a2fd5e5dc605b7c7c0f5dcac4a59c1a14ac11f75ac85bc169b05e9a"  # pragma: allowlist secret
 CODE_COMMIT_NOT_RECORDED = "code_commit: not recorded in report"
+INTRADAY_FUTURES = "INTRADAY_FUTURES"
+INTRADAY_SET = "development+holdout"
 SPOT_TREND_TIMEFRAME = "4h"
 CANDIDATE_STATUSES = {
     FUTURES_CARRY: frozenset({"PASS", "FAIL", "INCONCLUSIVE", "UNAVAILABLE"}),
     GOLD_STUDY: frozenset({"GOLD_HIST_PASS", "FAIL", "INCONCLUSIVE"}),
     SPOT_TREND_HOLDOUT: frozenset({"PASS", "FAIL", "INCONCLUSIVE"}),
+    INTRADAY_FUTURES: frozenset({"PASS_TO_FORWARD", "FAIL", "INCONCLUSIVE"}),
     TOURNAMENT: frozenset(
         {
             "TOURNAMENT_PASS",
@@ -631,7 +637,185 @@ _JUDGED_SETS = {
     GOLD_STUDY: ("GU+GD",),
     TOURNAMENT: ("S1", "S2", "S3", "S5"),
     SPOT_TREND_HOLDOUT: ("development+holdout",),
+    INTRADAY_FUTURES: (INTRADAY_SET,),
 }
+
+
+def _intraday(
+    report: dict[str, Any], report_sha256: str, recorded_at: datetime
+) -> ProtocolStudyVerdictRecord:
+    """IF1 (#674): the holdout-stage report, checked against the frozen v1
+    protocol and its own digests; one verdict per test with its hurdles.
+
+    IF1 records no separate strategy digest: each rule is defined by the
+    frozen protocol (its parameters), so the protocol digest is stored as each
+    test's strategy digest. The report records no code commit; the verdict
+    says so instead of inferring one.
+    """
+    from dataclasses import asdict
+
+    from trading_platform_api.research.carry import digest
+    from trading_platform_api.research.intraday_futures import (
+        PROTOCOL,
+        RULE_NAMES,
+        _hurdle,
+        development_hurdles,
+        holdout_hurdles,
+        verdict_for,
+    )
+    from trading_platform_api.research.report import _jsonable
+
+    protocol_sha256 = digest(asdict(PROTOCOL))
+    binding = report.get("binding")
+    if type(binding) is not dict:
+        raise ValueError("The IF1 report lacks its binding.")
+    if (
+        binding.get("protocol_sha256") != protocol_sha256
+        or digest(report.get("protocol")) != protocol_sha256
+    ):
+        raise ValueError("The IF1 report's protocol digest does not match v1.")
+    claimed = report.get("report_sha256")
+    body = {key: value for key, value in report.items() if key != "report_sha256"}
+    if claimed != digest(body):
+        raise ValueError(
+            "The IF1 report's own report_sha256 does not match its content."
+        )
+    development = report.get("development")
+    if (
+        type(development) is not dict
+        or development.get("status") != "AVAILABLE"
+        or report.get("development_sha256") != digest(development)
+    ):
+        raise ValueError("The IF1 report's development result is missing or altered.")
+    holdout = report.get("holdout")
+    verdicts = report.get("verdicts")
+    if (
+        type(holdout) is not dict
+        or holdout.get("status") != "AVAILABLE"
+        or type(verdicts) is not dict
+        or not verdicts
+    ):
+        raise ValueError(
+            "The IF1 report is development only: run --stage holdout once; "
+            "IF1 verdicts exist only after the holdout."
+        )
+    tests = {
+        f"{rule}-{interval}"
+        for rule in PROTOCOL.rules
+        for interval in PROTOCOL.timeframes
+    }
+    if set(verdicts) != tests:
+        raise ValueError("The IF1 report does not hold exactly its six test verdicts.")
+    commit = report.get("code_commit")
+    commit_reason = (
+        f"code_commit: {commit}"
+        if type(commit) is str and commit
+        else CODE_COMMIT_NOT_RECORDED
+    )
+    blank: dict[str, Any] = {
+        "trades": 0,
+        "expectancy": 0,
+        "bootstrap_lower_bound": None,
+        "max_drawdown": 0,
+        "windows": [],
+        "net_return": 0,
+    }
+    template = _jsonable(
+        development_hurdles(blank, blank, PROTOCOL) + holdout_hurdles(blank, PROTOCOL)
+    )
+    candidates = []
+    for test_id in sorted(verdicts):
+        verdict = verdicts[test_id]
+        hurdles = verdict.get("hurdles") if type(verdict) is dict else None
+        if type(hurdles) is not list:
+            raise ValueError(f"The IF1 {test_id} hurdles are malformed.")
+        # Re-derive, never copy (Codex #688): the hurdles must be exactly the
+        # frozen v1 ones, each `met` must follow from its value, and the
+        # verdict must follow from the hurdles.
+        if [
+            (item.get("data_set"), item.get("hurdle"), item.get("comparator"))
+            for item in hurdles
+            if type(item) is dict
+        ] != [
+            (item["data_set"], item["hurdle"], item["comparator"]) for item in template
+        ] or any(
+            item.get("threshold") != expected["threshold"]
+            for item, expected in zip(hurdles, template, strict=True)
+        ):
+            raise ValueError(
+                f"The IF1 {test_id} hurdles are not the frozen v1 hurdles."
+            )
+        recomputed = [
+            _hurdle(
+                item["data_set"],
+                item["hurdle"],
+                _figure(item.get("value"), test_id),
+                item["comparator"],
+                _figure(item["threshold"], test_id),
+            )
+            for item in hurdles
+        ]
+        if any(
+            item.get("met") is not again["met"]
+            for item, again in zip(hurdles, recomputed, strict=True)
+        ) or verdict.get("verdict") != verdict_for(recomputed):
+            raise ValueError(
+                f"The IF1 {test_id} verdict does not follow from its hurdles."
+            )
+        missed = tuple(
+            f"{item['data_set']}_{item['hurdle']} not met"
+            for item in hurdles
+            if item["met"] is not True
+        )
+        candidates.append(
+            CandidateVerdict(
+                candidate_id=test_id,
+                strategy_id=RULE_NAMES[test_id.split("-", 1)[0]],
+                strategy_version="1",
+                strategy_sha256=protocol_sha256,
+                status=str(verdict["verdict"]),
+                reasons=missed + (commit_reason,),
+            )
+        )
+    data = binding.get("data_sha256")
+    if type(data) is not dict or not data:
+        raise ValueError("The IF1 report binds no data files.")
+    files = [
+        StudyFile(INTRADAY_SET, symbol, name, value)
+        for symbol, digests in sorted(data.items())
+        for name, value in sorted(digests.items())
+    ]
+    if binding.get("margin_sha256") is not None:
+        files.append(
+            StudyFile("binding", "ALL", "margin-tiers", binding["margin_sha256"])
+        )
+    return ProtocolStudyVerdictRecord(
+        report_sha256=report_sha256,
+        report_kind=INTRADAY_FUTURES,
+        report_created_at=None,  # the IF1 report records no creation time
+        report_self_sha256=claimed,
+        protocol_id=PROTOCOL.protocol_id,
+        protocol_version="1",
+        protocol_sha256=protocol_sha256,
+        candidates=tuple(candidates),
+        files=tuple(files),
+        recorded_at=recorded_at,
+    )
+
+
+def _figure(value: Any, test_id: str) -> Decimal | None:
+    """An IF1 hurdle figure as served (int, Decimal string or null)."""
+    if value is None:
+        return None
+    if type(value) is bool or type(value) not in (int, str):
+        raise ValueError(f"The IF1 {test_id} hurdle figures are malformed.")
+    try:
+        figure = Decimal(value)
+    except InvalidOperation:
+        raise ValueError(f"The IF1 {test_id} hurdle figures are malformed.") from None
+    if not figure.is_finite():
+        raise ValueError(f"The IF1 {test_id} hurdle figures are malformed.")
+    return figure
 
 
 def served_scope(record: ProtocolStudyVerdictRecord) -> dict[str, Any]:
@@ -665,7 +849,8 @@ def served_scope(record: ProtocolStudyVerdictRecord) -> dict[str, Any]:
 
 
 def report_kind(report: dict[str, Any]) -> str | None:
-    """FUTURES_CARRY, GOLD_STUDY, TOURNAMENT, SPOT_TREND_HOLDOUT or None."""
+    """FUTURES_CARRY, GOLD_STUDY, TOURNAMENT, SPOT_TREND_HOLDOUT,
+    INTRADAY_FUTURES or None."""
     if report.get("report_type") == "LEAN_SPOT_STRATEGY_STUDY":
         return SPOT_TREND_HOLDOUT
     if report.get("report_type") == GOLD_STUDY:
@@ -680,6 +865,14 @@ def report_kind(report: dict[str, Any]) -> str | None:
         and "binding" in report
     ):
         return FUTURES_CARRY
+    protocol = report.get("protocol")
+    if (
+        "report_type" not in report
+        and type(protocol) is dict
+        and protocol.get("protocol_id") == "intraday-futures-v1"
+        and "binding" in report
+    ):
+        return INTRADAY_FUTURES
     return None
 
 
@@ -697,6 +890,8 @@ def protocol_verdict_from_report(
             return _tournament(report, report_sha256, recorded_at)
         if kind == SPOT_TREND_HOLDOUT:
             return _spot_trend(report, report_sha256, recorded_at)
+        if kind == INTRADAY_FUTURES:
+            return _intraday(report, report_sha256, recorded_at)
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError(f"The {kind} report is incomplete or malformed.") from exc
     raise ValueError("Not a recognised study report.")

@@ -3,7 +3,7 @@
 // left and a collapsible details drawer (markers + evidence, Record my
 // decision, snapshot provenance). Every value comes from the local research
 // API; the browser only draws and formats it.
-import { mountJournal, snapshotDecisionEligibility } from "./decision-journal.mjs";
+import { futuresDecisionTarget, mountJournal, snapshotDecisionEligibility } from "./decision-journal.mjs";
 import { markerAnchors, markerDetailHeader, markerFieldDisplay, markersBindingError, MARKER_LABELS, sizingInputs, tradeDetails } from "./strategy-markers.mjs";
 import { mountIndicatorDialog } from "./indicator-dialog.mjs";
 import { BROWSER_STUDY_IDS, rowActive, rowsForSet, studySettings } from "./indicator-catalog.mjs";
@@ -234,16 +234,25 @@ const pairLabel = (symbol) => String(symbol ?? "").replace(/USDT$/, "/USDT");
 
 // U2j: "Record my decision" binds the journal (C-107v2) to the exact snapshot
 // on screen. The quick form is ready as soon as the snapshot is eligible.
-// #652 review: on Futures the chart shows research data, not a recordable
-// snapshot, so the panel offers no recording control (it never records
-// against a Spot snapshot that is not on screen).
-export const FUTURES_DECISION_REASON = "Record my decision — Spot only: decisions are recorded against a validated Spot snapshot; Futures research data is not a recordable snapshot yet.";
+// #673: on Futures the decision records the research data the chart shows
+// (C-107v3: its files' digests, symbol, interval and window), never a Spot
+// snapshot that is not on screen. The chart's Futures read supplies it.
+let futuresDecisionState = () => null;
+let readFuturesAgain = () => {};
 function renderDecisionPanel(snapshot) {
   $("#decision-body").replaceChildren();
   if (document.body.dataset.market === "futures") {
-    $("#decision-note").textContent = FUTURES_DECISION_REASON;
-    $("#decision-note").dataset.state = "warning";
-    $("#decision-note").dataset.gate = "futures";
+    const note = $("#decision-note");
+    note.dataset.gate = "futures";
+    const state = futuresDecisionState();
+    const body = state?.source?.futures.body;
+    const eligibility = body ? futuresDecisionTarget(body, state.source.futures.asOf) : null;
+    note.textContent = !state || state.loading ? "Record my decision — reading the Futures research data…"
+      : !body ? `Record my decision — the Futures research data could not be read, so no decision can be recorded on it${state.error?.code ? ` [${state.error.code}]` : ""}.`
+      : eligibility.ok ? `For ${body.symbol} perpetual · ${body.interval} · research data (not current market data).` : eligibility.reason;
+    note.dataset.state = eligibility?.ok ? "valid" : "warning";
+    if (!eligibility?.ok) return;
+    mountJournal(document, $("#decision-body"), null, globalThis.fetch, { futures: eligibility.target, readAgain: () => readFuturesAgain(), quick: true });
     return;
   }
   delete $("#decision-note").dataset.gate;
@@ -2151,6 +2160,7 @@ export async function mountCharts({ desk }) {
     if (futuresState.key === key) return;
     futuresState = { key, loading: true, error: null, source: null };
     showFuturesChip();
+    renderDecisionPanel(snapshot);
     const result = await readFutures(globalThis.fetch, symbol, interval, FUTURES_LIMIT);
     if (futuresState.key !== key) return;
     const candles = result.body?.perp_candles;
@@ -2161,7 +2171,11 @@ export async function mountCharts({ desk }) {
     redrawChart();
     showFuturesChip();
     refreshFuturesState();
+    renderDecisionPanel(snapshot);
   };
+  futuresDecisionState = () => (futuresView() && futuresState.key === `${futuresSymbol()}|${chartTimeframe()}` ? futuresState : null);
+  // "Read again" (#673): the same read as the chart, from the server, never a cached body.
+  readFuturesAgain = () => { futuresState = { key: null, loading: false, error: null, source: null }; void loadFutures(); };
   // #660 A4: which intervals have served Futures research data, per symbol, for
   // this session: the API's own answer per interval (200 = data; 404
   // FUTURES_DATA_NOT_FOUND = no file). Read once, small (limit 2); the chart

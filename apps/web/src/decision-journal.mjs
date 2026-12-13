@@ -1,4 +1,5 @@
 import { API_ORIGIN } from "./runtime-config.mjs";
+import { noAuthority } from "./learning-results.mjs";
 const API = API_ORIGIN + "/api/research/decision-journal";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA = /^[0-9a-f]{64}$/;
@@ -7,9 +8,9 @@ function ref(r, contract, schema) {
   check(r && r.artifact_type === contract && r.version === schema && UUID.test(r.artifact_id) && SHA.test(r.content_sha256));
 }
 const ts = t => typeof t === "string" && /Z$/.test(t) && Number.isFinite(Date.parse(t));
-function common(e) {
+function common(e, profile = "PERSONAL_SPOT_RESEARCH") {
   check(UUID.test(e.entry_id) && UUID.test(e.request_id) && SHA.test(e.content_sha256) && SHA.test(e.request_sha256));
-  check(e.profile === "PERSONAL_SPOT_RESEARCH" && e.operating_mode === "RESEARCH" && e.origin === "LOCAL_USER_DECLARATION" && e.identity_assurance === "LOCAL_SESSION_UNAUTHENTICATED");
+  check(e.profile === profile && e.operating_mode === "RESEARCH" && e.origin === "LOCAL_USER_DECLARATION" && e.identity_assurance === "LOCAL_SESSION_UNAUTHENTICATED");
   check(["qualification_authorized", "approval_authorized", "execution_authorized", "trade_facts_verified"].every(k => e[k] === false));
   check(["ABSTAIN", "EXTERNAL_TRADE_INTENT"].includes(e.declared_action) && typeof e.note === "string" && e.note.length <= 2000);
   check([e.declared_at, e.recorded_at].every(ts) && Date.parse(e.declared_at) <= Date.parse(e.recorded_at));
@@ -24,8 +25,25 @@ function validateSnapshotEntry(e) {
   check([o.as_of, o.last_candle_open_time, o.fresh_until].every(ts) && Date.parse(o.as_of) <= Date.parse(e.recorded_at) && Date.parse(e.recorded_at) <= Date.parse(o.fresh_until));
   return e;
 }
+// C-107v3 (#673, #682): a declaration on the Futures research files that were on
+// screen, with its direction (LONG / SHORT on a trade intent; none on ABSTAIN).
+const FUTURES_DATASETS = ["klines", "premium", "funding", "mark"];
+function validateFuturesEntry(e) {
+  common(e, "PERSONAL_RESEARCH"); check(noAuthority(e));
+  check(e.declared_action === "ABSTAIN" ? e.direction === null : ["LONG", "SHORT"].includes(e.direction));
+  const o = e.futures_observation;
+  check(o && o.market === "usdm" && o.quality_status === "VALID" && typeof o.symbol === "string" && o.symbol && typeof o.interval === "string" && o.interval
+    && Number.isInteger(o.candle_count) && o.candle_count >= 2 && ["INCLUDED", "MARK_FILE_NOT_FETCHED"].includes(o.mark_status) && Array.isArray(o.files));
+  check([o.window_first_open, o.window_last_close, o.fresh_until].every(ts) && Date.parse(o.window_first_open) < Date.parse(o.window_last_close)
+    && Date.parse(o.window_last_close) <= Date.parse(e.recorded_at) && Date.parse(e.recorded_at) <= Date.parse(o.fresh_until));
+  check(o.files.every(f => f && FUTURES_DATASETS.includes(f.dataset) && typeof f.interval === "string" && SHA.test(f.file_sha256) && Number.isInteger(f.rows) && f.rows >= 1 && [f.fetched_at, f.first_time, f.last_time].every(ts)));
+  const names = o.files.map(f => f.dataset).sort();
+  check(names.join() === ["klines", "premium", "funding", ...(o.mark_status === "INCLUDED" ? ["mark"] : [])].sort().join());
+  return e;
+}
 export function validateEntry(e) {
   if (e && e.contract_id === "C-107" && e.schema_version === "2") return validateSnapshotEntry(e);
+  if (e && e.contract_id === "C-107" && e.schema_version === "3") return validateFuturesEntry(e);
   check(e && e.contract_id === "C-107" && e.schema_version === "1" && UUID.test(e.entry_id) && UUID.test(e.request_id) && SHA.test(e.content_sha256) && SHA.test(e.request_sha256));
   check(e.profile === "PERSONAL_SPOT_RESEARCH" && e.operating_mode === "RESEARCH" && e.origin === "LOCAL_USER_DECLARATION" && e.identity_assurance === "LOCAL_SESSION_UNAUTHENTICATED");
   check(["qualification_authorized", "approval_authorized", "execution_authorized", "trade_facts_verified"].every(k => e[k] === false));
@@ -52,7 +70,18 @@ export async function journalRequest(fetcher, path, body) {
   try {
     const response = await fetcher(API + path, { method: body ? "POST" : "GET", credentials: "omit", cache: "no-store", signal: controller.signal,
       headers: body ? {"Content-Type":"application/json", Accept:"application/json"} : {Accept:"application/json"}, ...(body ? {body:JSON.stringify(body)} : {}) });
-    if (!response.ok) throw new Error(response.status === 409 ? "This request key already belongs to different content. Recover the original entry; do not retry with a new key." : "Journal request rejected or unconfirmed. Keep the request key and retry the identical declaration after recovery.");
+    if (!response.ok) {
+      const failure = new Error(response.status === 409 ? "This request key already belongs to different content. Recover the original entry; do not retry with a new key." : "Journal request rejected or unconfirmed. Keep the request key and retry the identical declaration after recovery.");
+      // The API's own problem (code, title, detail), when it served one; used to show its reason.
+      try {
+        const problem = await response.json();
+        if (typeof problem?.code === "string" && /^[A-Z][A-Z0-9_]{2,63}$/.test(problem.code)) failure.code = problem.code;
+        if (typeof problem?.title === "string") failure.title = problem.title.slice(0, 160);
+        if (typeof problem?.detail === "string") failure.detail = problem.detail.slice(0, 400);
+      } catch { /* an unreadable problem keeps the generic message */ }
+      failure.rejected = true;
+      throw failure;
+    }
     return await response.json();
   } catch (error) {
     if (error.name === "AbortError" || error instanceof TypeError) throw new Error("Journal save/read is unconfirmed. Keep the same request key and retry; a new key could create a duplicate.");
@@ -136,8 +165,101 @@ export function renderJournalForm(document, parent, source, {fetcher = globalThi
       submit.hidden = true;
       status.textContent = "Saved unverified research declaration " + entry.entry_id + " at " + entry.recorded_at + ". No trade authority granted.";
       saved(entry);
-    } catch (error) { status.textContent = (snapshot && /rejected/.test(error.message) ? "The API rejected this snapshot declaration (the snapshot may no longer be the latest VALID one, or it went stale). Reload the chart, then record against the snapshot now on screen. " : "") + error.message; submit.textContent = "Retry identical declaration"; submit.disabled = false; }
+    } catch (error) { status.textContent = (snapshot && /rejected/.test(error.message) ? "The API rejected this snapshot declaration (the snapshot may no longer be the latest VALID one, or it went stale). Reload the chart, then record against the snapshot now on screen. " : "") + error.message + served(error); submit.textContent = "Retry identical declaration"; submit.disabled = false; }
     finally { busy = false; }
+  });
+  return form;
+}
+// The API's own reason for a rejection, as served ("" when it served none).
+const served = error => error?.code ? " API: " + [error.title, error.detail].filter(Boolean).join(" — ") + " [" + error.code + "]" : "";
+const utcText = t => String(t).slice(0, 16).replace("T", " ");
+
+// ---------- C-107v3: Futures decisions (#673) ----------
+// The served Futures research view (GET /api/research/futures/{symbol}) the chart
+// draws. A decision records exactly its files (viewed_files: dataset -> file_sha256),
+// symbol, interval and window size; the server re-validates them and refuses when a
+// file changed (JOURNAL_FUTURES_DATA_CHANGED) or the data is too old (…_DATA_STALE).
+export function futuresDecisionTarget(body, asOf) {
+  const p = Array.isArray(body?.provenance) ? body.provenance : [];
+  const names = p.map(item => item?.dataset);
+  const ok = body && body.market === "usdm" && typeof body.symbol === "string" && body.symbol && typeof body.interval === "string" && body.interval
+    && body.window && ts(String(body.window.end).replace(/\+00:00$/, "Z")) && Number.isInteger(body.window.limit) && body.window.limit >= 2 && body.window.limit <= 1000
+    && noAuthority(body.authority) && p.length && new Set(names).size === names.length
+    && ["klines", "premium", "funding"].every(name => names.includes(name)) && names.every(name => FUTURES_DATASETS.includes(name))
+    && p.every(item => SHA.test(item.file_sha256) && typeof item.fetched_at === "string" && Number.isFinite(Date.parse(item.fetched_at)))
+    && typeof asOf === "string" && Number.isFinite(Date.parse(asOf));
+  if (!ok) return {ok:false, reason:"Record my decision — the Futures research data on screen does not serve everything a decision records (each file's digest and the window), so no decision can be recorded on it."};
+  return {ok:true, target:{symbol:body.symbol, interval:body.interval, limit:body.window.limit, lastClose:body.window.end, fetchedAt:asOf,
+    viewedFiles:Object.fromEntries(p.map(item => [item.dataset, item.file_sha256])), files:p.map(item => ({dataset:item.dataset, fetched_at:item.fetched_at}))}};
+}
+export const futuresRecordsText = target => "Your decision records the research data up to " + utcText(target.lastClose) + " UTC (fetched " + utcText(target.fetchedAt) + "). Live candles after it are shown for context only and are not recorded.";
+// Codes after which the data on screen must be read again before any decision.
+export const FUTURES_READ_AGAIN = Object.freeze(["JOURNAL_FUTURES_DATA_STALE", "JOURNAL_FUTURES_DATA_CHANGED"]);
+function futuresMatches(entry, request) {
+  const o = entry.futures_observation;
+  const files = Object.fromEntries(o.files.map(item => [item.dataset, item.file_sha256]));
+  const viewed = Object.entries(request.viewed_files);
+  return entry.schema_version === "3" && entry.request_id === request.request_id && entry.declared_action === request.declared_action && entry.direction === request.direction
+    && entry.note === request.note && Date.parse(entry.declared_at) === Date.parse(request.declared_at) && o.symbol === request.symbol && o.interval === request.interval
+    && Object.keys(files).length === viewed.length && viewed.every(([name, sha]) => files[name] === sha);
+}
+export function renderFuturesForm(document, parent, target, {fetcher = globalThis.fetch, uuid = () => globalThis.crypto.randomUUID(), saved = () => {}, readAgain = () => {}} = {}) {
+  const form = el(document, "form"); form.className = "quick-decision futures-decision";
+  form.append(el(document, "p", "Saved with a timestamp against the Futures research data on screen (" + target.symbol + " perpetual · " + target.interval + "). Builds your prospective track record. Unverified local declaration — no trade authority. Do not enter credentials."));
+  const records = el(document, "p", futuresRecordsText(target)); records.className = "futures-records";
+  // The served data age: the last closed candle and each file's fetch time, exactly as served.
+  const age = el(document, "p", "Research data age (as served): last close " + utcText(target.lastClose) + " UTC · " + target.files.map(item => item.dataset + " fetched " + utcText(item.fetched_at) + " UTC").join(" · ") + ". The API refuses a decision on data that is too old or that changed since it was read.");
+  age.className = "card-note futures-age";
+  form.append(records, age);
+  const action = choiceButtons(document, form);
+  // Direction: only for a trade intent (LONG or SHORT on Futures).
+  const direction = { value: "" };
+  const sides = el(document, "div"); sides.className = "segmented decision-direction"; sides.hidden = true;
+  sides.setAttribute("role", "group"); sides.setAttribute("aria-label", "Direction");
+  const sideButtons = ["LONG", "SHORT"].map(value => {
+    const b = el(document, "button", value === "LONG" ? "Long" : "Short"); b.type = "button"; b.dataset.direction = value; b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () => { if (b.disabled) return; direction.value = value; sideButtons.forEach(x => x.setAttribute("aria-pressed", String(x === b))); });
+    return b;
+  });
+  sides.append(...sideButtons); form.append(sides);
+  form.querySelector(".decision-choice").addEventListener("click", () => { sides.hidden = action.value !== "EXTERNAL_TRADE_INTENT"; if (sides.hidden) { direction.value = ""; sideButtons.forEach(x => x.setAttribute("aria-pressed", "false")); } });
+  const note = el(document, "textarea"); note.maxLength = 2000; note.placeholder = "What I see, what would change my mind";
+  const noteLabel = el(document, "label", "Note (why)"); noteLabel.append(note); form.append(noteLabel);
+  const status = el(document, "p"); status.setAttribute("role", "status");
+  const key = el(document, "p"); key.className = "card-note";
+  const submit = el(document, "button", "Save declaration"); submit.type = "submit"; submit.className = "primary";
+  const again = el(document, "button", "Read again"); again.type = "button"; again.hidden = true; again.className = "ghost-button";
+  again.addEventListener("click", () => readAgain());
+  form.append(key, submit, again, status); parent.append(form);
+  let request = null; let busy = false;
+  form.addEventListener("submit", async event => {
+    event.preventDefault(); if (busy) return;
+    if (!request) {
+      if (!action.value) { status.textContent = "Choose Abstain or Trade intent first."; return; }
+      if (action.value === "EXTERNAL_TRADE_INTENT" && !direction.value) { status.textContent = "Choose Long or Short for a trade intent."; return; }
+      request = {request_id:uuid(), market:"usdm", symbol:target.symbol, interval:target.interval, limit:target.limit, viewed_files:{...target.viewedFiles},
+        declared_action:action.value, direction:action.value === "ABSTAIN" ? null : direction.value, declared_at:new Date().toISOString(), note:note.value, supersedes:null, correction_reason:null};
+      action.disabled = true; sideButtons.forEach(b => { b.disabled = true; }); note.disabled = true;
+      key.textContent = "Request key (retain for recovery): " + request.request_id;
+    }
+    busy = true; submit.disabled = true; status.textContent = "Saving and verifying durable readback…";
+    try {
+      const entry = validateEntry(await journalRequest(fetcher, "", request));
+      check(futuresMatches(entry, request));
+      submit.hidden = true;
+      status.textContent = "Saved unverified research declaration " + entry.entry_id + " at " + entry.recorded_at + ". No trade authority granted.";
+      saved(entry);
+    } catch (error) {
+      if (FUTURES_READ_AGAIN.includes(error.code)) {
+        // Nothing was saved: the data on screen is too old or changed. Read it again before deciding.
+        status.textContent = "Not saved." + served(error);
+        submit.hidden = true; again.hidden = false;
+      } else {
+        // Rejected: the API's reason. Anything else (no reply, an unreadable or non-matching reply): not confirmed.
+        status.textContent = error.rejected ? "Not saved. " + error.message + served(error) : "Not confirmed: " + error.message;
+        submit.textContent = "Retry identical declaration"; submit.disabled = false;
+      }
+    } finally { busy = false; }
   });
   return form;
 }
@@ -145,18 +267,25 @@ export function renderEntry(document, parent, entry) {
   validateEntry(entry);
   const card = el(document, "section"); card.className = "panel";
   const o = entry.snapshot_observation;
-  const context = entry.schema_version === "2"
+  const f = entry.futures_observation;
+  const context = entry.schema_version === "3"
+    ? [["Market", "Futures (USD-M) · " + f.symbol + " perpetual · " + f.interval + " · " + f.candle_count + " candles"], ["Direction", entry.direction ?? "None (ABSTAIN)"],
+      ["Research data", f.window_first_open + " → last close " + f.window_last_close], ["Files", f.files.map(item => item.dataset + " " + item.file_sha256 + " (fetched " + item.fetched_at + ")").join(" · ")],
+      ["Mark price", f.mark_status], ["Fresh until", f.fresh_until]]
+    : entry.schema_version === "2"
     ? [["Snapshot", entry.source.artifact_id + " / " + entry.source.content_sha256], ["Quality report", entry.quality_report.artifact_id + " · " + o.quality_status], ["Market", o.instrument_id + " · " + o.timeframe + " · " + o.candle_count + " candles"], ["Snapshot as of", o.as_of], ["Last candle open", o.last_candle_open_time], ["Fresh until", o.fresh_until]]
     : [["Source", entry.source.artifact_type + " / " + entry.source.artifact_id + " / " + entry.source.content_sha256], ["Recorded backend projection", entry.source_observation.projection_state ?? "Unavailable"], ["Recorded backend reasons", entry.source_observation.reasons.join(" · ")]];
   for (const [label, value] of [["User declaration", entry.declared_action], ["Entry", entry.entry_id], ["Request key", entry.request_id], ["SHA-256", entry.content_sha256], ...context, ["Declared at", entry.declared_at], ["Recorded at", entry.recorded_at], ["Note", entry.note], ["Supersedes", entry.supersedes?.artifact_id ?? "None"], ["Correction reason", entry.correction_reason ?? "None"]]) card.append(el(document, "p", label + ": " + value));
   card.append(el(document, "p", "LOCAL_SESSION_UNAUTHENTICATED · trade facts unverified · no qualification, approval or execution authority. Corrections are not independent performance samples."));
   parent.append(card); return card;
 }
-export function mountJournal(document, parent, source, fetcher = globalThis.fetch, {snapshot = null, quick = false, subject = null, history: withHistory = true, saved = () => {}} = {}) {
+export function mountJournal(document, parent, source, fetcher = globalThis.fetch, {snapshot = null, futures = null, readAgain = () => {}, quick = false, subject = null, history: withHistory = true, saved = () => {}} = {}) {
   const section = el(document, "section"); section.className = quick ? "journal-quick" : "panel";
   parent.append(section);
   const savedBox = el(document, "div");
-  renderJournalForm(document, section, source, {fetcher, snapshot, quick, subject, saved: entry => { savedBox.replaceChildren(); renderEntry(document, savedBox, entry); saved(entry); }});
+  const onSaved = entry => { savedBox.replaceChildren(); renderEntry(document, savedBox, entry); saved(entry); };
+  if (futures) renderFuturesForm(document, section, futures, {fetcher, readAgain, saved: onSaved});
+  else renderJournalForm(document, section, source, {fetcher, snapshot, quick, subject, saved: onSaved});
   section.append(savedBox);
   if (!withHistory) return section;
   const history = el(document, "div"); const status = el(document, "p"); status.setAttribute("role", "status");
@@ -173,6 +302,8 @@ export function mountJournal(document, parent, source, fetcher = globalThis.fetc
       page.items.forEach(validateEntry);
       for (const entry of page.items) {
         const card = renderEntry(document, history, entry);
+        // A Futures correction needs the research files on screen; it is not offered from the history.
+        if (entry.schema_version === "3") { card.append(el(document, "p", "Corrections of a Futures decision are not available from the history.")); continue; }
         const correct = el(document, "button", "Append correction"); correct.type = "button"; card.append(correct);
         correct.addEventListener("click", () => { correct.disabled = true; renderJournalForm(document, card, entry.schema_version === "2" ? null : apiRef(entry.source), {fetcher, previous:entry, snapshot:entry.schema_version === "2" ? snapshotTarget(entry) : null}); });
       }

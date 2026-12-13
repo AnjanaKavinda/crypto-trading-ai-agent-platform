@@ -43,6 +43,7 @@ test.after(async () => {
 });
 
 import { candidates, ENTRY, ID, journal, link, links, outcomes, score, scoreboard } from "./learning-fixture.mjs";
+import { futuresEntry, SHA } from "./futures-decision-fixture.mjs";
 
 async function openResults({ routes = {}, post = null, width = 1440 } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
@@ -317,5 +318,20 @@ test("#672 L3 fail closed and empty: an API error shows its served code and reas
     assert.ok(scrollW <= clientW, `no sideways page scroll at 1170 (${scrollW} > ${clientW})`);
   } finally {
     await narrow.page.close();
+  }
+});
+
+test("#673 My results: a Futures decision (C-107v3) shows its coin and direction as served, in the table and the link dialog", async () => {
+  const entry = futuresEntry({ request_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", symbol: "BTCUSDT", interval: "4h", viewed_files: { ...SHA }, declared_action: "EXTERNAL_TRADE_INTENT",
+    direction: "SHORT", declared_at: new Date().toISOString(), note: "" });
+  const { page } = await openResults({ routes: { "/decision-journal": (json) => json({ items: [entry], next_cursor: null }) } });
+  try {
+    const row = page.locator("#learning-decisions tr.lr-decision");
+    assert.equal(await row.count(), 1);
+    assert.match(await row.innerText(), /BTCUSDT 4h \(Futures\)\s+EXTERNAL_TRADE_INTENT · SHORT\s+—\s+—\s+—\s+Link to signal/);
+    await row.locator("button.lr-link-button").click();
+    assert.match(await page.getByRole("dialog").locator(".lr-dialog-decision").innerText(), /^Decision: EXTERNAL_TRADE_INTENT · SHORT · BTCUSDT 4h \(Futures\) · recorded /);
+  } finally {
+    await page.close();
   }
 });
