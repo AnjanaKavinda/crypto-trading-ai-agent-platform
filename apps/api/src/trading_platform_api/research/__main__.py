@@ -110,6 +110,14 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     fetch.add_argument(
+        "--no-premium",
+        action="store_true",
+        help=(
+            "um-futures with --perp-only only: skip the premium-index download and "
+            "its checks; every file records premium=skipped (F-VT, #679)."
+        ),
+    )
+    fetch.add_argument(
         "--scan-only",
         action="store_true",
         help="List every data anomaly for each symbol; write nothing.",
@@ -194,6 +202,30 @@ def _parser() -> argparse.ArgumentParser:
         help="The 13-perpetual margin file (if1-margin-tiers; carry Amendment 1).",
     )
     xs.add_argument(
+        "--repo",
+        type=Path,
+        default=Path("."),
+        help="This repository checkout (its clean commit is recorded; V2 4A).",
+    )
+    vt = commands.add_parser(
+        "futures-vt",
+        help="F-VT (futures-vt-trend-v1): check (a) validate stage; computes no result.",
+    )
+    vt.add_argument("--protocol", required=True, choices=("futures-vt-trend-v1",))
+    vt.add_argument(
+        "--stage",
+        required=True,
+        choices=("validate",),
+        help="validate (check (a)) first; development and holdout follow in #679.",
+    )
+    vt.add_argument(
+        "--daily", type=Path, default=Path("research-data/futures/fvt/daily")
+    )
+    vt.add_argument(
+        "--hourly", type=Path, default=Path("research-data/futures/fvt/hourly")
+    )
+    vt.add_argument("--out", type=Path, default=Path("research-output/futures-vt"))
+    vt.add_argument(
         "--repo",
         type=Path,
         default=Path("."),
@@ -474,6 +506,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"F-XS {candidate_id}: {item['status']} ({item['reason']})")
         print(f"wrote {args.out / 'futures-xs-trend-v1.json'} and Markdown")
         return 0
+    if args.command == "futures-vt":
+        from trading_platform_api.research.provenance import ProvenanceError
+        from trading_platform_api.research.vt_study import VALIDATE_NAME, run_validate
+
+        try:
+            record = run_validate(args.daily, args.hourly, args.out, repo=args.repo)
+        except (StudyError, ProvenanceError) as exc:
+            print(f"F-VT validate FAILED (fail closed): {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"F-VT validate PASS at commit {record['code_commit']}: "
+            f"{len(record['inputs'])} files checked, no result computed"
+        )
+        print(f"wrote {args.out / VALIDATE_NAME}; post the outcome on #516 (check (a))")
+        return 0
     if args.command == "notify-test":
         import asyncio
         import os
@@ -552,6 +599,13 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 2
+            if args.no_premium and not args.perp_only:
+                print("--no-premium requires --perp-only.", file=sys.stderr)
+                return 2
+            if args.no_premium:
+                print(
+                    "premium index skipped (--no-premium); files record premium=skipped"
+                )
             failed = 0
             now = datetime.now(UTC)
             if args.scan_only:
@@ -566,6 +620,7 @@ def main(argv: list[str] | None = None) -> int:
                             scan=findings,
                             interval=args.timeframe,
                             perp_only=args.perp_only,
+                            no_premium=args.no_premium,
                         )
                     except (CandleDataError, ValueError, httpx.HTTPError) as exc:
                         findings.append(f"WOULD FAIL: download error: {exc}")
@@ -588,6 +643,7 @@ def main(argv: list[str] | None = None) -> int:
                         include_mark=args.include_mark,
                         interval=args.timeframe,
                         perp_only=args.perp_only,
+                        no_premium=args.no_premium,
                     )
                 except (CandleDataError, ValueError, httpx.HTTPError) as exc:
                     failed += 1
@@ -637,6 +693,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if args.perp_only:
             print("--perp-only requires --market um-futures.", file=sys.stderr)
+            return 2
+        if args.no_premium:
+            print(
+                "--no-premium requires --market um-futures --perp-only.",
+                file=sys.stderr,
+            )
             return 2
         short = args.accept_exchange_short
         if short and not (

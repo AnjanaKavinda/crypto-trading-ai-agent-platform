@@ -1299,3 +1299,65 @@ No parameter can be changed; a change is a new version. Research only: no tradin
   - The import refuses a report without valid provenance, with a protocol or strategy digest that is not the approved one, whose own `report_sha256` does not match, or with no holdout.
   - `GET /api/research/forward/verdicts` serves these under `v2_verdicts`; the older lists are unchanged.
 - **After a result exists:** the three F-XS versions are added to the trial ledger by pull request.
+
+## F-VT vol-targeted trend study: `futures-vt-trend-v1` (#679, simulation only)
+
+Pre-registered in `claude-note:F-VT-final` on #516 and approved in
+`owner-answer:F-VT`, `owner-answer:F-VT-risk` (per-coin volatility target
+0.10) and `owner-answer:F-VT-holdout-data`. Research only, with no trading
+authority. **Built in two parts.** This first part adds the data fetch and
+the validate stage (check (a)). The rules, the development and holdout stages,
+the selectivity tests and the verdict import follow in the next #679 PR.
+
+**Data (two folders, #671).** Fetches into one folder with different
+`--start` dates are refused, so each folder has its own funding file. Both
+fetch BTCUSDT and ETHUSDT with `--perp-only --no-premium`. The 1h run goes
+last.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --perp-only --no-premium `
+  --symbols BTCUSDT,ETHUSDT --timeframe 1d --start 2019-12-01 --data research-data/futures/fvt/daily
+.venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --perp-only --no-premium `
+  --include-mark --symbols BTCUSDT,ETHUSDT --timeframe 1h --start 2019-12-24 --data research-data/futures/fvt/hourly
+```
+
+- **`daily`** holds 1d klines for signals and warm-up. Its funding file is
+  not used.
+- **`hourly`** holds 1h klines, 1h mark and funding, for fills, liquidation
+  and funding.
+- **`--no-premium`** skips the premium-index download and its checks. F-VT
+  never reads the premium index, whose history starts later than F-VT needs.
+  - It is allowed only with `--market um-futures --perp-only`; otherwise the
+    fetch refuses it.
+  - Every file it writes records `premium=skipped` in its provenance header,
+    and the fetch prints the skip.
+  - Every other perpetual check is unchanged. Without the flag the fetch
+    behaves as before.
+
+**Check (a): validate, before the holdout locks.**
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research futures-vt --protocol futures-vt-trend-v1 --stage validate
+```
+
+It computes no return and reads no strategy code. For both coins it checks:
+
+- every file passes the E11b validation;
+- in `daily`, the first 1d candle opens on or before **2019-12-07**, giving
+  the 85 daily closes before 2020-03-01 that an 84-day return needs, and the
+  1d candles cover every holdout day;
+- in `hourly`, the 1h klines, 1h mark and funding cover **2020-03-01 →
+  2020-12-31**, and the 1h mark has **no gap** in that range, whether or not
+  a coin would be held.
+
+A missing folder or any failed check stops it with every reason, and nothing
+is written. On success it writes
+`research-output/futures-vt/futures-vt-trend-v1-validate.json`. The record
+holds the code commit (a clean tree is required, as in V2 4A) and the SHA256
+of every file it checked. Post the outcome on #516: **the holdout locks from
+that comment.** If check (a) fails, the pre-registration goes back to the
+owner, and no date moves on its own.
+
+The holdout stage (next PR) refuses to claim H unless a passing validate
+record exists for exactly the same files. Any file changed in either folder
+means validate must run again.

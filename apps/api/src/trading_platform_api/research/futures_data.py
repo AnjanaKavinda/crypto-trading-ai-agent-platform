@@ -720,6 +720,7 @@ def fetch_futures_data(
     scan: list[str] | None = None,
     interval: str = "1h",
     perp_only: bool = False,
+    no_premium: bool = False,
 ) -> dict[str, str]:
     """Validate Spot + all three Futures datasets before the caller writes any file.
 
@@ -736,9 +737,17 @@ def fetch_futures_data(
     the Spot leg and the cross-market halt rule for the carry symbols too:
     studies that read no Spot are not failed by Spot data. Every perpetual,
     premium, mark and funding check is unchanged.
+    ``no_premium`` (F-VT, #679, ``owner-answer:F-VT-holdout-data``) skips the
+    premium-index download and its checks; it is allowed only with
+    ``perp_only``. Every written file then records ``premium=skipped`` in its
+    provenance header. Every other perpetual-side check is unchanged.
     """
     if start.tzinfo is None or (now is not None and now.tzinfo is None):
         raise CandleDataError("Research fetch requires timezone-aware timestamps.")
+    if no_premium and not perp_only:
+        raise CandleDataError(
+            "Skipping the premium index (no_premium) is allowed only with perp_only."
+        )
     fetched = (now or datetime.now(UTC)).astimezone(UTC)
     start_ms = int(start.timestamp() * 1000)
     if interval not in FUTURES_INTERVALS:
@@ -807,6 +816,9 @@ def fetch_futures_data(
             "funding_interval_source": source,
         }
     funding_ms = funding_hours * HOUR_MS
+    if no_premium:
+        # Recorded in every file's provenance header (owner-answer:F-VT-holdout-data).
+        extra = {**extra, "premium": "skipped"}
 
     carry_leg = not listed and interval == "1h" and not perp_only
     # Open (settlement) times per dataset, kept only for the 1h cross-market rule.
@@ -855,10 +867,11 @@ def fetch_futures_data(
 
     try:
         endpoints = (
-            ("klines", "klines"),
-            ("premium", "premiumIndexKlines"),
-            ("funding", "fundingRate"),
-        ) + ((("mark", "markPriceKlines"),) if include_mark else ())
+            (("klines", "klines"),)
+            + (() if no_premium else (("premium", "premiumIndexKlines"),))
+            + (("funding", "fundingRate"),)
+            + ((("mark", "markPriceKlines"),) if include_mark else ())
+        )
         for dataset, endpoint in endpoints:
             validator, scanner = stream(dataset)
             failure: CandleDataError | None = None
