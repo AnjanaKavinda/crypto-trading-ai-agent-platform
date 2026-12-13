@@ -45,12 +45,21 @@ export function drawLadderRows(context, rows, { x, width, height, lastY = null }
       context.fillText(shortSize(row.size), x + 3, row.y + row.height / 2);
     }
   }
+  // Bundle 13: the current price marker (last trade, else the book mid) across the strip.
+  if (Number.isFinite(lastY) && lastY >= 0 && lastY <= height) {
+    context.fillStyle = "#f8fafc";
+    context.fillRect(x, Math.round(lastY) - 0.5, width, 1.5);
+    context.fillRect(x, Math.round(lastY) - 3, 4, 6);
+  }
   context.restore();
   return labelled.size;
 }
 
 // The power box: two bars with totals and %, the N inputs and a T&S button.
-export function createPowerBox({ document, onTape = null, ticks = 10, seconds = 30 }) {
+// Bundle 13: setNeedsBook(true) (live view off) shows "Needs book" with a
+// Live view button (onLive) and BOOK / AGGR "—": no empty or stale bars.
+export const NEEDS_BOOK_TEXT = "Turn on Live view to draw the book at price.";
+export function createPowerBox({ document, onTape = null, onLive = null, ticks = 10, seconds = 30 }) {
   const node = (tag, className, text) => {
     const el = document.createElement(tag);
     if (className) el.className = className;
@@ -108,6 +117,20 @@ export function createPowerBox({ document, onTape = null, ticks = 10, seconds = 
     details.append(tape);
   }
   root.append(node("span", "power-tag", "Live — not evidence"), details);
+  const needs = node("span", "power-needs");
+  needs.hidden = true;
+  const needsBadge = node("span", "readiness-badge", "Needs book");
+  needsBadge.dataset.tone = "blocked";
+  needs.append(node("span", "power-needs-title", "DOM ladder at price"), needsBadge, node("span", "power-needs-text", NEEDS_BOOK_TEXT));
+  if (onLive) {
+    const liveButton = node("button", "bm-button power-live", "○ Live view");
+    liveButton.type = "button";
+    liveButton.dataset.control = "power-live";
+    liveButton.setAttribute("aria-label", "Turn on Live view (public stream; live view, not evidence)");
+    liveButton.addEventListener("click", onLive);
+    needs.append(liveButton);
+  }
+  root.prepend(needs);
   const show = (target, percent, left, right, leftLabel, rightLabel) => {
     if (!percent) {
       target.bid.style.width = "50%";
@@ -125,8 +148,16 @@ export function createPowerBox({ document, onTape = null, ticks = 10, seconds = 
     target.row.dataset.bid = String(percent.bid);
     target.row.dataset.ask = String(percent.ask);
   };
+  const clear = () => { show(near, null); show(aggressive, null); };
   return {
     root,
+    clear,
+    setNeedsBook(on) {
+      needs.hidden = !on;
+      root.dataset.needsBook = String(Boolean(on));
+      if (on) { clear(); details.hidden = true; more.setAttribute("aria-expanded", "false"); more.textContent = "▸"; }
+      more.hidden = Boolean(on);
+    },
     ticks: () => Math.max(1, Math.round(Number(near.input.value) || ticks)),
     seconds: () => Math.max(1, Math.round(Number(aggressive.input.value) || seconds)),
     update({ book, tape, now = Date.now() }) {
@@ -178,7 +209,9 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
         return;
       }
       lastDraw = nowMs;
-      const g = host.helpers?.();
+      // A chart rebuilt or removed meanwhile (e.g. a Futures panel without candles) draws nothing.
+      let g = null;
+      try { g = host.chart ? host.helpers?.() : null; } catch { g = null; }
       const visible = Boolean(state?.book && state.book.status === "LIVE" && g && step > 0);
       canvas.hidden = !visible;
       power.root.hidden = !visible;
@@ -198,6 +231,7 @@ export function attachDomLadder(host, { document, onTape, outside = false }) {
       ladder.rows = rows;
       canvas.ladder = ladder;
       canvas.dataset.rows = String(rows.length);
+      canvas.dataset.step = String(step);
       // The last trade's price (else the book mid): where the last-price tag sits.
       const tape = state.tape;
       const lastPrice = tape?.count ? tape.prices[tape.at(tape.count - 1)]

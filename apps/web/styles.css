@@ -717,7 +717,27 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .footprint-cell { fill: #94a3b833; stroke: #0b0f14; stroke-width: .5; }
 .chart-container .footprint-cell.imbalance-buy { fill: #4ade8066; }
 .chart-container .footprint-cell.imbalance-sell { fill: #f8717166; }
-.chart-container .footprint-text { fill: #e6edf3; font: 600 9px var(--mono); }
+.chart-container .footprint-text { fill: #e6edf3; font: 600 10px var(--mono); }
+/* Bundle 13: 3:1 imbalance numbers bold; POC cell boxed yellow; value area dashed teal; candle border by close vs open. */
+.chart-container .footprint-text.imbalance-buy, .chart-container .footprint-text.imbalance-sell { font-weight: 800; }
+.chart-container .footprint-va { fill: none; stroke: #2dd4bf; stroke-width: 1; stroke-dasharray: 3 2; pointer-events: none; }
+.chart-container .footprint-border { fill: none; stroke-width: 1.2; pointer-events: none; }
+.chart-container .footprint-border.up { stroke: #22c55e; }
+.chart-container .footprint-border.down { stroke: #ef4444; }
+.chart-container .footprint-quiet.before-connect { fill: #9aa7b5; font-style: normal; font-size: 10px; font-family: var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+/* Bundle 13: the footprint's volume profile from real trades since connect. */
+.chart-container .footprint-vp-bin { fill: rgba(148,163,184,.35); }
+.chart-container .footprint-vp-bin.vp-value-area { fill: rgba(96,165,250,.55); }
+.chart-container .footprint-vp-bin.vp-poc { fill: #f59e0b; }
+.chart-container .footprint-vp-line { stroke-width: 1; stroke-dasharray: 4 3; }
+.chart-container .footprint-vp-line.vp-line-poc { stroke: #f59e0b; }
+.chart-container .footprint-vp-line.vp-line-va { stroke: #60a5fa; }
+.chart-container .footprint-vp-tag { font: 600 9px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+.chart-container .footprint-vp-tag.vp-line-poc { fill: #fbbf24; }
+.chart-container .footprint-vp-tag.vp-line-va { fill: #93c5fd; }
+.chart-container .footprint-live-label { fill: #67e8f9; font: 600 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+.chart-container .footprint-live-label.needs-live { fill: #fbbf24; }
+.chart-container .footprint-vp-label { fill: #67e8f9; font: 600 9px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
 .chart-container .footprint-delta { font: 700 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
 .chart-container .footprint-delta.delta-up { fill: #7ee2a0; }
 .chart-container .footprint-delta.delta-down { fill: #ff9b9b; }
@@ -800,7 +820,7 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .footprint-cell { stroke: #0b0f14; stroke-width: .5; }
 .chart-container .footprint-cell.imbalance-buy { fill: rgba(34,197,94,.75) !important; }
 .chart-container .footprint-cell.imbalance-sell { fill: rgba(239,68,68,.75) !important; }
-.chart-container .footprint-cell.footprint-poc { stroke: #f8fafc; stroke-width: 1.6; }
+.chart-container .footprint-cell.footprint-poc { stroke: #facc15; stroke-width: 2; }
 .chart-container .footprint-volume { fill: #cbd5e1; font: 600 10px var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
 .chart-container .trade-bubble { stroke-width: 1; }
 .chart-container .trade-buy { fill: rgba(34,197,94,.55); stroke: #86efac; }
@@ -895,6 +915,16 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 /* #631 R0.1 DOM power: a compact strip outside the plot (above the chart or in the Bookmap toolbar). */
 .dom-power { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; margin: 0 0 .25rem; padding: .15rem .4rem; border: 1px solid #1f2a37; border-radius: .35rem; background: #0d131b; font-size: .66rem; color: #cbd5e1; }
 .dom-power[hidden] { display: none; }
+/* Bundle 13: live view off: "Needs book" with a Live view button; BOOK / AGGR "—". */
+.power-needs { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; }
+.power-needs[hidden], .power-more[hidden] { display: none; }
+.power-needs-title { font-weight: 600; color: #e6edf3; }
+.power-needs-text { color: var(--muted); }
+.power-live { min-height: 1.3rem; padding: 0 .5rem; font-size: .66rem; }
+.dom-power[data-needs-book="true"] .power-meter { display: none; }
+.vp-toggle[aria-pressed="true"] { border-color: #f59e0b; color: #fbbf24; }
+.vp-toggle .vp-state::before { content: "● "; }
+.vp-toggle[aria-pressed="false"] .vp-state { color: var(--muted); }
 .bm-toolbar .dom-power { margin: 0; }
 .power-more { min-height: 1.2rem; min-width: 1.4rem; padding: 0 .2rem; font-size: .66rem; border: 1px solid var(--border-strong); border-radius: .25rem; background: #111823; color: #cbd5e1; cursor: pointer; }
 .power-row { display: inline-flex; align-items: center; gap: .3rem; }

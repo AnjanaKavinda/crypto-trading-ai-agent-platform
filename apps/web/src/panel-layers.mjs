@@ -4,10 +4,12 @@
 //   footprint   wick + body strip and bid × ask cells per candle since connect
 //   liquidation the MODEL ESTIMATE map (Futures) and observed forced orders
 import { bucketSize, liquidationModel, liquidationRows } from "./panel-models.mjs";
-import { footprintCandle, footprintCoverage, footprintLayout } from "./chart-series.mjs";
+import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_VP_LABEL, footprintCandle, footprintCoverage, footprintLayout, footprintProfile } from "./chart-series.mjs";
 import { roundHalfAway } from "./chart-readability.mjs";
 
 const SHORT_REASON = Object.freeze({ "before-connect": "before connect", partial: "partial", "outside-buffer": "outside buffer" });
+// Bundle 13: the before-connect label, on two lines.
+export const FOOTPRINT_BEFORE_CONNECT_LINES = Object.freeze(["before connect — no trades recorded,", "so no footprint (never estimated)"]);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -31,14 +33,15 @@ const utc = (ms) => new Date(ms).toISOString().slice(11, 19);
 const rightEdge = (g) => g.left + g.plotWidth + g.spacing / 2;
 
 // The "since connect" line: nothing is drawn before it.
-function connectLine(document, g, state) {
+// Bundle 13: the footprint labels it "connected HH:MM UTC" at the top (clear of the live-candle label).
+function connectLine(document, g, state, label = (ms) => `since connect ${utc(ms)} UTC`, top = false) {
   if (!state?.connectedAt) return;
   const x = g.timeX(state.connectedAt);
   if (!(x >= g.left && x <= rightEdge(g))) return;
   const group = svg(document, "g", { class: "since-connect" });
   group.append(
     svg(document, "line", { x1: x, x2: x, y1: g.priceTop, y2: g.priceTop + g.priceHeight, class: "since-connect-line" }),
-    svg(document, "text", { x: x - 4, y: g.priceTop + g.priceHeight - 6, class: "since-connect-label", "text-anchor": "end" }, `since connect ${utc(state.connectedAt)} UTC`),
+    svg(document, "text", { x: x - 4, y: top ? g.priceTop + 12 : g.priceTop + g.priceHeight - 6, class: "since-connect-label", "text-anchor": "end" }, label(state.connectedAt)),
   );
   g.svg.append(group);
 }
@@ -71,13 +74,31 @@ export function footprintStep(choice, g, footprint = null) {
   return footprintAutoStep(traded.map(({ values }) => values.high.numeric - values.low.numeric), range, range > 0 ? g.priceHeight / range : 0);
 }
 
+// Bundle 13: how many characters fit in a cell at the 10 px footprint font.
+export const FOOTPRINT_FONT_PX = 10;
+const CHAR_PX = 6;
+// Compact cell text ("12×34", ".36×.12"): the same rounded values, no spaces or leading zeros.
+export const footprintCellText = (bid, ask) => `${short(bid).replace(/^0\./, ".")}×${short(ask).replace(/^0\./, ".")}`;
+export const footprintTextFits = (text, width, rowHeight) => rowHeight >= FOOTPRINT_FONT_PX + 1 && text.length * CHAR_PX + 4 <= width;
+
 // #613 F5: each candle with trades since connect is a thin wick and a narrow
 // body strip at the left edge of its slot; the bid × ask cells fill the rest.
 // Rows follow the tick step (never shorter than a readable minimum; numbers
-// hide on short rows, colours stay). Candles without trades are not drawn as
-// bodies: they are marked "no trades since connect".
-export function drawFootprint(document, g, state, { step: choice = "auto" } = {}) {
-  connectLine(document, g, state);
+// hide where they do not fit at 10 px, colours stay). Candles without trades
+// are not drawn as bodies.
+// Bundle 13: cells shaded by volume, the POC cell boxed (yellow), the 70%
+// value area outlined (dashed teal), the candle's cells bordered green / red
+// by close vs open, a dashed "connected HH:MM" line where real cells begin,
+// and (options.profile: { right, width }) the volume profile from the real
+// traded volume since connect of the candles on screen. Before connect:
+// one label, never estimated cells. Returns { rowStep } (the DOM ladder
+// groups its rows to it).
+export const FOOTPRINT_LIVE_LABEL = "Footprint — Live view — not evidence · cells = real trades since connect";
+export const FOOTPRINT_NEEDS_LIVE = "Footprint: turn on Live view — cells are drawn from real trades since connect (never estimated)";
+export function drawFootprint(document, g, state, { step: choice = "auto", profile = null, label = false } = {}) {
+  // Bundle 13 (Single view): the live label, or what the footprint needs.
+  if (label) g.svg.append(svg(document, "text", { x: g.left + 8, y: g.priceTop + 36, class: `footprint-live-label${state ? "" : " needs-live"}` }, state ? FOOTPRINT_LIVE_LABEL : FOOTPRINT_NEEDS_LIVE));
+  connectLine(document, g, state, (ms) => `connected ${utc(ms).slice(0, 5)} UTC`, true);
   const footprint = state?.footprint ?? new Map();
   const step = footprintStep(choice, g, footprint);
   const pxPerPrice = g.priceHeight / Math.max(1e-12, g.priceMax - g.priceMin);
@@ -86,9 +107,9 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
   const traded = [...footprint.values()];
   const largest = Math.max(1e-12, ...traded.map((cells) => Math.max(0, ...[...cells.values()].map((cell) => cell.bid + cell.ask))));
   // #614 B5 / #631 R0.4: candles without cells are dimmed normal candles
-  // (footprintBars); their reason ("before connect", "outside buffer") is
-  // shown once, at the boundary candle (the last one of that reason). The
-  // straddling candle's "partial" sits above it, clear of its Δ / V line.
+  // (footprintBars); their reason is shown once, at the boundary candle (the
+  // last one of that reason). The straddling candle's "partial" sits above
+  // it, clear of its Δ / V line.
   const quiet = new Map();
   const boundary = new Map();
   const context = { connectedAt: state?.connectedAt ?? null, keptFrom: state?.minuteCells?.keys?.().next?.().value ?? null };
@@ -98,15 +119,19 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
     label.prepend(svg(document, "title", {}, coverage.label));
     group.append(label);
   };
+  let before = null;
+  const shownCells = [];
   g.candles.forEach((candle, index) => {
     const center = g.xOf(index);
     if (!Number.isFinite(center)) return;
     const cells = footprint.get(Date.parse(candle.source.open_time));
     const coverage = footprintCoverage({ openTime: Date.parse(candle.source.open_time), closeTime: Date.parse(candle.source.close_time) }, context);
     if (!cells?.size) {
-      if (coverage.label) (wide ? boundary : quiet).set(coverage.kind, wide ? { candle, center, coverage } : { center, label: coverage.label });
+      if (coverage.kind === "before-connect") before = { center };
+      else if (coverage.label) (wide ? boundary : quiet).set(coverage.kind, wide ? { candle, center, coverage } : { center, label: coverage.label });
       return;
     }
+    if (center >= g.left && center <= g.left + g.plotWidth) shownCells.push(cells);
     // A candle that started before connect: its cells only cover the time since.
     if (coverage.kind === "partial") {
       const high = g.priceY(candle.values.high.numeric);
@@ -128,21 +153,38 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
       group.append(svg(document, "rect", { x: left, y: bodyTop, width: layout.strip, height: Math.max(1, bodyBottom - bodyTop), class: `footprint-body ${up ? "up" : "down"}` }));
     }
     const x = left + layout.cellsX;
-    const { rows, delta, volume } = footprintCandle(cells, layout.rowStep);
+    const { rows, delta, volume, vaHigh, vaLow } = footprintCandle(cells, layout.rowStep);
+    let cellsTop = Infinity;
+    let cellsBottom = -Infinity;
     for (const row of rows) {
       const top = g.priceY(row.high);
       const bottom = g.priceY(row.low);
       if (top === null || bottom === null) continue;
+      cellsTop = Math.min(cellsTop, top);
+      cellsBottom = Math.max(cellsBottom, bottom);
       const h = Math.max(1, bottom - top - (layout.rowHeight >= 6 ? 1 : 0));
       const shade = (0.14 + 0.55 * Math.sqrt((row.bid + row.ask) / largest)).toFixed(3);
-      group.append(svg(document, "rect", {
+      const cell = svg(document, "rect", {
         x, y: top, width: layout.cellsWidth, height: h, style: `fill: rgba(59,130,246,${shade})`,
         class: `footprint-cell${row.imbalance ? ` imbalance-${row.imbalance}` : ""}${row.poc ? " footprint-poc" : ""}`,
         "data-bid": row.bid, "data-ask": row.ask, "data-low": row.low,
-      }));
-      if (layout.numbers) {
-        group.append(svg(document, "text", { x: x + layout.cellsWidth / 2, y: top + h / 2 + 3.5, class: "footprint-text", "text-anchor": "middle" }, `${short(row.bid)} × ${short(row.ask)}`));
+      });
+      // Hover: the row's bid × ask (real trades since connect).
+      cell.append(svg(document, "title", {}, `${row.low}–${row.high}: bid ${row.bid} × ask ${row.ask} (trades since connect; live view, not evidence)`));
+      group.append(cell);
+      const text = footprintCellText(row.bid, row.ask);
+      if (footprintTextFits(text, layout.cellsWidth, layout.rowHeight)) {
+        group.append(svg(document, "text", { x: x + layout.cellsWidth / 2, y: top + h / 2 + 3.5, class: `footprint-text${row.imbalance ? ` imbalance-${row.imbalance}` : ""}`, "text-anchor": "middle" }, text));
       }
+    }
+    // The 70% value area (dashed teal) and the candle's border (green / red by close vs open).
+    const vaTop = vaHigh === null ? null : g.priceY(vaHigh);
+    const vaBottom = vaLow === null ? null : g.priceY(vaLow);
+    if (vaTop !== null && vaBottom !== null && layout.cellsWidth >= 6) {
+      group.append(svg(document, "rect", { x: x + 1, y: vaTop + 1, width: Math.max(1, layout.cellsWidth - 2), height: Math.max(1, vaBottom - vaTop - 2), class: "footprint-va", "data-va-high": vaHigh, "data-va-low": vaLow }));
+    }
+    if (Number.isFinite(cellsTop) && Number.isFinite(cellsBottom)) {
+      group.append(svg(document, "rect", { x: x - 1, y: cellsTop - 1, width: layout.cellsWidth + 2, height: cellsBottom - cellsTop + 1, class: `footprint-border ${up ? "up" : "down"}` }));
     }
     // Delta and volume under the lowest row (or the candle low).
     const lowest = Math.max(...rows.map((row) => g.priceY(row.low) ?? -Infinity), wickBottom ?? -Infinity);
@@ -155,7 +197,19 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
       );
     }
   });
-  // Wide slots: each reason once, beneath its boundary (last) candle.
+  // Before connect: one label at the last candle before connect, never estimated cells.
+  if (before) {
+    const [first, second] = FOOTPRINT_BEFORE_CONNECT_LINES;
+    const end = Math.min(g.left + g.plotWidth - 4, before.center + g.spacing / 2 - 4);
+    const room = end - g.left > second.length * 6 + 8;
+    const x = room ? end : g.left + 4;
+    const y = g.priceTop + g.priceHeight - 44;
+    const label = svg(document, "text", { x, y, class: "footprint-quiet before-connect", "data-reason": "before-connect", "text-anchor": room ? "end" : "start" });
+    label.append(svg(document, "title", {}, FOOTPRINT_BEFORE_CONNECT));
+    label.append(svg(document, "tspan", { x, dy: 0 }, first), svg(document, "tspan", { x, dy: 13 }, second));
+    group.append(label);
+  }
+  // Wide slots: each other reason once, beneath its boundary (last) candle.
   for (const { candle, center, coverage } of boundary.values()) {
     const low = g.priceY(candle.values.low.numeric);
     if (low !== null) reasonLabel(coverage, center, Math.min(g.priceTop + g.priceHeight - 4, low + 13));
@@ -168,6 +222,43 @@ export function drawFootprint(document, g, state, { step: choice = "auto" } = {}
     group.append(svg(document, "text", { x, y: g.priceTop + 18 + row * 14, class: `footprint-quiet ${kind}`, "data-reason": kind, "text-anchor": room ? "end" : "start" }, room ? `${label} ←` : `← ${label}`));
   });
   g.svg.append(group);
+  if (profile) drawFootprintProfile(document, g, footprintProfile(shownCells, layout.rowStep), profile);
+  return { rowStep: layout.rowStep };
+}
+
+// Bundle 13: the footprint's volume profile in its strip ({ right, width }),
+// bars growing from the right, the POC row orange, the value area brighter,
+// POC / VAH / VAL lines labelled, and "VP since connect" beneath. Nothing is
+// drawn without real cells (never estimated).
+export function drawFootprintProfile(document, g, vp, { right, width }) {
+  const group = svg(document, "g", { class: "footprint-profile", "data-strip-left": right - width, "data-strip-right": right });
+  group.append(svg(document, "title", {}, `${FOOTPRINT_VP_LABEL}: real traded volume (bid + ask) per row, candles on screen. Live view — not evidence.`));
+  group.append(svg(document, "text", { x: right - 4, y: g.priceTop + g.priceHeight - 24, class: "footprint-vp-label", "text-anchor": "end" }, FOOTPRINT_VP_LABEL));
+  if (!vp) { g.svg.append(group); return null; }
+  group.setAttribute("data-poc", vp.poc);
+  group.setAttribute("data-vah", vp.vah);
+  group.setAttribute("data-val", vp.val);
+  const widest = Math.max(...vp.rows.map((row) => row.volume));
+  for (const row of vp.rows) {
+    const top = g.priceY(row.high);
+    const bottom = g.priceY(row.low);
+    if (top === null || bottom === null) continue;
+    const length = Math.max(1, (row.volume / widest) * (width - 4));
+    group.append(svg(document, "rect", {
+      x: right - length, y: Math.min(top, bottom), width: length, height: Math.max(1, Math.abs(bottom - top) - 1),
+      class: `footprint-vp-bin${row.inValueArea ? " vp-value-area" : ""}${row.poc ? " vp-poc" : ""}`, "data-volume": row.volume,
+    }));
+  }
+  for (const [title, price, className] of [["POC", vp.poc, "vp-line-poc"], ["VAH", vp.vah, "vp-line-va"], ["VAL", vp.val, "vp-line-va"]]) {
+    const y = g.priceY(price);
+    if (y === null || y < g.priceTop || y > g.priceTop + g.priceHeight) continue;
+    group.append(
+      svg(document, "line", { x1: right - width, x2: right, y1: y, y2: y, class: `footprint-vp-line ${className}` }),
+      svg(document, "text", { x: right - width + 2, y: y - 3, class: `footprint-vp-tag ${className}` }, title),
+    );
+  }
+  g.svg.append(group);
+  return vp;
 }
 
 // #652 L1/L2: the bands are clipped to the price plot and drawn UNDER the

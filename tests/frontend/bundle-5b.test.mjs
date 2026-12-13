@@ -130,8 +130,8 @@ test("B3 DOM bar y-alignment: a level's bar spans exactly y(P + step)…y(P) of 
   assert.deepEqual(grouped.map((row) => [row.low, row.size]), [[99.95, 3]]);
 });
 
-test("B5 footprint zoom and labels: ~12 candles (#660 B3); dimmed earlier candles with their reason, including the straddling candle", () => {
-  assert.equal(FOOTPRINT_INITIAL_BARS, 12);
+test("B5 footprint zoom and labels: ~15 candles (#660 B3, Bundle 13); dimmed earlier candles with their reason, including the straddling candle", () => {
+  assert.equal(FOOTPRINT_INITIAL_BARS, 15);
   const MIN = 60_000;
   const CONNECT = Date.UTC(2026, 11, 10, 6, 2, 30); // SYNTHETIC: connected mid-candle
   const candle = (open) => ({ openTime: open, closeTime: open + 5 * MIN - 1 });

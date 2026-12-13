@@ -9,7 +9,7 @@ import { percentText, plainFacts, plainResearchLabel, utcText } from "../../apps
 import { researchIndicators, RESEARCH_INDICATOR_IDS } from "../../apps/web/src/research-indicators.mjs";
 import { flowPanelRows } from "../../apps/web/src/flow-panels.mjs";
 import { PANE_DEFINITIONS } from "../../apps/web/src/chart-panes.mjs";
-import { FOOTPRINT_INITIAL_BARS } from "../../apps/web/src/chart-series.mjs";
+import { FOOTPRINT_INITIAL_BARS, footprintInitialBars } from "../../apps/web/src/chart-series.mjs";
 import { PANEL_LADDER_STRIP } from "../../apps/web/src/dom-ladder.mjs";
 
 const candle = (index, [open, high, low, close], volume = 10) => ({
@@ -39,8 +39,12 @@ test("B2: a zoom step is a fixed ×1.25 of the visible candles (the empty right 
   assert.ok(Math.abs((299.5 - out.from) - 25) < 1e-9, "zoom out 20 → 25");
 });
 
-test("B3: the footprint opens and resets to about 12 candles", () => {
-  assert.equal(FOOTPRINT_INITIAL_BARS, 12);
+// Bundle 13 amends B3: about 15 candles, fewer when the plot is too narrow for readable numbers.
+test("B3 (as amended by Bundle 13): the footprint opens and resets to about 15 candles, fewer on a narrow plot", () => {
+  assert.equal(FOOTPRINT_INITIAL_BARS, 15);
+  assert.equal(footprintInitialBars(1100), 15);
+  assert.equal(footprintInitialBars(400), 6);
+  assert.equal(footprintInitialBars(100), 6, "never fewer than 6");
 });
 
 test("B4: the panels' live depth strip has its own narrow gutter width", () => {

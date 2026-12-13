@@ -86,8 +86,11 @@ test("C8: a ladder size label is skipped when it would overlap its neighbour or 
   const calls = { rect: 0, text: [] };
   const context = { save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, fillRect() { calls.rect += 1; }, fillText(text) { calls.text.push(text); } };
   assert.equal(drawLadderRows(context, rows, { x: 0, width: 96, height: 300, lastY: 200 }), 3);
-  assert.equal(calls.rect, 1 + rows.length, "background plus every bar");
+  assert.equal(calls.rect, 1 + rows.length + 2, "background plus every bar, plus the current price marker (Bundle 13: line and tab)");
   assert.deepEqual(calls.text.sort(), ["2.0", "3.0", "5.0"]);
+  calls.rect = 0;
+  drawLadderRows(context, rows, { x: 0, width: 96, height: 300, lastY: null });
+  assert.equal(calls.rect, 1 + rows.length, "no price, no marker");
 });
 
 test("C9: a moving average longer than about 1/3 of the loaded candles is labelled warming up; points before 3 × period are dropped (synthetic)", async () => {

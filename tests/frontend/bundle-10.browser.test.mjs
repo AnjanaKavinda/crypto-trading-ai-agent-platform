@@ -166,7 +166,7 @@ test("A2 + A4 + C4: Futures draws EMA / Bollinger / RSI on the research candles 
   }
 });
 
-test("B1–B4 + B7: in a panel, price-axis drag turns Auto off and stays; double-click resets; zoom is ×1.25; footprint Reset shows ~12 candles at the right; depth in its own strip outside the axis", async () => {
+test("B1–B4 + B7: in a panel, price-axis drag turns Auto off and stays; double-click resets; zoom is ×1.25; footprint Reset shows ~15 candles (fewer in a narrow panel, Bundle 13) at the right; depth in its own strip outside the axis", async () => {
   const { page, sockets } = await openDesk({ layout: "panels", count: 120, preferences: { mode: "pro", visible: ["ema-20"], signals: false } });
   try {
     await page.locator('#of-panels [data-panel="footprint"]').waitFor();
@@ -174,11 +174,13 @@ test("B1–B4 + B7: in a panel, price-axis drag turns Auto off and stays; double
     await page.waitForFunction(() => document.querySelector("#panel-chart-footprint .lw-root canvas"));
     const panel = page.locator('#of-panels [data-panel="footprint"]');
     const text = () => panel.locator(".chart-view-range").innerText();
-    // B3: Reset → the last ~12 candles, latest at the right.
+    // B3 (Bundle 13): Reset → the last ~15 candles, fewer in a narrow panel (about 64 px each, at least 6) so numbers fit; latest at the right.
     await panel.locator('[data-chart-action="reset"]').click();
     await page.waitForTimeout(400);
     let range = rangeOf(await text());
-    assert.ok(range.count >= 11 && range.count <= 13, `Reset shows about 12 candles (${await text()})`);
+    const plot = await page.locator("#panel-chart-footprint .lw-root").evaluate((node) => node.clientWidth - 70);
+    const expected = Math.max(6, Math.min(15, Math.floor(plot / 64)));
+    assert.ok(Math.abs(range.count - expected) <= 2, `Reset shows about ${expected} candles for a ${plot} px plot (${await text()})`);
     // B2: one "+" = ×1.25 fewer candles, never fewer than 5.
     await panel.locator('[data-chart-action="zoom-in"]').click();
     await page.waitForTimeout(300);
@@ -240,12 +242,13 @@ for (const width of [1170, 1570]) {
       await page.locator("details.chart-menu", { hasText: "Candlesticks" }).first().locator("summary").click();
       const menu = await page.evaluate(() => {
         const panel = document.querySelector("details.chart-menu[open] .chart-menu-panel");
-        const badge = panel.querySelector(".menu-choice-badge .readiness-badge");
-        return { scroll: panel.scrollWidth, client: panel.clientWidth, badge: [badge.scrollWidth, badge.clientWidth, badge.getBoundingClientRect().width], text: panel.textContent };
+        const footprint = panel.querySelector('[data-control="style-menu-footprint"]');
+        return { scroll: panel.scrollWidth, client: panel.clientWidth, footprint: footprint ? !footprint.disabled : null, text: panel.textContent };
       });
       assert.ok(menu.scroll <= menu.client, `menu ${menu.scroll} > ${menu.client}`);
-      assert.ok(menu.badge[0] <= menu.badge[1] && menu.badge[2] > 32, `badge shown whole ${menu.badge}`);
-      assert.match(menu.text, /Footprint is in the 3-panel layout\./);
+      // Bundle 13: Footprint is a chart type (live view, real trades since connect).
+      assert.equal(menu.footprint, true, "Footprint can be chosen");
+      assert.match(menu.text, /Footprint: live view — not evidence\. Cells come from real trades since connect; earlier candles have none \(never estimated\)\./);
     } finally {
       await page.close();
     }

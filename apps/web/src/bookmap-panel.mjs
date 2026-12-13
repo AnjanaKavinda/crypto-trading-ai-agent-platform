@@ -403,6 +403,9 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     const L = layout();
     const width = L.width;
     if (!columns?.count || !columns.step) {
+      // Bundle 13: no stale BOOK / AGGR bars: "—", and "Needs book" while the live view is off.
+      const emptyPower = extras.ladder?.power;
+      if (emptyPower) { emptyPower.root.hidden = !ladderOn(); emptyPower.setNeedsBook?.(!state); if (state) emptyPower.clear?.(); }
       drawEmpty(width, L.height, state ? "Waiting for the live order book since connect…" : "Turn on the live view: the Bookmap is drawn from the public stream since connect.");
       return;
     }
@@ -786,6 +789,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     const power = extras.ladder?.power;
     if (power) {
       power.root.hidden = !L.ladderW;
+      power.setNeedsBook?.(false);
       if (L.ladderW && nowMs - lastPower > 100) { lastPower = nowMs; power.update({ book: state.book, tape }); }
     }
     if (nowMs - lastSummary > 1000) {

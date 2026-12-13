@@ -75,13 +75,62 @@ export function currentLevels(levels) {
 
 // One candle's footprint at a price step: rows (high → low) with bid × ask,
 // 3:1 imbalances, the POC row (largest total), delta and volume.
+// Bundle 13: also the candle's 70% value area (vaHigh / vaLow), grown from
+// the POC row as the volume profile does. Real trades only (bid + ask).
 export function footprintCandle(cells, step) {
   const rows = footprintRows(cells, step);
   let poc = null;
   for (const row of rows) if (!poc || row.bid + row.ask > poc.bid + poc.ask) poc = row;
   const delta = rows.reduce((sum, row) => sum + row.ask - row.bid, 0);
   const volume = rows.reduce((sum, row) => sum + row.ask + row.bid, 0);
-  return { rows: rows.map((row) => ({ ...row, poc: row === poc })), delta, volume };
+  const area = valueAreaRows(rows.map((row) => ({ low: row.low, high: row.high, volume: row.bid + row.ask })));
+  return { rows: rows.map((row) => ({ ...row, poc: row === poc })), delta, volume, vaHigh: area?.high ?? null, vaLow: area?.low ?? null };
+}
+
+// Bundle 13: the value area (default 70%) of price rows: from the largest
+// row, grow toward the larger neighbour (rows in price order; a price row
+// without trades counts as zero). Returns { low, high, pocLow, pocHigh } or null.
+export function valueAreaRows(rows, share = 0.7) {
+  const sorted = rows.filter((row) => Number.isFinite(row.low) && row.volume > 0).sort((a, b) => a.low - b.low);
+  if (!sorted.length) return null;
+  const total = sorted.reduce((sum, row) => sum + row.volume, 0);
+  let poc = 0;
+  sorted.forEach((row, index) => { if (row.volume > sorted[poc].volume) poc = index; });
+  let from = poc;
+  let to = poc;
+  let inside = sorted[poc].volume;
+  while (inside < total * share && (from > 0 || to < sorted.length - 1)) {
+    const below = from > 0 ? sorted[from - 1].volume : -1;
+    const above = to < sorted.length - 1 ? sorted[to + 1].volume : -1;
+    if (above >= below) { to += 1; inside += sorted[to].volume; } else { from -= 1; inside += sorted[from].volume; }
+  }
+  return { low: sorted[from].low, high: sorted[to].high, pocLow: sorted[poc].low, pocHigh: sorted[poc].high };
+}
+
+// Bundle 13: the footprint's volume profile from REAL traded volume since
+// connect: bid + ask per price row (the footprint's row step) summed over the
+// given candles' cells, with the POC and the 70% value area. Never from
+// candles, never estimated: no cells, no profile (null).
+export const FOOTPRINT_VP_LABEL = "VP since connect";
+export function footprintProfile(cellsList, step) {
+  const rows = new Map();
+  for (const cells of cellsList) {
+    for (const row of footprintRows(cells, step)) {
+      const key = row.low.toFixed(10);
+      const sum = rows.get(key) ?? { low: row.low, high: row.high, bid: 0, ask: 0, volume: 0 };
+      sum.bid += row.bid;
+      sum.ask += row.ask;
+      sum.volume += row.bid + row.ask;
+      rows.set(key, sum);
+    }
+  }
+  const list = [...rows.values()].filter((row) => row.volume > 0).sort((a, b) => b.low - a.low);
+  const area = valueAreaRows(list);
+  if (!area) return null;
+  return {
+    rows: list.map((row) => ({ ...row, poc: row.low === area.pocLow, inValueArea: row.low >= area.low && row.high <= area.high })),
+    pocLow: area.pocLow, pocHigh: area.pocHigh, poc: (area.pocLow + area.pocHigh) / 2, val: area.low, vah: area.high,
+  };
 }
 
 export const TICK_STEPS = Object.freeze(["auto", "0.1", "0.5", "1", "5", "10", "25", "50", "100"]);
@@ -216,7 +265,9 @@ export function footprintBars(bars, candles, footprint) {
 //   partial         straddles the connection: cells only since connect
 //   outside-buffer  after connect but older than the kept trades (24 h)
 //   full            null label
-export const FOOTPRINT_BEFORE_CONNECT = "no trades since connect";
+// Bundle 13: candles before connect have no footprint, and none is ever
+// estimated (no "~" bell-curve cells).
+export const FOOTPRINT_BEFORE_CONNECT = "before connect — no trades recorded, so no footprint (never estimated)";
 export const FOOTPRINT_OUTSIDE_BUFFER = "outside the 24 h trade buffer";
 export const FOOTPRINT_PARTIAL = "partial: trades since connect";
 export function footprintCoverage({ openTime, closeTime }, { connectedAt = null, keptFrom = null } = {}) {
@@ -228,4 +279,11 @@ export function footprintCoverage({ openTime, closeTime }, { connectedAt = null,
 
 // #614 B5: the footprint opens zoomed to the latest ~6 candles (numbers readable).
 // #660 B3: about 12 candles: readable cells at 1h, and the Reset target.
-export const FOOTPRINT_INITIAL_BARS = 12;
+// Bundle 13: about 15 candles on entering the footprint, fewer when the plot
+// is too narrow for readable bid × ask numbers (about 64 px per candle).
+export const FOOTPRINT_INITIAL_BARS = 15;
+export const FOOTPRINT_MIN_SLOT_PX = 64;
+export function footprintInitialBars(plotWidth) {
+  if (!(plotWidth > 0)) return FOOTPRINT_INITIAL_BARS;
+  return Math.max(6, Math.min(FOOTPRINT_INITIAL_BARS, Math.floor(plotWidth / FOOTPRINT_MIN_SLOT_PX)));
+}
