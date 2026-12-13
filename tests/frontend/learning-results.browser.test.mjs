@@ -74,7 +74,9 @@ async function openResults({ routes = {}, post = null, width = 1440 } = {}) {
     return json({ code: "TEST_NOT_ROUTED" }, 404);
   });
   await page.goto(`${origin}/#my-results`);
-  await page.waitForFunction(() => !/Reading from the local research API/.test(document.querySelector("#learning-decisions")?.textContent ?? "Reading from the local research API"));
+  // The decisions section is drawn last (after the scoreboard and outcomes). It starts empty, before
+  // My results loads its module, so wait for real content, not just the absence of "Reading…" (CI race).
+  await page.waitForFunction(() => { const text = document.querySelector("#learning-decisions")?.textContent ?? ""; return text.trim().length > 0 && !/Reading from the local research API/.test(text); });
   // The U8 score loads independently: wait for its own status too.
   await page.waitForFunction(() => !/Scoring|Loading/.test(document.querySelector("#results-status")?.textContent ?? "Loading"));
   return { page, requests };
@@ -173,6 +175,7 @@ test("#672 L1.3 decisions vs signals: served classification, outcome and linked-
   const { page, requests } = await openResults();
   try {
     const rows = page.locator("#learning-decisions tr.lr-decision");
+    await rows.nth(2).waitFor();
     assert.equal(await rows.count(), 3);
     const linked = await rows.nth(0).innerText();
     assert.match(linked, /2026-12-06 09:05\s+PAXG-USDT-SPOT 1d\s+TRADE_INTENT\s+ema-cross-1d v1 · PAXGUSDT 1d · BUY\s+FOLLOWED\s+1\.92% net after costs and funding\s+linked 2026-12-06 09:06 UTC linked after outcome not counted\s+Link another/);
