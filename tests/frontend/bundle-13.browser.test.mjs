@@ -359,6 +359,33 @@ test("Bundle 13b: Single footprint: column reserved (cells clear of the ladder a
   }
 });
 
+// Polish #3: while the DOM ladder strip shows inside the plot, the axis tags
+// keep their value on the price axis but not the in-pane name box over the
+// strip (the legend names them); with the ladder gone the names return.
+test("Polish: Single footprint with EMA 20: the ladder strip hides the in-pane tag names, live off restores them", async () => {
+  const { page, sockets } = await openDesk({ market: "futures", timeframe: "1h", futures: futuresApi, width: 1440, preferences: { mode: "pro", visible: ["ema-20"], volume: false, signals: false, chartStyle: "footprint" } });
+  const errors = errorsOf(page);
+  const names = () => page.locator("#chart-container").getAttribute("data-tag-names");
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container")?.dataset.tagNames === "axis");
+    await page.locator("#chart-container .dom-ladder-needs [data-control=\"column-live\"]").click();
+    const ws = () => sockets.find((item) => /@depth@100ms/.test(item.url))?.ws;
+    for (let wait = 0; wait < 50 && !ws(); wait += 1) await page.waitForTimeout(100);
+    const send = (data) => ws().send(JSON.stringify({ stream: "synthetic", data }));
+    send({ e: "depthUpdate", E: Date.now(), U: 99, u: 102, pu: 98, b: [["99.98", "0.00018"]], a: [["100.02", "4"]] });
+    await trade(send, 25, 0.3);
+    await page.waitForFunction(() => document.querySelector("#chart-container .dom-ladder-strip:not([hidden])"), null, { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelector("#chart-container").dataset.tagNames === "legend");
+    await page.locator("#live-chip").click();
+    await page.waitForFunction(() => !document.querySelector("#chart-container .dom-ladder-strip:not([hidden])"));
+    await page.waitForFunction(() => document.querySelector("#chart-container").dataset.tagNames === "axis");
+    assert.equal(await names(), "axis");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 // Bundle 13b addendum (item 4): the Single footprint keeps the indicators that
 // read on a footprint and names the hidden ones; never hidden silently.
 test("Bundle 13b: Single footprint keeps MAs, VWAP, Bollinger and the Volume / RSI / ATR panes; names the hidden ones; Candlesticks draws them all", async () => {

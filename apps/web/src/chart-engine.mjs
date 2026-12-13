@@ -76,6 +76,11 @@ export function createDeskChart(target, { document = globalThis.document, compac
   let syncing = false;
   let inspected = null;
   let redrawOverlay = () => {};
+  // Polish #3: the DOM ladder strip drawn inside the plot next to the price
+  // axis (px, 0 = none). While it shows, the axis tags keep their coloured
+  // value but drop the in-pane name box (the legend names them), and edge
+  // markers sit left of the strip, so neither covers the other.
+  let ladderStrip = 0;
   // #644 K6: overlays follow the price scale too (axis drag, wheel, autoscale),
   // not only the time range: a cheap per-frame check of the price mapping
   // redraws them when it changed.
@@ -253,7 +258,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       const outside = value !== null && (value > high || value < low);
       // A hidden tag hides its title too (no name without a value on the axis).
       const tagShown = value !== null && !outside;
-      api.applyOptions({ lastValueVisible: tagShown, title: tagShown ? item.axisTitle : "" });
+      api.applyOptions({ lastValueVisible: tagShown, title: tagShown && !ladderStrip ? item.axisTitle : "" });
       if (outside) tags.push({ title: item.axisTitle, value, above: value > high, color: item.color });
     }
     if (host.priceLinesOf === main) {
@@ -261,8 +266,9 @@ export function createDeskChart(target, { document = globalThis.document, compac
         const options = line.options();
         if (options.lineVisible === false) continue;
         const outside = options.price > high || options.price < low;
-        line.applyOptions({ axisLabelVisible: !outside });
-        if (outside) tags.push({ title: options.title, value: options.price, above: options.price > high, color: options.color });
+        const title = line.axisTitle ?? options.title;
+        line.applyOptions({ axisLabelVisible: !outside, title: ladderStrip ? "" : title });
+        if (outside) tags.push({ title, value: options.price, above: options.price > high, color: options.color });
       }
     }
     const format = (value) => main.priceFormatter?.().format(value) ?? String(value);
@@ -272,12 +278,13 @@ export function createDeskChart(target, { document = globalThis.document, compac
       const node = element(document, "span", "edge-tag", `${tag.above ? "▲" : "▼"} ${tag.title} ${format(tag.value)}`);
       node.style.color = tag.color;
       node.dataset.edge = tag.above ? "above" : "below";
-      node.style.right = `${(parseFloat(root.style.right) || 0) + (chart.priceScale("right").width?.() ?? 70) + 4}px`;
+      node.style.right = `${(parseFloat(root.style.right) || 0) + (chart.priceScale("right").width?.() ?? 70) + 4 + ladderStrip}px`;
       node.title = `${tag.title} ${format(tag.value)} is ${tag.above ? "above" : "below"} the visible price range`;
       if (tag.above) { node.style.top = `${2 + above * 16}px`; above += 1; } else { node.style.top = `${paneHeight - 18 - below * 16}px`; below += 1; }
       over.append(node);
     }
     target.dataset.edgeTags = String(tags.length);
+    target.dataset.tagNames = ladderStrip ? "legend" : "axis";
   };
 
   const host = {
@@ -302,9 +309,9 @@ export function createDeskChart(target, { document = globalThis.document, compac
         lastScaleMode = next.scaleMode;
         if (host.priceLinesOf === main) for (const line of host.priceLines ?? []) main.removePriceLine(line);
         host.priceLinesOf = main;
-        host.priceLines = (next.priceLines ?? []).map((line) => main.createPriceLine({
-          price: line.price, color: line.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: line.title,
-        }));
+        host.priceLines = (next.priceLines ?? []).map((line) => Object.assign(main.createPriceLine({
+          price: line.price, color: line.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: ladderStrip ? "" : line.title,
+        }), { axisTitle: line.title }));
       }
       // Overlays (price pane) and sub-pane series; created once per structure.
       let paneIndex = 1;
@@ -463,6 +470,14 @@ export function createDeskChart(target, { document = globalThis.document, compac
     setAutoScale(on) { try { main?.priceScale().applyOptions({ autoScale: Boolean(on) }); } catch { /* rebuilt: autoscale is on */ } },
     // #660 B4: a gutter right of the price axis (the panels' depth strip), in px.
     setRightGutter(px) { root.style.right = px ? `${px}px` : ""; },
+    // Polish #3: the inside ladder strip's width while it shows (0 when hidden).
+    setLadderStrip(px) {
+      const next = px > 0 ? px : 0;
+      if (next === ladderStrip) return;
+      ladderStrip = next;
+      redrawOverlay();
+    },
+    get ladderStrip() { return ladderStrip; },
     // #660 C9: the last candle on screen (index into the bars), and whether the latest is visible.
     lastVisibleIndex() {
       const count = model?.bars?.length ?? 0;
