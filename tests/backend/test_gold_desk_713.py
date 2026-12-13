@@ -108,6 +108,7 @@ def test_xau_reads_the_forward_folder_at_validated_intervals_only(
         assert hourly.status_code == 200, hourly.text
         body = hourly.json()
         assert len(body["perp_candles"]) == 5 and len(body["mark_candles"]) == 5
+        assert body["data_folder"] == "xau-forward/um-futures"
         assert body["order_flow"]["recorded"] is False
         assert "BTCUSDT and ETHUSDT only" in body["order_flow"]["reason"]
         daily = client.get(XAU, params={"interval": "1d"}).json()

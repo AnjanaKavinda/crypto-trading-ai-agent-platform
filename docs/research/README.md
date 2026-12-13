@@ -976,7 +976,10 @@ $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
   container and sets the root to it. Run `docker compose up -d` again after
   changing it.
 - **XAUUSDT (#713):** read from `<root>/xau-forward/um-futures/`, the files
-  the daily check's XAU forward step validates and stores. Served at `1h`
+  the daily check's XAU forward step validates and stores, when that folder
+  holds them (otherwise from `<root>/um-futures/` like the other perpetuals;
+  `data_folder` in the response says which). From the forward folder it is
+  served at `1h`
   (with mark) and `1d` (no mark is stored at 1d, so `mark_unavailable_reason`
   is `MARK_NOT_STORED_AT_1D`). Any other interval → 422
   `FUTURES_INTERVAL_NOT_VALIDATED`. `/symbols` lists this in
