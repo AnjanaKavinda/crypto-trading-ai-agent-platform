@@ -279,3 +279,36 @@ test("#705: Book heatmap: recorded 5 s snapshots before connect (labelled, paged
     await page.close();
   }
 });
+
+test("#705 review: Book heatmap in log mode: a price-range change redraws the recorded layer for the current projection (levels at the right prices)", async () => {
+  const requests = [];
+  const recorder = syntheticRecorder({ requests });
+  const { page, sockets } = await openDesk({ recorder: recorder.handler, layout: "panels", market: "futures", timeframe: "1h", futures: futuresApi, width: 1440, preferences: { mode: "pro", visible: [], volume: false, signals: false } });
+  const errors = errorsOf(page);
+  const sel = "#panel-chart-heatmap .bookmap-v2";
+  const current = () => page.locator(sel).evaluate((node) => ({ drawn: node.dataset.recordedProjection, now: `log|${node.dataset.priceTop}|${node.dataset.priceBottom}`, scale: node.dataset.scale }));
+  try {
+    await page.locator('#of-panels [data-panel="heatmap"]').waitFor();
+    const send = await liveOn(page, sockets);
+    await trade(send, 20, 0.03);
+    await page.waitForFunction((s) => Number(document.querySelector(s)?.dataset.recordedSnapshots) > 0, sel, { timeout: 15000 });
+    await page.locator('[data-control="bookmap-scale-log"]').click();
+    await page.waitForFunction((s) => { const n = document.querySelector(s); return n?.dataset.scale === "log" && n.dataset.recordedProjection === `log|${n.dataset.priceTop}|${n.dataset.priceBottom}`; }, sel, { timeout: 10000 });
+    const before = await current();
+    // Change the price range (Shift + wheel zooms price) and pan it.
+    const box = await page.locator(`${sel} canvas`).first().boundingBox();
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+    await page.keyboard.down("Shift");
+    await page.mouse.wheel(0, -400);
+    await page.keyboard.up("Shift");
+    await page.waitForFunction((s, old) => { const n = document.querySelector(s); return `log|${n.dataset.priceTop}|${n.dataset.priceBottom}` !== old; }, sel, before.now, { timeout: 10000 });
+    await page.waitForFunction((s) => { const n = document.querySelector(s); return n.dataset.recordedProjection === `log|${n.dataset.priceTop}|${n.dataset.priceBottom}`; }, sel, { timeout: 10000 });
+    const after = await current();
+    assert.notEqual(after.now, before.now, "the range changed");
+    assert.equal(after.drawn, after.now, "the recorded layer was drawn for the current log projection");
+    assert.deepEqual(errors, []);
+    await page.locator("#live-chip").click();
+  } finally {
+    await page.close();
+  }
+});

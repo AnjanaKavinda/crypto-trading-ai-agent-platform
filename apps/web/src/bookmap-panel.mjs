@@ -75,6 +75,12 @@ export function bookmapWindow({ presetMs }) {
 // (with "no history" under it when that fits too), "upright", or "none"
 // (narrower than one text line).
 export const BEFORE_CONNECT_TEXT = "before connect";
+// #705 (review): the recorded book layer's cache key: the window step, the
+// connect time, the full price projection (mode, top, bottom) and the pane,
+// so any projection change (log, linear or %; pan, zoom or scale) redraws it.
+export function recordedLayerKey({ left, connectedAt, projection, heatH, width, ref, tableKey, count }) {
+  return [Math.floor(left / 5000), connectedAt, projection.effective, projection.top, projection.bottom, heatH, width, ref, tableKey, count].join("|");
+}
 export function beforeConnectLabel(context, x, heatH) {
   context.fillStyle = "#9aa7b5";
   context.font = "14px system-ui, sans-serif";
@@ -389,7 +395,8 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   // offscreen canvas (rebuilt when the window moves a 5 s step, the scale or
   // the data change) and copied in; returns whether any snapshot was drawn.
   let recordedLayer = null;
-  const drawRecordedBook = ({ x, left, connectedAt, timeToX, priceToY, heatH, market, symbol }) => {
+  const drawRecordedBook = ({ x, left, connectedAt, timeToX, projection, heatH, market, symbol }) => {
+    const { priceToY } = projection;
     const view = extras.recordedBook?.({ market, symbol, from: Math.floor(left / 5000) * 5000, to: connectedAt });
     root.dataset.recordedBook = view?.status ?? "none";
     if (!view || view.status !== "ready") return false;
@@ -399,7 +406,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     root.dataset.recordedGaps = String(view.snapshots.length - ok.length);
     root.dataset.recordedPages = view.pages.map((page) => page.state).join(",");
     const width = Math.max(1, Math.ceil(x));
-    const key = `${Math.floor(left / 5000)}|${connectedAt}|${priceToY(0)}|${priceToY(1)}|${heatH}|${width}|${ref}|${tableKey}|${view.snapshots.length}`;
+    const key = recordedLayerKey({ left, connectedAt, projection, heatH, width, ref, tableKey, count: view.snapshots.length });
     if (!recordedLayer || recordedLayer.key !== key) {
       const canvasEl = recordedLayer?.canvas ?? document.createElement("canvas");
       canvasEl.width = width;
@@ -424,6 +431,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
         }
       }
       recordedLayer = { key, canvas: canvasEl };
+      root.dataset.recordedProjection = `${projection.effective}|${projection.top}|${projection.bottom}`;
     }
     if (ok.length) context.drawImage?.(recordedLayer.canvas, 0, 0);
     // Labels: what this is, rows outside the recorded range, and the not-pulled / unverified pages.
@@ -612,7 +620,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       // #705: recorded (OF5) book history before connect (5 s snapshots, rows
       // exactly as served, same colour scale as the live heat); GAP snapshots
       // and rows outside the recorded range stay blank and labelled.
-      recordedShown = drawRecordedBook({ x, left, connectedAt: state.connectedAt, timeToX, priceToY, heatH: L.heatH, market: state.market, symbol: state.symbol });
+      recordedShown = drawRecordedBook({ x, left, connectedAt: state.connectedAt, timeToX, projection, heatH: L.heatH, market: state.market, symbol: state.symbol });
       context.strokeStyle = "#5eead4";
       context.setLineDash([3, 3]);
       context.beginPath();

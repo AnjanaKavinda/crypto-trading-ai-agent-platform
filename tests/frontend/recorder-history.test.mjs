@@ -136,3 +136,22 @@ test("footprint drawing: recorded cells drawn exactly as served, GAP a hatched c
   assert.equal(nodes.find((node) => node.attributes["data-reason"] === "before-connect")?.attributes["data-reason"], "before-connect", "the candle before the recorder keeps its label");
   assert.equal(nodes.find((node) => cls(node) === "footprint-recorded-status").textContent, "recorded (OF5) — not evidence · 1 day drawn");
 });
+
+// #705 review (Codex, bookmap-panel.mjs:402): the recorded book layer's cache key
+// sampled priceToY(0) (NaN in log mode) and priceToY(1) only, so two log ranges
+// with the same sample reused a stale canvas (levels at the wrong prices).
+test("recorded book layer key: every projection change (log ranges with an equal old sample, linear vs log) gives a new key", async () => {
+  const { recordedLayerKey } = await import("../../apps/web/src/bookmap-panel.mjs");
+  const { priceProjection } = await import("../../apps/web/src/bookmap-view.mjs");
+  const height = 400;
+  const a = priceProjection({ center: 99.75, span: 0.5, height, mode: "log" }); // SYNTHETIC 99.5–100
+  const ratio = Math.log(100) / (Math.log(100) - Math.log(99.5));
+  const bottom = 101 * Math.exp(-Math.log(101) / ratio);
+  const b = priceProjection({ center: (101 + bottom) / 2, span: 101 - bottom, height, mode: "log" }); // SYNTHETIC 100.49–101
+  assert.equal(`${a.priceToY(0)}|${a.priceToY(1).toFixed(6)}`, `${b.priceToY(0)}|${b.priceToY(1).toFixed(6)}`, "the old samples collide");
+  const key = (projection, heatH = height) => recordedLayerKey({ left: 0, connectedAt: 1, projection, heatH, width: 300, ref: 2, tableKey: "t", count: 10 });
+  assert.notEqual(key(a), key(b), "the full projection keys apart");
+  assert.notEqual(key(a), key(priceProjection({ center: 99.75, span: 0.5, height, mode: "linear" })), "log vs linear");
+  assert.notEqual(key(a), key(priceProjection({ center: 99.75, span: 0.5, height: 380, mode: "log" }), 380), "pane height");
+  assert.equal(key(a), key(priceProjection({ center: 99.75, span: 0.5, height, mode: "log" })), "the same projection reuses the canvas");
+});
