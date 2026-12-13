@@ -97,6 +97,9 @@ READ_ID = "00000000-0000-4000-8000-000000000001"
         "/api/research/readiness",
         "/api/research/futures/symbols",
         "/api/research/futures/BTCUSDT",
+        "/api/research/recorder/days",
+        "/api/research/recorder/spot/BTCUSDT/footprint",
+        "/api/research/recorder/usdm/ETHUSDT/book",
     ],
 )
 def test_research_record_reads_pass_without_origin(docker_environment, path):
@@ -119,6 +122,31 @@ def test_research_record_reads_pass_without_origin(docker_environment, path):
         {"path": path + "/extra"},
     ):
         assert not settings.accepts(Request(scope | scope_change))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/research/recorder/spot/SOLUSDT/footprint",
+        "/api/research/recorder/coinm/BTCUSDT/book",
+        "/api/research/recorder/usdm/BTCUSDT/raw",
+        "/api/research/recorder/pull",
+    ],
+)
+def test_recorder_reads_outside_the_served_set_stay_refused(docker_environment, path):
+    """#707: only the #703 read endpoints pass the origin-less gate."""
+    secret = docker_environment["LOCAL_PROXY_SECRET"]
+    settings = load_docker_local_settings(load_app_settings())
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": path,
+        "headers": [
+            (b"host", HOST.encode()),
+            (PROXY_HEADER.encode(), secret.encode()),
+        ],
+    }
+    assert not settings.accepts(Request(scope))
 
 
 @pytest.mark.parametrize(
