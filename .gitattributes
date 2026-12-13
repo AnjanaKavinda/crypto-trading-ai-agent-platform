@@ -1,1 +1,2 @@
 infrastructure/docker/web-start.sh text eol=lf
+apps/api/src/trading_platform_api/research/data/trial-ledger.jsonl text eol=lf
