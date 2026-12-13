@@ -1479,6 +1479,7 @@ The study was pre-registered in `claude-question:short-term-prereg` on #516 and 
 - **The screened-ideas log.** The runner keeps an append-only, hash-chained log in `<out>/screened-ideas.jsonl` across all runs.
   - It refuses before reading any data once 12 distinct ideas (feature + exit) would be passed.
   - A changed variant is a new idea and needs a new name.
+  - A logged idea may be screened again only at the same code commit as its first screen. `graduate` refuses unless every screen and the base trades come from one commit.
 
 ```powershell
 .venv\Scripts\python -m trading_platform_api.research short-term `
@@ -1492,9 +1493,9 @@ Each screen writes `<out>/screens/<name>.json`. It lists trades, net return per 
 **Graduate: once.** The selection rule is fixed in `owner-answer:711-ambiguities` 3–6.
 - **Score.** The score is the idea whose strong-minus-weak net return per trade is above zero in all six year×coin cells, with the largest pooled difference. The strong end is the better end, chosen on 2021–2023:
   - continuous features: T1 or T3, with tercile cuts pooled across both coins;
-  - `htf_trend`: with or against;
+  - `htf_trend`: always with (fixed in advance; answer 4);
   - `session`: ranked by net return per trade.
-- **Filters.** At most two filters are chosen. Each must be an idea screened at the score's exit, from a different feature family; the three taker variants are one family. Dropping its worst tier must raise net return per trade in each of 2021, 2022 and 2023, coins pooled, on all base trades at that exit. When more than two qualify, the two largest improvements are chosen.
+- **Filters.** At most two filters are chosen. Each must be an idea screened at the score's exit, from a different feature family; the three taker variants are one family. Dropping its worst tier must raise net return per trade in each of 2021, 2022 and 2023, coins pooled, on all base trades at that exit. At most one filter is taken per feature family: the best of each family, then the two largest improvements of those.
 - **Nothing graduates** when no idea qualifies.
 
 ```powershell

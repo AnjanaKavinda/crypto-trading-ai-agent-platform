@@ -665,9 +665,20 @@ def read_log(out: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def check_cap(log: list[dict[str, Any]], ideas: list[Idea]) -> None:
-    """Refuse before screening anything when the log would pass 12 distinct ideas
-    or a name would be reused for a different feature+exit."""
+def check_cap(log: list[dict[str, Any]], ideas: list[Idea], commit: str) -> None:
+    """Refuse before screening anything when the log would pass 12 distinct
+    ideas, a name would be reused for a different feature+exit, or a logged
+    idea would be re-screened at another code commit (claude-review:712)."""
+    first_commit: dict[str, str] = {}
+    for row in log:
+        first_commit.setdefault(row["key"], row.get("code_commit", ""))
+    for idea in ideas:
+        logged = first_commit.get(idea.key)
+        if logged is not None and logged != commit:
+            raise StudyError(
+                f"idea {idea.name} ({idea.key}) was screened at commit {logged}; at"
+                f" {commit} it would be a changed variant, which is a new idea"
+            )
     named = {row["name"]: row["key"] for row in log}
     for idea in ideas:
         if named.get(idea.name, idea.key) != idea.key:
@@ -729,8 +740,8 @@ def tier_names(result: dict[str, Any]) -> list[str]:
 
 
 def strong_and_weak(result: dict[str, Any]) -> tuple[str, str, list[str]] | None:
-    """The better end is strong (chosen on 2021-2023): continuous T1 or T3;
-    binary with or against; sessions ranked by net return per trade."""
+    """Continuous: the better end (T1 or T3, chosen on 2021-2023) is strong;
+    htf_trend: with is always strong; sessions ranked by net return per trade."""
     groups = _groups(result)
     names = [n for n in tier_names(result) if _pooled(groups, n) is not None]
     feature = result["feature"]
@@ -742,6 +753,9 @@ def strong_and_weak(result: dict[str, Any]) -> tuple[str, str, list[str]] | None
         return top[0], top[1], [top[0], "T2", top[1]]
     if len(names) < 2:
         return None
+    if feature == "htf_trend":
+        # Fixed in advance (owner-answer:711-ambiguities 4): with is strong.
+        return "with", "against", ["with", "against"]
     ordered = sorted(names, key=lambda n: (_pooled(groups, n), n), reverse=True)
     return ordered[0], ordered[-1], ordered
 
@@ -828,10 +842,19 @@ def select(screens: dict[str, dict[str, Any]]) -> dict[str, Any]:
         ),
         key=lambda pair: (-pair[0], pair[1]),
     )
+    # At most one filter per feature family (claude-review:712): the best of
+    # each family, then the top two of those.
+    best_per_family: list[tuple[Decimal, str]] = []
+    seen: set[str] = set()
+    for improvement, name in eligible:
+        family = screens[name]["family"]
+        if family not in seen:
+            seen.add(family)
+            best_per_family.append((improvement, name))
     return {
         "graduates": True,
         "score": best,
-        "filters": [name for _improvement, name in eligible[:2]],
+        "filters": [name for _improvement, name in best_per_family[:2]],
         "scored": scored,
         "filter_candidates": filters,
     }
@@ -969,7 +992,7 @@ def run_sandbox(
     out.mkdir(parents=True, exist_ok=True)
     if (out / GRADUATION_NAME).exists():
         raise StudyError("The graduation record exists: the sandbox is closed.")
-    check_cap(read_log(out), ideas)  # before anything is read or computed
+    check_cap(read_log(out), ideas, commit)  # before anything is read or computed
     inputs = make_sandbox_inputs(data, out)
     root = out / SANDBOX_INPUTS
     margins = load_margin_schedule(margin_path, COINS)
@@ -1014,6 +1037,7 @@ def run_sandbox(
                 {
                     "label": LABEL,
                     "study": STUDY_ID,
+                    "code_commit": commit,
                     "window": {
                         "start": SANDBOX_START,
                         "end_exclusive": SANDBOX_END_EXCLUSIVE,
@@ -1127,6 +1151,20 @@ def run_graduate(
     nothing graduates). Its sha256 goes on #516 before any 2024+ row is read."""
     commit = code_commit(git or run_git(_repo(repo)))
     screens, log = _latest_screens(out)
+    latest = {row["key"]: row for row in log}
+    try:
+        base_commit = json.loads((out / BASE_TRADES_NAME).read_text("utf-8")).get(
+            "code_commit"
+        )
+    except (OSError, ValueError):
+        base_commit = None
+    commits = {row.get("code_commit") for row in latest.values()} | {base_commit}
+    if len(commits) != 1 or None in commits:
+        raise StudyError(
+            "graduate refused: the screens and the base trades come from different"
+            f" code commits ({', '.join(sorted(str(c) for c in commits))}); nothing"
+            " was written"
+        )
     with localcontext() as context:
         context.prec = PRECISION
         choice = select(screens)

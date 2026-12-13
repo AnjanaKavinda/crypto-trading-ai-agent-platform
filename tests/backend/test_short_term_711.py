@@ -250,15 +250,18 @@ def test_idea_file_cap_and_log(tmp_path: Path) -> None:
     ]
     ideas_path.write_text(json.dumps({"study": st.STUDY_ID, "ideas": ideas}))
     loaded = st.load_ideas(ideas_path)
-    st.check_cap([], loaded)  # 12 is allowed
-    log = [{"name": i.name, "key": i.key, "prev_sha256": ""} for i in loaded]
+    st.check_cap([], loaded, COMMIT)  # 12 is allowed
+    log = [
+        {"name": i.name, "key": i.key, "code_commit": COMMIT, "prev_sha256": ""}
+        for i in loaded
+    ]
     extra = st.Idea("idea-new", "funding", "48h", "a thirteenth idea")
     with pytest.raises(StudyError, match="cap is 12"):
-        st.check_cap(log, [extra])
+        st.check_cap(log, [extra], COMMIT)
     renamed = st.Idea("idea-0", "funding", "48h", "same name, new variant")
     with pytest.raises(StudyError, match="new name"):
-        st.check_cap(log[:1], [renamed])
-    st.check_cap(log, [loaded[0]])  # screening an idea again adds nothing
+        st.check_cap(log[:1], [renamed], COMMIT)
+    st.check_cap(log, [loaded[0]], COMMIT)  # screening again adds nothing
     out = tmp_path / "out"
     out.mkdir()
     st.append_log(out, {"name": "a", "key": "funding@base"})
@@ -367,7 +370,7 @@ def test_selection_rule_score_filters_and_nothing_graduates() -> None:
 def test_graduation_record_is_written_once_with_its_digest(tmp_path: Path) -> None:
     out = tmp_path / "out"
     (out / "screens").mkdir(parents=True)
-    (out / st.BASE_TRADES_NAME).write_text("{}\n")
+    (out / st.BASE_TRADES_NAME).write_text(json.dumps({"code_commit": COMMIT}))
     screen = {
         **fake_screen(
             "taker_1",
@@ -383,6 +386,7 @@ def test_graduation_record_is_written_once_with_its_digest(tmp_path: Path) -> No
         {
             "name": "taker1-base",
             "key": "taker_1@base",
+            "code_commit": COMMIT,
             "description": "SYNTHETIC",
             "screen_file": "screens/taker1-base.json",
             "screen_sha256": sha256(text.encode()).hexdigest(),
@@ -394,3 +398,78 @@ def test_graduation_record_is_written_once_with_its_digest(tmp_path: Path) -> No
     assert digest == sha256((out / st.GRADUATION_NAME).read_bytes()).hexdigest()
     with pytest.raises(StudyError, match="written once"):
         st.run_graduate(out, repo=tmp_path, git=git)
+
+
+# ----------------------------------------------- claude-review:712 changes
+
+
+def test_htf_trend_with_is_always_strong() -> None:
+    """Answer 4: with = strong, against = weak, even when against did better."""
+    better_against = fake_screen(
+        "htf_trend", "base", {"with": cells("-0.002"), "against": cells("0.003")}
+    )
+    assert st.strong_and_weak(better_against) == (
+        "with",
+        "against",
+        ["with", "against"],
+    )
+    scored = st.score_candidate(better_against)
+    assert scored is not None and scored["qualifies"] is False  # with - against < 0
+
+
+def test_at_most_one_filter_per_family() -> None:
+    score = fake_screen(
+        "funding",
+        "base",
+        {"T1": cells("-0.01"), "T2": cells("0"), "T3": cells("0.01")},
+    )
+    taker_a = fake_screen(
+        "taker_1", "base", {"T1": cells("-0.009"), "T2": cells("0"), "T3": cells("0")}
+    )
+    taker_b = fake_screen(
+        "taker_24", "base", {"T1": cells("-0.008"), "T2": cells("0"), "T3": cells("0")}
+    )
+    trend = fake_screen(
+        "htf_trend", "base", {"with": cells("0.0005"), "against": cells("-0.0006")}
+    )
+    choice = st.select(
+        {"funding-base": score, "t1": taker_a, "t24": taker_b, "trend-base": trend}
+    )
+    assert choice["score"] == "funding-base"
+    # both taker variants qualify and rank above trend; only the better one is kept
+    assert choice["filters"] == ["t1", "trend-base"]
+
+
+def test_rescreen_only_at_the_same_commit_and_graduate_refuses_mixed(
+    tmp_path: Path,
+) -> None:
+    log = [{"name": "f", "key": "funding@base", "code_commit": COMMIT}]
+    idea = st.Idea("f", "funding", "base", "SYNTHETIC")
+    st.check_cap(log, [idea], COMMIT)  # same commit: allowed, not a new idea
+    with pytest.raises(StudyError, match="changed variant, which is a new idea"):
+        st.check_cap(log, [idea], "d" * 40)
+    out = tmp_path / "out"
+    (out / "screens").mkdir(parents=True)
+    (out / st.BASE_TRADES_NAME).write_text(json.dumps({"code_commit": "d" * 40}))
+    text = json.dumps(
+        fake_screen(
+            "taker_1",
+            "base",
+            {"T1": cells("-0.001"), "T2": cells("0"), "T3": cells("0.002")},
+        )
+    )
+    (out / "screens" / "t.json").write_text(text)
+    st.append_log(
+        out,
+        {
+            "name": "t",
+            "key": "taker_1@base",
+            "code_commit": COMMIT,
+            "description": "SYNTHETIC",
+            "screen_file": "screens/t.json",
+            "screen_sha256": sha256(text.encode()).hexdigest(),
+        },
+    )
+    with pytest.raises(StudyError, match="different code commits"):
+        st.run_graduate(out, repo=tmp_path, git=git)
+    assert not (out / st.GRADUATION_NAME).exists()
