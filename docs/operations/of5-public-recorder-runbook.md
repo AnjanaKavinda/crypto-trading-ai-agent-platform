@@ -148,11 +148,13 @@ Run step 6 (update) with the `--build-arg CODE_COMMIT=...` line shown there. Sum
 
 ```bash
 docker exec public-recorder python -m trading_platform_api.recorder \
-  maintain --out /data --dry-run          # lists days to build and raw days it would delete
+  maintain --out /data --dry-run          # days to build; would_delete; would_delete_after_build
 docker exec public-recorder nice -n 10 python -m trading_platform_api.recorder \
   summarize --out /data --day 2026-12-11  # one day first: a few minutes on 1 vCPU
 cat /srv/recorder/summaries/2026-12-11/manifest.json | head -80
 ```
+
+`would_delete_after_build` lists the old raw days that a real run would first summarise and then delete, if their new summaries verify.
 
 Post the `files` part of `manifest.json` for 2026-12-11 on #699. It shows the measured sizes and these counts:
 - `minutes_ok` / `minutes_gap` and `trade_id_breaks`;

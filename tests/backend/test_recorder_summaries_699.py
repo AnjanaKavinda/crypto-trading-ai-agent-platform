@@ -244,7 +244,11 @@ def test_retention_deletes_only_old_verified_days(built: Path) -> None:
     dry = maintain(
         built, COMMIT, dry_run=True, clock=lambda: datetime(2026, 12, 9, 2, tzinfo=UTC)
     )
-    assert [d["day"] for d in dry["plan"]["delete"]] == [DAY]
+    assert [d["day"] for d in dry["would_delete"]] == [DAY]
+    # the unsummarised warm-up day is previewed as deleted once a real run builds it
+    assert [d["day"] for d in dry["would_delete_after_build"]] == ["2026-11-30"]
+    assert dry["would_delete_after_build"][0]["files"] == 1
+    assert "2026-11-30" not in dry["kept"]
     assert (
         len(list((built / "data" / "usdm" / DAY).iterdir())) == 2
     )  # dry run: nothing gone

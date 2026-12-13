@@ -118,6 +118,16 @@ def apply_retention(
     return {"dry_run": False, **plan}
 
 
+def _listed_size(root: Path, day: str) -> dict[str, int]:
+    listed = {e["file"] for e in manifest_entries(root, day)}
+    files = [
+        p
+        for p in (root / "data").glob(f"*/{day}/*")
+        if p.is_file() and p.relative_to(root).as_posix() in listed
+    ]
+    return {"files": len(files), "bytes": sum(p.stat().st_size for p in files)}
+
+
 def _nothing_deleted_reason(
     root: Path, today: date, retention: dict[str, Any]
 ) -> str | None:
@@ -156,18 +166,35 @@ def maintain(
             errors[day] = str(exc)
     today = now.astimezone(UTC).date()
     retention = apply_retention(root, today, dry_run=dry_run, now=now)
-    status = {
+    kept = dict(retention["kept"])
+    deletions = [
+        {"day": i["day"], "files": len(i["files"]), "bytes": i["bytes"]}
+        for i in retention["delete"]
+    ]
+    status: dict[str, Any] = {
         "updated_at": _iso(now),
         "dry_run": dry_run,
         ("summaries_to_build" if dry_run else "summaries_built"): built,
         "summary_errors": errors,
-        "deleted": [
-            {"day": i["day"], "files": len(i["files"]), "bytes": i["bytes"]}
-            for i in retention["delete"]
-        ],
-        "kept": retention["kept"],
+        ("would_delete" if dry_run else "deleted"): deletions,
+    }
+    if dry_run:
+        # A real run builds these summaries first, then deletes the raw day
+        # when the new summaries verify: preview that too, kept apart.
+        after = [d for d in built if kept.get(d) == "NO_SUMMARY"]
+        status["would_delete_after_build"] = [
+            {"day": d, **_listed_size(root, d)} for d in after
+        ]
+        for day in after:
+            kept.pop(day)
+    status |= {
+        "kept": kept,
         "unlisted_kept": retention["unlisted_kept"],
-        "nothing_deleted_reason": _nothing_deleted_reason(root, today, retention),
+        "nothing_deleted_reason": (
+            None
+            if dry_run and status["would_delete_after_build"]
+            else _nothing_deleted_reason(root, today, retention)
+        ),
         "disk": disk_status(root),
     }
     if not dry_run:
