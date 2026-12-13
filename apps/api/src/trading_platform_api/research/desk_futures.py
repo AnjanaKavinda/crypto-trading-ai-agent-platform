@@ -20,6 +20,7 @@ Public data only; research evidence, no order path.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -131,9 +132,25 @@ def refresh_symbol(
                     f"{_stamp(new_last)}, the stored file {_stamp(old_first)} to "
                     f"{_stamp(old_last)}; nothing written (no file is shortened)"
                 )
-    for filename, document in sorted(documents.items()):
-        if filename not in kept:
-            (folder / filename).write_text(document, encoding="utf-8", newline="\n")
+    # Staged, then committed as a unit (Codex #693): every new file is written
+    # to a temporary name first; only when all are written are they renamed
+    # over the stored files (each rename is atomic). A failed write (e.g. a
+    # full disk) removes the temporary files and leaves every stored file as
+    # it was.
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for filename, document in sorted(documents.items()):
+            if filename in kept:
+                continue
+            temporary = folder / f".{filename}.refresh-tmp"
+            staged.append((temporary, folder / filename))
+            temporary.write_text(document, encoding="utf-8", newline="\n")
+    except BaseException:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)
+        raise
+    for temporary, target in staged:
+        os.replace(temporary, target)
     funding = [name for name in sorted(documents) if "_funding_" in name]
     return {
         "symbol": symbol,

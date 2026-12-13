@@ -220,3 +220,23 @@ def test_stored_range_reads_both_ends(tmp_path, size):
     path = tmp_path / "f.csv"
     path.write_text(f"# provenance\nfunding_time_ms,funding_rate\n{rows}")
     assert stored_range(path) == (1000, 1000 + size - 1)
+
+
+def test_a_failed_write_leaves_every_stored_file_as_it_was(tmp_path, monkeypatch):
+    """Codex #693: a write that fails part-way (e.g. a full disk) changes nothing."""
+    folder = tmp_path / "um-futures"
+    store(folder, "LINKUSDT", datetime(2026, 12, 10, tzinfo=UTC))
+    before = snapshot(folder)
+    real = Path.write_text
+    calls = {"n": 0}
+
+    def full_disk(self, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 4:
+            raise OSError(28, "No space left on device")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", full_disk)
+    [link] = desk_futures_results(tmp_path, NOW, FakeFetch(), ("LINKUSDT",))
+    assert link[1] is False and "files unchanged (OSError" in link[2]
+    assert snapshot(folder) == before, "no stored file replaced, no temporary left"
