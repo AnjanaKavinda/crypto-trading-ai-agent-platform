@@ -559,6 +559,29 @@ def test_margin_file_applies_the_highest_rate_and_smallest_cap(tmp_path: Path) -
     }
 
 
+def test_margin_file_effective_from_only_widens_earlier(tmp_path: Path) -> None:
+    """owner-answer:fvt-margin-dates on #516: same values, earlier start only."""
+    carry = write_carry_tiers(tmp_path / "carry.json")
+    plain = if1.build_margin_tiers(carry, OWNER_PERP_TIERS, tmp_path / "a.json")
+    assert "effective_from_widened" not in plain["provenance"]
+    wide = if1.build_margin_tiers(
+        carry, OWNER_PERP_TIERS, tmp_path / "b.json", effective_from="2019-12-01"
+    )
+    assert {t["effective_from"] for t in wide["tiers"]} == {"2019-12-01T00:00:00Z"}
+    assert [
+        {k: v for k, v in t.items() if k != "effective_from"} for t in wide["tiers"]
+    ] == [{k: v for k, v in t.items() if k != "effective_from"} for t in plain["tiers"]]
+    assert wide["provenance"]["combined"] == plain["provenance"]["combined"]
+    assert wide["provenance"]["effective_from_widened"]["to"] == "2019-12-01T00:00:00Z"
+    schedule = load_margin_schedule(tmp_path / "b.json", symbols=if1.SYMBOLS)
+    assert {t.symbol for t in schedule.tiers} == set(if1.SYMBOLS)
+    for bad in ("2020-07-01", "2019-13-01", "20191201"):
+        out = tmp_path / f"bad-{bad}.json"
+        with pytest.raises(StudyError):
+            if1.build_margin_tiers(carry, OWNER_PERP_TIERS, out, effective_from=bad)
+        assert not out.exists()
+
+
 def test_margin_file_fails_closed_below_four_times_capital(tmp_path: Path) -> None:
     out = tmp_path / "o.json"
     with pytest.raises(StudyError, match="below 4 x capital"):

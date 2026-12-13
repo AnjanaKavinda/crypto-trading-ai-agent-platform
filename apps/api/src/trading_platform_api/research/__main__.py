@@ -261,6 +261,11 @@ def _parser() -> argparse.ArgumentParser:
     tiers.add_argument(
         "--out", type=Path, default=Path("research-data/futures/if1-margin-tiers.json")
     )
+    tiers.add_argument(
+        "--effective-from",
+        default=None,
+        help="Optional YYYY-MM-DD before 2020-06-01: same values, earlier start (F-VT).",
+    )
     gold = commands.add_parser(
         "gold-study", help="Run the pre-registered gold study (EX3) once."
     )
@@ -467,7 +472,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "if1-margin-tiers":
         try:
             margin_file = build_margin_tiers(
-                args.carry_margin_tiers, args.research_perp_tiers, args.out
+                args.carry_margin_tiers,
+                args.research_perp_tiers,
+                args.out,
+                effective_from=args.effective_from,
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"IF1 margin file not written (fail closed): {exc}", file=sys.stderr)
