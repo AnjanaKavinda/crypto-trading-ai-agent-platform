@@ -219,3 +219,64 @@ def test_older_schema_summaries_are_rebuilt_and_never_verify(tmp_path: Path) -> 
     assert verify_day(tmp_path, DAY) is None
     assert not (tmp_path / "summaries" / f".{DAY}.retired").exists()
     assert DAY not in buildable_days(tmp_path, datetime(2026, 12, 3, tzinfo=UTC))
+
+
+def test_adaptive_snapshot_is_not_duplicated_while_one_is_in_flight(
+    tmp_path: Path,
+) -> None:
+    """A slow or failing REST snapshot (retrying with backoff) never gets a
+    second adaptive request for the same book until it has finished."""
+    clock = Clock(datetime(2026, 12, 1, 0, 0, tzinfo=UTC))
+    release = None
+    calls: list[str] = []
+    body = json.dumps(
+        {
+            "lastUpdateId": 5,
+            "bids": [["99900", "1"], ["99800", "1"]],
+            "asks": [["100100", "1"], ["100200", "1"]],
+        }
+    )
+
+    async def fetch(market: str, symbol: str) -> str:
+        calls.append(symbol)
+        if len(calls) > 1:
+            assert release is not None
+            await release.wait()  # the adaptive request hangs
+        return body
+
+    market = next(c for c in connections() if c.name == "usdm-market")
+    data = {
+        "e": "aggTrade",
+        "s": "BTCUSDT",
+        "a": 1,
+        "p": "100190",
+        "q": "1",
+        "f": 1,
+        "l": 1,
+        "T": 1,
+        "m": False,
+    }
+    raw = json.dumps({"stream": "btcusdt@aggTrade", "data": data})
+
+    async def scenario() -> Recorder:
+        nonlocal release
+        release = asyncio.Event()
+        recorder = Recorder(RecorderStore(tmp_path, clock=clock), fetch, clock=clock)
+        await recorder._snapshot("usdm", "BTCUSDT", apply=False)
+        recorder.handle(market, raw)
+        await asyncio.sleep(0)
+        clock.now += timedelta(seconds=120)  # past the minimum interval
+        recorder.handle(market, raw)
+        await asyncio.sleep(0)
+        assert len(calls) == 2  # still the one in-flight adaptive request
+        release.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        recorder.handle(market, raw)  # finished: a new one may start
+        await asyncio.sleep(0)
+        assert len(calls) == 3
+        await asyncio.sleep(0)
+        recorder.store.close_all()
+        return recorder
+
+    assert asyncio.run(scenario()).adaptive_snapshots == 2

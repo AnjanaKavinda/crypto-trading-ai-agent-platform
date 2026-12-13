@@ -119,6 +119,7 @@ class Recorder:
         self._coverage: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}
         self._adaptive_at: dict[tuple[str, str], float] = {}
         self.adaptive_snapshots = 0
+        self._adaptive_inflight: set[tuple[str, str]] = set()
 
     # ---- message handling (pure enough to test without sockets) ----------
 
@@ -184,8 +185,8 @@ class Recorder:
         interval per book; nothing is applied to the live sequence check)."""
         key = (market, symbol)
         coverage = self._coverage.get(key)
-        if coverage is None or key in self._resyncing:
-            return
+        if coverage is None or key in self._resyncing or key in self._adaptive_inflight:
+            return  # one adaptive request (with its retries) per book at a time
         try:
             last = Decimal(str(price))
         except (InvalidOperation, ValueError):
@@ -199,11 +200,13 @@ class Recorder:
             return
         self._adaptive_at[key] = moment
         self.adaptive_snapshots += 1
+        self._adaptive_inflight.add(key)
         task = asyncio.get_running_loop().create_task(
             self._snapshot(market, symbol, apply=False)
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda _: self._adaptive_inflight.discard(key))
 
     def _remember_coverage(self, market: str, symbol: str, body: Any) -> None:
         try:
