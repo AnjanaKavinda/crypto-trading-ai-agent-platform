@@ -66,7 +66,12 @@ async function showFreshness(desk) {
     }
     return;
   }
-  if (status.dataset.market === "futures") { delete status.dataset.market; status.dataset.key = ""; }
+  // #713: the Gold view (PAXG research data) shows its own chip (Charts owns it), never the Spot snapshot's.
+  if (document.querySelector("#charts-workspace")?.dataset.view === "gold") {
+    document.dispatchEvent(new CustomEvent("desk:freshness"));
+    return;
+  }
+  if (status.dataset.market === "futures" || status.dataset.market === "gold") { delete status.dataset.market; status.dataset.key = ""; }
   const selection = await desk.selection();
   const timeframe = selection.timeframe;
   // #631 R0.5: a new coin or timeframe shows "loading" until its snapshot

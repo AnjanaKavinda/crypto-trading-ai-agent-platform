@@ -13,7 +13,10 @@ export const SYMBOL_VENUES = Object.freeze([
 
 // #652 F1: the perpetuals are served by the OF2 research API (not current market data).
 export const PERP_NOTE = "Research data (OF2 API), not current market data";
-export const GOLD_PENDING = "No snapshot API serves PAXG yet — research only";
+// #713: PAXG is charted from the gold-study files (fixed snapshots, research
+// only); the XAUUSDT perpetual from OF2 (the daily XAU forward check's files).
+export const GOLD_NOTE = "Research only — fixed gold-study files (GET /api/research/gold), not live data";
+export const XAU_NOTE = "Binance gold perpetual, 24/7, funding — not broker spot XAU/USD";
 
 const base = (symbol) => String(symbol).replace(/USDT$/, "");
 
@@ -51,6 +54,17 @@ export function symbolRows({ spotSymbols = [], watch = null } = {}) {
     note: PERP_NOTE,
   }));
   const gold = [{
+    key: "XAU-USDT-PERP",
+    venue: "gold",
+    market: "futures",
+    instrumentId: null,
+    symbol: "XAUUSDT",
+    pair: "XAU-USDT PERP",
+    venueLabel: "BINANCE USDⓈ-M",
+    status: "Research data",
+    price: null, exactPrice: null, change: null, direction: null,
+    note: `${XAU_NOTE}. ${PERP_NOTE}`,
+  }, {
     key: "PAXG-USDT-SPOT",
     venue: "gold",
     market: "gold",
@@ -60,7 +74,7 @@ export function symbolRows({ spotSymbols = [], watch = null } = {}) {
     venueLabel: "BINANCE SPOT",
     status: "Research only",
     price: null, exactPrice: null, change: null, direction: null,
-    note: GOLD_PENDING,
+    note: GOLD_NOTE,
   }];
   return [...spot, ...perps, ...gold];
 }

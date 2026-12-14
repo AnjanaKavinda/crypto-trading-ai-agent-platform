@@ -4,12 +4,13 @@
 // Below the chart: the research panel (evidence, data readiness, Record my
 // decision) and the status bar. Real API data only; no order path anywhere.
 import { badgeFor, READINESS, READINESS_STATUSES, readinessFor } from "./readiness.mjs";
-import { filterRows, GOLD_PENDING, PERP_NOTE, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
+import { filterRows, GOLD_NOTE, PERP_NOTE, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
 import { effectiveMinimised, loadLayout, loadPanelSizes, MIN_PANEL_SHARE, panelColumns, PANELS, panelState, resizePanels, saveLayout, savePanelSizes, toggleMinimisedFor } from "./desk-layout.mjs";
 import { statusItems } from "./status-bar.mjs";
 import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.mjs";
 import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
+import { goldDataToText, orderFlowNote } from "./gold-data.mjs";
 
 export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, depth = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
@@ -51,7 +52,8 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
   const dialog = $("#symbol-dialog");
   const search = $("#symbol-search");
   const openPicker = async () => {
-    venue = venueForMarket(view());
+    // #713: the XAUUSDT perpetual is listed under Gold.
+    venue = view() === "futures" && perpSymbol === "XAUUSDT" ? "gold" : venueForMarket(view());
     search.value = "";
     if (typeof dialog.showModal === "function") dialog.showModal(); else dialog.setAttribute("open", "");
     renderPicker();
@@ -319,11 +321,21 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     });
     return el;
   };
+  // #713: the order_flow block of the research body on screen (Futures or Gold), null when recorded or not read.
+  const flowNote = () => {
+    const futures = view() === "futures" ? state().futures : null;
+    const gold = view() === "gold" ? state().gold : null;
+    return orderFlowNote(futures?.body ?? gold?.body ?? null, futures?.body?.symbol ?? gold?.body?.symbol ?? "");
+  };
+  let flowNoteKey = null;
   const renderPanels = () => {
+    flowNoteKey = `${view()}|${flowNote()?.text ?? ""}`;
     const container = $("#of-panels");
     container.dataset.maximised = layout.maximised ?? "";
     const cards = PANELS.map((panel) => {
       const info = panelState(panel, view() === "futures" ? "futures" : "spot");
+      // #713 item 3: PAXG has no live view; its panels say what the API says about its order flow.
+      if (view() === "gold") Object.assign(info, { status: null, badge: "Research only", message: flowNote()?.text ?? "PAXG/USDT is research only; no live view." });
       const minimised = !layout.maximised && effectiveMinimised(sizes, panelMarket()).includes(panel.id);
       const card = node("section", undefined, `of-panel card${minimised ? " is-minimised" : ""}`);
       card.dataset.panel = panel.id;
@@ -374,6 +386,13 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       card.append(head);
       if (info.message && !liveHere) card.append(node("p", info.message, "empty-state"));
       if (liveHere) card.append(body);
+      // #713 item 3: a symbol the recorder does not cover says so (the API's order_flow block), not an empty panel.
+      const note = flowNote();
+      if (note && view() !== "gold") {
+        const line = node("p", note.text, "card-note order-flow-note");
+        line.title = note.title;
+        card.append(line);
+      } else if (note && card.querySelector(".empty-state")) card.querySelector(".empty-state").title = note.title;
       return card;
     });
     const children = [];
@@ -420,7 +439,11 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
           ? field("Data", `RESEARCH DATA as of ${futures.asOf}`, "Perpetual candles, funding and basis from GET /api/research/futures; not current market data.")
           : field("Data", "Reading the Futures research data…", PERP_NOTE)
       : view() === "gold"
-        ? field("Data", "Research only", GOLD_PENDING)
+        ? state().gold?.error
+          ? field("Data", `Gold research data unavailable · ${state().gold.error.code ?? `HTTP ${state().gold.error.status}`}`, state().gold.error.reason)
+          : state().gold?.asOf
+            ? field("Data", `RESEARCH ONLY · ${goldDataToText(state().gold.asOf)}`, "PAXG/USDT candles from the gold-study files (GET /api/research/gold): a fixed snapshot, not live data.")
+            : field("Data", "Reading the gold research data…", GOLD_NOTE)
       : snapshot
         ? field("Data", `snapshot ${String(snapshot.snapshot_id).slice(0, 8)} · quality ${snapshot.data_quality?.status}`,
           `quality policy sha256 ${String(snapshot.data_quality?.policy_sha256 ?? "").slice(0, 12)}… · ${snapshot.candles.length} closed ${timeframeLabel(selected.timeframe)} candles`)
@@ -477,7 +500,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
 
   // ---- Status bar, chips, ladder, pending view ----
   const renderStatus = () => {
-    const items = statusItems({ snapshot: state().snapshot, market: view(), live: live?.summary() ?? null, futures: state().futures });
+    const items = statusItems({ snapshot: state().snapshot, market: view(), live: live?.summary() ?? null, futures: state().futures, gold: state().gold });
     $("#of-status").replaceChildren(...items.map((item) => {
       const el = node("span", undefined, "status-item");
       el.dataset.key = item.key;
@@ -503,10 +526,14 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     slot.replaceChildren(head, node("p", `Not available yet. Needs: ${tool.needs}. No bid/ask sizes are shown until that data exists.`, "card-note"));
   };
 
+  let shownView = null;
   function refresh() {
     const { selected, symbols, snapshot } = state();
     const current = view();
     workspace.dataset.view = current;
+    // #713: entering or leaving the Gold view changes what the chart, chip and decision panel read.
+    const goldChanged = shownView !== null && shownView !== current && (shownView === "gold" || current === "gold");
+    shownView = current;
     workspace.dataset.layout = layout.layout;
     for (const button of document.querySelectorAll("#of-market [data-market]")) {
       button.setAttribute("aria-pressed", String(!gold && button.dataset.market === market()));
@@ -527,10 +554,9 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     live?.sync({ market: current, symbol: current === "futures" ? perpSymbol ?? symbol : current === "gold" ? null : symbol,
       interval, since: Number.isFinite(lastClose) && interval === selected.timeframe ? lastClose : null });
     $("#symbol-button").textContent = `${symbolButtonLabel(current, current === "futures" ? perpSymbol ?? symbol : symbol)} ▾`;
-    // #652 F1: Futures draws on the Single chart; only PAXG keeps the pending card.
-    $("#of-pending").hidden = current !== "gold";
-    $("#of-pending-text").textContent = `PAXG/USDT is research only. ${GOLD_PENDING}.`;
-    const futuresKey = current === "futures" ? `${perpSymbol ?? symbol}|${interval}` : null;
+    // #652 F1 / #713: Futures and PAXG both draw on the Single chart (no pending card).
+    $("#of-pending").hidden = true;
+    const futuresKey = current === "futures" ? `${perpSymbol ?? symbol}|${interval}` : current === "gold" ? `gold|${interval}` : null;
     if (futuresKey !== lastFuturesKey) { lastFuturesKey = futuresKey; redraw?.(); }
     const replayState = replay.state();
     $("#replay-button").setAttribute("aria-pressed", String(replayState.active));
@@ -550,11 +576,15 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     renderReadiness();
     if (dialog.open) renderPicker();
     if (stagesRequested && !stages) void loadStages();
+    if (goldChanged) document.dispatchEvent(new CustomEvent("desk:market"));
   }
   refresh.perpSymbol = () => perpSymbol ?? state().symbols.find((item) => item.instrument_id === state().selected.instrumentId)?.symbol ?? null;
   refresh();
   refresh.status = renderStatus;
   // #652 F1: after the Futures research read, everything that shows its state.
-  refresh.futures = () => { renderStatus(); renderEvidence(); renderReadiness(); };
+  refresh.futures = () => {
+    renderStatus(); renderEvidence(); renderReadiness();
+    if (flowNoteKey !== `${view()}|${flowNote()?.text ?? ""}`) renderPanels();
+  };
   return refresh;
 }

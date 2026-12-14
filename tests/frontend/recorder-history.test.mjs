@@ -77,7 +77,7 @@ test("store: unlisted day = not pulled, listed unverified = unverified (no reque
     const span = Date.parse(url.searchParams.get("end")) - Date.parse(url.searchParams.get("start"));
     assert.ok(span === DAY && span / H <= MAX_FOOTPRINT_BARS, path);
   }
-  assert.match(recordedStatusText(view, store.days()), /^recorded \(OF5\) — not evidence · 1 day drawn · 2 days not pulled yet — run recorder-pull · 2 unverified \(nothing drawn\) · Recorded days: 3 \(last 2026-12-12\)$/);
+  assert.match(recordedStatusText(view, store.days()), /^recorded \(OF5\) — not evidence · 1 day drawn · 2 days not pulled yet — run recorder-pull · 2 days unverified \(nothing drawn\) · Recorded days: 3 \(last 2026-12-12\)$/);
   assert.equal(store.footprint({ market: "spot", symbol: "SOLUSDT", timeframe: "1h", from: D0, to: D0 + H }).status, "unsupported");
   assert.equal(store.footprint({ market: "spot", symbol: "BTCUSDT", timeframe: "2h", from: D0, to: D0 + H }).status, "unsupported");
 });

@@ -19,6 +19,17 @@ const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
 const API = "http://127.0.0.1:8000";
 const COINS = [["BTC-USDT-SPOT", "BTCUSDT"], ["ETH-USDT-SPOT", "ETHUSDT"], ["BNB-USDT-SPOT", "BNBUSDT"], ["SOL-USDT-SPOT", "SOLUSDT"], ["XRP-USDT-SPOT", "XRPUSDT"]];
 const M = 60_000;
+// #713 4a: the Single footprint test runs on a fixed clock. Every SYNTHETIC
+// time it serves (research candles, recorder days and bars, Binance klines and
+// trades) starts at 12:00 UTC on a fixed day and then runs at real speed, so
+// the fixture's "today recorded up to two hours ago" never falls before
+// today's start (between 00:00 and 02:00 UTC it did, and the test failed).
+// The page reads its days from those served times, so its own clock is not
+// faked. The other tests keep the real clock (offset 0).
+const CLOCK_START = Date.UTC(2026, 11, 10, 12, 0, 0);
+let clockOffset = 0;
+const now = () => Date.now() + clockOffset;
+const fixClock = () => { clockOffset = CLOCK_START - Date.now(); };
 
 let server;
 let origin;
@@ -91,7 +102,7 @@ async function openDesk({ recorder = null, preferences, timeframe = "4h", count 
     if (url.pathname.endsWith("/klines")) {
       const interval = url.searchParams.get("interval");
       const ms = { "1m": M, "3m": 3 * M, "5m": 5 * M, "1h": 60 * M }[interval] ?? 4 * 3_600_000;
-      const last = Math.floor(Date.now() / ms) * ms;
+      const last = Math.floor(now() / ms) * ms;
       return json(Array.from({ length: 20 }, (_, i) => {
         const t = last - (19 - i) * ms;
         const open = 100 + i * 0.1;
@@ -110,7 +121,7 @@ const H = 3_600_000;
 function futuresBody(symbol = "BTCUSDT", interval = "4h", count = 30) {
   const step = interval === "1h" ? H : 4 * H;
   // SYNTHETIC: the research data ends at the last closed candle before now.
-  const start = Math.floor(Date.now() / step) * step - count * step;
+  const start = Math.floor(now() / step) * step - count * step;
   const iso = (ms) => new Date(ms).toISOString().replace(".000Z", "Z");
   const candle = (i, base = 100) => ({ open_time: iso(start + i * step), close_time: iso(start + (i + 1) * step), open: String(base + i * 0.1), high: String(base + i * 0.1 + 0.6), low: String(base + i * 0.1 - 0.4), close: String(base + i * 0.1 + 0.2), volume: "12.5" });
   return {
@@ -139,8 +150,8 @@ async function liveOn(page, sockets) {
   for (let wait = 0; wait < 50 && !ws(); wait += 1) await new Promise((resolve) => setTimeout(resolve, 100));
   const send = (data) => ws().send(JSON.stringify({ stream: "synthetic", data }));
   // The first update covers the snapshot (100) for Spot and Futures; later ones chain pu.
-  send({ e: "depthUpdate", E: Date.now(), U: 99, u: 102, pu: 98, b: [["99.98", "2"], ["99.97", "1"], ["98.2", "1"]], a: [["100.02", "4"], ["101.8", "1"]] });
-  for (let k = 0; k < 6; k += 1) send({ e: "aggTrade", p: (100 + (k % 3) * 0.01).toFixed(2), q: String(0.5 + k / 10), T: Date.now(), m: k % 2 === 0 });
+  send({ e: "depthUpdate", E: now(), U: 99, u: 102, pu: 98, b: [["99.98", "2"], ["99.97", "1"], ["98.2", "1"]], a: [["100.02", "4"], ["101.8", "1"]] });
+  for (let k = 0; k < 6; k += 1) send({ e: "aggTrade", p: (100 + (k % 3) * 0.01).toFixed(2), q: String(0.5 + k / 10), T: now(), m: k % 2 === 0 });
   return send;
 }
 const rangeOf = (text) => { const [, from, to] = text.match(/Showing candles (\d+)–(\d+)/); return { from: Number(from), to: Number(to), count: Number(to) - Number(from) + 1 }; };
@@ -148,8 +159,8 @@ const bm = (page) => page.locator(BM).evaluate((node) => ({ ...node.dataset, hei
 
 async function trade(send, n = 30, spread = 0.03) {
   for (let k = 0; k < n; k += 1) {
-    send({ e: "aggTrade", p: (100 + Math.sin(k) * spread).toFixed(2), q: String(0.2 + (k % 5) * 0.4), T: Date.now(), m: k % 2 === 0 });
-    send({ e: "depthUpdate", E: Date.now(), U: 103 + 2 * k, u: 104 + 2 * k, pu: 102 + 2 * k, b: [["99.98", String(2 + (k % 3))], ["99.9", "0.5"], ["99.5", "1.5"], ["99.2", "2"]], a: [["100.02", String(4 + (k % 2))], ["100.1", "0.7"], ["100.5", "1.2"], ["100.8", "2"]] });
+    send({ e: "aggTrade", p: (100 + Math.sin(k) * spread).toFixed(2), q: String(0.2 + (k % 5) * 0.4), T: now(), m: k % 2 === 0 });
+    send({ e: "depthUpdate", E: now(), U: 103 + 2 * k, u: 104 + 2 * k, pu: 102 + 2 * k, b: [["99.98", String(2 + (k % 3))], ["99.9", "0.5"], ["99.5", "1.5"], ["99.2", "2"]], a: [["100.02", String(4 + (k % 2))], ["100.1", "0.7"], ["100.5", "1.2"], ["100.8", "2"]] });
     await new Promise((resolve) => setTimeout(resolve, 60));
   }
 }
@@ -163,10 +174,10 @@ const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 // unverified, older days not pulled. Today's bars are OK up to two hours ago,
 // then GAP (not recorded yet); each OK bar has two rows at the fixture price.
 function syntheticRecorder({ requests }) {
-  const now = Date.now();
-  const today = Math.floor(now / DAY_MS) * DAY_MS;
-  const start = Math.floor(now / H) * H - 120 * H; // futuresBody(…, "1h", 120)
-  const recordedUntil = Math.floor(now / H) * H - 2 * H;
+  const at = now();
+  const today = Math.floor(at / DAY_MS) * DAY_MS;
+  const start = Math.floor(at / H) * H - 120 * H; // futuresBody(…, "1h", 120)
+  const recordedUntil = Math.floor(at / H) * H - 2 * H;
   const served = new Map();
   const handler = (url, json) => {
     requests.push(url.pathname + url.search);
@@ -197,7 +208,9 @@ function syntheticRecorder({ requests }) {
   return { handler, served, recordedUntil };
 }
 
-test("#705: Single footprint (Futures BTC 1h): recorded cells exactly as served, GAP hatched and never filled, not-pulled / unverified states, the recorded → live handover; requests within the limits", async () => {
+test("#705: Single footprint (Futures BTC 1h): recorded cells exactly as served, GAP hatched and never filled, not-pulled / unverified states, the recorded → live handover; requests within the limits", async (t) => {
+  fixClock();
+  t.after(() => { clockOffset = 0; });
   const requests = [];
   const recorder = syntheticRecorder({ requests });
   const { page, sockets } = await openDesk({ recorder: recorder.handler, market: "futures", timeframe: "1h", futures: futuresApi, width: 1440, preferences: { mode: "pro", visible: [], volume: false, signals: false, chartStyle: "footprint" } });
@@ -220,7 +233,7 @@ test("#705: Single footprint (Futures BTC 1h): recorded cells exactly as served,
       return [...document.querySelectorAll("#chart-container .footprint-cell")].filter((n) => gaps.some(([a, b]) => Number(n.getAttribute("x")) >= a && Number(n.getAttribute("x")) < b)).length;
     });
     assert.equal(cellsInGap, 0, "a GAP slot has no cells");
-    assert.match(drawn.status, /^recorded \(OF5\) — not evidence · 2 days drawn · \d+ days? not pulled yet — run recorder-pull · 1 unverified \(nothing drawn\) · Recorded days: 2 \(last \d{4}-\d{2}-\d{2}\)$/);
+    assert.match(drawn.status, /^recorded \(OF5\) — not evidence · 2 days drawn · \d+ days? not pulled yet — run recorder-pull · 1 day unverified \(nothing drawn\) · Recorded days: 2 \(last \d{4}-\d{2}-\d{2}\)$/);
     assert.match(drawn.handover, /^recorded until \d\d:\d\d UTC$/, "live off: no '| live'");
     // The handover line sits on the boundary of the first unrecorded candle (its GAP slot), not elsewhere.
     const placed = await page.evaluate(() => {
@@ -242,7 +255,7 @@ test("#705: Single footprint (Futures BTC 1h): recorded cells exactly as served,
       assert.ok(url.pathname.startsWith("/api/research/recorder/usdm/BTCUSDT/"));
     }
     const days = new Set(footprints.map((url) => url.searchParams.get("start").slice(0, 10)));
-    const today = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+    const today = Math.floor(now() / DAY_MS) * DAY_MS;
     assert.deepEqual([...days].sort(), [dayOf(today - DAY_MS), dayOf(today)]);
     assert.deepEqual(errors, []);
     await page.locator("#live-chip").click();

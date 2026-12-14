@@ -2,7 +2,7 @@
 import { CHART_STYLES } from "./chart-display.mjs";
 import { TF_PENDING, timeframeOptions } from "./timeframes.mjs";
 
-export function mountChartToolbar({ document, state, update, select, signals, served, live = () => [], futuresNoData = () => null }) {
+export function mountChartToolbar({ document, state, update, select, signals, served, live = () => [], futuresNoData = () => null, refused = () => null }) {
   const $ = (id) => document.getElementById(id);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -103,6 +103,15 @@ export function mountChartToolbar({ document, state, update, select, signals, se
         el.dataset.futuresData = "none";
         el.append(node("span", "no data", "interval-no-data-tag"));
         el.title = `${option.name}: no Futures research data served for this interval`;
+      }
+      // #713: an interval the research API refuses for this symbol (XAUUSDT, PAXG) is disabled with the API's reason.
+      const refusedReason = refused()?.get(option.id);
+      if (refusedReason !== undefined) {
+        el.disabled = true;
+        el.classList.add("interval-unavailable", "interval-refused");
+        el.dataset.refused = "true";
+        el.title = `${option.name}: ${refusedReason}`;
+        el.setAttribute("aria-label", `${option.name}: ${refusedReason}`);
       }
       return el;
     };
