@@ -130,7 +130,7 @@ def test_research_record_reads_pass_without_origin(docker_environment, path):
 @pytest.mark.parametrize(
     "path",
     [
-        "/api/research/recorder/spot/SOLUSDT/footprint",
+        "/api/research/recorder/spot/ADAUSDT/footprint",  # not in the ticks file
         "/api/research/recorder/coinm/BTCUSDT/book",
         "/api/research/recorder/usdm/BTCUSDT/raw",
         "/api/research/recorder/pull",

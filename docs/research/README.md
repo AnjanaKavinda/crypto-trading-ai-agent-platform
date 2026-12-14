@@ -1515,7 +1515,20 @@ The rules come from `owner-answer:orderflow-a-prereg`, with the build answers in
    .venv\Scripts\python -m trading_platform_api.research orderflow-storage
    ```
 
-   Post the storage report on #516. The full sandbox run is the same command with `--end 2023-12-31`, which is the default. It stops at the first refusal, and days already reduced (output sha256 matching the manifest) are skipped.
+   Post the storage report on #516. The full sandbox run is the same command with `--end 2023-12-31`, which is the default. It stops at the first refusal, and days already reduced (output sha256 matching the manifest) are skipped. A transient network error (no connection or DNS, a timeout, a broken response, or a 5xx) is retried 3 times, after 10 s, 60 s and 300 s, with any partial file removed first. If it still fails, that day is refused with `REFUSED <coin> <day>: NETWORK_UNAVAILABLE …` and nothing is recorded for it. Run the same command again to resume.
+
+**Provenance per day.** Each manifest line records `reducer` (`orderflow-a-reducer-v1`). Since #730 it also records `code_commit`, the checked-out commit. The command refuses to start when the commit cannot be read or a tracked file is modified. Lines written before #730 (the full run at `4019ed5`) have no `code_commit`.
+
+**Consistency gate (before Part 2 screening).** Part 2 must run this gate first and stop if it refuses:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-gate
+```
+
+- **What it checks.** It re-fetches and re-reduces a fixed sample of days with the current code. The sample is the 15th of the window's first, middle and last month (2021-01-15, 2022-06-15 and 2023-12-15) for each of the six coins: 18 coin-days, fixed before looking at any data. Each footprint's sha256 must equal its manifest line.
+- **Where it writes.** It works in `tmp/gate/`, removed afterwards. `footprints/` and the manifest are never changed.
+- **When it refuses.** It prints `REFUSED: CONSISTENCY_GATE_FAILED` and lists every coin-day with one of these reasons: `NOT_REDUCED`, `SOURCE_ZIP_CHANGED`, `ROW_CHANGED` or `OUTPUT_SHA256_MISMATCH`.
+- **Why the file name matters.** The gzip header records the file name, so the gate writes each footprint under the same base name as `footprints/<SYMBOL>/<day>.jsonl.gz`.
 
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 

@@ -1,0 +1,43 @@
+{
+  "exchange_info": {
+    "retrieved_at": "2026-12-14T16:40:17+00:00",
+    "sha256": "4dde296e67bab0c52f795e29d99eb10adadaa9a832a6c4b46c63ae6d03f77a3e",
+    "url": "https://fapi.binance.com/fapi/v1/exchangeInfo"
+  },
+  "label": "recorder symbol ticks (sourced; reference only, not evidence)",
+  "rule": "tick_size: exchange PRICE_FILTER, reference only. Rows: BTCUSDT/ETHUSDT fixed; every other symbol per UTC day, footprint = largest 1/2/5 x 10^k <= 0.02% of the previous day's close from the recorder's own data, book = 5 x footprint, recorded in each day's summary manifest (owner-answer:orderflow-a-build-rows)",
+  "symbols": {
+    "BNBUSDT": {
+      "rows": "per day from the previous close",
+      "tick_size": "0.01"
+    },
+    "BTCUSDT": {
+      "book_row": "5",
+      "footprint_row": "1",
+      "rows": "fixed since #699 (unchanged)",
+      "tick_size": "0.1"
+    },
+    "DOGEUSDT": {
+      "rows": "per day from the previous close",
+      "tick_size": "0.00001"
+    },
+    "ETHUSDT": {
+      "book_row": "0.5",
+      "footprint_row": "0.1",
+      "rows": "fixed since #699 (unchanged)",
+      "tick_size": "0.01"
+    },
+    "SOLUSDT": {
+      "rows": "per day from the previous close",
+      "tick_size": "0.01"
+    },
+    "XAUUSDT": {
+      "rows": "per day from the previous close",
+      "tick_size": "0.01"
+    },
+    "XRPUSDT": {
+      "rows": "per day from the previous close",
+      "tick_size": "0.0001"
+    }
+  }
+}

@@ -58,6 +58,7 @@ import io
 import json
 import os
 import shutil
+import time
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -467,6 +468,52 @@ def http_fetch(url: str, target: Path) -> None:
                 handle.write(chunk)
 
 
+RETRY_DELAYS = (10.0, 60.0, 300.0)  # seconds before retries 1, 2 and 3
+
+
+def _transient(exc: BaseException) -> bool:
+    """A network failure worth retrying: no connection (DNS included), a
+    read timeout, a broken response, or a 5xx from the archive."""
+    import httpx
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    return isinstance(
+        exc,
+        (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.ReadTimeout,
+            httpx.RemoteProtocolError,
+        ),
+    )
+
+
+def fetch_with_retry(
+    fetch: Fetch,
+    url: str,
+    target: Path,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """``fetch`` with up to 3 retries (10 s, 60 s, 300 s) on a transient
+    network error; a partial file is removed before each retry. Still failing:
+    ``NETWORK_UNAVAILABLE`` (the day is refused, nothing recorded)."""
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            fetch(url, target)
+            return
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            if not _transient(exc):
+                raise
+            if attempt == len(RETRY_DELAYS):
+                raise ReduceError(
+                    f"NETWORK_UNAVAILABLE: {url} failed {attempt + 1} times "
+                    f"(last: {type(exc).__name__}: {exc}); the day was not reduced"
+                ) from None
+            sleep(RETRY_DELAYS[attempt])
+
+
 def _file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -500,38 +547,24 @@ def _append(root: Path, entry: dict[str, Any]) -> None:
         os.fsync(handle.fileno())
 
 
-def archive_day(
-    root: Path,
+def _fetch_and_reduce(
+    tmp: Path,
     symbol: str,
     day: str,
-    previous_close: dict[str, Any] | None,
-    *,
-    fetch: Fetch = http_fetch,
-    graduation: Path | None = None,
-    graduation_sha256: str | None = None,
-    floor: int = FLOOR_BYTES,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Fetch, verify, reduce and record one archive day; the zip is deleted."""
-    if symbol not in COINS:
-        raise ReduceError(f"{symbol} is not a study coin")
-    check_sealed(day, graduation, graduation_sha256)
-    done = reduced(root).get((symbol, day))
-    if done is not None:
-        output = root / done["output"]
-        if output.is_file() and _file_sha256(output) == done["output_sha256"]:
-            return {**done, "status": "ALREADY_REDUCED"}
-    free = check_floor(root, floor)
-    close = None if previous_close is None else Decimal(str(previous_close["close"]))
-    row = row_for(symbol, close)
-    tmp = root / "tmp"
+    row: Decimal,
+    output: Path,
+    fetch: Fetch,
+    sleep: Callable[[float], None],
+) -> tuple[str, str, DayReducer, str, int]:
+    """Fetch and verify one archive day in ``tmp``, reduce it to ``output``;
+    the zip and its checksum are always deleted."""
     tmp.mkdir(parents=True, exist_ok=True)
     name = f"{symbol}-aggTrades-{day}.zip"
     url = f"{ARCHIVE}/{symbol}/{name}"
     zip_path, check_path = tmp / name, tmp / f"{name}.CHECKSUM"
     try:
-        fetch(f"{url}.CHECKSUM", check_path)
-        fetch(url, zip_path)
+        fetch_with_retry(fetch, f"{url}.CHECKSUM", check_path, sleep)
+        fetch_with_retry(fetch, url, zip_path, sleep)
         expected = check_path.read_text("utf-8").split()[0].strip().lower()
         actual = _file_sha256(zip_path)
         if actual != expected:
@@ -543,15 +576,49 @@ def archive_day(
             with archive.open(members[0]) as raw:
                 text = io.TextIOWrapper(raw, encoding="utf-8")
                 reducer = reduce_day(csv_trades(text), symbol, day, row)
-        output = root / "footprints" / symbol / f"{day}.jsonl.gz"
         digest, size = write_footprint(reducer, output)
     finally:
         zip_path.unlink(missing_ok=True)
         check_path.unlink(missing_ok=True)
+    return url, actual, reducer, digest, size
+
+
+def archive_day(
+    root: Path,
+    symbol: str,
+    day: str,
+    previous_close: dict[str, Any] | None,
+    *,
+    fetch: Fetch = http_fetch,
+    sleep: Callable[[float], None] = time.sleep,
+    graduation: Path | None = None,
+    graduation_sha256: str | None = None,
+    floor: int = FLOOR_BYTES,
+    now: datetime | None = None,
+    code_commit: str | None = None,
+) -> dict[str, Any]:
+    """Fetch, verify, reduce and record one archive day; the zip is deleted.
+    ``code_commit`` (the checked-out commit) is recorded on the manifest line."""
+    if symbol not in COINS:
+        raise ReduceError(f"{symbol} is not a study coin")
+    check_sealed(day, graduation, graduation_sha256)
+    done = reduced(root).get((symbol, day))
+    if done is not None:
+        output = root / done["output"]
+        if output.is_file() and _file_sha256(output) == done["output_sha256"]:
+            return {**done, "status": "ALREADY_REDUCED"}
+    free = check_floor(root, floor)
+    close = None if previous_close is None else Decimal(str(previous_close["close"]))
+    row = row_for(symbol, close)
+    output = root / "footprints" / symbol / f"{day}.jsonl.gz"
+    url, actual, reducer, digest, size = _fetch_and_reduce(
+        root / "tmp", symbol, day, row, output, fetch, sleep
+    )
     entry = {
         "label": LABEL,
         "study": STUDY_ID,
         "reducer": REDUCER_VERSION,
+        "code_commit": code_commit,
         "symbol": symbol,
         "day": day,
         "source": {"kind": "binance-archive", "url": url, "zip_sha256": actual},
@@ -620,6 +687,77 @@ def storage_report(root: Path) -> dict[str, Any]:
         "total_bytes": sum(i["bytes"] for i in per.values()),
         "drive_free_bytes": None if usage is None else usage.free,
         "floor_bytes": FLOOR_BYTES,
+    }
+
+
+# ---- the consistency gate (before Part 2 screening) ------------------------------
+
+# Fixed before looking at any data: the 15th of the sandbox window's first,
+# middle (18th) and last month, for every coin.
+GATE_DAYS = ("2021-01-15", "2022-06-15", "2023-12-15")
+
+
+def consistency_gate(
+    root: Path,
+    *,
+    fetch: Fetch = http_fetch,
+    sleep: Callable[[float], None] = time.sleep,
+    floor: int = FLOOR_BYTES,
+    symbols: Iterable[str] = COINS,
+    days: Iterable[str] = GATE_DAYS,
+) -> dict[str, Any]:
+    """Re-reduce the fixed sample with the current code and require each
+    footprint's sha256 to equal its manifest line; otherwise refuse, listing
+    the days. Nothing in ``footprints/`` or the manifest is changed."""
+    check_floor(root, floor)
+    done = reduced(root)
+    work = root / "tmp" / "gate"
+    checked: list[dict[str, Any]] = []
+    problems: list[str] = []
+    try:
+        for symbol in symbols:
+            for day in days:
+                entry = done.get((symbol, day))
+                if entry is None:
+                    problems.append(f"{symbol} {day} NOT_REDUCED")
+                    continue
+                close = entry.get("previous_close")
+                row = row_for(
+                    symbol, None if close is None else Decimal(str(close["close"]))
+                )
+                # The same base name as footprints/<SYMBOL>/<day>.jsonl.gz:
+                # the gzip header records the file name, so it must match.
+                output = work / symbol / f"{day}.jsonl.gz"
+                _, zip_sha256, _, digest, _ = _fetch_and_reduce(
+                    work, symbol, day, row, output, fetch, sleep
+                )
+                output.unlink(missing_ok=True)
+                item = {
+                    "symbol": symbol,
+                    "day": day,
+                    "manifest_sha256": entry["output_sha256"],
+                    "current_sha256": digest,
+                    "manifest_code_commit": entry.get("code_commit"),
+                }
+                checked.append(item)
+                if zip_sha256 != entry["source"]["zip_sha256"]:
+                    problems.append(f"{symbol} {day} SOURCE_ZIP_CHANGED")
+                elif _amount(row) != entry["row"]:
+                    problems.append(f"{symbol} {day} ROW_CHANGED")
+                elif digest != entry["output_sha256"]:
+                    problems.append(f"{symbol} {day} OUTPUT_SHA256_MISMATCH")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if problems:
+        raise ReduceError(
+            "CONSISTENCY_GATE_FAILED: the current reducer does not reproduce "
+            "the manifest for " + "; ".join(problems)
+        )
+    return {
+        "status": "CONSISTENT",
+        "reducer": REDUCER_VERSION,
+        "days_rule": "the 15th of the window's first, middle and last month",
+        "checked": checked,
     }
 
 

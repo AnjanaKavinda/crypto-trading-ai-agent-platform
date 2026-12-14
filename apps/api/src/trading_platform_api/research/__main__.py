@@ -378,6 +378,11 @@ def _parser() -> argparse.ArgumentParser:
         "orderflow-storage", help="Track A: reduced bytes per coin-day, from the files."
     )
     storage.add_argument("--data-dir", type=Path, default=None)
+    gate = commands.add_parser(
+        "orderflow-gate",
+        help="Track A: re-reduce the fixed sample days and require identical sha256.",
+    )
+    gate.add_argument("--data-dir", type=Path, default=None)
 
     puller = commands.add_parser(
         "recorder-pull",
@@ -693,6 +698,19 @@ def main(argv: list[str] | None = None) -> int:
         return run_recorder_pull_command(args)
     if args.command == "orderflow-reduce":
         return run_orderflow_reduce_command(args)
+    if args.command == "orderflow-gate":
+        from trading_platform_api.research.orderflow_reduce import (
+            ReduceError,
+            consistency_gate,
+            data_dir,
+        )
+
+        try:
+            print(json.dumps(consistency_gate(data_dir(args.data_dir)), indent=2))
+        except ReduceError as exc:
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if args.command == "orderflow-storage":
         from trading_platform_api.research.orderflow_reduce import (
             ReduceError,
@@ -1045,6 +1063,9 @@ def run_orderflow_reduce_command(args: argparse.Namespace) -> int:
     from datetime import date as date_type
     from datetime import timedelta as delta
 
+    import httpx
+
+    from trading_platform_api.research import provenance
     from trading_platform_api.research.orderflow_reduce import (
         COINS,
         FIXED_ROWS,
@@ -1056,7 +1077,10 @@ def run_orderflow_reduce_command(args: argparse.Namespace) -> int:
 
     try:
         root = data_dir(args.data_dir)
-    except ReduceError as exc:
+        commit = provenance.code_commit(
+            provenance.run_git(Path(__file__).resolve().parent)
+        )
+    except (ReduceError, provenance.ProvenanceError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
@@ -1081,8 +1105,10 @@ def run_orderflow_reduce_command(args: argparse.Namespace) -> int:
                     None if symbol in FIXED_ROWS else closes.get(day),
                     graduation=args.graduation_record,
                     graduation_sha256=args.graduation_sha256,
+                    code_commit=commit,
                 )
-            except (ReduceError, OSError, ValueError) as exc:
+            except (ReduceError, OSError, ValueError, httpx.HTTPError) as exc:
+                # a non-transient HTTP error (e.g. 404) is a clean refusal too
                 print(f"REFUSED {symbol} {day}: {exc}", file=sys.stderr)
                 return 1
             print(
