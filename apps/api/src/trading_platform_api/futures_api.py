@@ -57,18 +57,21 @@ REQUIRED = ("klines", "premium", "funding")
 XAU_SYMBOL = "XAUUSDT"
 XAU_FOLDER = "xau-forward"
 XAU_INTERVALS = ("1h", "1d")
-# The OF5 recorder covers these symbols only (recorder/runner.py).
-ORDER_FLOW_SYMBOLS = ("BTCUSDT", "ETHUSDT")
 
 
 def order_flow(symbol: str) -> dict[str, Any]:
-    """Whether the OF5 recorder records order flow for ``symbol`` (#713)."""
-    if symbol in ORDER_FLOW_SYMBOLS:
+    """Whether the OF5 recorder can record order flow for ``symbol`` (#713):
+    BTCUSDT, ETHUSDT and the symbols in recorder-symbol-ticks.json (#516)."""
+    from trading_platform_api.recorder.symbols import allowed
+
+    covered = allowed()
+    if symbol in covered:
         return {"recorded": True, "reason": None}
     return {
         "recorded": False,
-        "reason": "ORDER_FLOW_NOT_RECORDED (the recorder covers BTCUSDT and "
-        "ETHUSDT only)",
+        "reason": "ORDER_FLOW_NOT_RECORDED (the recorder covers "
+        + " and ".join(covered)
+        + " only)",
     }
 
 

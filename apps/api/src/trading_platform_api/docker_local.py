@@ -14,6 +14,7 @@ from sqlalchemy.engine import URL
 from starlette.requests import Request
 
 from trading_platform_api.config import AppSettings, load_app_settings
+from trading_platform_api.recorder.symbols import allowed
 
 PROXY_HEADER = "x-local-proxy-secret"
 IMAGE_MARKER = Path("/usr/local/share/trading-platform/docker-local")
@@ -37,6 +38,8 @@ ORIGINLESS_GET_PATHS = frozenset(
     }
 )
 _UUID = r"[0-9A-Fa-f-]{32,36}"
+# The recorder allow-list: BTCUSDT, ETHUSDT and recorder-symbol-ticks.json (#516).
+_RECORDED = "|".join(re.escape(s) for s in allowed())
 ORIGINLESS_GET_PATTERNS = tuple(
     re.compile(pattern)
     for pattern in (
@@ -49,8 +52,8 @@ ORIGINLESS_GET_PATTERNS = tuple(
         rf"/api/research/signal-outcomes(/{_UUID}|/scoreboard)?",
         r"/api/research/futures/(symbols|[A-Z0-9]{2,20})",
         r"/api/research/gold/PAXGUSDT",
-        r"/api/research/recorder/(spot|usdm)/(BTCUSDT|ETHUSDT)/(footprint|book)",
-        r"/api/research/recorder/usdm/(BTCUSDT|ETHUSDT)/liquidations",
+        rf"/api/research/recorder/(spot|usdm)/({_RECORDED})/(footprint|book)",
+        rf"/api/research/recorder/usdm/({_RECORDED})/liquidations",
     )
 )
 

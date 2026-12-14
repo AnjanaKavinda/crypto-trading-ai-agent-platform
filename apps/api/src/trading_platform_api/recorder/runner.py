@@ -47,15 +47,19 @@ def _streams(symbols: tuple[str, ...], suffixes: tuple[str, ...]) -> str:
     return "/".join(f"{s.lower()}@{suffix}" for s in symbols for suffix in suffixes)
 
 
-def connections(symbols: tuple[str, ...] = SYMBOLS) -> tuple[Connection, ...]:
+def connections(
+    symbols: tuple[str, ...] = SYMBOLS, spot_symbols: tuple[str, ...] | None = None
+) -> tuple[Connection, ...]:
     """Public stream URLs. USDⓈ-M serves trades, mark price and forced orders
-    on ``/market`` and the order book on ``/public``."""
+    on ``/market`` and the order book on ``/public``. ``symbols`` are the
+    perpetual symbols; Spot records ``spot_symbols`` (default: the same)."""
+    spot = symbols if spot_symbols is None else spot_symbols
     return (
         Connection(
             "spot",
             "spot",
             "wss://stream.binance.com:9443/stream?streams="
-            + _streams(symbols, ("aggTrade", "depth@100ms")),
+            + _streams(spot, ("aggTrade", "depth@100ms")),
             True,
         ),
         Connection(
@@ -95,17 +99,22 @@ class Recorder:
         fetch_snapshot: SnapshotFetcher,
         *,
         symbols: tuple[str, ...] = SYMBOLS,
+        spot_symbols: tuple[str, ...] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.store = store
         self.fetch_snapshot = fetch_snapshot
         self.symbols = symbols
+        self.market_symbols = {
+            "spot": symbols if spot_symbols is None else spot_symbols,
+            "usdm": symbols,
+        }
         self.clock = clock
-        self.connections = connections(symbols)
+        self.connections = connections(symbols, spot_symbols)
         self.books = {
             (market, symbol): DepthSequencer(market)
-            for market in ("spot", "usdm")
-            for symbol in symbols
+            for market, chosen in self.market_symbols.items()
+            for symbol in chosen
         }
         self.conn_status = {c.name: "CONNECTING" for c in self.connections}
         self.last_message: dict[str, str] = {}
@@ -168,13 +177,13 @@ class Recorder:
         self.conn_status[conn.name] = "DISCONNECTED"
         self._gap(conn.market, None, f"DISCONNECTED {reason}"[:200], conn.name)
         if conn.depth:
-            for symbol in self.symbols:
+            for symbol in self.market_symbols[conn.market]:
                 self.books[(conn.market, symbol)].reset()
 
     def connected(self, conn: Connection) -> None:
         self.conn_status[conn.name] = "CONNECTED"
         if conn.depth:
-            for symbol in self.symbols:
+            for symbol in self.market_symbols[conn.market]:
                 self.resync(conn.market, symbol)
 
     # ---- snapshots --------------------------------------------------------
