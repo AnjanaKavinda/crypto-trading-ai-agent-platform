@@ -3,10 +3,13 @@
 // for a record's evidence. Actionable and research signals are separate;
 // NO_TRADE and its reason codes show when nothing qualifies. Off until the
 // owner turns SIGNALS on. Read-only: no order path, levels are SIMULATED.
-import { readSignal, readSignals, SIGNAL_STAGES, SIGNAL_TIMEFRAMES } from "./signals-api.mjs";
+// The chosen signal's position (GET /api/signals/{id}/position, #733) is
+// listed here and handed to the chart as its position box (onPosition).
+import { positionRows, positionView, chartHint } from "./signal-box.mjs";
+import { readSignal, readSignalPosition, readSignals, SIGNAL_STAGES, SIGNAL_TIMEFRAMES } from "./signals-api.mjs";
 import { evidenceView, signalsView } from "./signals-view.mjs";
 
-export function mountSignalsPanel({ document, state, setSignals, fetcher = globalThis.fetch }) {
+export function mountSignalsPanel({ document, state, setSignals, fetcher = globalThis.fetch, onPosition = () => {} }) {
   const $ = (id) => document.getElementById(id);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -60,16 +63,25 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
   const openEvidence = async (id) => {
     selectedId = id;
     detail = { loading: true };
+    onPosition(null);
     render();
+    const position = readSignalPosition(fetcher, id).then((body) => positionView(body, id), (failure) => ({ error: `Position unavailable — ${failure.message}` }));
     try {
       const signal = await readSignal(fetcher, id);
       if (selectedId !== id) return;
-      detail = { view: evidenceView(signal) };
+      detail = { view: evidenceView(signal), position: { loading: true } };
     } catch (failure) {
       if (selectedId !== id) return;
       detail = { error: failure.message };
     }
     render();
+    if (detail.view) {
+      const view = await position;
+      if (selectedId !== id || !detail.view) return;
+      detail = { ...detail, position: view };
+      onPosition(view.error ? null : view);
+      render();
+    }
     $("signal-evidence")?.focus({ preventScroll: true });
   };
 
@@ -152,7 +164,33 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
     aside.append(node("h4", "Indicator values on the signal candle"));
     aside.append(view.indicators?.length ? fieldList(view.indicators) : node("p", "No indicator values recorded.", "card-note"));
     aside.append(node("h4", "SIMULATED levels — not an order"), fieldList(view.simulated), node("p", view.costs, "card-note"), fieldList(view.record));
+    aside.append(renderPosition(detail.position));
     return aside;
+  };
+
+  // The position view (#733): what the frozen rule did after this signal.
+  const renderPosition = (position) => {
+    const section = node("section", undefined, "signal-position");
+    section.id = "signal-position";
+    section.append(node("h4", "Position — SIMULATED, RESEARCH — not an order"));
+    if (!position || position.loading) { section.append(node("p", "Reading the signal's position…", "card-note")); return section; }
+    if (position.error) { section.append(node("p", position.error, "error-text")); return section; }
+    const status = node("p", `${position.notice} · ${position.stage}`, "signal-position-notice");
+    section.append(status, fieldList(positionRows(position)), node("p", chartHint(position), "card-note signal-position-hint"));
+    const expectations = position.expectations;
+    section.append(node("h4", "Tested expectations"));
+    if (expectations.available) {
+      section.append(fieldList(expectations.rows));
+      if (expectations.source) {
+        const link = node("a", "Ledger source", "signal-position-source");
+        link.href = expectations.source;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        section.append(link);
+      }
+    } else section.append(node("p", expectations.text, "card-note signal-expectations-unavailable"));
+    if (expectations.label) section.append(node("p", expectations.label, "card-note"));
+    return section;
   };
 
   // Re-rendering keeps keyboard focus on the control that had it.

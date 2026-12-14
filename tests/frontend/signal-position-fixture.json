@@ -1,0 +1,3304 @@
+{
+ "_note": "SYNTHETIC test fixture: GET /api/signals/{id}/position bodies produced by the #733 backend code (signal_position.signal_position) from SYNTHETIC candles, signals, C-111 outcomes, ledger row and report built with the tests/backend helpers. Not market data and not research results. Every sha256 digest is replaced by a placeholder 64-hex value (repeated pattern) so no high-entropy string is committed.",
+ "openStop": {
+  "now": "2026-10-16T01:00:00+00:00",
+  "candles": [
+   {
+    "open_time": "2026-09-12T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-13T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-14T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-15T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-16T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-17T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-18T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-19T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-20T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-21T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-22T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-23T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-24T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-25T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-26T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-27T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-28T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-29T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-30T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-01T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-02T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-03T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-04T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-05T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-06T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-07T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-08T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-09T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-11T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-12T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "89",
+    "close": "90"
+   },
+   {
+    "open_time": "2026-10-13T00:00:00+00:00",
+    "open": "90",
+    "high": "91",
+    "low": "89",
+    "close": "90"
+   },
+   {
+    "open_time": "2026-10-14T00:00:00+00:00",
+    "open": "91",
+    "high": "92",
+    "low": "90",
+    "close": "91"
+   },
+   {
+    "open_time": "2026-10-15T00:00:00+00:00",
+    "open": "92",
+    "high": "93",
+    "low": "91",
+    "close": "92"
+   }
+  ],
+  "signal": {
+   "actionable": false,
+   "approval_authorized": false,
+   "candle_close_time": "2026-10-13T00:00:00.000000Z",
+   "content_sha256": "0303030303030303030303030303030303030303030303030303030303030303",
+   "contract_id": "C-110",
+   "created_at": "2026-10-13T01:00:00.000000Z",
+   "data_fresh": true,
+   "data_quality_status": "VALID",
+   "dataset_sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+   "execution_authorized": false,
+   "fee_bps": "10",
+   "indicator_values": [
+    {
+     "name": "close",
+     "value": "90"
+    },
+    {
+     "name": "stop_distance",
+     "value": "5.428571428571428571428571429"
+    }
+   ],
+   "market": "spot",
+   "operating_mode": "RESEARCH",
+   "origin": "SIGNAL_ENGINE",
+   "profile": "PERSONAL_RESEARCH",
+   "qualification_authorized": false,
+   "reason_codes": [
+    "RESEARCH_ONLY_STAGE_FORWARD_TESTING"
+   ],
+   "schema_version": "1",
+   "side": "BUY",
+   "signal_id": "437ba915-012f-5d75-8365-fa1ce017ebd2",
+   "simulated_entry": "90.045",
+   "simulated_size_fraction": "1",
+   "simulated_stop": "84.61642857142857142857142857",
+   "simulated_target": null,
+   "simulation_label": "SIMULATED",
+   "slippage_bps": "5",
+   "snapshot_id": "synthetic",
+   "strategy_id": "bb-reversion-1d",
+   "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+   "strategy_version": "1",
+   "symbol": "BTCUSDT",
+   "timeframe": "1d",
+   "validation_stage": "FORWARD_TESTING",
+   "label": "RESEARCH_NOT_ACTIONABLE"
+  },
+  "position": {
+   "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+   "notice": "RESEARCH — not an order",
+   "simulation_label": "SIMULATED",
+   "computed_at": "2026-10-16T01:00:00+00:00",
+   "signal": {
+    "signal_id": "437ba915-012f-5d75-8365-fa1ce017ebd2",
+    "strategy_id": "bb-reversion-1d",
+    "strategy_version": "1",
+    "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+    "market": "spot",
+    "symbol": "BTCUSDT",
+    "timeframe": "1d",
+    "side": "BUY",
+    "validation_stage": "FORWARD_TESTING",
+    "signal_close_time": "2026-10-13T00:00:00+00:00",
+    "fee_bps": "10",
+    "slippage_bps": "5"
+   },
+   "strategy": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "stopless": false,
+    "trailing_stop": false,
+    "max_bars_held": 20,
+    "target_defined": false,
+    "target_level_at_fill": null,
+    "exit_rule_text": "exit at the next open after a close at or above the middle Bollinger band (SMA20), or after 20 bars held",
+    "rule_exit_is_price_level": true
+   },
+   "position": {
+    "status": "OPEN",
+    "reason": null,
+    "detail": null,
+    "label": "SIMULATED position replayed from the frozen strategy rule; RESEARCH — not an order",
+    "entry": {
+     "entry_time": "2026-10-13T00:00:00+00:00",
+     "entry_fill": "90.0450",
+     "fill_convention": "next candle open x (1 + slippage), the backtest's fill",
+     "stopless": false,
+     "stop_at_fill": "84.61642857142857142857142857",
+     "stop_distance_at_fill": "5.428571428571428571428571429",
+     "r_levels": {
+      "1R": "95.47357142857142857142857143",
+      "2R": "100.9021428571428571428571429"
+     },
+     "r_levels_label": "reference, not a target",
+     "target_level_at_fill": null
+    },
+    "open": {
+     "bars_held": 3,
+     "latest_candle_open_time": "2026-10-15T00:00:00+00:00",
+     "latest_close": "92",
+     "unrealised_return": "0.020689655172413793103448275",
+     "unrealised_label": "unrealised, marked to the last closed candle's close, net of entry costs only (entry slippage and fee; no exit costs; funding not included), per 1 unit of notional invested",
+     "trailing_stop_now": null,
+     "trailing_stop_label": null,
+     "rule_exit_level": "98.15",
+     "rule_exit_level_candle_open_time": "2026-10-15T00:00:00+00:00",
+     "rule_exit_reason": null,
+     "rule_indicators_now": null,
+     "exit_pending_next_open": false
+    },
+    "exit": null,
+    "levels_reason": null
+   },
+   "tested_expectations": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "detail": null,
+    "label": "tested in a recorded study: pooled trades after costs, 1x; history, not a forecast",
+    "trades": 40,
+    "win_rate": "0.35",
+    "average_win": "0.09",
+    "average_loss": "-0.03",
+    "expectancy": "0.012",
+    "expectancy_definition": "mean net return per trade at 1x, after costs",
+    "report_sha256": "3838383838383838383838383838383838383838383838383838383838383838",
+    "report_path": "synthetic-report.json",
+    "candidate_id": "C7",
+    "set": "S1",
+    "set_symbols": [
+     "BTCUSDT"
+    ],
+    "period": {
+     "development_start": "2021-09-30",
+     "development_end": "2025-05-11"
+    },
+    "set_start": "2021-09-30",
+    "set_end": "2025-05-11",
+    "ledger": {
+     "seq": 1,
+     "study_id": "synthetic-study",
+     "verdict": "FAIL",
+     "source": "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-1"
+    }
+   },
+   "authority": {
+    "qualification_authorized": false,
+    "approval_authorized": false,
+    "execution_authorized": false
+   }
+  }
+ },
+ "openStopless": {
+  "now": "2026-10-16T01:00:00+00:00",
+  "candles": [
+   {
+    "open_time": "2026-08-17T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-18T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-19T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-20T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-21T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-22T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-23T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-24T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-25T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-26T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-27T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-28T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-29T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-30T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-31T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-01T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-02T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-03T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-04T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-05T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-06T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-07T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-08T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-09T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-11T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-12T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-13T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-14T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-15T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-16T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-17T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-18T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-19T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-20T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-21T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-22T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-23T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-24T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-25T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-26T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-27T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-28T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-29T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-30T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-01T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-02T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-03T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-04T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-05T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-06T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-07T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-08T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-09T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-11T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-12T00:00:00+00:00",
+    "open": "101",
+    "high": "102",
+    "low": "100",
+    "close": "101"
+   },
+   {
+    "open_time": "2026-10-13T00:00:00+00:00",
+    "open": "102",
+    "high": "103",
+    "low": "101",
+    "close": "102"
+   },
+   {
+    "open_time": "2026-10-14T00:00:00+00:00",
+    "open": "103",
+    "high": "104",
+    "low": "102",
+    "close": "103"
+   },
+   {
+    "open_time": "2026-10-15T00:00:00+00:00",
+    "open": "104",
+    "high": "105",
+    "low": "103",
+    "close": "104"
+   }
+  ],
+  "signal": {
+   "actionable": false,
+   "approval_authorized": false,
+   "candle_close_time": "2026-10-13T00:00:00.000000Z",
+   "content_sha256": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+   "contract_id": "C-110",
+   "created_at": "2026-10-13T01:00:00.000000Z",
+   "data_fresh": true,
+   "data_quality_status": "VALID",
+   "dataset_sha256": "5656565656565656565656565656565656565656565656565656565656565656",
+   "execution_authorized": false,
+   "fee_bps": "10",
+   "indicator_values": [
+    {
+     "name": "close",
+     "value": "101"
+    }
+   ],
+   "market": "spot",
+   "operating_mode": "RESEARCH",
+   "origin": "SIGNAL_ENGINE",
+   "profile": "PERSONAL_RESEARCH",
+   "qualification_authorized": false,
+   "reason_codes": [
+    "RESEARCH_ONLY_STAGE_FORWARD_TESTING"
+   ],
+   "schema_version": "1",
+   "side": "BUY",
+   "signal_id": "33b4d629-7683-5f3f-9f0c-aa4934bf04a4",
+   "simulated_entry": "101.0505",
+   "simulated_size_fraction": "1",
+   "simulated_stop": null,
+   "simulated_target": null,
+   "simulation_label": "SIMULATED",
+   "slippage_bps": "5",
+   "snapshot_id": "synthetic",
+   "strategy_id": "ema-cross-1d",
+   "strategy_sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+   "strategy_version": "1",
+   "symbol": "BTCUSDT",
+   "timeframe": "1d",
+   "validation_stage": "FORWARD_TESTING",
+   "label": "RESEARCH_NOT_ACTIONABLE"
+  },
+  "position": {
+   "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+   "notice": "RESEARCH — not an order",
+   "simulation_label": "SIMULATED",
+   "computed_at": "2026-10-16T01:00:00+00:00",
+   "signal": {
+    "signal_id": "33b4d629-7683-5f3f-9f0c-aa4934bf04a4",
+    "strategy_id": "ema-cross-1d",
+    "strategy_version": "1",
+    "strategy_sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d",
+    "market": "spot",
+    "symbol": "BTCUSDT",
+    "timeframe": "1d",
+    "side": "BUY",
+    "validation_stage": "FORWARD_TESTING",
+    "signal_close_time": "2026-10-13T00:00:00+00:00",
+    "fee_bps": "10",
+    "slippage_bps": "5"
+   },
+   "strategy": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "stopless": true,
+    "trailing_stop": false,
+    "max_bars_held": null,
+    "target_defined": false,
+    "target_level_at_fill": null,
+    "exit_rule_text": "exit at the next open after EMA20 crosses below EMA50",
+    "rule_exit_is_price_level": false
+   },
+   "position": {
+    "status": "OPEN",
+    "reason": null,
+    "detail": null,
+    "label": "SIMULATED position replayed from the frozen strategy rule; RESEARCH — not an order",
+    "entry": {
+     "entry_time": "2026-10-13T00:00:00+00:00",
+     "entry_fill": "102.0510",
+     "fill_convention": "next candle open x (1 + slippage), the backtest's fill",
+     "stopless": true,
+     "stop_at_fill": null,
+     "stop_distance_at_fill": null,
+     "r_levels": null,
+     "r_levels_label": null,
+     "target_level_at_fill": null
+    },
+    "open": {
+     "bars_held": 3,
+     "latest_candle_open_time": "2026-10-15T00:00:00+00:00",
+     "latest_close": "104",
+     "unrealised_return": "0.018079195696269512302672193",
+     "unrealised_label": "unrealised, marked to the last closed candle's close, net of entry costs only (entry slippage and fee; no exit costs; funding not included), per 1 unit of notional invested",
+     "trailing_stop_now": null,
+     "trailing_stop_label": null,
+     "rule_exit_level": null,
+     "rule_exit_level_candle_open_time": null,
+     "rule_exit_reason": "NOT_A_PRICE_LEVEL",
+     "rule_indicators_now": {
+      "EMA20": "100.8659149222803255845043988",
+      "EMA50": "100.3770773403480546993356147"
+     },
+     "exit_pending_next_open": false
+    },
+    "exit": null,
+    "levels_reason": null
+   },
+   "tested_expectations": {
+    "status": "UNAVAILABLE",
+    "reason": "NO_RECORDED_REPORT",
+    "detail": null,
+    "label": "tested in a recorded study: pooled trades after costs, 1x; history, not a forecast"
+   },
+   "authority": {
+    "qualification_authorized": false,
+    "approval_authorized": false,
+    "execution_authorized": false
+   }
+  }
+ },
+ "closedStop": {
+  "now": "2026-10-16T01:00:00+00:00",
+  "candles": [
+   {
+    "open_time": "2026-09-11T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-12T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-13T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-14T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-15T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-16T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-17T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-18T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-19T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-20T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-21T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-22T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-23T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-24T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-25T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-26T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-27T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-28T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-29T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-30T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-01T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-02T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-03T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-04T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-05T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-06T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-07T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-08T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-09T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-11T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "89",
+    "close": "90"
+   },
+   {
+    "open_time": "2026-10-12T00:00:00+00:00",
+    "open": "90",
+    "high": "91",
+    "low": "79",
+    "close": "80"
+   },
+   {
+    "open_time": "2026-10-13T00:00:00+00:00",
+    "open": "70",
+    "high": "71",
+    "low": "69",
+    "close": "70"
+   },
+   {
+    "open_time": "2026-10-14T00:00:00+00:00",
+    "open": "70",
+    "high": "71",
+    "low": "69",
+    "close": "70"
+   },
+   {
+    "open_time": "2026-10-15T00:00:00+00:00",
+    "open": "70",
+    "high": "71",
+    "low": "69",
+    "close": "70"
+   }
+  ],
+  "signal": {
+   "actionable": false,
+   "approval_authorized": false,
+   "candle_close_time": "2026-10-12T00:00:00.000000Z",
+   "content_sha256": "7474747474747474747474747474747474747474747474747474747474747474",
+   "contract_id": "C-110",
+   "created_at": "2026-10-12T01:00:00.000000Z",
+   "data_fresh": true,
+   "data_quality_status": "VALID",
+   "dataset_sha256": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b",
+   "execution_authorized": false,
+   "fee_bps": "10",
+   "indicator_values": [
+    {
+     "name": "close",
+     "value": "90"
+    },
+    {
+     "name": "stop_distance",
+     "value": "5.428571428571428571428571429"
+    }
+   ],
+   "market": "spot",
+   "operating_mode": "RESEARCH",
+   "origin": "SIGNAL_ENGINE",
+   "profile": "PERSONAL_RESEARCH",
+   "qualification_authorized": false,
+   "reason_codes": [
+    "RESEARCH_ONLY_STAGE_FORWARD_TESTING"
+   ],
+   "schema_version": "1",
+   "side": "BUY",
+   "signal_id": "bcf5ccfa-579a-5278-80cc-7b4e946dd4d0",
+   "simulated_entry": "90.045",
+   "simulated_size_fraction": "1",
+   "simulated_stop": "84.61642857142857142857142857",
+   "simulated_target": null,
+   "simulation_label": "SIMULATED",
+   "slippage_bps": "5",
+   "snapshot_id": "synthetic",
+   "strategy_id": "bb-reversion-1d",
+   "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+   "strategy_version": "1",
+   "symbol": "BTCUSDT",
+   "timeframe": "1d",
+   "validation_stage": "FORWARD_TESTING",
+   "label": "RESEARCH_NOT_ACTIONABLE"
+  },
+  "position": {
+   "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+   "notice": "RESEARCH — not an order",
+   "simulation_label": "SIMULATED",
+   "computed_at": "2026-10-16T01:00:00+00:00",
+   "signal": {
+    "signal_id": "bcf5ccfa-579a-5278-80cc-7b4e946dd4d0",
+    "strategy_id": "bb-reversion-1d",
+    "strategy_version": "1",
+    "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+    "market": "spot",
+    "symbol": "BTCUSDT",
+    "timeframe": "1d",
+    "side": "BUY",
+    "validation_stage": "FORWARD_TESTING",
+    "signal_close_time": "2026-10-12T00:00:00+00:00",
+    "fee_bps": "10",
+    "slippage_bps": "5"
+   },
+   "strategy": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "stopless": false,
+    "trailing_stop": false,
+    "max_bars_held": 20,
+    "target_defined": false,
+    "target_level_at_fill": null,
+    "exit_rule_text": "exit at the next open after a close at or above the middle Bollinger band (SMA20), or after 20 bars held",
+    "rule_exit_is_price_level": true
+   },
+   "position": {
+    "status": "CLOSED",
+    "reason": null,
+    "detail": null,
+    "label": "SIMULATED position replayed from the frozen strategy rule; RESEARCH — not an order",
+    "entry": {
+     "entry_time": "2026-10-12T00:00:00+00:00",
+     "entry_fill": "90.0450",
+     "fill_convention": "next candle open x (1 + slippage), the backtest's fill",
+     "stopless": false,
+     "stop_at_fill": "84.61642857142857142857142857",
+     "stop_distance_at_fill": "5.428571428571428571428571429",
+     "r_levels": {
+      "1R": "95.47357142857142857142857143",
+      "2R": "100.9021428571428571428571429"
+     },
+     "r_levels_label": "reference, not a target",
+     "target_level_at_fill": null
+    },
+    "open": null,
+    "exit": {
+     "source": "C-111",
+     "outcome_content_sha256": "9292929292929292929292929292929292929292929292929292929292929292",
+     "outcome": "STOPPED",
+     "exit_reason": "STOP",
+     "exit_time": "2026-10-12T00:00:00+00:00",
+     "exit_fill": "84.57412035714285714285714286",
+     "bars_held": 1,
+     "net_return": "-0.0626347194119725851360034272"
+    },
+    "levels_reason": null
+   },
+   "tested_expectations": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "detail": null,
+    "label": "tested in a recorded study: pooled trades after costs, 1x; history, not a forecast",
+    "trades": 40,
+    "win_rate": "0.35",
+    "average_win": "0.09",
+    "average_loss": "-0.03",
+    "expectancy": "0.012",
+    "expectancy_definition": "mean net return per trade at 1x, after costs",
+    "report_sha256": "3838383838383838383838383838383838383838383838383838383838383838",
+    "report_path": "synthetic-report.json",
+    "candidate_id": "C7",
+    "set": "S1",
+    "set_symbols": [
+     "BTCUSDT"
+    ],
+    "period": {
+     "development_start": "2021-09-30",
+     "development_end": "2025-05-11"
+    },
+    "set_start": "2021-09-30",
+    "set_end": "2025-05-11",
+    "ledger": {
+     "seq": 1,
+     "study_id": "synthetic-study",
+     "verdict": "FAIL",
+     "source": "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-1"
+    }
+   },
+   "authority": {
+    "qualification_authorized": false,
+    "approval_authorized": false,
+    "execution_authorized": false
+   }
+  }
+ },
+ "closedRule": {
+  "now": "2026-10-16T01:00:00+00:00",
+  "candles": [
+   {
+    "open_time": "2026-09-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-11T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-12T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-13T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-14T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-15T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-16T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-17T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-18T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-19T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-20T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-21T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-22T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-23T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-24T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-25T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-26T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-27T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-28T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-29T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-30T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-01T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-02T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-03T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-04T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-05T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-06T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-07T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-08T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-09T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "89",
+    "close": "90"
+   },
+   {
+    "open_time": "2026-10-11T00:00:00+00:00",
+    "open": "90",
+    "high": "91",
+    "low": "89",
+    "close": "90"
+   },
+   {
+    "open_time": "2026-10-12T00:00:00+00:00",
+    "open": "91",
+    "high": "92",
+    "low": "90",
+    "close": "91"
+   },
+   {
+    "open_time": "2026-10-13T00:00:00+00:00",
+    "open": "101",
+    "high": "102",
+    "low": "100",
+    "close": "101"
+   },
+   {
+    "open_time": "2026-10-14T00:00:00+00:00",
+    "open": "101",
+    "high": "102",
+    "low": "100",
+    "close": "101"
+   },
+   {
+    "open_time": "2026-10-15T00:00:00+00:00",
+    "open": "101",
+    "high": "102",
+    "low": "100",
+    "close": "101"
+   }
+  ],
+  "signal": {
+   "actionable": false,
+   "approval_authorized": false,
+   "candle_close_time": "2026-10-11T00:00:00.000000Z",
+   "content_sha256": "a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9",
+   "contract_id": "C-110",
+   "created_at": "2026-10-11T01:00:00.000000Z",
+   "data_fresh": true,
+   "data_quality_status": "VALID",
+   "dataset_sha256": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+   "execution_authorized": false,
+   "fee_bps": "10",
+   "indicator_values": [
+    {
+     "name": "close",
+     "value": "90"
+    },
+    {
+     "name": "stop_distance",
+     "value": "5.428571428571428571428571429"
+    }
+   ],
+   "market": "spot",
+   "operating_mode": "RESEARCH",
+   "origin": "SIGNAL_ENGINE",
+   "profile": "PERSONAL_RESEARCH",
+   "qualification_authorized": false,
+   "reason_codes": [
+    "RESEARCH_ONLY_STAGE_FORWARD_TESTING"
+   ],
+   "schema_version": "1",
+   "side": "BUY",
+   "signal_id": "5d779e7b-21c1-5c1c-9ca1-51742270a6fa",
+   "simulated_entry": "90.045",
+   "simulated_size_fraction": "1",
+   "simulated_stop": "84.61642857142857142857142857",
+   "simulated_target": null,
+   "simulation_label": "SIMULATED",
+   "slippage_bps": "5",
+   "snapshot_id": "synthetic",
+   "strategy_id": "bb-reversion-1d",
+   "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+   "strategy_version": "1",
+   "symbol": "BTCUSDT",
+   "timeframe": "1d",
+   "validation_stage": "FORWARD_TESTING",
+   "label": "RESEARCH_NOT_ACTIONABLE"
+  },
+  "position": {
+   "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+   "notice": "RESEARCH — not an order",
+   "simulation_label": "SIMULATED",
+   "computed_at": "2026-10-16T01:00:00+00:00",
+   "signal": {
+    "signal_id": "5d779e7b-21c1-5c1c-9ca1-51742270a6fa",
+    "strategy_id": "bb-reversion-1d",
+    "strategy_version": "1",
+    "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+    "market": "spot",
+    "symbol": "BTCUSDT",
+    "timeframe": "1d",
+    "side": "BUY",
+    "validation_stage": "FORWARD_TESTING",
+    "signal_close_time": "2026-10-11T00:00:00+00:00",
+    "fee_bps": "10",
+    "slippage_bps": "5"
+   },
+   "strategy": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "stopless": false,
+    "trailing_stop": false,
+    "max_bars_held": 20,
+    "target_defined": false,
+    "target_level_at_fill": null,
+    "exit_rule_text": "exit at the next open after a close at or above the middle Bollinger band (SMA20), or after 20 bars held",
+    "rule_exit_is_price_level": true
+   },
+   "position": {
+    "status": "CLOSED",
+    "reason": null,
+    "detail": null,
+    "label": "SIMULATED position replayed from the frozen strategy rule; RESEARCH — not an order",
+    "entry": {
+     "entry_time": "2026-10-11T00:00:00+00:00",
+     "entry_fill": "90.0450",
+     "fill_convention": "next candle open x (1 + slippage), the backtest's fill",
+     "stopless": false,
+     "stop_at_fill": "84.61642857142857142857142857",
+     "stop_distance_at_fill": "5.428571428571428571428571429",
+     "r_levels": {
+      "1R": "95.47357142857142857142857143",
+      "2R": "100.9021428571428571428571429"
+     },
+     "r_levels_label": "reference, not a target",
+     "target_level_at_fill": null
+    },
+    "open": null,
+    "exit": {
+     "source": "C-111",
+     "outcome_content_sha256": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+     "outcome": "EXITED_BY_RULE",
+     "exit_reason": "SIGNAL_EXIT",
+     "exit_time": "2026-10-14T00:00:00+00:00",
+     "exit_fill": "100.9495",
+     "bars_held": 4,
+     "net_return": "0.118859480809595202398800599"
+    },
+    "levels_reason": null
+   },
+   "tested_expectations": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "detail": null,
+    "label": "tested in a recorded study: pooled trades after costs, 1x; history, not a forecast",
+    "trades": 40,
+    "win_rate": "0.35",
+    "average_win": "0.09",
+    "average_loss": "-0.03",
+    "expectancy": "0.012",
+    "expectancy_definition": "mean net return per trade at 1x, after costs",
+    "report_sha256": "3838383838383838383838383838383838383838383838383838383838383838",
+    "report_path": "synthetic-report.json",
+    "candidate_id": "C7",
+    "set": "S1",
+    "set_symbols": [
+     "BTCUSDT"
+    ],
+    "period": {
+     "development_start": "2021-09-30",
+     "development_end": "2025-05-11"
+    },
+    "set_start": "2021-09-30",
+    "set_end": "2025-05-11",
+    "ledger": {
+     "seq": 1,
+     "study_id": "synthetic-study",
+     "verdict": "FAIL",
+     "source": "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-1"
+    }
+   },
+   "authority": {
+    "qualification_authorized": false,
+    "approval_authorized": false,
+    "execution_authorized": false
+   }
+  }
+ },
+ "openTrailing": {
+  "now": "2026-10-16T01:00:00+00:00",
+  "candles": [
+   {
+    "open_time": "2026-08-17T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-18T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-19T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-20T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-21T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-22T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-23T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-24T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-25T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-26T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-27T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-28T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-29T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-30T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-08-31T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-01T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-02T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-03T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-04T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-05T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-06T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-07T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-08T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-09T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-11T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-12T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-13T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-14T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-15T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-16T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-17T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-18T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-19T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-20T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-21T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-22T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-23T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-24T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-25T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-26T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-27T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-28T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-29T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-30T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-01T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-02T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-03T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-04T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-05T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-06T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-07T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-08T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-09T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-10T00:00:00+00:00",
+    "open": "102",
+    "high": "103",
+    "low": "101",
+    "close": "102"
+   },
+   {
+    "open_time": "2026-10-11T00:00:00+00:00",
+    "open": "105",
+    "high": "106",
+    "low": "104",
+    "close": "105"
+   },
+   {
+    "open_time": "2026-10-12T00:00:00+00:00",
+    "open": "108",
+    "high": "109",
+    "low": "107",
+    "close": "108"
+   },
+   {
+    "open_time": "2026-10-13T00:00:00+00:00",
+    "open": "111",
+    "high": "112",
+    "low": "110",
+    "close": "111"
+   },
+   {
+    "open_time": "2026-10-14T00:00:00+00:00",
+    "open": "114",
+    "high": "115",
+    "low": "113",
+    "close": "114"
+   },
+   {
+    "open_time": "2026-10-15T00:00:00+00:00",
+    "open": "117",
+    "high": "118",
+    "low": "116",
+    "close": "117"
+   }
+  ],
+  "signal": {
+   "actionable": false,
+   "approval_authorized": false,
+   "candle_close_time": "2026-10-11T00:00:00.000000Z",
+   "content_sha256": "dededededededededededededededededededededededededededededededede",
+   "contract_id": "C-110",
+   "created_at": "2026-10-11T01:00:00.000000Z",
+   "data_fresh": true,
+   "data_quality_status": "VALID",
+   "dataset_sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+   "execution_authorized": false,
+   "fee_bps": "10",
+   "indicator_values": [
+    {
+     "name": "close",
+     "value": "102"
+    },
+    {
+     "name": "stop_distance",
+     "value": "6.214285714285714285714285714"
+    }
+   ],
+   "market": "spot",
+   "operating_mode": "RESEARCH",
+   "origin": "SIGNAL_ENGINE",
+   "profile": "PERSONAL_RESEARCH",
+   "qualification_authorized": false,
+   "reason_codes": [
+    "RESEARCH_ONLY_STAGE_FORWARD_TESTING"
+   ],
+   "schema_version": "1",
+   "side": "BUY",
+   "signal_id": "b9104138-e372-5b3b-b1d8-0b038caa1232",
+   "simulated_entry": "102.051",
+   "simulated_size_fraction": "1",
+   "simulated_stop": "95.83671428571428571428571429",
+   "simulated_target": null,
+   "simulation_label": "SIMULATED",
+   "slippage_bps": "5",
+   "snapshot_id": "synthetic",
+   "strategy_id": "trend-daily-regime",
+   "strategy_sha256": "fcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfc",
+   "strategy_version": "1",
+   "symbol": "BTCUSDT",
+   "timeframe": "1d",
+   "validation_stage": "FORWARD_TESTING",
+   "label": "RESEARCH_NOT_ACTIONABLE"
+  },
+  "position": {
+   "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+   "notice": "RESEARCH — not an order",
+   "simulation_label": "SIMULATED",
+   "computed_at": "2026-10-16T01:00:00+00:00",
+   "signal": {
+    "signal_id": "b9104138-e372-5b3b-b1d8-0b038caa1232",
+    "strategy_id": "trend-daily-regime",
+    "strategy_version": "1",
+    "strategy_sha256": "fcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfc",
+    "market": "spot",
+    "symbol": "BTCUSDT",
+    "timeframe": "1d",
+    "side": "BUY",
+    "validation_stage": "FORWARD_TESTING",
+    "signal_close_time": "2026-10-11T00:00:00+00:00",
+    "fee_bps": "10",
+    "slippage_bps": "5"
+   },
+   "strategy": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "stopless": false,
+    "trailing_stop": true,
+    "max_bars_held": null,
+    "target_defined": false,
+    "target_level_at_fill": null,
+    "exit_rule_text": "exit at the next open after a close with EMA20 below EMA50",
+    "rule_exit_is_price_level": false
+   },
+   "position": {
+    "status": "OPEN",
+    "reason": null,
+    "detail": null,
+    "label": "SIMULATED position replayed from the frozen strategy rule; RESEARCH — not an order",
+    "entry": {
+     "entry_time": "2026-10-11T00:00:00+00:00",
+     "entry_fill": "105.0525",
+     "fill_convention": "next candle open x (1 + slippage), the backtest's fill",
+     "stopless": false,
+     "stop_at_fill": "98.83821428571428571428571429",
+     "stop_distance_at_fill": "6.214285714285714285714285714",
+     "r_levels": {
+      "1R": "111.2667857142857142857142857",
+      "2R": "117.4810714285714285714285714"
+     },
+     "r_levels_label": "reference, not a target",
+     "target_level_at_fill": null
+    },
+    "open": {
+     "bars_held": 5,
+     "latest_candle_open_time": "2026-10-15T00:00:00+00:00",
+     "latest_close": "117",
+     "unrealised_return": "0.112615121010923109873634611",
+     "unrealised_label": "unrealised, marked to the last closed candle's close, net of entry costs only (entry slippage and fee; no exit costs; funding not included), per 1 unit of notional invested",
+     "trailing_stop_now": "108.9942345716920670808931653",
+     "trailing_stop_label": "trailed stop after the last closed candle: highest close since entry minus the trail distance, never lowered",
+     "rule_exit_level": null,
+     "rule_exit_level_candle_open_time": null,
+     "rule_exit_reason": "NOT_A_PRICE_LEVEL",
+     "rule_indicators_now": {
+      "EMA20": "104.6818381584495351025610684",
+      "EMA50": "102.1018999084510370472315738"
+     },
+     "exit_pending_next_open": false
+    },
+    "exit": null,
+    "levels_reason": null
+   },
+   "tested_expectations": {
+    "status": "UNAVAILABLE",
+    "reason": "NO_RECORDED_REPORT",
+    "detail": null,
+    "label": "tested in a recorded study: pooled trades after costs, 1x; history, not a forecast"
+   },
+   "authority": {
+    "qualification_authorized": false,
+    "approval_authorized": false,
+    "execution_authorized": false
+   }
+  }
+ },
+ "awaiting": {
+  "now": "2026-10-16T01:00:00+00:00",
+  "candles": [
+   {
+    "open_time": "2026-08-17T00:00:00+00:00",
+    "open": "239.5",
+    "high": "241",
+    "low": "238.5",
+    "close": "240"
+   },
+   {
+    "open_time": "2026-08-18T00:00:00+00:00",
+    "open": "240.5",
+    "high": "242",
+    "low": "239.5",
+    "close": "241"
+   },
+   {
+    "open_time": "2026-08-19T00:00:00+00:00",
+    "open": "241.5",
+    "high": "243",
+    "low": "240.5",
+    "close": "242"
+   },
+   {
+    "open_time": "2026-08-20T00:00:00+00:00",
+    "open": "242.5",
+    "high": "244",
+    "low": "241.5",
+    "close": "243"
+   },
+   {
+    "open_time": "2026-08-21T00:00:00+00:00",
+    "open": "243.5",
+    "high": "245",
+    "low": "242.5",
+    "close": "244"
+   },
+   {
+    "open_time": "2026-08-22T00:00:00+00:00",
+    "open": "244.5",
+    "high": "246",
+    "low": "243.5",
+    "close": "245"
+   },
+   {
+    "open_time": "2026-08-23T00:00:00+00:00",
+    "open": "245.5",
+    "high": "247",
+    "low": "244.5",
+    "close": "246"
+   },
+   {
+    "open_time": "2026-08-24T00:00:00+00:00",
+    "open": "246.5",
+    "high": "248",
+    "low": "245.5",
+    "close": "247"
+   },
+   {
+    "open_time": "2026-08-25T00:00:00+00:00",
+    "open": "247.5",
+    "high": "249",
+    "low": "246.5",
+    "close": "248"
+   },
+   {
+    "open_time": "2026-08-26T00:00:00+00:00",
+    "open": "248.5",
+    "high": "250",
+    "low": "247.5",
+    "close": "249"
+   },
+   {
+    "open_time": "2026-08-27T00:00:00+00:00",
+    "open": "249.5",
+    "high": "251",
+    "low": "248.5",
+    "close": "250"
+   },
+   {
+    "open_time": "2026-08-28T00:00:00+00:00",
+    "open": "250.5",
+    "high": "252",
+    "low": "249.5",
+    "close": "251"
+   },
+   {
+    "open_time": "2026-08-29T00:00:00+00:00",
+    "open": "251.5",
+    "high": "253",
+    "low": "250.5",
+    "close": "252"
+   },
+   {
+    "open_time": "2026-08-30T00:00:00+00:00",
+    "open": "252.5",
+    "high": "254",
+    "low": "251.5",
+    "close": "253"
+   },
+   {
+    "open_time": "2026-08-31T00:00:00+00:00",
+    "open": "253.5",
+    "high": "255",
+    "low": "252.5",
+    "close": "254"
+   },
+   {
+    "open_time": "2026-09-01T00:00:00+00:00",
+    "open": "254.5",
+    "high": "256",
+    "low": "253.5",
+    "close": "255"
+   },
+   {
+    "open_time": "2026-09-02T00:00:00+00:00",
+    "open": "255.5",
+    "high": "257",
+    "low": "254.5",
+    "close": "256"
+   },
+   {
+    "open_time": "2026-09-03T00:00:00+00:00",
+    "open": "256.5",
+    "high": "258",
+    "low": "255.5",
+    "close": "257"
+   },
+   {
+    "open_time": "2026-09-04T00:00:00+00:00",
+    "open": "257.5",
+    "high": "259",
+    "low": "256.5",
+    "close": "258"
+   },
+   {
+    "open_time": "2026-09-05T00:00:00+00:00",
+    "open": "258.5",
+    "high": "260",
+    "low": "257.5",
+    "close": "259"
+   },
+   {
+    "open_time": "2026-09-06T00:00:00+00:00",
+    "open": "259.5",
+    "high": "261",
+    "low": "258.5",
+    "close": "260"
+   },
+   {
+    "open_time": "2026-09-07T00:00:00+00:00",
+    "open": "260.5",
+    "high": "262",
+    "low": "259.5",
+    "close": "261"
+   },
+   {
+    "open_time": "2026-09-08T00:00:00+00:00",
+    "open": "261.5",
+    "high": "263",
+    "low": "260.5",
+    "close": "262"
+   },
+   {
+    "open_time": "2026-09-09T00:00:00+00:00",
+    "open": "262.5",
+    "high": "264",
+    "low": "261.5",
+    "close": "263"
+   },
+   {
+    "open_time": "2026-09-10T00:00:00+00:00",
+    "open": "263.5",
+    "high": "265",
+    "low": "262.5",
+    "close": "264"
+   },
+   {
+    "open_time": "2026-09-11T00:00:00+00:00",
+    "open": "264.5",
+    "high": "266",
+    "low": "263.5",
+    "close": "265"
+   },
+   {
+    "open_time": "2026-09-12T00:00:00+00:00",
+    "open": "265.5",
+    "high": "267",
+    "low": "264.5",
+    "close": "266"
+   },
+   {
+    "open_time": "2026-09-13T00:00:00+00:00",
+    "open": "266.5",
+    "high": "268",
+    "low": "265.5",
+    "close": "267"
+   },
+   {
+    "open_time": "2026-09-14T00:00:00+00:00",
+    "open": "267.5",
+    "high": "269",
+    "low": "266.5",
+    "close": "268"
+   },
+   {
+    "open_time": "2026-09-15T00:00:00+00:00",
+    "open": "268.5",
+    "high": "270",
+    "low": "267.5",
+    "close": "269"
+   },
+   {
+    "open_time": "2026-09-16T00:00:00+00:00",
+    "open": "269.5",
+    "high": "271",
+    "low": "268.5",
+    "close": "270"
+   },
+   {
+    "open_time": "2026-09-17T00:00:00+00:00",
+    "open": "270.5",
+    "high": "272",
+    "low": "269.5",
+    "close": "271"
+   },
+   {
+    "open_time": "2026-09-18T00:00:00+00:00",
+    "open": "271.5",
+    "high": "273",
+    "low": "270.5",
+    "close": "272"
+   },
+   {
+    "open_time": "2026-09-19T00:00:00+00:00",
+    "open": "272.5",
+    "high": "274",
+    "low": "271.5",
+    "close": "273"
+   },
+   {
+    "open_time": "2026-09-20T00:00:00+00:00",
+    "open": "273.5",
+    "high": "275",
+    "low": "272.5",
+    "close": "274"
+   },
+   {
+    "open_time": "2026-09-21T00:00:00+00:00",
+    "open": "274.5",
+    "high": "276",
+    "low": "273.5",
+    "close": "275"
+   },
+   {
+    "open_time": "2026-09-22T00:00:00+00:00",
+    "open": "275.5",
+    "high": "277",
+    "low": "274.5",
+    "close": "276"
+   },
+   {
+    "open_time": "2026-09-23T00:00:00+00:00",
+    "open": "276.5",
+    "high": "278",
+    "low": "275.5",
+    "close": "277"
+   },
+   {
+    "open_time": "2026-09-24T00:00:00+00:00",
+    "open": "277.5",
+    "high": "279",
+    "low": "276.5",
+    "close": "278"
+   },
+   {
+    "open_time": "2026-09-25T00:00:00+00:00",
+    "open": "278.5",
+    "high": "280",
+    "low": "277.5",
+    "close": "279"
+   },
+   {
+    "open_time": "2026-09-26T00:00:00+00:00",
+    "open": "279.5",
+    "high": "281",
+    "low": "278.5",
+    "close": "280"
+   },
+   {
+    "open_time": "2026-09-27T00:00:00+00:00",
+    "open": "280.5",
+    "high": "282",
+    "low": "279.5",
+    "close": "281"
+   },
+   {
+    "open_time": "2026-09-28T00:00:00+00:00",
+    "open": "281.5",
+    "high": "283",
+    "low": "280.5",
+    "close": "282"
+   },
+   {
+    "open_time": "2026-09-29T00:00:00+00:00",
+    "open": "282.5",
+    "high": "284",
+    "low": "281.5",
+    "close": "283"
+   },
+   {
+    "open_time": "2026-09-30T00:00:00+00:00",
+    "open": "283.5",
+    "high": "285",
+    "low": "282.5",
+    "close": "284"
+   },
+   {
+    "open_time": "2026-10-01T00:00:00+00:00",
+    "open": "284.5",
+    "high": "286",
+    "low": "283.5",
+    "close": "285"
+   },
+   {
+    "open_time": "2026-10-02T00:00:00+00:00",
+    "open": "285.5",
+    "high": "287",
+    "low": "284.5",
+    "close": "286"
+   },
+   {
+    "open_time": "2026-10-03T00:00:00+00:00",
+    "open": "286.5",
+    "high": "288",
+    "low": "285.5",
+    "close": "287"
+   },
+   {
+    "open_time": "2026-10-04T00:00:00+00:00",
+    "open": "287.5",
+    "high": "289",
+    "low": "286.5",
+    "close": "288"
+   },
+   {
+    "open_time": "2026-10-05T00:00:00+00:00",
+    "open": "288.5",
+    "high": "290",
+    "low": "287.5",
+    "close": "289"
+   },
+   {
+    "open_time": "2026-10-06T00:00:00+00:00",
+    "open": "289.5",
+    "high": "291",
+    "low": "288.5",
+    "close": "290"
+   },
+   {
+    "open_time": "2026-10-07T00:00:00+00:00",
+    "open": "290.5",
+    "high": "292",
+    "low": "289.5",
+    "close": "291"
+   },
+   {
+    "open_time": "2026-10-08T00:00:00+00:00",
+    "open": "291.5",
+    "high": "293",
+    "low": "290.5",
+    "close": "292"
+   },
+   {
+    "open_time": "2026-10-09T00:00:00+00:00",
+    "open": "292.5",
+    "high": "294",
+    "low": "291.5",
+    "close": "293"
+   },
+   {
+    "open_time": "2026-10-10T00:00:00+00:00",
+    "open": "293.5",
+    "high": "295",
+    "low": "292.5",
+    "close": "294"
+   },
+   {
+    "open_time": "2026-10-11T00:00:00+00:00",
+    "open": "294.5",
+    "high": "296",
+    "low": "293.5",
+    "close": "295"
+   },
+   {
+    "open_time": "2026-10-12T00:00:00+00:00",
+    "open": "295.5",
+    "high": "297",
+    "low": "294.5",
+    "close": "296"
+   },
+   {
+    "open_time": "2026-10-13T00:00:00+00:00",
+    "open": "296.5",
+    "high": "298",
+    "low": "295.5",
+    "close": "297"
+   },
+   {
+    "open_time": "2026-10-14T00:00:00+00:00",
+    "open": "297.5",
+    "high": "299",
+    "low": "296.5",
+    "close": "298"
+   },
+   {
+    "open_time": "2026-10-15T00:00:00+00:00",
+    "open": "298.5",
+    "high": "300",
+    "low": "297.5",
+    "close": "299"
+   }
+  ],
+  "signal": {
+   "actionable": false,
+   "approval_authorized": false,
+   "candle_close_time": "2026-10-16T00:00:00.000000Z",
+   "content_sha256": "0303030303030303030303030303030303030303030303030303030303030303",
+   "contract_id": "C-110",
+   "created_at": "2026-10-16T01:00:00.000000Z",
+   "data_fresh": true,
+   "data_quality_status": "VALID",
+   "dataset_sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+   "execution_authorized": false,
+   "fee_bps": "10",
+   "indicator_values": [
+    {
+     "name": "close",
+     "value": "299"
+    }
+   ],
+   "market": "spot",
+   "operating_mode": "RESEARCH",
+   "origin": "SIGNAL_ENGINE",
+   "profile": "PERSONAL_RESEARCH",
+   "qualification_authorized": false,
+   "reason_codes": [
+    "RESEARCH_ONLY_STAGE_FORWARD_TESTING"
+   ],
+   "schema_version": "1",
+   "side": "BUY",
+   "signal_id": "f4d7e982-ce6e-546b-97db-e5f2f1973690",
+   "simulated_entry": "299.1495",
+   "simulated_size_fraction": "1",
+   "simulated_stop": null,
+   "simulated_target": null,
+   "simulation_label": "SIMULATED",
+   "slippage_bps": "5",
+   "snapshot_id": "synthetic",
+   "strategy_id": "sma200-long-cash",
+   "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+   "strategy_version": "1",
+   "symbol": "BTCUSDT",
+   "timeframe": "1d",
+   "validation_stage": "FORWARD_TESTING",
+   "label": "RESEARCH_NOT_ACTIONABLE"
+  },
+  "position": {
+   "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+   "notice": "RESEARCH — not an order",
+   "simulation_label": "SIMULATED",
+   "computed_at": "2026-10-16T01:00:00+00:00",
+   "signal": {
+    "signal_id": "f4d7e982-ce6e-546b-97db-e5f2f1973690",
+    "strategy_id": "sma200-long-cash",
+    "strategy_version": "1",
+    "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+    "market": "spot",
+    "symbol": "BTCUSDT",
+    "timeframe": "1d",
+    "side": "BUY",
+    "validation_stage": "FORWARD_TESTING",
+    "signal_close_time": "2026-10-16T00:00:00+00:00",
+    "fee_bps": "10",
+    "slippage_bps": "5"
+   },
+   "strategy": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "stopless": true,
+    "trailing_stop": false,
+    "max_bars_held": null,
+    "target_defined": false,
+    "target_level_at_fill": null,
+    "exit_rule_text": "exit at the next open after a close at or below SMA200",
+    "rule_exit_is_price_level": true
+   },
+   "position": {
+    "status": "AWAITING_ENTRY",
+    "reason": null,
+    "detail": null,
+    "label": "SIMULATED position replayed from the frozen strategy rule; RESEARCH — not an order",
+    "entry": null,
+    "open": null,
+    "exit": null,
+    "levels_reason": null
+   },
+   "tested_expectations": {
+    "status": "UNAVAILABLE",
+    "reason": "NO_RECORDED_REPORT",
+    "detail": null,
+    "label": "tested in a recorded study: pooled trades after costs, 1x; history, not a forecast"
+   },
+   "authority": {
+    "qualification_authorized": false,
+    "approval_authorized": false,
+    "execution_authorized": false
+   }
+  }
+ },
+ "short": {
+  "signal": {
+   "actionable": true,
+   "approval_authorized": false,
+   "candle_close_time": "2026-12-04T00:00:00.000000Z",
+   "content_sha256": "3838383838383838383838383838383838383838383838383838383838383838",
+   "contract_id": "C-110",
+   "created_at": "2026-12-04T00:01:00.000000Z",
+   "data_fresh": true,
+   "data_quality_status": "VALID",
+   "dataset_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "execution_authorized": false,
+   "fee_bps": "10",
+   "indicator_values": [
+    {
+     "name": "EMA20",
+     "value": "100.5"
+    }
+   ],
+   "market": "usdm",
+   "operating_mode": "RESEARCH",
+   "origin": "SIGNAL_ENGINE",
+   "profile": "PERSONAL_RESEARCH",
+   "qualification_authorized": false,
+   "reason_codes": [],
+   "schema_version": "1",
+   "side": "SELL",
+   "signal_id": "23fd902c-ccc0-5b0a-9f39-1aa9a7d08654",
+   "simulated_entry": "100",
+   "simulated_size_fraction": "1",
+   "simulated_stop": "104",
+   "simulated_target": null,
+   "simulation_label": "SIMULATED",
+   "slippage_bps": "5",
+   "snapshot_id": "synthetic-snapshot",
+   "strategy_id": "synthetic-strategy",
+   "strategy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "strategy_version": "1",
+   "symbol": "XAUUSDT",
+   "timeframe": "1d",
+   "validation_stage": "FORWARD_PASS",
+   "label": "ACTIONABLE_SIMULATED"
+  },
+  "position": {
+   "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+   "notice": "RESEARCH — not an order",
+   "simulation_label": "SIMULATED",
+   "computed_at": "2026-10-16T00:00:00+00:00",
+   "signal": {
+    "signal_id": "23fd902c-ccc0-5b0a-9f39-1aa9a7d08654",
+    "strategy_id": "synthetic-strategy",
+    "strategy_version": "1",
+    "strategy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "market": "usdm",
+    "symbol": "XAUUSDT",
+    "timeframe": "1d",
+    "side": "SELL",
+    "validation_stage": "FORWARD_PASS",
+    "signal_close_time": "2026-12-04T00:00:00+00:00",
+    "fee_bps": "10",
+    "slippage_bps": "5"
+   },
+   "strategy": {
+    "status": "UNAVAILABLE",
+    "reason": "STRATEGY_NOT_REGISTERED"
+   },
+   "position": {
+    "status": "UNAVAILABLE",
+    "reason": "NO_SHORT_ENTRIES_IN_ENGINE",
+    "detail": null,
+    "label": "SIMULATED position replayed from the frozen strategy rule; RESEARCH — not an order",
+    "entry": null,
+    "open": null,
+    "exit": null,
+    "levels_reason": null
+   },
+   "tested_expectations": {
+    "status": "UNAVAILABLE",
+    "reason": "NO_RECORDED_REPORT",
+    "detail": null,
+    "label": "tested in a recorded study: pooled trades after costs, 1x; history, not a forecast"
+   },
+   "authority": {
+    "qualification_authorized": false,
+    "approval_authorized": false,
+    "execution_authorized": false
+   }
+  }
+ },
+ "unstoredExit": {
+  "now": "2026-10-16T01:00:00+00:00",
+  "candles": [
+   {
+    "open_time": "2026-09-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-11T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-12T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-13T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-14T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-15T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-16T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-17T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-18T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-19T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-20T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-21T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-22T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-23T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-24T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-25T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-26T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-27T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-28T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-29T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-09-30T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-01T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-02T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-03T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-04T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-05T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-06T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-07T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-08T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-09T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "99",
+    "close": "100"
+   },
+   {
+    "open_time": "2026-10-10T00:00:00+00:00",
+    "open": "100",
+    "high": "101",
+    "low": "89",
+    "close": "90"
+   },
+   {
+    "open_time": "2026-10-11T00:00:00+00:00",
+    "open": "90",
+    "high": "91",
+    "low": "89",
+    "close": "90"
+   },
+   {
+    "open_time": "2026-10-12T00:00:00+00:00",
+    "open": "91",
+    "high": "92",
+    "low": "90",
+    "close": "91"
+   },
+   {
+    "open_time": "2026-10-13T00:00:00+00:00",
+    "open": "101",
+    "high": "102",
+    "low": "100",
+    "close": "101"
+   },
+   {
+    "open_time": "2026-10-14T00:00:00+00:00",
+    "open": "101",
+    "high": "102",
+    "low": "100",
+    "close": "101"
+   },
+   {
+    "open_time": "2026-10-15T00:00:00+00:00",
+    "open": "101",
+    "high": "102",
+    "low": "100",
+    "close": "101"
+   }
+  ],
+  "signal": {
+   "actionable": false,
+   "approval_authorized": false,
+   "candle_close_time": "2026-10-11T00:00:00.000000Z",
+   "content_sha256": "a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9",
+   "contract_id": "C-110",
+   "created_at": "2026-10-11T01:00:00.000000Z",
+   "data_fresh": true,
+   "data_quality_status": "VALID",
+   "dataset_sha256": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+   "execution_authorized": false,
+   "fee_bps": "10",
+   "indicator_values": [
+    {
+     "name": "close",
+     "value": "90"
+    },
+    {
+     "name": "stop_distance",
+     "value": "5.428571428571428571428571429"
+    }
+   ],
+   "market": "spot",
+   "operating_mode": "RESEARCH",
+   "origin": "SIGNAL_ENGINE",
+   "profile": "PERSONAL_RESEARCH",
+   "qualification_authorized": false,
+   "reason_codes": [
+    "RESEARCH_ONLY_STAGE_FORWARD_TESTING"
+   ],
+   "schema_version": "1",
+   "side": "BUY",
+   "signal_id": "5d779e7b-21c1-5c1c-9ca1-51742270a6fa",
+   "simulated_entry": "90.045",
+   "simulated_size_fraction": "1",
+   "simulated_stop": "84.61642857142857142857142857",
+   "simulated_target": null,
+   "simulation_label": "SIMULATED",
+   "slippage_bps": "5",
+   "snapshot_id": "synthetic",
+   "strategy_id": "bb-reversion-1d",
+   "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+   "strategy_version": "1",
+   "symbol": "BTCUSDT",
+   "timeframe": "1d",
+   "validation_stage": "FORWARD_TESTING",
+   "label": "RESEARCH_NOT_ACTIONABLE"
+  },
+  "position": {
+   "label": "SIMULATED RESEARCH EVIDENCE - NOT AN ORDER",
+   "notice": "RESEARCH — not an order",
+   "simulation_label": "SIMULATED",
+   "computed_at": "2026-10-16T01:00:00+00:00",
+   "signal": {
+    "signal_id": "5d779e7b-21c1-5c1c-9ca1-51742270a6fa",
+    "strategy_id": "bb-reversion-1d",
+    "strategy_version": "1",
+    "strategy_sha256": "2121212121212121212121212121212121212121212121212121212121212121",
+    "market": "spot",
+    "symbol": "BTCUSDT",
+    "timeframe": "1d",
+    "side": "BUY",
+    "validation_stage": "FORWARD_TESTING",
+    "signal_close_time": "2026-10-11T00:00:00+00:00",
+    "fee_bps": "10",
+    "slippage_bps": "5"
+   },
+   "strategy": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "stopless": false,
+    "trailing_stop": false,
+    "max_bars_held": 20,
+    "target_defined": false,
+    "target_level_at_fill": null,
+    "exit_rule_text": "exit at the next open after a close at or above the middle Bollinger band (SMA20), or after 20 bars held",
+    "rule_exit_is_price_level": true
+   },
+   "position": {
+    "status": "UNAVAILABLE",
+    "reason": "EXITED_OUTCOME_NOT_STORED",
+    "detail": "The rule has exited; its outcome appears once C-111 stores it.",
+    "label": "SIMULATED position replayed from the frozen strategy rule; RESEARCH — not an order",
+    "entry": {
+     "entry_time": "2026-10-11T00:00:00+00:00",
+     "entry_fill": "90.0450",
+     "fill_convention": "next candle open x (1 + slippage), the backtest's fill",
+     "stopless": false,
+     "stop_at_fill": "84.61642857142857142857142857",
+     "stop_distance_at_fill": "5.428571428571428571428571429",
+     "r_levels": {
+      "1R": "95.47357142857142857142857143",
+      "2R": "100.9021428571428571428571429"
+     },
+     "r_levels_label": "reference, not a target",
+     "target_level_at_fill": null
+    },
+    "open": null,
+    "exit": null,
+    "levels_reason": null
+   },
+   "tested_expectations": {
+    "status": "AVAILABLE",
+    "reason": null,
+    "detail": null,
+    "label": "tested in a recorded study: pooled trades after costs, 1x; history, not a forecast",
+    "trades": 40,
+    "win_rate": "0.35",
+    "average_win": "0.09",
+    "average_loss": "-0.03",
+    "expectancy": "0.012",
+    "expectancy_definition": "mean net return per trade at 1x, after costs",
+    "report_sha256": "3838383838383838383838383838383838383838383838383838383838383838",
+    "report_path": "synthetic-report.json",
+    "candidate_id": "C7",
+    "set": "S1",
+    "set_symbols": [
+     "BTCUSDT"
+    ],
+    "period": {
+     "development_start": "2021-09-30",
+     "development_end": "2025-05-11"
+    },
+    "set_start": "2021-09-30",
+    "set_end": "2025-05-11",
+    "ledger": {
+     "seq": 1,
+     "study_id": "synthetic-study",
+     "verdict": "FAIL",
+     "source": "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-1"
+    }
+   },
+   "authority": {
+    "qualification_authorized": false,
+    "approval_authorized": false,
+    "execution_authorized": false
+   }
+  }
+ }
+}

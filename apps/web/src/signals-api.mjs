@@ -1,6 +1,7 @@
 // Read-only client for the signal-engine API (SE3, C-110):
 //   GET /api/signals            latest signal per strategy/market/symbol/timeframe
 //   GET /api/signals/{id}       one record with its full evidence
+//   GET /api/signals/{id}/position  its SIMULATED position view (#733)
 // Filters are allowlisted here before they reach the URL. Nothing here writes.
 import { API_ORIGIN } from "./runtime-config.mjs";
 
@@ -76,4 +77,23 @@ export async function readSignal(fetcher = globalThis.fetch, signalId) {
   const body = await get(fetcher, `/${signalId}`);
   if (!body?.signal || body.signal.signal_id !== signalId) throw new Error("The signal response does not match the requested id.");
   return body.signal;
+}
+
+// GET /api/signals/{id}/position (#733): the signal's SIMULATED position,
+// strategy facts and tested expectations, computed on read. Read-only.
+export async function readSignalPosition(fetcher = globalThis.fetch, signalId) {
+  if (!UUID.test(String(signalId ?? ""))) throw new Error("A signal id must be a canonical UUID.");
+  let body;
+  try {
+    body = await get(fetcher, `/${signalId}/position`);
+  } catch (error) {
+    // An API built before #733 has no such route: a bare 404 without a code,
+    // or (Docker) its local gate refuses the unlisted path with 421.
+    if ((error.status === 404 && !error.code) || (error.status === 421 && error.code === "LOCAL_HOST_REQUIRED")) {
+      throw new Error(`This local API does not serve the signal position view yet (GET /api/signals/{id}/position; rebuild the API after #733). [${error.code ?? `HTTP ${error.status}`}]`);
+    }
+    throw error;
+  }
+  if (!body?.signal || body.signal.signal_id !== signalId || !body.position) throw new Error("The position response does not match the requested id.");
+  return body;
 }

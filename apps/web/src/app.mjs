@@ -106,6 +106,7 @@ import { change24h } from "./today-state.mjs";
 import { markerStrategyOptions, parseStrategyKey, timeframeMismatch, verdictBanner } from "./strategy-studies.mjs";
 import { movePane, niceTicks, orderedPanes, PANE_DEFINITIONS, paneRange } from "./chart-panes.mjs";
 import { plainReading } from "./plain-reading.mjs";
+import { boxOnChart, drawSignalBox } from "./signal-box.mjs";
 
 const EDUCATION = Object.freeze({
   "ema-20": {
@@ -797,6 +798,9 @@ globalThis.document?.addEventListener("keydown", (event) => {
   if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); deleteSelectedDrawing(); }
   else if (event.key === "Escape") { drawingState.selected = null; MAIN_CHART.host?.redraw(); }
 });
+// #516 signal position boxes: the position of the signal opened in the
+// Signals panel (GET /api/signals/{id}/position), drawn on the main chart.
+const signalBox = { view: null };
 const markerState = { response: null, error: null, selected: 0, accountSize: null, riskPct: null, onSelect: null, choice: null };
 
 function currentMarkers(snapshot, preferences) {
@@ -1693,6 +1697,11 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       renderDrawings(svg, { drawings: loadDrawings(localStorage, drawingKey), pending: drawingState.pending, timeX, priceY: g.priceY, formatPrice, left: 0, right: width,
         spot: !futures, selected: drawingState.selected?.index ?? null, onDelete: () => deleteSelectedDrawing() });
       if (!futures && !gold) renderStrategyMarkers(svg, snapshot, allCandles, xOfIndex, g.priceY, preferences);
+      if (preferences.signals && boxOnChart(signalBox.view, { market: futures ? "usdm" : "spot", symbol: snapshot.symbol, timeframe: snapshot.timeframe })) {
+        const openIndex = new Map(allCandles.map(({ source }, index) => [Date.parse(source.open_time), index]));
+        drawSignalBox(svg, signalBox.view, { svgNode, clipUrl, priceY: g.priceY, right: width, spacing: g.spacing, formatPrice,
+          openX: (time) => { const index = openIndex.get(Date.parse(time)); return index === undefined ? null : xOfIndex(index); } });
+      }
     }
     if (ctx.layer || footprintLayer) {
       const from = Math.max(0, Math.floor(g.range.from));
@@ -3363,6 +3372,7 @@ export async function mountCharts({ desk }) {
   const refreshSignalsPanel = mountSignalsPanel({ document,
     state: () => ({ preferences, selected, symbols }),
     setSignals,
+    onPosition: (view) => { signalBox.view = view; MAIN_CHART.host?.redraw(); },
   });
   refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
