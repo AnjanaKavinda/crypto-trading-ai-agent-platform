@@ -354,6 +354,31 @@ def _parser() -> argparse.ArgumentParser:
         "RECORDER_SSH_HOST/USER/KEY are set (environment or .env) (#699).",
     )
 
+    reducer = commands.add_parser(
+        "orderflow-reduce",
+        help="Track A part 1: reduce Binance aggTrades day files (futures-orderflow-a-v1).",
+    )
+    reducer.add_argument(
+        "--symbols", default="BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT"
+    )
+    reducer.add_argument("--start", default="2020-12-31")
+    reducer.add_argument("--end", default="2023-12-31", help="Inclusive UTC day")
+    reducer.add_argument(
+        "--data-dir", type=Path, default=None, help="Default: $ORDERFLOW_A_DATA_DIR"
+    )
+    reducer.add_argument(
+        "--klines-root",
+        type=Path,
+        default=Path("research-data/recorder-ticks"),
+        help="E11a folder with um-futures/<SYMBOL>_klines_1d.csv (previous closes)",
+    )
+    reducer.add_argument("--graduation-record", type=Path, default=None)
+    reducer.add_argument("--graduation-sha256", default=None)
+    storage = commands.add_parser(
+        "orderflow-storage", help="Track A: reduced bytes per coin-day, from the files."
+    )
+    storage.add_argument("--data-dir", type=Path, default=None)
+
     puller = commands.add_parser(
         "recorder-pull",
         help="Copy verified OF5 recorder summaries from the server over SSH (#699).",
@@ -666,6 +691,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if all(item.ready for item in results) else 1
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
+    if args.command == "orderflow-reduce":
+        return run_orderflow_reduce_command(args)
+    if args.command == "orderflow-storage":
+        from trading_platform_api.research.orderflow_reduce import (
+            ReduceError,
+            data_dir,
+            storage_report,
+        )
+
+        try:
+            print(json.dumps(storage_report(data_dir(args.data_dir)), indent=2))
+        except ReduceError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.command == "daily-check":
         generated_at = datetime.now(UTC)
         from trading_platform_api.recorder.archive import archive_dir
@@ -998,6 +1038,59 @@ def run_recorder_pull_command(args: argparse.Namespace) -> int:
         failed = failed or not line.ready
     print("Recorded (OF5) — not evidence.")
     return 1 if failed else 0
+
+
+def run_orderflow_reduce_command(args: argparse.Namespace) -> int:
+    """Track A part 1: one day at a time; stops at the first refusal."""
+    from datetime import date as date_type
+    from datetime import timedelta as delta
+
+    from trading_platform_api.research.orderflow_reduce import (
+        COINS,
+        FIXED_ROWS,
+        ReduceError,
+        archive_day,
+        data_dir,
+        previous_closes,
+    )
+
+    try:
+        root = data_dir(args.data_dir)
+    except ReduceError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+    unknown = [s for s in symbols if s not in COINS]
+    if unknown:
+        print(f"refused: not study coins: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    first, last = date_type.fromisoformat(args.start), date_type.fromisoformat(args.end)
+    days = [(first + delta(days=i)).isoformat() for i in range((last - first).days + 1)]
+    for symbol in symbols:
+        closes = (
+            {}
+            if symbol in FIXED_ROWS
+            else previous_closes(args.klines_root, symbol, days)
+        )
+        for day in days:
+            try:
+                result = archive_day(
+                    root,
+                    symbol,
+                    day,
+                    None if symbol in FIXED_ROWS else closes.get(day),
+                    graduation=args.graduation_record,
+                    graduation_sha256=args.graduation_sha256,
+                )
+            except (ReduceError, OSError, ValueError) as exc:
+                print(f"REFUSED {symbol} {day}: {exc}", file=sys.stderr)
+                return 1
+            print(
+                f"{result['status']} {symbol} {day} row {result['row']}"
+                f" {result['output_bytes']} bytes, gap minutes {result['minutes_gap']}"
+            )
+    print("Research data only (futures-orderflow-a-v1); not evidence by itself.")
+    return 0
 
 
 def run_short_term_command(args: argparse.Namespace) -> int:

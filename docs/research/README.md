@@ -1470,6 +1470,53 @@ validate must run again.
   open (`vt_trend.BUILD_DETAILS`), for example how coin-weeks, tiers and the
   random-filter control are measured.
 
+## Order-flow Track A, part 1: the aggregate-trades reducer (`futures-orderflow-a-v1`)
+
+The rules come from `owner-answer:orderflow-a-prereg`, with the build answers in `owner-answer:orderflow-a-build-rows` and the storage plan in direction comment 7699224077 on #516. This is research data only. Part 1 reduces data; it gives no verdict.
+
+**What it does, per coin and UTC day.** The coins are BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, BNBUSDT and DOGEUSDT. The window is 2020-12-31 to 2023-12-31.
+1. It checks free space on the data drive. If it is below **20 GB**, the day is refused and the free bytes and the floor are printed. The floor is shared with the OF5 raw archive on the same drive.
+2. It downloads `<SYMBOL>-aggTrades-<day>.zip` and its `.CHECKSUM` from the public archive into `tmp/`, and checks the sha256.
+3. It reduces the CSV straight from the zip. Line 1 is skipped only when it starts with `agg_trade_id`.
+4. It writes `footprints/<SYMBOL>/<day>.jsonl.gz` and adds a line to `footprints/manifest.jsonl`. The line holds the source URL and sha256, the row, the previous close it came from, the first and last aggregate-trade ids, the counts and the output sha256.
+5. It deletes the zip. Only the current day is ever held.
+
+**Output, one line per minute (1440):**
+- **GAP minutes** carry a reason. An aggregate-trade id jump marks the minutes it spans.
+- **OK minutes** carry:
+  - for each price row: buy and sell base, buy and sell exact USDT value, and buy and sell underlying trades;
+  - for each side: totals; value in size buckets `<10k`, `10–50k`, `50–250k`, `250k–1M` and `≥1M` USDT (a value exactly on an edge goes in the upper bucket); and the count and value of the sweeps that start in that minute.
+
+**Price rows:**
+- BTCUSDT 1 and ETHUSDT 0.1 USDT.
+- The other four coins: each UTC day, the largest value of the form 1, 2 or 5 × 10^k that is ≤ 0.02% of the previous day's close. The close comes from validated 1d perpetual klines. No tick size is used.
+
+**Sweeps:**
+- A run is a greedy chain of same-side aggregate trades. It ends at the first trade on the other side, at a better price for the aggressor, or more than 1,000 ms after the run's first trade.
+- A run is a sweep when it has at least 5 aggregate trades, its last price is at least 0.05% beyond its first, and its value is at least 250,000 USDT (BTC/ETH) or 50,000 USDT (others).
+- A sweep counts once, in the minute of its first trade.
+
+**Live data:** the same reducer reads the recorder's raw usdm `aggTrade` messages (`recorder_day`), so a forward confirmation computes identical features. For live data, recorder gaps, restarts included, also mark GAP.
+
+**Never 2024+:** no file dated 2024-01-01 or later is fetched until a graduation record whose sha256 matches the posted one is given.
+
+**Owner steps:**
+1. Put `ORDERFLOW_A_DATA_DIR=D:/orderflow-a` in `.env`.
+2. Fetch validated 1d perpetual klines **from 2020-12-30** for the four coins that use per-day rows, into a separate folder:
+
+   ```powershell
+   .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --timeframe 1d --start 2020-12-30 --symbols SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT --data research-data/recorder-ticks
+   ```
+
+3. Reduce a few days first, then check the storage per coin-day before starting the full run:
+
+   ```powershell
+   .venv\Scripts\python -m trading_platform_api.research orderflow-reduce --start 2020-12-31 --end 2021-01-02 --klines-root research-data/recorder-ticks
+   .venv\Scripts\python -m trading_platform_api.research orderflow-storage
+   ```
+
+   Post the storage report on #516. The full sandbox run is the same command with `--end 2023-12-31`, which is the default. It stops at the first refusal, and days already reduced (output sha256 matching the manifest) are skipped.
+
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
 The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.
