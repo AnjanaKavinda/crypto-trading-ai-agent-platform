@@ -25,7 +25,7 @@ server's address, passwords, SSH keys or provider credentials.
 | --- | --- |
 | `data/<market>/<day>/<market>-<YYYYMMDDTHH>-<n>.jsonl.gz` | One gzip JSON-lines file per market per UTC hour. Each line is `{"recv_ms", "conn", "msg"}`, and `msg` is the exchange message unchanged. `n` counts restart segments within the hour. |
 | `manifests/<day>.jsonl` | One line per **closed** file: SHA-256, bytes, record count, first/last receive time. A data file with no manifest line (crash before close) is not trusted. |
-| `gaps.jsonl` | Every `DISCONNECTED`, `SEQUENCE_GAP`, `SNAPSHOT_NOT_BRIDGED` and `SNAPSHOT_FAILED`. Gaps are recorded, never filled or patched. |
+| `gaps.jsonl` | Every `DISCONNECTED`, `SEQUENCE_GAP`, `SNAPSHOT_NOT_BRIDGED` and `SNAPSHOT_FAILED`, and every restart: `STOPPED` on a clean shutdown and `STARTED` on start, with `since`, the last record time of the previous run's closed files (so a crash is covered too). Gaps are recorded, never filled or patched. |
 | `health.json` | Heartbeat, rewritten every 10 s. Shows connection states, last message times, message counts, book states (`LIVE` / `SYNCING` / `AWAITING_SNAPSHOT`) and recent gaps. |
 | `summaries/<day>/` | Per-day summaries (#699, step 8): per market and symbol, a per-minute footprint and 5 s book snapshots, plus `manifest.json` (sha256 of every summary file, the raw files read with their sha256, the day's recorder gaps, the code commit). Labelled "recorded (OF5) — not evidence". |
 | `maintenance.json` | The last `maintain` run: days summarised, summary errors, the retention applied (`retention`), raw days deleted, old days kept and why, free disk. Also shown in `health.json` under `storage` and `disk`. |
@@ -110,7 +110,7 @@ docker run -d --name public-recorder --restart unless-stopped \
   -v /srv/recorder:/data public-recorder
 ```
 
-The stop and start appear in `gaps.jsonl` as a disconnect, and the next file is a new segment. Existing files are never rewritten.
+The stop and start appear in `gaps.jsonl` as `STOPPED` and `STARTED` lines for each market (from the image that includes the restart-gap change; earlier images wrote nothing, see `claude-note:recorder-rebuild-dc7dbdb`). `STARTED` carries `since`, the last record time before the restart, and the summaries mark that whole hole as GAP (footprint minutes, book snapshots and liquidation minutes), never as a minute with fewer trades. The next file is a new segment. Existing files are never rewritten.
 
 ## 7. Backups and access
 
@@ -232,7 +232,8 @@ One rebuild covers both `owner-answer:recorder-retention-14` and the liquidation
 1. Run step 6 (update) on the server, with the `--build-arg CODE_COMMIT=...` line. No new `docker run` option is needed: 14 days is the default. To choose another value, add `-e RECORDER_RAW_KEEP_DAYS=<days>` to the `docker run` line (at least 7).
 2. Preview with a dry run: `docker exec public-recorder python -m trading_platform_api.recorder maintain --out /data --dry-run`.
    - Its `retention` shows `configured_days: 14` and `applied_days: 14` (or 7, with `fallback_reason`, if the disk is below 10 GB free).
-   - `liquidations_to_add` lists the v2 days that still have raw files; they get their liquidation files on the next real run. In a dry run those days show as kept with `NO_LIQUIDATION_SUMMARY`.
+   - `liquidations_to_add` lists the v2 days that still have raw files; they get their liquidation files on the next real run.
+   - `kept` lists only days **older than the retention setting** that are kept, with the reason. While no raw day is older than 14 days it is empty, and `nothing_deleted_reason` reads "No raw day is older than 14 days." A v2 day older than that shows as kept with `NO_LIQUIDATION_SUMMARY` in a dry run, because the dry run does not add the liquidation files.
 3. The 02:15 UTC cron line (8c) is unchanged. After the next run, check `liquidations_added` and that `liquidation_errors` is empty in `maintenance.json`, and post the `orders`, `minutes_ok` and `minutes_gap` counts of one day's two liquidation files (from its `manifest.json`) on #516.
 
 ### 8d. Pull to your PC (_OWNER_ setup, once)

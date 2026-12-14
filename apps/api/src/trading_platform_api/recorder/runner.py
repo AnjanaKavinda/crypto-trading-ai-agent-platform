@@ -332,12 +332,34 @@ class Recorder:
             await asyncio.sleep(delay)
             delay = min(delay * 2, MAX_BACKOFF_SECONDS)
 
+    # ---- restarts (claude-note:recorder-rebuild-dc7dbdb) -------------------
+
+    def record_started(self) -> None:
+        """One ``STARTED`` gap per market: the hole since the previous run's
+        last closed record (a crash included) is never silently recorded."""
+        for market in ("spot", "usdm"):
+            entry = self.store.gap(
+                market=market,
+                symbol=None,
+                conn=None,
+                kind="STARTED",
+                since=self.store.last_record_iso(market),
+            )
+            self.recent_gaps = [entry, *self.recent_gaps][:20]
+            self.gaps_total += 1
+
+    def record_stopped(self) -> None:
+        for market in ("spot", "usdm"):
+            self.store.gap(market=market, symbol=None, conn=None, kind="STOPPED")
+
     async def run(self) -> None:
+        self.record_started()
         try:
             await asyncio.gather(
                 self.heartbeat(), *(self.run_connection(c) for c in self.connections)
             )
         finally:
+            self.record_stopped()
             self.store.close_all()
 
 

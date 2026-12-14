@@ -169,7 +169,12 @@ def _market_entries(entries: list[dict[str, Any]], market: str) -> list[dict[str
     return sorted(chosen, key=_order)
 
 
+RESTART_KINDS = ("STARTED", "STOPPED")
+
+
 def recorder_gaps(root: Path, day: str) -> list[dict[str, Any]]:
+    """The day's ``gaps.jsonl`` entries, and a ``STARTED`` entry recorded on a
+    later day whose hole (``since``) reaches back into this one."""
     path = root / "gaps.jsonl"
     if not path.exists():
         return []
@@ -177,7 +182,11 @@ def recorder_gaps(root: Path, day: str) -> list[dict[str, Any]]:
     for line in path.read_text("utf-8").splitlines():
         if line:
             entry = json.loads(line)
-            if str(entry.get("recorded_at", "")).startswith(day):
+            recorded = str(entry.get("recorded_at", ""))
+            since = str(entry.get("since") or "")
+            if recorded.startswith(day) or (
+                since and since[:10] <= day < recorded[:10]
+            ):
                 gaps.append(entry)
     return gaps
 
@@ -710,10 +719,22 @@ def _forced_slots(
     kind: str,
 ) -> dict[int, str]:
     slots: dict[int, str] = {}
+    count = DAY_MS // size
     for entry in gaps:
         if entry.get("market") != market:
             continue
         conn, gap_symbol = entry.get("conn"), entry.get("symbol")
+        restart = (str(entry.get("kind", "")).split() or [""])[0] in RESTART_KINDS
+        if restart and conn is None and gap_symbol is None:
+            # A restart stops every connection of the market: the whole hole
+            # (since the previous run's last record) is GAP, never "fewer trades".
+            end = (_iso_ms(entry["recorded_at"]) - start) // size
+            since = entry.get("since")
+            first = end if not since else (_iso_ms(str(since)) - start) // size
+            reason = f"RECORDER_{str(entry['kind']).split()[0]}"
+            for index in range(max(first, 0), min(end, count - 1) + 1):
+                slots.setdefault(index, reason)
+            continue
         if kind == "trade":
             applies = conn == TRADE_CONN[market]
         else:
