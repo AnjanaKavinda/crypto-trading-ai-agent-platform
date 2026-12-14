@@ -34,18 +34,16 @@ from typing import Any
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
-from trading_platform_api.recorder.runner import SYMBOLS
 from trading_platform_api.recorder.summaries import (
     BOOK_INTERVAL_MS,
-    BOOK_ROW,
     COMPLETENESS,
-    FOOTPRINT_ROW,
     LABEL,
     LIQUIDATION_MARKET,
     MARKETS,
     SIDES,
     read_verified_manifest,
 )
+from trading_platform_api.recorder.symbols import allowed, rows_for
 from trading_platform_api.strategy_api import StrategySignalApiError
 
 ROOT_ENV = "TRADING_PLATFORM_RECORDER_ROOT"
@@ -199,7 +197,7 @@ def footprint_view(
     end: int,
 ) -> dict[str, Any]:
     step = TIMEFRAMES[timeframe] * MINUTE_MS
-    row = _row(row_text, FOOTPRINT_ROW[symbol], "row")
+    row = _row(row_text, rows_for(symbol).footprint, "row")
     first = start - start % step
     last = end if end % step == 0 else end - end % step + step
     if last <= first:
@@ -285,7 +283,7 @@ def book_view(
     end: int,
     every: int,
 ) -> dict[str, Any]:
-    row = _row(row_text, BOOK_ROW[symbol], "row")
+    row = _row(row_text, rows_for(symbol).book, "row")
     if every <= 0 or every % (BOOK_INTERVAL_MS // 1000) != 0:
         raise error(
             422, "RECORDER_EVERY_INVALID", "every must be a positive multiple of 5 s."
@@ -461,8 +459,9 @@ def liquidations_view(
 def _check(market: str, symbol: str) -> None:
     if market not in MARKETS:
         raise error(404, "RECORDER_MARKET_UNKNOWN", f"Markets: {', '.join(MARKETS)}.")
-    if symbol not in SYMBOLS:
-        raise error(404, "RECORDER_SYMBOL_UNKNOWN", f"Symbols: {', '.join(SYMBOLS)}.")
+    known = allowed()  # BTCUSDT, ETHUSDT and recorder-symbol-ticks.json (#516)
+    if symbol not in known:
+        raise error(404, "RECORDER_SYMBOL_UNKNOWN", f"Symbols: {', '.join(known)}.")
 
 
 def _local_only(request: Request) -> None:
@@ -522,7 +521,7 @@ def create_recorder_router() -> APIRouter:
             market,
             symbol,
             timeframe,
-            row or str(FOOTPRINT_ROW[symbol]),
+            row or str(rows_for(symbol).footprint),
             _parse_time(start, "start"),
             _parse_time(end, "end"),
         )
@@ -569,7 +568,7 @@ def create_recorder_router() -> APIRouter:
             recorder_root(),
             market,
             symbol,
-            row or str(BOOK_ROW[symbol]),
+            row or str(rows_for(symbol).book),
             _parse_time(start, "start"),
             _parse_time(end, "end"),
             every,

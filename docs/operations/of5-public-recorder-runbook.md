@@ -236,6 +236,50 @@ One rebuild covers both `owner-answer:recorder-retention-14` and the liquidation
    - `kept` lists only days **older than the retention setting** that are kept, with the reason. While no raw day is older than 14 days it is empty, and `nothing_deleted_reason` reads "No raw day is older than 14 days." A v2 day older than that shows as kept with `NO_LIQUIDATION_SUMMARY` in a dry run, because the dry run does not add the liquidation files.
 3. The 02:15 UTC cron line (8c) is unchanged. After the next run, check `liquidations_added` and that `liquidation_errors` is empty in `maintenance.json`, and post the `orders`, `minutes_ok` and `minutes_gap` counts of one day's two liquidation files (from its `manifest.json`) on #516.
 
+### 8c3. Coin measurement: extra perpetual symbols (item (d), #516)
+
+The recorder records `RECORDER_SYMBOLS` on the perpetual market and `RECORDER_SPOT_SYMBOLS` on Spot. Both default to `BTCUSDT,ETHUSDT`, so nothing changes until they are set. Any other symbol needs an entry in the committed file `apps/api/src/trading_platform_api/recorder/data/recorder-symbol-ticks.json`; without one the recorder, the summaries, the pull and the desk API refuse it.
+
+**Rows** (`claude-correction:orderflow-a-rows`):
+- BTCUSDT and ETHUSDT keep footprint 1 / 0.1 USDT and book 5 / 0.5 USDT.
+- Every other symbol: footprint row = the **largest** multiple of its perpetual `tickSize` that is ≤ 0.02 % of a reference close; book row = 5 × footprint row.
+- Reference close: for the Track A coins, the lowest daily close 2021-01-01 to 2023-12-31 (from listing if later). For XAUUSDT, the lowest daily close since listing in the validated xau-forward files.
+- If the tick is wider than 0.02 % of the reference close, no row fits and the symbol is refused. Nothing is guessed; that case goes back to the owner.
+
+**Step 1 (_OWNER_ PC, once): the ticks file.**
+1. Fetch validated 1d perpetual klines for the four Track A coins into a **separate** folder, so the research folders are not touched:
+
+   ```powershell
+   .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --timeframe 1d --start 2021-01-01 --symbols SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT --data research-data/recorder-ticks
+   ```
+
+2. Write the ticks file. It reads Binance's public `/fapi/v1/exchangeInfo` (no key) and the validated klines:
+
+   ```powershell
+   .venv\Scripts\python -m trading_platform_api.recorder ticks --symbols SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT --klines-root research-data/recorder-ticks --since-listing XAUUSDT=research-data/futures/xau-forward
+   ```
+
+   It prints each symbol's tick, footprint row and book row, and the file's sha256. It writes nothing if any symbol is missing from the response, has no validated klines, or has no row within 0.02 %.
+3. Post the printed lines and the file on #516. Claude opens a Lane E PR that commits the file unchanged. Rows are fixed once it is committed.
+
+**Step 2 (server, after that PR merges): one measured day.**
+1. Run step 6 (update; it also covers #726's restart gaps). Add `-e RECORDER_SYMBOLS=BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT,XAUUSDT` to the `docker run` line. Spot stays BTCUSDT and ETHUSDT. Check `health.json`: 3 connections CONNECTED and 11 books LIVE (4 Spot + 7 perpetual).
+2. Sample CPU and memory every 10 minutes for the measured day:
+
+   ```bash
+   nohup sh -c 'while true; do echo "$(date -u +%FT%TZ),$(docker stats --no-stream --format "{{.CPUPerc}},{{.MemUsage}}" public-recorder)" >> $HOME/recorder-stats.csv; sleep 600; done' >/dev/null 2>&1 &
+   ```
+
+3. After the first full UTC day **D** with all symbols, and after that night's `maintain` has built D's summaries, run:
+
+   ```bash
+   docker cp $HOME/recorder-stats.csv public-recorder:/tmp/recorder-stats.csv
+   docker exec public-recorder python -m trading_platform_api.recorder measure --out /data --day D --stats-log /tmp/recorder-stats.csv --archive-free-gb <free GB on your D: drive>
+   ```
+
+   For each market and symbol it gives messages, uncompressed bytes, raw bytes and summary bytes. Raw bytes are each file's compressed size shared out by the symbols' uncompressed shares; the day's total is exact. It also gives CPU and memory (mean and max), raw bytes at 14-day retention against the server disk, and the PC archive rate with days until the 20 GB floor.
+4. Stop the sampler (`pkill -f recorder-stats.csv`) and post the JSON on #516. Keeping or dropping each symbol is an owner decision; nothing changes automatically. To go back, run step 6 without `-e RECORDER_SYMBOLS`.
+
 ### 8d. Pull to your PC (_OWNER_ setup, once)
 
 `recorder-pull` copies each new `summaries/<day>/` from the server to `<research root>/recorder/<day>/`, where the research root is `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR` from the environment or `.env` (default `research-data`). That is the folder the stack mounts for the desk API, so with `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR=./research-data/futures` the days land in `research-data/futures/recorder/`. `--dest` overrides it. It works in this order:

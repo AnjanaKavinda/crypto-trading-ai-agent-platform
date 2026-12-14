@@ -40,6 +40,7 @@ from trading_platform_api.recorder.summaries import (
     SUMMARY_FILE,
     read_verified_manifest,
 )
+from trading_platform_api.recorder.symbols import allowed
 
 DEFAULT_REMOTE_DIR = "/srv/recorder/summaries"
 DEFAULT_DEST = Path("research-data/recorder")
@@ -273,6 +274,7 @@ def pull(
 ) -> list[dict[str, Any]]:
     """Copy and verify every server day not yet held verified; one result per day."""
     dest.mkdir(parents=True, exist_ok=True)
+    known = allowed()  # the recorder allow-list (#516): no other symbol is pulled
     wanted = transport.list_days() if days is None else list(days)
     results: list[dict[str, Any]] = []
     for day in wanted:
@@ -305,7 +307,7 @@ def pull(
                 continue
             for item in manifest.get("files") or []:
                 name = str(item.get("file"))
-                if not SUMMARY_FILE.fullmatch(name):
+                if not SUMMARY_FILE.fullmatch(name) or name.split("-")[1] not in known:
                     raise PullError(f"Unexpected file name in the manifest: {name}")
                 transport.fetch(day, name, work / name)
             _, reason = read_verified_manifest(work, day)

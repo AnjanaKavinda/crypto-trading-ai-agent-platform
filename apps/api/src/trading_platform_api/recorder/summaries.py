@@ -69,11 +69,11 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from trading_platform_api.recorder.runner import SYMBOLS
 from trading_platform_api.recorder.sequencer import (
     LIVE,
     DepthSequencer,
 )
+from trading_platform_api.recorder.symbols import DEFAULT, configured, rows_for
 
 SCHEMA_V2 = "of5-recorder-summary-v2"  # v2: OUTSIDE_COVERED_RANGE sides (#706)
 SCHEMA = "of5-recorder-summary-v3"  # v3: + usdm liquidations (recorder-fields 2)
@@ -83,8 +83,14 @@ HEARTBEAT_MAX_GAP_MS = 5_000  # markPrice@1s: a longer silence is not "connected
 LABEL = "recorded (OF5) — not evidence"
 MARKETS = ("spot", "usdm")
 SCALE = 10**8  # prices are held as integer ticks of 1e-8
+# Rows per symbol: BTCUSDT/ETHUSDT fixed, others from recorder-symbol-ticks.json
+# (recorder/symbols.py). Kept for the API's defaults and older callers.
 FOOTPRINT_ROW = {"BTCUSDT": Decimal("1"), "ETHUSDT": Decimal("0.1")}
 BOOK_ROW = {"BTCUSDT": Decimal("5"), "ETHUSDT": Decimal("0.5")}
+DEFAULT_SYMBOLS: dict[str, tuple[str, ...]] = {
+    "spot": DEFAULT,
+    "usdm": DEFAULT,
+}  # every v2/early-v3 manifest
 BOOK_BAND = Decimal("0.005")  # ±0.5 % of mid
 BOOK_INTERVAL_MS = 5_000
 MINUTE_MS = 60_000
@@ -206,7 +212,7 @@ class Footprint:
     status: list[str | None] = field(default_factory=lambda: [None] * 1440)
 
     def __post_init__(self) -> None:
-        self.row = int(FOOTPRINT_ROW[self.symbol] * SCALE)
+        self.row = int(rows_for(self.symbol).footprint * SCALE)
 
     def _minute(self, moment: int) -> int:
         return (moment - self.start) // MINUTE_MS
@@ -427,10 +433,10 @@ def _write_liquidations(
 
 
 def _new_liquidations(
-    gaps: list[dict[str, Any]], start: int
+    gaps: list[dict[str, Any]], start: int, symbols: tuple[str, ...] = DEFAULT
 ) -> dict[str, Liquidations]:
     out = {}
-    for symbol in SYMBOLS:
+    for symbol in symbols:
         item = Liquidations(symbol, start)
         item.forced = _forced_slots(
             gaps, LIQUIDATION_MARKET, symbol, start, MINUTE_MS, "trade"
@@ -520,7 +526,7 @@ class Book:
     partial: int = 0
 
     def __post_init__(self) -> None:
-        self.row = int(BOOK_ROW[self.symbol] * SCALE)
+        self.row = int(rows_for(self.symbol).book * SCALE)
 
     # emission ---------------------------------------------------------------
 
@@ -749,8 +755,16 @@ def _forced_slots(
     return slots
 
 
-def build_day(root: Path, day: str, commit: str) -> dict[str, Any]:
-    """Build and write ``summaries/<day>/``; return its manifest."""
+def build_day(
+    root: Path,
+    day: str,
+    commit: str,
+    symbols: dict[str, tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
+    """Build and write ``summaries/<day>/``; return its manifest. ``symbols``
+    per market default to the recorder setting (``RECORDER_SYMBOLS`` /
+    ``RECORDER_SPOT_SYMBOLS``)."""
+    chosen = symbols or configured()
     if not COMMIT.fullmatch(commit):
         raise SummaryError("The code commit is not a full 40-hex git SHA.")
     target = root / "summaries" / day
@@ -787,16 +801,27 @@ def build_day(root: Path, day: str, commit: str) -> dict[str, Any]:
                 *_market_entries(day_files, market),
                 *_market_entries(tail, market),
             ]
-            outputs.extend(_build_market(root, work, market, files, gaps, start, day))
+            outputs.extend(
+                _build_market(
+                    root, work, market, files, gaps, start, day, chosen[market]
+                )
+            )
         manifest = {
             "schema": SCHEMA,
             "label": LABEL,
             "day": day,
             "code_commit": commit,
             "liquidations_code_commit": commit,
+            "symbols": {m: list(chosen[m]) for m in MARKETS},
             "parameters": {
-                "footprint_row": {s: str(v) for s, v in FOOTPRINT_ROW.items()},
-                "book_row": {s: str(v) for s, v in BOOK_ROW.items()},
+                "footprint_row": {
+                    s: str(rows_for(s).footprint)
+                    for s in sorted({*chosen["spot"], *chosen["usdm"]})
+                },
+                "book_row": {
+                    s: str(rows_for(s).book)
+                    for s in sorted({*chosen["spot"], *chosen["usdm"]})
+                },
                 "book_band_fraction": str(BOOK_BAND),
                 "book_interval_ms": BOOK_INTERVAL_MS,
                 **LIQUIDATION_PARAMETERS,
@@ -839,14 +864,15 @@ def _build_market(
     gaps: list[dict[str, Any]],
     start: int,
     day: str,
+    symbols: tuple[str, ...] = DEFAULT,
 ) -> list[dict[str, Any]]:
-    names = {s: f"{market}-{s}" for s in SYMBOLS}
+    names = {s: f"{market}-{s}" for s in symbols}
     handles = {
         s: gzip.GzipFile(work / f"{names[s]}-book.jsonl.gz", "wb", 6, mtime=0)
-        for s in SYMBOLS
+        for s in symbols
     }
     try:
-        footprints = {s: Footprint(s, start) for s in SYMBOLS}
+        footprints = {s: Footprint(s, start) for s in symbols}
         books = {
             s: Book(
                 market,
@@ -855,28 +881,30 @@ def _build_market(
                 _forced_slots(gaps, market, s, start, BOOK_INTERVAL_MS, "depth"),
                 handles[s],
             )
-            for s in SYMBOLS
+            for s in symbols
         }
-        for s in SYMBOLS:
+        for s in symbols:
             for minute, reason in _forced_slots(
                 gaps, market, s, start, MINUTE_MS, "trade"
             ).items():
                 footprints[s].mark(minute, minute, reason)
         liquidations = (
-            _new_liquidations(gaps, start) if market == LIQUIDATION_MARKET else None
+            _new_liquidations(gaps, start, symbols)
+            if market == LIQUIDATION_MARKET
+            else None
         )
         side = None if liquidations is None else _liquidation_side(liquidations)
         for entry in files:
             for record in _records(root / entry["file"], side):
                 _dispatch(record, footprints, books)
-        for s in SYMBOLS:
+        for s in symbols:
             books[s].finish()
             footprints[s].finish()
     finally:
         for handle in handles.values():
             handle.close()
     outputs = []
-    for s in SYMBOLS:
+    for s in symbols:
         path = work / f"{names[s]}-footprint.jsonl.gz"
         with gzip.GzipFile(path, "wb", 6, mtime=0) as handle:
             for line in footprints[s].lines():
@@ -977,10 +1005,34 @@ SUMMARY_FILE = re.compile(
     r"^((spot|usdm)-[A-Z0-9]+-(footprint|book)|usdm-[A-Z0-9]+-liquidations)\.jsonl\.gz$"
 )
 # Accepted schemas and their file counts: v2 summaries stay valid (no rebuild).
-SCHEMA_FILES = {
-    SCHEMA_V2: len(MARKETS) * len(SYMBOLS) * 2,
-    SCHEMA: len(MARKETS) * len(SYMBOLS) * 2 + len(SYMBOLS),
-}
+ACCEPTED_SCHEMAS = (SCHEMA_V2, SCHEMA)
+
+
+def manifest_symbols(manifest: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+    """The symbols a summary covers: listed in v3 builds with the recorder
+    setting (item (d)); BTCUSDT and ETHUSDT on both markets otherwise."""
+    listed = manifest.get("symbols")
+    if not isinstance(listed, dict):
+        return DEFAULT_SYMBOLS
+    return {m: tuple(str(s) for s in listed.get(m) or ()) for m in MARKETS}
+
+
+def expected_files(manifest: dict[str, Any]) -> set[str]:
+    chosen = manifest_symbols(manifest)
+    names = {
+        f"{m}-{s}-{kind}.jsonl.gz"
+        for m in MARKETS
+        for s in chosen[m]
+        for kind in ("footprint", "book")
+    }
+    if manifest.get("schema") == SCHEMA:
+        names |= {
+            f"{LIQUIDATION_MARKET}-{s}-liquidations.jsonl.gz"
+            for s in chosen[LIQUIDATION_MARKET]
+        }
+    return names
+
+
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -998,11 +1050,11 @@ def read_verified_manifest(
         return None, "SUMMARY_MANIFEST_UNREADABLE"
     if not isinstance(manifest, dict):
         return None, "SUMMARY_MANIFEST_UNREADABLE"
-    if manifest.get("schema") not in SCHEMA_FILES or manifest.get("day") != day:
+    if manifest.get("schema") not in ACCEPTED_SCHEMAS or manifest.get("day") != day:
         return None, "SUMMARY_MANIFEST_MISMATCH"
-    expected = SCHEMA_FILES[manifest["schema"]]
     files = manifest.get("files") or []
-    if len(files) != expected:
+    expected = expected_files(manifest)
+    if len(files) != len(expected) or {str(i.get("file")) for i in files} != expected:
         return None, "SUMMARY_INCOMPLETE"
     for item in files:
         name = str(item.get("file"))
@@ -1051,7 +1103,7 @@ def outdated_summary(folder: Path) -> bool:
         manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
     except (OSError, ValueError):
         return False  # incomplete or unreadable: left for the owner, never replaced
-    return isinstance(manifest, dict) and manifest.get("schema") not in SCHEMA_FILES
+    return isinstance(manifest, dict) and manifest.get("schema") not in ACCEPTED_SCHEMAS
 
 
 def lacks_liquidations(root: Path, day: str) -> bool:
@@ -1114,7 +1166,9 @@ def add_liquidations(root: Path, day: str, commit: str) -> dict[str, Any]:
         *_verified(root, after, required=False),
     ]
     start = _day_start(day)
-    liquidations = _new_liquidations(recorder_gaps(root, day), start)
+    liquidations = _new_liquidations(
+        recorder_gaps(root, day), start, manifest_symbols(manifest)[LIQUIDATION_MARKET]
+    )
     side = _liquidation_side(liquidations)
     for entry in files:
         with gzip.open(root / entry["file"], "rt", encoding="utf-8") as handle:
