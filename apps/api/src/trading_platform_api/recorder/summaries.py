@@ -1036,15 +1036,16 @@ def outdated_summary(folder: Path) -> bool:
 def lacks_liquidations(root: Path, day: str) -> bool:
     """A verified v2 summary (no liquidation files) whose raw day is still here."""
     manifest, reason = read_verified_manifest(root / "summaries" / day, day)
-    return (
-        reason is None
-        and manifest is not None
-        and manifest.get("schema") == SCHEMA_V2
-        and any(
-            e["file"].split("/")[1] == LIQUIDATION_MARKET
-            for e in manifest_entries(root, day)
-        )
-    )
+    if reason is not None or manifest is None or manifest.get("schema") != SCHEMA_V2:
+        return False
+    # Recorder manifests are kept after retention: require the raw files
+    # themselves, so a v2 day whose raw is gone simply stays v2.
+    raw = [
+        e
+        for e in manifest_entries(root, day)
+        if e["file"].split("/")[1] == LIQUIDATION_MARKET
+    ]
+    return bool(raw) and all((root / e["file"]).is_file() for e in raw)
 
 
 def liquidation_days(root: Path) -> list[str]:

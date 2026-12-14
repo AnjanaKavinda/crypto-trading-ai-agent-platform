@@ -196,6 +196,13 @@ def test_v2_stays_valid_and_gains_only_the_liquidation_files(built: Path) -> Non
     assert sm.verify_day(built, DAY) is None and sm.liquidation_days(built) == []
 
 
+def test_a_v2_day_whose_raw_is_gone_stays_v2(built: Path) -> None:
+    make_v2(built)
+    shutil.rmtree(built / "data" / "usdm" / DAY)  # retention deleted it (manifest kept)
+    assert sm.liquidation_days(built) == []
+    assert sm.read_verified_manifest(built / "summaries" / DAY, DAY)[1] is None
+
+
 def test_maintain_adds_liquidations_and_retention_guards_a_failed_build(
     built: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
