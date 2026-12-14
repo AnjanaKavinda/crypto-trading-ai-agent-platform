@@ -507,6 +507,187 @@ def time_exit_trades(
 
 
 # --------------------------------------------------------------------------
+# Managed stops (owner-answer:711-exit-ideas; definitions in
+# claude-question:711-exit-ideas on #711). The base list's entries, the
+# initial stop S0 = E - 2A, the base signal exit (close beyond the prior
+# 24-bar extreme, out at the next open), liquidation before stops and gap
+# exits at the open are kept; only the stop moves. E is the entry fill, A the
+# ATR14 at the signal bar (the base stop distance / 2). Shorts mirror.
+#   trail-3atr: for bar t the stop is max(S0, H - 3A), H the highest high from
+#     the entry bar through bar t-1 (H = E on the entry bar).
+#   be-2atr: once a bar's high >= E + 2A (the entry bar counts), the stop is
+#     B = E x 1.0016 from the next bar's open; in the trigger bar only S0.
+# A stop and a favourable level touched in one bar: the stop is checked first
+# (the worse outcome). Costs and fills are IF1's (Book). Entries are the base
+# list's; a base entry that overlaps an open position is skipped, as for the
+# time exits.
+
+MANAGED_EXITS = {
+    "trail-3atr": {"trail_atr": D(3)},
+    "be-2atr": {"trigger_atr": D(2), "break_even": D("0.0016")},
+}
+
+
+def new_state(fill: Decimal, distance: Decimal, s0: Decimal) -> dict[str, Any]:
+    """A managed position at entry: E, A (= the 2 x ATR14 distance / 2), S0."""
+    atr = distance / if1.PROTOCOL.breakout_stop_atr
+    return {"fill": fill, "atr": atr, "s0": s0, "extreme": fill, "armed": False}
+
+
+def managed_stop(side: int, state: dict[str, Any], rule: dict[str, Decimal]) -> Decimal:
+    """The stop for the coming bar, from what was known at its open."""
+    fill, atr, s0 = state["fill"], state["atr"], state["s0"]
+    if "trail_atr" in rule:
+        trail = state["extreme"] - side * rule["trail_atr"] * atr
+        return max(s0, trail) if side > 0 else min(s0, trail)
+    if state["armed"]:
+        return fill * (1 + side * rule["break_even"])
+    return s0
+
+
+def after_bar(
+    side: int, state: dict[str, Any], rule: dict[str, Decimal], bar: if1.Bar
+) -> None:
+    """After a bar the position survived: the extreme since entry and the
+    break-even trigger (effective from the next bar's open, never this one)."""
+    best = bar.high if side > 0 else bar.low
+    if side * (best - state["extreme"]) > 0:
+        state["extreme"] = best
+    if "trigger_atr" in rule:
+        level = state["fill"] + side * rule["trigger_atr"] * state["atr"]
+        if side * (best - level) >= 0:
+            state["armed"] = True
+
+
+def managed_exit_trades(
+    root: Path,
+    coin: str,
+    files: dict[str, if1.FileCheck],
+    window: if1.SetWindow,
+    margins: MarginSchedule,
+    base: list[BaseTrade],
+    exit_name: str,
+    *,
+    rule: dict[str, Decimal] | None = None,
+) -> list[BaseTrade]:
+    """The base list's entries (one cost level) with a managed stop."""
+    levels = {t.cost for t in base}
+    if len(levels) > 1:
+        raise StudyError("managed exits take one cost level's base list at a time")
+    if rule is None:
+        if exit_name not in MANAGED_EXITS:
+            raise StudyError(f"unknown managed exit {exit_name!r}")
+        rule = MANAGED_EXITS[exit_name]
+    level = levels.pop() if levels else "1x"
+    protocol = coin_protocol(coin)
+    book = if1.Book(BASE_RULE, LEVELS[level], protocol, margins, protocol.capital_usdt)
+    entries = {t.entry_ms: t for t in base}
+    funding = {
+        int(row[0]): D(row[1])
+        for row in if1.stream_rows(
+            root / "um-futures" / files["funding"].path,
+            files["funding"].sha256,
+            window.end_ms,
+        )
+    }
+    marks = if1.bars(
+        if1.kline_path(root, coin, "mark", BASE_INTERVAL),
+        files["mark_1h"].sha256,
+        window.end_ms,
+    )
+    next_mark = next(marks, None)
+    signals = if1.SymbolSignals(protocol, BASE_INTERVAL)
+    distance: Decimal | None = None  # 2 x ATR14 of the last closed bar
+    pending_exit = False
+    taken: dict[int, BaseTrade] = {}
+    # Per open position: E, A, S0, the extreme since entry (through the last
+    # closed bar) and whether the break-even trigger has fired.
+    state: dict[str, Any] = {}
+    last: if1.Bar | None = None
+    with localcontext() as context:
+        context.prec = PRECISION
+        for bar in if1.bars(
+            if1.kline_path(root, coin, "klines", BASE_INTERVAL),
+            files["klines_1h"].sha256,
+            window.end_ms,
+        ):
+            while next_mark is not None and next_mark.open_ms < bar.open_ms:
+                next_mark = next(marks, None)
+            mark = (
+                next_mark
+                if next_mark is not None and next_mark.open_ms == bar.open_ms
+                else None
+            )
+            position = book.positions.get(coin)
+            rate = funding.get(bar.open_ms)
+            if rate is not None and position is not None:
+                if mark is None:
+                    raise StudyError(
+                        f"{coin} {if1._iso(bar.open_ms)}: funding settlement without"
+                        " a mark price while a position is open"
+                    )
+                book.settle(coin, bar.open_ms, rate, mark.open)
+            if pending_exit and position is not None:
+                book.close(coin, bar.open, bar.open_ms, "SIGNAL_EXIT")
+            pending_exit = False
+            trade = entries.get(bar.open_ms)
+            if trade is not None and coin not in book.positions and distance:
+                book.enter(coin, bar, trade.side, distance)
+                if coin in book.positions:
+                    taken[bar.open_ms] = trade
+                    opened = book.positions[coin]
+                    state = new_state(opened.fill, distance, opened.stop)
+            held = book.positions.get(coin)
+            if held is not None:
+                held.stop = managed_stop(held.side, state, rule)
+            book.intrabar(coin, bar, mark, HOUR_MS)
+            held = book.positions.get(coin)
+            if held is not None:
+                after_bar(held.side, state, rule, bar)
+                held.bars += 1
+                held.mtm = book.value(held, bar.close)
+            signal = signals.update(bar, None, own=True)
+            if held is not None:
+                exits = signal.exit_long if held.side > 0 else signal.exit_short
+                pending_exit = exits[BASE_RULE]
+            distance = signal.stop_distance[BASE_RULE]
+            last = bar
+        if coin in book.positions and last is not None:
+            book.close(coin, last.close, last.open_ms + HOUR_MS, "END_OF_SET")
+    return [
+        BaseTrade(
+            coin,
+            level,
+            t.side,
+            taken[t.entry_ms].signal_close_ms,
+            t.entry_ms,
+            t.exit_ms,
+            t.reason,
+            t.net_return,
+        )
+        for t in book.trades
+    ]
+
+
+def exit_trades(
+    root: Path,
+    coin: str,
+    files: dict[str, if1.FileCheck],
+    window: if1.SetWindow,
+    margins: MarginSchedule,
+    base: list[BaseTrade],
+    exit_name: str,
+) -> list[BaseTrade]:
+    """One cost level's trade list at ``exit_name`` (base, time or managed)."""
+    if exit_name in MANAGED_EXITS:
+        return managed_exit_trades(root, coin, files, window, margins, base, exit_name)
+    hold = EXITS[exit_name]
+    if hold is None:
+        return base
+    return time_exit_trades(root, coin, files, window, margins, base, hold)
+
+
+# --------------------------------------------------------------------------
 # Screens: tiers per feature on the 2021-2023 trades, by year and coin.
 
 YEARS = (2021, 2022, 2023)
@@ -647,7 +828,7 @@ def load_ideas(path: Path) -> list[Idea]:
             raise StudyError(f"idea name {idea.name!r}: lowercase letters, digits, '-'")
         if idea.feature not in FEATURES:
             raise StudyError(f"idea {idea.name}: unknown feature {idea.feature!r}")
-        if idea.exit not in EXITS:
+        if idea.exit not in EXITS and idea.exit not in MANAGED_EXITS:
             raise StudyError(f"idea {idea.name}: unknown exit {idea.exit!r}")
         if not idea.description or "\n" in idea.description:
             raise StudyError(f"idea {idea.name}: needs a one-line description")
@@ -678,18 +859,9 @@ def read_log(out: Path) -> list[dict[str, Any]]:
 
 def check_cap(log: list[dict[str, Any]], ideas: list[Idea], commit: str) -> None:
     """Refuse before screening anything when the log would pass 12 distinct
-    ideas, a name would be reused for a different feature+exit, or a logged
-    idea would be re-screened at another code commit (claude-review:712)."""
-    first_commit: dict[str, str] = {}
-    for row in log:
-        first_commit.setdefault(row["key"], row.get("code_commit", ""))
-    for idea in ideas:
-        logged = first_commit.get(idea.key)
-        if logged is not None and logged != commit:
-            raise StudyError(
-                f"idea {idea.name} ({idea.key}) was screened at commit {logged}; at"
-                f" {commit} it would be a changed variant, which is a new idea"
-            )
+    ideas or a name would be reused for a different feature+exit. A logged
+    idea re-screened at another code commit is checked after screening, before
+    anything is written (``check_rescreens``)."""
     named = {row["name"]: row["key"] for row in log}
     for idea in ideas:
         if named.get(idea.name, idea.key) != idea.key:
@@ -704,6 +876,50 @@ def check_cap(log: list[dict[str, Any]], ideas: list[Idea], commit: str) -> None
             f" {len(keys)} ({len({row['key'] for row in log})} already screened)."
             " Nothing was screened."
         )
+
+
+def content_sha256(text: str) -> str:
+    """A screen file's sha256 without its ``code_commit`` field: the screen
+    file names the commit it was made at, so two screens at different commits
+    are compared on everything else, byte for byte (canonical JSON)."""
+    body = json.loads(text)
+    body.pop("code_commit", None)
+    return sha256(_dump(body).encode("utf-8")).hexdigest()
+
+
+def check_rescreens(
+    out: Path, log: list[dict[str, Any]], screens: list[tuple[Idea, str]], commit: str
+) -> dict[str, dict[str, str]]:
+    """A logged idea may be re-screened at a NEW commit only if its new screen
+    is identical (all but the commit) to its latest logged screen; then it is
+    not a new idea. Any difference refuses the whole run before anything is
+    written: a changed variant is a new idea (owner, #711 exit types).
+
+    Returns, per re-screened idea name, the logged screen it reproduces."""
+    latest = {row["key"]: row for row in log}
+    found: dict[str, dict[str, str]] = {}
+    for idea, text in screens:
+        row = latest.get(idea.key)
+        if row is None or row.get("code_commit") == commit:
+            continue
+        logged_text = (out / row["screen_file"]).read_text("utf-8")
+        if sha256(logged_text.encode("utf-8")).hexdigest() != row["screen_sha256"]:
+            raise StudyError(f"{row['screen_file']}: changed after it was logged")
+        logged = content_sha256(logged_text)
+        if content_sha256(text) != logged:
+            raise StudyError(
+                f"idea {idea.name} ({idea.key}) was screened at commit"
+                f" {row.get('code_commit')}; its screen at {commit} differs, and a"
+                " changed variant is a new idea (needs a new name). Nothing was"
+                " written."
+            )
+        found[idea.name] = {
+            "code_commit": str(row.get("code_commit")),
+            "screen_file": row["screen_file"],
+            "screen_sha256": row["screen_sha256"],
+            "content_sha256": logged,
+        }
+    return found
 
 
 def append_log(out: Path, entry: dict[str, Any]) -> None:
@@ -1039,12 +1255,8 @@ def run_sandbox(
             "base": {c: base[c]["1x"] for c in COINS}
         }
         for name in sorted({idea.exit for idea in ideas} - {"base"}):
-            hold = EXITS[name]
-            assert hold is not None
             lists[name] = {
-                c: time_exit_trades(
-                    root, c, checks[c], window, margins, base[c]["1x"], hold
-                )
+                c: exit_trades(root, c, checks[c], window, margins, base[c]["1x"], name)
                 for c in COINS
             }
         digests = {
@@ -1059,6 +1271,30 @@ def run_sandbox(
                 for c in COINS
             },
         }
+        texts: list[tuple[Idea, int, str]] = []
+        for idea in ideas:
+            trades = [t for c in COINS for t in lists[idea.exit][c]]
+            result = _jsonable_screen(screen(idea.feature, trades, values))
+            body = {
+                "label": LABEL,
+                "study": STUDY_ID,
+                "idea": asdict(idea),
+                "exit": idea.exit,
+                "code_commit": commit,
+                "window": {
+                    "start": SANDBOX_START,
+                    "end_exclusive": SANDBOX_END_EXCLUSIVE,
+                },
+                "trade_lists_sha256": {
+                    c: digests["exit_lists_1x"][f"{idea.exit}:{c}"] for c in COINS
+                },
+                "inputs": inputs,
+                **result,
+            }
+            texts.append((idea, len(trades), _dump(body)))
+        rescreens = check_rescreens(
+            out, read_log(out), [(idea, text) for idea, _n, text in texts], commit
+        )
         (out / BASE_TRADES_NAME).write_text(
             _dump(
                 {
@@ -1087,44 +1323,26 @@ def run_sandbox(
         folder.mkdir(exist_ok=True)
         stamp = (now or datetime.now(UTC)).astimezone(UTC).isoformat()
         done = []
-        for idea in ideas:
-            trades = [t for c in COINS for t in lists[idea.exit][c]]
-            result = _jsonable_screen(screen(idea.feature, trades, values))
-            body = {
-                "label": LABEL,
-                "study": STUDY_ID,
-                "idea": asdict(idea),
-                "exit": idea.exit,
-                "code_commit": commit,
-                "window": {
-                    "start": SANDBOX_START,
-                    "end_exclusive": SANDBOX_END_EXCLUSIVE,
-                },
-                "trade_lists_sha256": {
-                    c: digests["exit_lists_1x"][f"{idea.exit}:{c}"] for c in COINS
-                },
-                "inputs": inputs,
-                **result,
-            }
-            text = _dump(body)
+        for idea, count, text in texts:
             path, text_sha = write_screen(folder, idea.name, text)
-            append_log(
-                out,
-                {
-                    "name": idea.name,
-                    "key": idea.key,
-                    "feature": idea.feature,
-                    "family": FEATURES[idea.feature],
-                    "exit": idea.exit,
-                    "description": idea.description,
-                    "screened_at": stamp,
-                    "code_commit": commit,
-                    "screen_file": f"screens/{path.name}",
-                    "screen_sha256": text_sha,
-                    "inputs_sha256": inputs_sha256,
-                },
-            )
-            done.append({"name": idea.name, "key": idea.key, "trades": len(trades)})
+            entry: dict[str, Any] = {
+                "name": idea.name,
+                "key": idea.key,
+                "feature": idea.feature,
+                "family": FEATURES[idea.feature],
+                "exit": idea.exit,
+                "description": idea.description,
+                "screened_at": stamp,
+                "code_commit": commit,
+                "screen_file": f"screens/{path.name}",
+                "screen_sha256": text_sha,
+                "inputs_sha256": inputs_sha256,
+            }
+            if idea.name in rescreens:
+                # Not a new idea: the same screen at a new commit (both logged).
+                entry["rescreen_of"] = rescreens[idea.name]
+            append_log(out, entry)
+            done.append({"name": idea.name, "key": idea.key, "trades": count})
     log = read_log(out)
     return {
         "screened": done,
