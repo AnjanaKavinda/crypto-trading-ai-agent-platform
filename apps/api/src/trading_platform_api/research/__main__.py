@@ -346,9 +346,11 @@ def _parser() -> argparse.ArgumentParser:
 
     check.add_argument(
         "--recorder-dest",
-        default=Path("research-data/recorder"),
+        default=None,
         type=Path,
-        help="Where recorder-pull puts OF5 summaries; the pull runs only when "
+        help="Where recorder-pull puts OF5 summaries (default: "
+        "<TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR or research-data>/recorder, "
+        "the folder the desk API reads); the pull runs only when "
         "RECORDER_SSH_HOST/USER/KEY are set (environment or .env) (#699).",
     )
 
@@ -356,7 +358,13 @@ def _parser() -> argparse.ArgumentParser:
         "recorder-pull",
         help="Copy verified OF5 recorder summaries from the server over SSH (#699).",
     )
-    puller.add_argument("--dest", default=Path("research-data/recorder"), type=Path)
+    puller.add_argument(
+        "--dest",
+        default=None,
+        type=Path,
+        help="Default: <TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR or "
+        "research-data>/recorder, the folder the desk API reads.",
+    )
     puller.add_argument("--host", default=None, help="Default: RECORDER_SSH_HOST")
     puller.add_argument("--user", default=None, help="Default: RECORDER_SSH_USER")
     puller.add_argument("--key", default=None, help="Default: RECORDER_SSH_KEY")
@@ -653,14 +661,19 @@ def main(argv: list[str] | None = None) -> int:
         return run_recorder_pull_command(args)
     if args.command == "daily-check":
         generated_at = datetime.now(UTC)
-        from trading_platform_api.recorder.pull import SshTransport, load_config
+        from trading_platform_api.recorder.pull import (
+            SshTransport,
+            default_dest,
+            load_config,
+        )
 
         pull_config = load_config()
+        recorder_dest = args.recorder_dest or default_dest()
         recorder_pull = (
             None
             if pull_config is None
             else lambda: daily_check.recorder_pull_check(
-                args.recorder_dest, SshTransport(pull_config)
+                recorder_dest, SshTransport(pull_config)
             )
         )
         results = daily_check.run_daily_check(
@@ -931,6 +944,7 @@ def run_recorder_pull_command(args: argparse.Namespace) -> int:
     from trading_platform_api.recorder.pull import (
         PullError,
         SshTransport,
+        default_dest,
         load_config,
         pull,
     )
@@ -950,7 +964,7 @@ def run_recorder_pull_command(args: argparse.Namespace) -> int:
         )
         return 2
     try:
-        results = pull(SshTransport(config), args.dest)
+        results = pull(SshTransport(config), args.dest or default_dest(args.env_file))
     except PullError as exc:
         print(f"recorder-pull failed (nothing changed): {exc}", file=sys.stderr)
         return 1

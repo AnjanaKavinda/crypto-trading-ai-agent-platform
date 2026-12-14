@@ -316,3 +316,26 @@ def test_api_fails_closed(pulled: Path, monkeypatch: pytest.MonkeyPatch) -> None
             client.get(path, params=window).json()["code"]
             == "RECORDER_DATA_NOT_CONFIGURED"
         )
+
+
+def test_pull_dest_follows_the_research_root_the_desk_reads(tmp_path: Path) -> None:
+    """The stack mounts TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR as the API's
+    research root and serves <root>/recorder; the pull lands there too (the
+    owner's .env set ./research-data/futures, and the pulled days were invisible)."""
+    from trading_platform_api.recorder import pull as pull_module
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR=./research-data/futures\n",
+        encoding="utf-8",
+    )
+    assert pull_module.default_dest(env_file, environ={}) == Path(
+        "research-data/futures/recorder"
+    )
+    environ = {"TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR": "/data/research"}
+    assert pull_module.default_dest(env_file, environ=environ) == Path(
+        "/data/research/recorder"
+    )
+    assert pull_module.default_dest(tmp_path / "missing.env", environ={}) == Path(
+        "research-data/recorder"
+    )

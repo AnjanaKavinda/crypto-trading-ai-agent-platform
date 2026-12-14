@@ -1,8 +1,9 @@
 """Read-only desk API for recorded order flow (#699, part 2).
 
 Serves the OF5 recorder summaries that ``recorder-pull`` copied to
-``<Futures research root>/recorder/<day>/`` (in the Docker stack
-``./research-data`` is mounted there): recorded footprint aggregated from the
+``<Futures research root>/recorder/<day>/`` (in the Docker stack the
+folder ``TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR``, default ``./research-data``,
+is mounted there): recorded footprint aggregated from the
 per-minute summaries to the chart's timeframe and row size, and 5 s book
 snapshots for the heatmap, with every GAP mark kept.
 
