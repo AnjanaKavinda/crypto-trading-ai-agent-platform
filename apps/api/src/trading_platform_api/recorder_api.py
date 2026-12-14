@@ -9,6 +9,10 @@ snapshots for the heatmap, with every GAP mark kept, and (schema v3) per-minute
 perpetual liquidations aggregated to the chart's timeframe, labelled a lower
 bound (Binance pushes at most one liquidation per symbol per second).
 
+- Rows: BTCUSDT/ETHUSDT fixed; every other symbol's stored row is per day
+  (recorded in each day's manifest). A requested row must be a multiple of
+  every day's stored row in the range; the default is their least common
+  multiple (one day: that day's row).
 - Aggregation is exact (Decimal sums of the stored rows). A bar is ``GAP``
   when any of its minutes is GAP: it carries no rows, never a partial or
   filled value. A coarser book row is listed only when it lies wholly inside
@@ -24,6 +28,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -43,7 +48,7 @@ from trading_platform_api.recorder.summaries import (
     SIDES,
     read_verified_manifest,
 )
-from trading_platform_api.recorder.symbols import allowed, rows_for
+from trading_platform_api.recorder.symbols import FIXED_ROWS, allowed
 from trading_platform_api.strategy_api import StrategySignalApiError
 
 ROOT_ENV = "TRADING_PLATFORM_RECORDER_ROOT"
@@ -136,16 +141,57 @@ def _days(start: int, end: int) -> list[str]:
     ]
 
 
-def _row(text: str, base: Decimal, name: str) -> Decimal:
+def stored_row(
+    manifest: dict[str, Any], market: str, symbol: str, kind: str
+) -> Decimal | None:
+    """The row a day's ``kind`` (footprint or book) file was built with; None
+    when that day had none (no previous close: the whole day is GAP)."""
+    listed = ((manifest.get("rows") or {}).get(market) or {}).get(symbol)
+    if isinstance(listed, dict):
+        value = listed.get(kind)
+        return None if value is None else Decimal(str(value))
+    older = ((manifest.get("parameters") or {}).get(f"{kind}_row") or {}).get(symbol)
+    if older is not None:
+        return Decimal(str(older))
+    fixed = FIXED_ROWS.get(symbol)
+    return None if fixed is None else fixed[0 if kind == "footprint" else 1]
+
+
+def _lcm(rows: list[Decimal]) -> Decimal:
+    places = max(-min(r.as_tuple().exponent, 0) for r in rows)  # type: ignore[operator]
+    scale = Decimal(10) ** places
+    return Decimal(math.lcm(*(int(r * scale) for r in rows))) / scale
+
+
+def _row(
+    text: str | None,
+    days: list[tuple[str, dict[str, Any]]],
+    market: str,
+    symbol: str,
+    kind: str,
+) -> Decimal:
+    bases = [
+        b for _, m in days if (b := stored_row(m, market, symbol, kind)) is not None
+    ]
+    if text is None:
+        if not bases:
+            raise error(
+                422,
+                "RECORDER_NO_ROW",
+                "No day in the range has a stored row for this symbol (no "
+                "previous close); every bar is GAP.",
+            )
+        return _lcm(bases)
     try:
         row = Decimal(text)
     except InvalidOperation:
-        raise error(422, "RECORDER_ROW_INVALID", f"{name} must be a number.") from None
-    if not row.is_finite() or row <= 0 or row % base != 0:
+        raise error(422, "RECORDER_ROW_INVALID", "row must be a number.") from None
+    if not row.is_finite() or row <= 0 or any(row % b != 0 for b in bases):
+        listed = ", ".join(sorted({_amount(b) for b in bases}))
         raise error(
             422,
             "RECORDER_ROW_INVALID",
-            f"{name} must be a positive multiple of the recorded row {base}.",
+            f"row must be a positive multiple of the stored row(s) {listed}.",
         )
     return row
 
@@ -180,6 +226,11 @@ def _provenance(
                 "file": item["file"],
                 "sha256": item["sha256"],
                 "code_commit": manifest.get("code_commit"),
+                "stored_row": (
+                    None
+                    if (b := stored_row(manifest, market, symbol, kind)) is None
+                    else _amount(b)
+                ),
                 "raw_files": len(manifest.get("raw_files") or []),
                 "recorder_gaps": len(manifest.get("recorder_gaps") or []),
             }
@@ -192,12 +243,11 @@ def footprint_view(
     market: str,
     symbol: str,
     timeframe: str,
-    row_text: str,
+    row_text: str | None,
     start: int,
     end: int,
 ) -> dict[str, Any]:
     step = TIMEFRAMES[timeframe] * MINUTE_MS
-    row = _row(row_text, rows_for(symbol).footprint, "row")
     first = start - start % step
     last = end if end % step == 0 else end - end % step + step
     if last <= first:
@@ -211,6 +261,7 @@ def footprint_view(
             f"At most {MAX_FOOTPRINT_BARS} bars and {MAX_FOOTPRINT_DAYS} days per request.",
         )
     days = [(d, verified_day(root, d)) for d in _days(first, last)]
+    row = _row(row_text, days, market, symbol, "footprint")
     name = f"{market}-{symbol}-footprint.jsonl.gz"
     bars: dict[int, dict[str, Any]] = {}
     for day, _ in days:
@@ -278,12 +329,11 @@ def book_view(
     root: Path,
     market: str,
     symbol: str,
-    row_text: str,
+    row_text: str | None,
     start: int,
     end: int,
     every: int,
 ) -> dict[str, Any]:
-    row = _row(row_text, rows_for(symbol).book, "row")
     if every <= 0 or every % (BOOK_INTERVAL_MS // 1000) != 0:
         raise error(
             422, "RECORDER_EVERY_INVALID", "every must be a positive multiple of 5 s."
@@ -298,6 +348,7 @@ def book_view(
             f"At most {MAX_BOOK_SNAPSHOTS} snapshots per request; raise every.",
         )
     days = [(d, verified_day(root, d)) for d in _days(start, end)]
+    row = _row(row_text, days, market, symbol, "book")
     name = f"{market}-{symbol}-book.jsonl.gz"
     snapshots = []
     for day, _ in days:
@@ -521,7 +572,7 @@ def create_recorder_router() -> APIRouter:
             market,
             symbol,
             timeframe,
-            row or str(rows_for(symbol).footprint),
+            row,
             _parse_time(start, "start"),
             _parse_time(end, "end"),
         )
@@ -568,7 +619,7 @@ def create_recorder_router() -> APIRouter:
             recorder_root(),
             market,
             symbol,
-            row or str(rows_for(symbol).book),
+            row,
             _parse_time(start, "start"),
             _parse_time(end, "end"),
             every,

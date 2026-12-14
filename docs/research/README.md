@@ -1501,7 +1501,7 @@ The rules come from `owner-answer:orderflow-a-prereg`, with the build answers in
 **Never 2024+:** no file dated 2024-01-01 or later is fetched until a graduation record whose sha256 matches the posted one is given.
 
 **Owner steps:**
-1. Put `ORDERFLOW_A_DATA_DIR=D:/orderflow-a` in `.env`.
+1. Put `ORDERFLOW_A_DATA_DIR=D:/orderflow-a` in `.env`. The folder, with `tmp/` and `footprints/`, is created on the first run if it does not exist.
 2. Fetch validated 1d perpetual klines **from 2020-12-30** for the four coins that use per-day rows, into a separate folder:
 
    ```powershell

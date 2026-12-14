@@ -156,18 +156,15 @@ def recorder_trades(records: Iterable[dict[str, Any]], symbol: str) -> Iterator[
 
 
 def decimal_row(previous_close: Decimal) -> Decimal:
-    """The largest 1, 2 or 5 x 10^k that is <= 0.02 % of the close."""
-    if previous_close <= 0:
-        raise ReduceError("the previous close must be positive")
-    limit = previous_close * ROW_FRACTION
-    exponent = limit.adjusted()
-    best = Decimal(0)
-    for k in (exponent - 1, exponent):
-        for mantissa in (1, 2, 5):
-            value = Decimal(mantissa).scaleb(k)
-            if value <= limit and value > best:
-                best = value
-    return best
+    """The largest 1, 2 or 5 x 10^k that is <= 0.02 % of the close (one
+    implementation, shared with the recorder's summaries)."""
+    from trading_platform_api.recorder.symbols import SymbolError
+    from trading_platform_api.recorder.symbols import decimal_row as shared
+
+    try:
+        return shared(previous_close)
+    except SymbolError as exc:
+        raise ReduceError(str(exc)) from None
 
 
 def row_for(symbol: str, previous_close: Decimal | None) -> Decimal:
@@ -413,7 +410,22 @@ def data_dir(
     return Path(value)
 
 
+def prepare_root(root: Path) -> None:
+    """Create the data folder with ``tmp/`` and ``footprints/`` (a fresh
+    ``ORDERFLOW_A_DATA_DIR`` is fine); a path that cannot be created is
+    refused with its name."""
+    try:
+        for folder in (root / "tmp", root / "footprints"):
+            folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ReduceError(
+            f"DATA_FOLDER_UNAVAILABLE: cannot create the data folder {root} "
+            f"({exc.strerror or exc}); check {DATA_ENV}"
+        ) from None
+
+
 def check_floor(root: Path, floor: int = FLOOR_BYTES) -> int:
+    prepare_root(root)  # disk_usage needs an existing folder
     free = shutil.disk_usage(root).free
     if free < floor:
         raise ReduceError(

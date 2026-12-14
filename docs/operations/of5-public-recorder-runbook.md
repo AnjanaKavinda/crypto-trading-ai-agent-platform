@@ -240,27 +240,23 @@ One rebuild covers both `owner-answer:recorder-retention-14` and the liquidation
 
 The recorder records `RECORDER_SYMBOLS` on the perpetual market and `RECORDER_SPOT_SYMBOLS` on Spot. Both default to `BTCUSDT,ETHUSDT`, so nothing changes until they are set. Any other symbol needs an entry in the committed file `apps/api/src/trading_platform_api/recorder/data/recorder-symbol-ticks.json`; without one the recorder, the summaries, the pull and the desk API refuse it.
 
-**Rows** (`claude-correction:orderflow-a-rows`):
+**Rows** (`owner-answer:orderflow-a-build-rows` item 3, the same rule as the Track A reducer):
 - BTCUSDT and ETHUSDT keep footprint 1 / 0.1 USDT and book 5 / 0.5 USDT.
-- Every other symbol: footprint row = the **largest** multiple of its perpetual `tickSize` that is ≤ 0.02 % of a reference close; book row = 5 × footprint row.
-- Reference close: for the Track A coins, the lowest daily close 2021-01-01 to 2023-12-31 (from listing if later). For XAUUSDT, the lowest daily close since listing in the validated xau-forward files.
-- If the tick is wider than 0.02 % of the reference close, no row fits and the symbol is refused. Nothing is guessed; that case goes back to the owner.
+- Every other symbol (the Track A coins and XAUUSDT), per UTC day: footprint row = the largest 1, 2 or 5 × 10^k that is ≤ 0.02 % of the **previous day's close** in the same market; book row = 5 × footprint row.
+- The previous close is the price of the last aggregate trade (highest id) the recorder recorded on the previous day. It is read from that day's summary manifest (`closes`), or from its raw files when every one of them verifies. If that last trade is before 23:55 UTC (the recording ended early), the row still follows it and the day's `rows` entry says so: `close_source_note: LAST_RECORDED_TRADE_STALE` with `last_trade_at`.
+- With no previous close (the first day of a symbol, or a previous day whose raw files are gone or do not verify), that symbol's footprint and book are GAP all day (`NO_PREVIOUS_CLOSE`). Nothing is guessed.
+- Each day's `manifest.json` records the rows used and their previous close under `rows`. The desk API reads each day's row from there. A requested row must be a multiple of every day's row in the range; the default is their least common multiple.
+- The ticks file keeps each symbol's `tickSize` for reference only; it holds no rows for these symbols.
 
 **Step 1 (_OWNER_ PC, once): the ticks file.**
-1. Fetch validated 1d perpetual klines for the four Track A coins into a **separate** folder, so the research folders are not touched:
+1. Write the ticks file. It reads Binance's public `/fapi/v1/exchangeInfo` (no key); no klines are needed:
 
    ```powershell
-   .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --timeframe 1d --start 2021-01-01 --symbols SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT --data research-data/recorder-ticks
+   .venv\Scripts\python -m trading_platform_api.recorder ticks --symbols SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT,XAUUSDT
    ```
 
-2. Write the ticks file. It reads Binance's public `/fapi/v1/exchangeInfo` (no key) and the validated klines:
-
-   ```powershell
-   .venv\Scripts\python -m trading_platform_api.recorder ticks --symbols SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT --klines-root research-data/recorder-ticks --since-listing XAUUSDT=research-data/futures/xau-forward
-   ```
-
-   It prints each symbol's tick, footprint row and book row, and the file's sha256. It writes nothing if any symbol is missing from the response, has no validated klines, or has no row within 0.02 %.
-3. Post the printed lines and the file on #516. Claude opens a Lane E PR that commits the file unchanged. Rows are fixed once it is committed.
+   It prints each symbol's tick and the file's sha256. It writes nothing if any symbol is missing from the response.
+2. Post the printed lines and the file on #516. Claude opens a Lane E PR that commits the file unchanged.
 
 **Step 2 (server, after that PR merges): one measured day.**
 1. Run step 6 (update; it also covers #726's restart gaps). Add `-e RECORDER_SYMBOLS=BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT,XAUUSDT` to the `docker run` line. Spot stays BTCUSDT and ETHUSDT. Check `health.json`: 3 connections CONNECTED and 11 books LIVE (4 Spot + 7 perpetual).
@@ -270,7 +266,7 @@ The recorder records `RECORDER_SYMBOLS` on the perpetual market and `RECORDER_SP
    nohup sh -c 'while true; do echo "$(date -u +%FT%TZ),$(docker stats --no-stream --format "{{.CPUPerc}},{{.MemUsage}}" public-recorder)" >> $HOME/recorder-stats.csv; sleep 600; done' >/dev/null 2>&1 &
    ```
 
-3. After the first full UTC day **D** with all symbols, and after that night's `maintain` has built D's summaries, run:
+3. After the first full UTC day **D** with all symbols, and after that night's `maintain` has built D's summaries, run the command below. (The partial start day has no previous close for the new symbols, so their footprint and book are GAP that day; D's rows come from the start day's last trade.)
 
    ```bash
    docker cp $HOME/recorder-stats.csv public-recorder:/tmp/recorder-stats.csv
