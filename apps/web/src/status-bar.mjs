@@ -70,7 +70,7 @@ function futuresItems(futures) {
   ];
 }
 
-export function statusItems({ snapshot = null, market = "spot", live = null, futures = null } = {}) {
+export function statusItems({ snapshot = null, market = "spot", live = null, futures = null, gold = null } = {}) {
   if (live?.candle && market !== "gold") {
     return market === "futures"
       ? [...liveItems(live), ...futuresItems(futures).filter((item) => item.key !== "data"), { key: "data", label: "DATA", value: "LIVE · not validated", state: "live", title: LIVE_TITLE }]
@@ -88,7 +88,17 @@ export function statusItems({ snapshot = null, market = "spot", live = null, fut
     ];
   }
   if (market !== "spot") {
-    const note = "No snapshot API serves PAXG yet";
+    // #713: PAXG from the gold-study files (a fixed snapshot): "data to" its fetched_at, never live.
+    const last = !gold?.error && Array.isArray(gold?.body?.candles) ? gold.body.candles.at(-1) : null;
+    if (last) {
+      const note = `RESEARCH ONLY, a fixed gold-study snapshot, data to ${gold.asOf ?? "an unrecorded time"}; not live data. Last candle ${last.open_time}.`;
+      return [
+        { key: "price", label: "PRICE", value: formatDisplayNumber(last.close, displayDecimals(last.close)), state: "research", title: `${note} Exact close ${last.close}.` },
+        { key: "bar-vol", label: "BAR VOL", value: formatDisplayNumber(last.volume, displayDecimals(last.volume)), state: "research", title: `${note} Exact volume ${last.volume}.` },
+        { key: "data", label: "DATA", value: `RESEARCH · data to ${String(gold.asOf ?? "—").slice(0, 16).replace("T", " ")}`, state: "research", title: note },
+      ];
+    }
+    const note = gold?.error ? `Gold research data unavailable: ${gold.error.reason}` : "Reading the gold research data";
     return [
       { key: "price", label: "PRICE", value: "—", state: "pending", title: note },
       { key: "bar-vol", label: "BAR VOL", value: "—", state: "pending", title: note },

@@ -17,6 +17,8 @@ import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { symbolButtonLabel } from "./desk-symbols.mjs";
 import { liveIndicatorExtension, liveLegendNote, RESEARCH_LABEL_TEXT, researchIndicators } from "./research-indicators.mjs";
 import { FUTURES_LIMIT, futuresChip, futuresSource, markPoints, plainFacts, plainResearchLabel, readFutures } from "./futures-data.mjs";
+import { GOLD_LIMIT, GOLD_SYMBOL, goldDataToText, goldSource, readGold } from "./gold-data.mjs";
+import { XAU_NOTE } from "./desk-symbols.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
 import { contiguousLive } from "./live-candles.mjs";
 import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refresh.mjs";
@@ -243,8 +245,17 @@ const pairLabel = (symbol) => String(symbol ?? "").replace(/USDT$/, "/USDT");
 // snapshot that is not on screen. The chart's Futures read supplies it.
 let futuresDecisionState = () => null;
 let readFuturesAgain = () => {};
+// #713: the Gold view (PAXG research data) is not on the order-flow desk's market switch.
+const goldShown = () => document.querySelector("#charts-workspace")?.dataset.view === "gold";
 function renderDecisionPanel(snapshot) {
   $("#decision-body").replaceChildren();
+  if (goldShown()) {
+    const note = $("#decision-note");
+    note.dataset.gate = "gold";
+    note.textContent = "Record my decision — not on PAXG research data (a fixed gold-study snapshot); decisions are recorded on a Spot snapshot or the Futures research data.";
+    note.dataset.state = "warning";
+    return;
+  }
   if (document.body.dataset.market === "futures") {
     const note = $("#decision-note");
     note.dataset.gate = "futures";
@@ -1313,7 +1324,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // #660 A2: on Futures research data the chart indicators are computed in the
   // browser on the research candles (labelled "on research data"); on Spot
   // they are the backend's, bound to the snapshot.
-  const research = snapshot.futures ? researchIndicators(validated) : null;
+  const research = snapshot.futures || snapshot.gold ? researchIndicators(validated) : null;
   const available = (id) => {
     if (research) return Boolean(research[id]);
     const indicator = snapshot.indicators?.[id];
@@ -1352,6 +1363,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   }
   // #652 F1: the Futures mark price as an optional line (closes as served).
   const futures = snapshot.futures ?? null;
+  // #713: PAXG from the gold-study files (research only, a fixed snapshot).
+  const gold = snapshot.gold ?? null;
   const mark = futures ? markPoints(futures.body) : null;
   // #660 A6: the tag says it is the research mark price (its line ends with the research data), not the live price.
   if (mark?.length) overlays.push({ id: "futures-mark", className: "futures-mark", label: "Mark price (research)", axisTitle: "Mark (research)", color: "#c084fc", width: 1, lineStyle: "dotted", points: mark });
@@ -1623,7 +1636,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     if (main) {
       const drawingKey = drawingsKey(snapshot.instrument_id, snapshot.timeframe);
       renderDrawings(svg, { drawings: loadDrawings(localStorage, drawingKey), pending: drawingState.pending, timeX, priceY: g.priceY, formatPrice, left: 0, right: width });
-      if (!futures) renderStrategyMarkers(svg, snapshot, allCandles, xOfIndex, g.priceY, preferences);
+      if (!futures && !gold) renderStrategyMarkers(svg, snapshot, allCandles, xOfIndex, g.priceY, preferences);
     }
     if (ctx.layer || footprintLayer) {
       const from = Math.max(0, Math.floor(g.range.from));
@@ -1683,7 +1696,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const rowsChosen = rowsForSet(preferences.mode === "pro" ? "pro" : "beginner").filter((row) => rowActive(row, activeSeries(preferences)));
   // #652 L5: on live-only panels (and Futures research data) indicators are not
   // drawn, so their chips are not listed; one line says so instead.
-  const drawnOnly = liveOnly || Boolean(futures);
+  const drawnOnly = liveOnly || Boolean(futures) || Boolean(gold);
   const drawn = (row) => overlayModels.some((item) => row.ids.includes(item.id)) || paneModels.some((pane) => row.ids.includes(pane.id) || row.id === pane.id)
     || (row.id === "volume-profile" && Boolean(wholeProfile)) || (row.id === "prev-hl" && priceLines.length > 0);
   const rowsActive = drawnOnly ? rowsChosen.filter(drawn) : rowsChosen;
@@ -1895,7 +1908,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         if (point) {
           const iso = new Date(point.time * 1000).toISOString();
           const when = iso.slice(0, 10) === candle.source.open_time.slice(0, 10) ? iso.slice(11, 16) : iso.slice(0, 16).replace("T", " ");
-          at = `at ${when} UTC (${snapshot.futures ? "last research candle" : "last validated"})`;
+          at = `at ${when} UTC (${snapshot.futures || snapshot.gold ? "last research candle" : "last validated"})`;
         }
       }
       const meta = seriesKeys.find((item) => item.key === node.dataset.series);
@@ -1972,11 +1985,31 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       ` · ${snapshot.symbol} perpetual ${timeframeLabel(snapshot.timeframe)} candles. Candles after the dashed LIVE line are live and not evidence. Strategy markers and Record my decision are Spot only.`);
     note.title = `${futures.label} (fetched_at ${futures.asOf ?? "not recorded"}; GET /api/research/futures/${snapshot.symbol})`;
     ctx.notes.append(note);
+    // #713: the gold perpetual is not broker spot gold; at 1d the API says no mark is stored.
+    if (snapshot.symbol === "XAUUSDT") {
+      const xau = element("p", `${XAU_NOTE}.`, "futures-facts futures-xau-note");
+      xau.id = "chart-xau-note";
+      ctx.notes.append(xau);
+    }
+    const markReason = futures.body?.mark_unavailable_reason;
+    if (typeof markReason === "string" && markReason.startsWith("MARK_NOT_STORED_AT_1D")) {
+      const markNote = element("p", `No mark price at 1d: ${markReason}`, "futures-facts futures-mark-note");
+      markNote.id = "chart-mark-note";
+      ctx.notes.append(markNote);
+    }
     const facts = plainFacts(futures.body);
     const details = element("p", facts.text, "futures-facts");
     details.id = "chart-futures-facts";
     details.title = `Exact values as served:\n${facts.title}`;
     ctx.notes.append(details);
+  }
+  if (main && gold) {
+    const note = element("p", undefined, "futures-research-note gold-research-note");
+    note.id = "chart-gold-research";
+    note.append(element("strong", `RESEARCH ONLY · ${goldDataToText(gold.asOf)}`),
+      ` · PAXG/USDT ${timeframeLabel(snapshot.timeframe)} candles from the gold-study files: a fixed snapshot that ends at its fetch time, not live data. Strategy markers and Record my decision are off here.`);
+    note.title = `${gold.label} (fetched_at ${gold.asOf ?? "not recorded"}; file sha256 ${gold.body?.provenance?.file_sha256 ?? "not served"}; GET /api/research/gold/${GOLD_SYMBOL})`;
+    ctx.notes.append(note);
   }
   if (main && liveOnly) {
     const note = element("p", undefined, "live-only-note");
@@ -2251,6 +2284,8 @@ export async function mountCharts({ desk }) {
   // (perpetual candles for the chart interval); the live view draws on top.
   let futuresState = { key: null, loading: false, error: null, source: null };
   let futuresNoData = () => null;
+  let refusedForView = () => null;
+  let goldDeskState = () => null;
   let futuresSymbol = () => null;
   const futuresView = () => document.body.dataset.market === "futures";
   const loadFutures = async () => {
@@ -2284,9 +2319,21 @@ export async function mountCharts({ desk }) {
   // FUTURES_DATA_NOT_FOUND = no file). Read once, small (limit 2); the chart
   // still fails closed on any interval.
   const futuresIntervals = new Map();
+  // #713: an interval the API refuses for this symbol (XAUUSDT: FUTURES_INTERVAL_NOT_VALIDATED;
+  // PAXG: GOLD_INTERVAL_NOT_VALIDATED) is disabled in the menus with the API's reason.
+  const refusedIntervals = new Map();
+  const REFUSED_CODES = ["FUTURES_INTERVAL_NOT_VALIDATED", "GOLD_INTERVAL_NOT_VALIDATED"];
+  const noteRefused = (symbol, interval, result) => {
+    if (!REFUSED_CODES.includes(result.error?.code)) return false;
+    const refused = refusedIntervals.get(symbol) ?? new Map();
+    refusedIntervals.set(symbol, refused);
+    refused.set(interval, result.error.reason);
+    return true;
+  };
   const noteFuturesInterval = (symbol, interval, result) => {
     const known = futuresIntervals.get(symbol) ?? new Map();
     futuresIntervals.set(symbol, known);
+    if (noteRefused(symbol, interval, result)) { known.set(interval, "refused"); return "refused"; }
     const status = Array.isArray(result.body?.perp_candles) && result.body.perp_candles.length ? "data"
       : result.error?.code === "FUTURES_DATA_NOT_FOUND" || result.error?.code === "FUTURES_INTERVAL_UNSUPPORTED" ? "none" : null;
     if (status) known.set(interval, status);
@@ -2344,16 +2391,88 @@ export async function mountCharts({ desk }) {
     if (liveTimeframe) applyLiveOnlyGates();
     syncSelectionLists();
   });
-  MAIN_CHART.beforeRender = () => { if (futuresView()) { void loadFutures(); void probeFuturesIntervals(); } };
+  // #713 item 2: the Gold view charts PAXGUSDT from the gold research API (1h, 4h):
+  // RESEARCH ONLY, a fixed gold-study snapshot ("data to" its fetched_at), never live.
+  let goldState = { key: null, loading: false, error: null, source: null };
+  const goldView = () => !futuresView() && goldShown();
+  const loadGold = async () => {
+    const interval = chartTimeframe();
+    if (!goldView() || !interval) return;
+    const heading = $("#chart-heading");
+    if (heading) heading.textContent = "PAXG/USDT";
+    if (goldState.key === interval) return;
+    goldState = { key: interval, loading: true, error: null, source: null };
+    showGoldChip();
+    const result = await readGold(globalThis.fetch, interval, GOLD_LIMIT);
+    if (goldState.key !== interval) return;
+    noteRefused(GOLD_SYMBOL, interval, result);
+    goldState = Array.isArray(result.body?.candles) && result.body.candles.length
+      ? { key: interval, loading: false, error: null, source: goldSource(result.body) }
+      : { key: interval, loading: false, source: null, error: result.error ?? { status: 200, code: null, reason: "The gold research API returned no candles." } };
+    redrawChart();
+    showGoldChip();
+    refreshFuturesState();
+    refreshChartMenus();
+  };
+  // Each interval is asked once per session (limit 2) so the menus can disable the refused ones.
+  const goldAsked = new Set();
+  let goldProbing = false;
+  const probeGoldIntervals = async () => {
+    if (!goldView() || goldProbing) return;
+    const missing = Object.keys(TIMEFRAME_SECONDS).filter((interval) => !goldAsked.has(interval));
+    if (!missing.length) return;
+    goldProbing = true;
+    let learned = false;
+    for (const interval of missing) {
+      goldAsked.add(interval);
+      if (noteRefused(GOLD_SYMBOL, interval, await readGold(globalThis.fetch, interval, 2))) learned = true;
+    }
+    goldProbing = false;
+    if (learned) refreshChartMenus();
+  };
+  // The header chip in the Gold view: research only, data to the file's fetch time.
+  const showGoldChip = () => {
+    if (!goldView()) return;
+    const status = $("#desk-freshness");
+    if (!status) return;
+    const asOf = goldState.source?.gold.asOf ?? null;
+    status.textContent = goldState.loading || !goldState.key ? `Data: loading PAXG ${chartTimeframe()}…`
+      : goldState.error ? `Data: PAXG unavailable · ${goldState.error.code ?? `HTTP ${goldState.error.status}`}`
+        : `Data: RESEARCH · PAXG ${chartTimeframe()} · ${goldDataToText(asOf)}`;
+    status.title = goldState.error ? goldState.error.reason : asOf ? `RESEARCH ONLY, a fixed gold-study snapshot (fetched_at ${asOf}); not live data` : "Reading the gold research data";
+    status.dataset.state = goldState.error ? "error" : goldState.source ? "research" : "loading";
+    status.dataset.market = "gold";
+    status.dataset.key = `gold|${goldState.key}`;
+  };
+  globalThis.document?.addEventListener("desk:freshness", () => showGoldChip());
+  // The intervals the API refused for the symbol on screen, with its reason.
+  refusedForView = () => (futuresView() ? refusedIntervals.get(futuresSymbol()) : goldView() ? refusedIntervals.get(GOLD_SYMBOL) : null) ?? null;
+  goldDeskState = () => (goldView() ? { loading: goldState.loading || !goldState.key, error: goldState.error, asOf: goldState.source?.gold.asOf ?? null, body: goldState.source?.gold.body ?? null } : null);
+  MAIN_CHART.beforeRender = () => {
+    if (futuresView()) { void loadFutures(); void probeFuturesIntervals(); }
+    if (goldView()) { void loadGold(); void probeGoldIntervals(); }
+  };
   // #660 A3: the fail-closed banner in plain words; the API's code stays, small.
   MAIN_CHART.blockedText = () => {
+    if (goldView()) {
+      if (goldState.source) return null;
+      if (!goldState.error) return { text: `Reading the gold research data for PAXG/USDT ${timeframeLabel(chartTimeframe())}…` };
+      const { code, reason, status } = goldState.error;
+      const text = code === "GOLD_INTERVAL_NOT_VALIDATED" ? `${reason} Nothing is drawn.`
+        : code === "GOLD_DATA_NOT_CONFIGURED" ? "The gold research data folder is not configured on this machine. Nothing is drawn."
+          : code === "GOLD_DATA_NOT_FOUND" ? `No gold research file for PAXG/USDT ${timeframeLabel(chartTimeframe())}. Nothing is drawn.`
+            : code === "GOLD_DATA_INVALID" ? `The gold research file for PAXG/USDT ${timeframeLabel(chartTimeframe())} failed validation. Nothing is drawn.`
+              : `Gold research data unavailable: ${reason} Nothing is drawn.`;
+      return { text, code: code ?? (status ? `HTTP ${status}` : null), detail: reason };
+    }
     if (!futuresView() || futuresState.source) return null;
     const symbol = futuresSymbol();
     if (!symbol) return { text: "No perpetual is selected (the symbol list is unavailable). Nothing is drawn." };
     if (!futuresState.error) return { text: `Reading the Futures research data for ${symbol} ${timeframeLabel(chartTimeframe())}…` };
     const { code, reason, status } = futuresState.error;
     const available = futuresWithData();
-    const text = code === "FUTURES_DATA_NOT_FOUND"
+    const text = code === "FUTURES_INTERVAL_NOT_VALIDATED" ? `${reason}${available.length ? ` Available here: ${available.join(", ")}.` : ""} Nothing is drawn.`
+      : code === "FUTURES_DATA_NOT_FOUND"
       ? `No Futures research data for ${symbol} ${timeframeLabel(chartTimeframe())} yet.${available.length ? ` Available here: ${available.join(", ")}.` : ""} Nothing is drawn.`
       : code === "FUTURES_DATA_NOT_CONFIGURED" ? "The Futures research data folder is not configured on this machine. Nothing is drawn."
         : code === "FUTURES_DATA_INVALID" ? `The Futures research file for ${symbol} ${timeframeLabel(chartTimeframe())} failed validation. Nothing is drawn.`
@@ -2361,8 +2480,8 @@ export async function mountCharts({ desk }) {
             : `Futures research data unavailable: ${reason} Nothing is drawn.`;
     return { text, code: code ?? (status ? `HTTP ${status}` : null), detail: reason };
   };
-  MAIN_CHART.liveOverride = () => (futuresView() ? futuresState.source : liveTimeframe ? liveMainSource() : null);
-  MAIN_CHART.liveCandles = () => (futuresView()
+  MAIN_CHART.liveOverride = () => (futuresView() ? futuresState.source : goldView() ? goldState.source : liveTimeframe ? liveMainSource() : null);
+  MAIN_CHART.liveCandles = () => (goldView() ? [] : futuresView()
     ? liveDisplayCandles("futures", futuresSymbol(), chartTimeframe())
     : liveDisplayCandles("spot", liveTimeframe ? selectedSymbol() : snapshot?.symbol, chartTimeframe()));
   MAIN_CHART.offerLive = () => live.setEnabled(true);
@@ -2761,7 +2880,7 @@ export async function mountCharts({ desk }) {
     // Other tabs (the Signal Center) follow the Beginner|Pro choice.
     document.dispatchEvent(new CustomEvent("desk:preferences"));
   };
-  const redrawChart = () => { if (snapshot || liveTimeframe || futuresView()) renderChart(snapshot, preferences); renderPanelCharts(); };
+  const redrawChart = () => { if (snapshot || liveTimeframe || futuresView() || goldShown()) renderChart(snapshot, preferences); renderPanelCharts(); };
   const clearDrawings = () => {
     if (snapshot) saveDrawings(localStorage, drawingsKey(snapshot.instrument_id, snapshot.timeframe), []);
   };
@@ -3118,6 +3237,7 @@ export async function mountCharts({ desk }) {
     update: setPreferences, select: chooseTimeframe, signals: setSignals,
     served: () => desk.served(), live: () => liveOnlyTimeframes(desk.served()),
     futuresNoData: () => futuresNoData(),
+    refused: () => refusedForView(),
   });
   indicatorDialog = mountIndicatorDialog({ document,
     state: () => ({ snapshot, preferences }),
@@ -3129,7 +3249,8 @@ export async function mountCharts({ desk }) {
   const refreshOrderFlowDesk = mountOrderFlowDesk({ document, desk, live, panelBody, slotExtra: () => singleTape.root,
     depth: { on: () => ladderToggle.on(), toggle: () => { ladderToggle.toggle(); document.querySelector('[data-control="toggle-dom-ladder"]')?.setAttribute("aria-pressed", String(ladderToggle.on())); } },
     state: () => ({ snapshot, preferences, selected, symbols, panelInterval: panelInterval(), chartTimeframe: liveTimeframe,
-      futures: futuresView() ? { loading: futuresState.loading || !futuresState.key, error: futuresState.error, asOf: futuresState.source?.futures.asOf ?? null, body: futuresState.source?.futures.body ?? null } : null }),
+      futures: futuresView() ? { loading: futuresState.loading || !futuresState.key, error: futuresState.error, asOf: futuresState.source?.futures.asOf ?? null, body: futuresState.source?.futures.body ?? null } : null,
+      gold: goldDeskState() }),
     select: (choice) => desk.select(choice),
     redraw: redrawChart,
     replay: {

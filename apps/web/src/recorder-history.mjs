@@ -274,10 +274,11 @@ export function recordedStatusText(recorded, summary = null) {
   if (recorded.status === "loading") return "Recorded (OF5): reading…";
   if (recorded.status === "error") return `Recorded (OF5): unavailable (HTTP ${recorded.error?.status ?? "?"}${recorded.error?.code ? ` ${recorded.error.code}` : ""}); nothing is drawn`;
   const count = (state) => recorded.days.filter((item) => item.state === state).length;
-  const parts = [`${RECORDER_LABEL} · ${count("ok")} day${count("ok") === 1 ? "" : "s"} drawn`];
-  if (count("not-pulled")) parts.push(`${count("not-pulled")} day${count("not-pulled") === 1 ? "" : "s"} ${NOT_PULLED_TEXT}`);
-  if (count("unverified")) parts.push(`${count("unverified")} unverified (nothing drawn)`);
-  if (count("error")) parts.push(`${count("error")} unreadable (nothing drawn)`);
+  const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
+  const parts = [`${RECORDER_LABEL} · ${days(count("ok"))} drawn`];
+  if (count("not-pulled")) parts.push(`${days(count("not-pulled"))} ${NOT_PULLED_TEXT}`);
+  if (count("unverified")) parts.push(`${days(count("unverified"))} unverified (nothing drawn)`);
+  if (count("error")) parts.push(`${days(count("error"))} unreadable (nothing drawn)`);
   if (count("loading")) parts.push(`${count("loading")} reading…`);
   if (summary?.status === "ready") parts.push(`Recorded days: ${summary.count}${summary.last ? ` (last ${summary.last})` : ""}`);
   return parts.join(" · ");

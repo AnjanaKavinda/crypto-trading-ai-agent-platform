@@ -42,7 +42,7 @@ test("symbol picker: only validated symbols, prices only from the snapshot, sear
   const watch = [{ symbol: "BTCUSDT", snapshot, row: { close: "101.0900", priceUnit: "USDT", quality: "VALID" }, error: null },
     { symbol: "ETHUSDT", snapshot: null, row: null, error: "The local research API is unreachable." }];
   const rows = symbolRows({ spotSymbols: SPOT, watch });
-  assert.deepEqual(rows.map((row) => row.venue).reduce((count, venue) => ({ ...count, [venue]: (count[venue] ?? 0) + 1 }), {}), { spot: 5, perp: 5, gold: 1 });
+  assert.deepEqual(rows.map((row) => row.venue).reduce((count, venue) => ({ ...count, [venue]: (count[venue] ?? 0) + 1 }), {}), { spot: 5, perp: 5, gold: 2 });
   const btc = rows.find((row) => row.key === "BTC-USDT-SPOT");
   assert.equal(btc.status, "Approved");
   assert.equal(btc.price, "101.09");
@@ -54,7 +54,11 @@ test("symbol picker: only validated symbols, prices only from the snapshot, sear
     assert.equal(perp.price, null);
     assert.equal(perp.note, PERP_NOTE);
   }
-  assert.equal(rows.find((row) => row.venue === "gold").status, "Research only");
+  // #713: Gold lists the XAUUSDT perpetual (OF2 research data) and PAXG (research only).
+  assert.deepEqual(rows.filter((row) => row.venue === "gold").map((row) => [row.pair, row.market, row.symbol, row.status]),
+    [["XAU-USDT PERP", "futures", "XAUUSDT", "Research data"], ["PAXG/USDT", "gold", "PAXGUSDT", "Research only"]]);
+  assert.match(rows.find((row) => row.key === "XAU-USDT-PERP").note, /^Binance gold perpetual, 24\/7, funding — not broker spot XAU\/USD\./);
+  assert.deepEqual(filterRows(rows, "gold", "xau").map((row) => row.pair), ["XAU-USDT PERP"]);
   assert.deepEqual(filterRows(rows, "spot", "eth").map((row) => row.pair), ["ETH/USDT"]);
   assert.deepEqual(filterRows(rows, "perp", "sol-usdt").map((row) => row.pair), ["SOL-USDT PERP"]);
   assert.deepEqual(filterRows(rows, "gold", "btc"), []);
