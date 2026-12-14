@@ -301,6 +301,14 @@ summary { cursor: pointer; color: #cfe3ff; font-weight: 700; padding: .25rem 0; 
 .drawing-zone.zone-risk { fill: rgba(239, 68, 68, .16); stroke: none; }
 .drawing-label { fill: #e6edf3; font-size: 10px; }
 .drawing-pending { fill: #facc15; }
+/* The Select tool's chosen drawing: highlighted, with a small × that removes only it. */
+.user-drawing.selected .drawing-line { stroke: #facc15; stroke-width: 2; }
+.user-drawing.selected .drawing-zone { stroke: #facc15; stroke-width: 1.5; }
+.user-drawing.selected .drawing-label { fill: #facc15; }
+.chart-container .chart-overlay .drawing-delete { pointer-events: auto; cursor: pointer; }
+.drawing-delete circle { fill: #2c1517; stroke: #ff9b9b; stroke-width: 1.2; }
+.drawing-delete .drawing-delete-mark { fill: #ff9b9b; font-size: 12px; font-weight: 800; }
+.drawing-delete:focus-visible circle { stroke: #facc15; stroke-width: 2; }
 .plain-reading { border: 1px solid var(--border); border-radius: .5rem; padding: .55rem .7rem; background: #10161e; }
 .plain-reading[hidden] { display: none; }
 .plain-reading-row { display: flex; flex-wrap: wrap; gap: .4rem .5rem; align-items: center; }

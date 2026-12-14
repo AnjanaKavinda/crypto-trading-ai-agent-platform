@@ -46,6 +46,10 @@ import {
   DRAWING_LABEL,
   drawingsKey,
   drawingTool,
+  hitsDrawingPart,
+  removeDrawing,
+  SPOT_SHORT_NOTE,
+  toolTitle,
   fibLevels,
   loadDrawings,
   positionSummary,
@@ -776,7 +780,23 @@ let chartHandlers = { onPane: () => {}, onStudy: () => {} };
 let ladderToggle = null;
 
 // U4: the owner's own annotations (browser-only, never evidence or API data).
-const drawingState = { tool: "cursor", pending: [] };
+// #drawing fixes: `selected` is { key, index, drawing } for the Select tool's choice (one drawing).
+const drawingState = { tool: "cursor", pending: [], selected: null };
+// Removes only the selected drawing, from the key it was selected under.
+function deleteSelectedDrawing() {
+  const chosen = drawingState.selected;
+  drawingState.selected = null;
+  if (chosen) removeDrawing(localStorage, chosen.key, chosen.index, chosen.drawing);
+  MAIN_CHART.host?.redraw();
+}
+// Delete / Backspace removes the selected drawing (not while typing); Escape unselects it.
+globalThis.document?.addEventListener("keydown", (event) => {
+  if (!drawingState.selected) return;
+  const typing = event.target.closest?.("input, textarea, select, [contenteditable=true]");
+  if (typing) return;
+  if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); deleteSelectedDrawing(); }
+  else if (event.key === "Escape") { drawingState.selected = null; MAIN_CHART.host?.redraw(); }
+});
 const markerState = { response: null, error: null, selected: 0, accountSize: null, riskPct: null, onSelect: null, choice: null };
 
 function currentMarkers(snapshot, preferences) {
@@ -1108,11 +1128,12 @@ function renderDrawings(svg, ctx) {
   };
   const hLine = (target, y, x1, className) =>
     target.append(svgNode("line", { x1, x2: ctx.right, y1: y, y2: y, class: className }));
-  for (const drawing of ctx.drawings) {
+  for (const [index, drawing] of ctx.drawings.entries()) {
     const points = drawing.anchors.map(({ time, price }) => ({ x: ctx.timeX(time), y: ctx.priceY(price), price }));
     if (points.some((point) => point.y === null || !Number.isFinite(point.y))) continue;
     if (drawing.type !== "hline" && points.some((point) => point.x === null)) continue;
-    const node = svgNode("g", { class: `user-drawing drawing-${drawing.type}`, "data-drawing-type": drawing.type });
+    const selected = ctx.selected === index;
+    const node = svgNode("g", { class: `user-drawing drawing-${drawing.type}${selected ? " selected" : ""}`, "data-drawing-type": drawing.type, "data-drawing-index": String(index) });
     const [a, b, c] = points;
     let description = "";
     if (drawing.type === "hline") {
@@ -1151,7 +1172,7 @@ function renderDrawings(svg, ctx) {
         svgNode("rect", { x: x1, y: Math.min(a.y, b.y), width: Math.max(1, ctx.right - x1), height: Math.max(1, Math.abs(b.y - a.y)), class: "drawing-zone zone-risk" }),
       );
       hLine(node, a.y, x1, "drawing-line");
-      const side = drawing.type === "long" ? "Long" : "Short (Spot cannot short — research only)";
+      const side = drawing.type === "long" ? "Long" : ctx.spot ? `Short (${SPOT_SHORT_NOTE})` : "Short";
       const label = summary.valid
         ? `${side} · R ${summary.rMultiple.toFixed(2)} · risk ${summary.riskPercent.toFixed(2)}% · reward ${summary.rewardPercent.toFixed(2)}%`
         : `${side} · ${summary.reason}`;
@@ -1162,6 +1183,20 @@ function renderDrawings(svg, ctx) {
       description = `Note: ${drawing.text}`;
     }
     group.append(titled(node, description));
+    // The selected drawing: a small × removes only it (Delete / Backspace too).
+    if (selected) {
+      const xs = points.map((point) => point.x).filter((x) => x !== null && Number.isFinite(x));
+      const x = Math.min(ctx.right - 10, Math.max(10, (xs.length ? Math.max(...xs) : ctx.right - 10) + 10));
+      const y = Math.max(10, Math.min(...points.map((point) => point.y)) - 10);
+      const remove = svgNode("g", { class: "drawing-delete", role: "button", tabindex: "0", "aria-label": `Delete this drawing (${description}) — ${DRAWING_LABEL}`, "data-control": "drawing-delete" });
+      const tip = svgNode("title");
+      tip.textContent = "Delete this drawing (or press Delete)";
+      remove.append(tip, svgNode("circle", { cx: x, cy: y, r: 8 }), svgText(remove, x, y + 3.5, "×", "drawing-delete-mark"));
+      remove.querySelector("text")?.setAttribute("text-anchor", "middle");
+      remove.addEventListener("click", (event) => { event.stopPropagation(); ctx.onDelete?.(); });
+      remove.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); ctx.onDelete?.(); } });
+      group.append(remove);
+    }
   }
   for (const anchor of ctx.pending) {
     const x = ctx.timeX(anchor.time);
@@ -1172,6 +1207,7 @@ function renderDrawings(svg, ctx) {
 }
 
 function renderDrawingTools(mode, onChange, onClear) {
+  const spot = document.body.dataset.market !== "futures";
   const nav = $("#drawing-tools");
   if (!nav) return;
   nav.replaceChildren();
@@ -1187,15 +1223,29 @@ function renderDrawingTools(mode, onChange, onClear) {
     button.append(icon);
     button.type = "button";
     button.dataset.drawingTool = tool.id;
-    button.title = `${tool.title} — ${DRAWING_LABEL}`;
+    button.title = `${toolTitle(tool, { spot })} — ${DRAWING_LABEL}`;
     button.setAttribute("aria-label", button.title);
     if (tool.id !== "clear") button.setAttribute("aria-pressed", String(drawingState.tool === tool.id));
     button.addEventListener("click", () => {
       drawingState.pending = [];
+      drawingState.selected = null;
       if (tool.id === "clear") onClear();
       else drawingState.tool = tool.id;
       renderDrawingTools(mode, onChange, onClear);
       onChange();
+      // The Text tool: bring its note box into view and focus it, so it is clear where to type.
+      if (tool.id === "note") {
+        const input = $("#drawing-note-text");
+        input?.focus({ preventScroll: true });
+        // After the chart's redraw has settled the layout; a small margin keeps it clear of the window edge.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const box = input?.getBoundingClientRect?.();
+          if (!box) return;
+          const below = box.bottom - (globalThis.innerHeight - 12);
+          if (below > 0) globalThis.scrollBy?.({ top: below });
+          else if (box.top < 0) input.scrollIntoView?.({ block: "nearest" });
+        }));
+      }
     });
     nav.append(button);
   }
@@ -1256,9 +1306,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     }
     target.replaceChildren(text);
     target.dataset.futures = "blocked";
+    ctx.drawingKey = null;
     return;
   }
   delete target.dataset.futures;
+  // The drawings' storage key of the chart on screen (Spot, Futures, gold or live-only).
+  ctx.drawingKey = null;
   // F7: on a live-only timeframe the main chart draws the public stream only.
   const override = ctx.liveOverride?.();
   if (override) snapshot = override;
@@ -1635,7 +1688,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     }
     if (main) {
       const drawingKey = drawingsKey(snapshot.instrument_id, snapshot.timeframe);
-      renderDrawings(svg, { drawings: loadDrawings(localStorage, drawingKey), pending: drawingState.pending, timeX, priceY: g.priceY, formatPrice, left: 0, right: width });
+      ctx.drawingKey = drawingKey;
+      if (drawingState.selected && drawingState.selected.key !== drawingKey) drawingState.selected = null;
+      renderDrawings(svg, { drawings: loadDrawings(localStorage, drawingKey), pending: drawingState.pending, timeX, priceY: g.priceY, formatPrice, left: 0, right: width,
+        spot: !futures, selected: drawingState.selected?.index ?? null, onDelete: () => deleteSelectedDrawing() });
       if (!futures && !gold) renderStrategyMarkers(svg, snapshot, allCandles, xOfIndex, g.priceY, preferences);
     }
     if (ctx.layer || footprintLayer) {
@@ -1662,6 +1718,28 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       } else ctx.layer(geometry);
     }
   });
+
+  // The Select tool: a click (not a drag) on a drawing selects it; elsewhere clears the selection.
+  if (main) {
+    let down = null;
+    host.stage.onpointerdown = (event) => { down = drawingState.tool === "cursor" ? { x: event.clientX, y: event.clientY } : null; };
+    host.stage.onpointerup = (event) => {
+      if (!down || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) { down = null; return; }
+      down = null;
+      if (event.target.closest?.(".drawing-delete, .strategy-marker, .html-legend, .pane-headers")) return;
+      const rect = host.overlay.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const nodes = [...host.overlay.querySelectorAll(".user-drawing[data-drawing-index]")].reverse();
+      const hit = nodes.find((node) => [...node.querySelectorAll("line, rect, text")].some((part) => hitsDrawingPart(part, x, y)));
+      const key = ctx.drawingKey;
+      const index = hit ? Number(hit.dataset.drawingIndex) : null;
+      const next = hit && key ? { key, index, drawing: loadDrawings(localStorage, key)[index] } : null;
+      if ((next?.index ?? null) === (drawingState.selected?.index ?? null) && next?.key === drawingState.selected?.key) return;
+      drawingState.selected = next;
+      host.redraw();
+    };
+  }
 
   // Drawing tools: while a tool is active the overlay takes the clicks.
   const tool = main ? drawingTool(drawingState.tool) : null;
@@ -2881,9 +2959,13 @@ export async function mountCharts({ desk }) {
     document.dispatchEvent(new CustomEvent("desk:preferences"));
   };
   const redrawChart = () => { if (snapshot || liveTimeframe || futuresView() || goldShown()) renderChart(snapshot, preferences); renderPanelCharts(); };
+  // Clears exactly the key the chart on screen draws from (Spot, Futures, gold or live-only).
   const clearDrawings = () => {
-    if (snapshot) saveDrawings(localStorage, drawingsKey(snapshot.instrument_id, snapshot.timeframe), []);
+    if (MAIN_CHART.drawingKey) saveDrawings(localStorage, MAIN_CHART.drawingKey, []);
+    drawingState.selected = null;
   };
+  // The short tool's Spot-only note follows the market.
+  globalThis.document?.addEventListener("desk:market", () => renderDrawingTools(preferences.mode, redrawChart, clearDrawings));
 
   let markerAsOf;
   const loadMarkers = async (loaded, { asOf } = {}) => {

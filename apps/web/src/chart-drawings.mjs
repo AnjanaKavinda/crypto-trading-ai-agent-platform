@@ -6,13 +6,13 @@
 export const DRAWING_LABEL = "Your annotation — not evidence";
 
 export const DRAWING_TOOLS = Object.freeze([
-  { id: "cursor", glyph: "↖", title: "Select / pan", clicks: 0 },
+  { id: "cursor", glyph: "↖", title: "Select / pan (click a drawing to select it; Delete or × removes it)", clicks: 0 },
   { id: "cross", glyph: "+", title: "Crosshair (inspect without panning)", clicks: 0 },
   { id: "hline", glyph: "—", title: "Horizontal line: click a price", clicks: 1 },
   { id: "trend", glyph: "╱", title: "Trend line: click two points", clicks: 2 },
   { id: "rect", glyph: "▭", title: "Rectangle zone: click two corners", clicks: 2 },
   { id: "long", glyph: "L", title: "Long position: click entry, stop, target", clicks: 3 },
-  { id: "short", glyph: "S", title: "Short position: Spot cannot short — research only. Click entry, stop, target", clicks: 3 },
+  { id: "short", glyph: "S", title: "Short position: click entry, stop, target", clicks: 3 },
   { id: "range", glyph: "ΔP", title: "Price range: click two prices for change and %", clicks: 2 },
   { id: "fib", glyph: "FIB", title: "Fibonacci retracement: click swing start, then swing end", clicks: 2 },
   { id: "note", glyph: "T", title: "Text note: type the note, then click the chart", clicks: 1 },
@@ -33,6 +33,45 @@ const MAX_DRAWINGS = 200;
 const MAX_NOTE = 200;
 
 export const FIB_RATIOS = Object.freeze([0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]);
+
+// Spot cannot short: said only where the chart is a Spot instrument.
+export const SPOT_SHORT_NOTE = "Spot cannot short — research only";
+export function toolTitle(tool, { spot = true } = {}) {
+  return tool.id === "short" && spot ? `Short position: ${SPOT_SHORT_NOTE}. Click entry, stop, target` : tool.title;
+}
+
+// Remove one drawing (by its index in the stored list) under the same key;
+// `expected` must still match it, so a changed list never loses another drawing.
+export function removeDrawing(storage, key, index, expected) {
+  const drawings = loadDrawings(storage, key);
+  if (!Number.isInteger(index) || index < 0 || index >= drawings.length) return false;
+  if (expected && JSON.stringify(drawings[index]) !== JSON.stringify(expected)) return false;
+  return saveDrawings(storage, key, drawings.filter((_, i) => i !== index));
+}
+
+// Select tool hit test on a drawing's SVG parts (overlay coordinates): near a
+// line (within `slop` px), inside a zone, or on a label.
+export function hitsDrawingPart(part, x, y, slop = 5) {
+  const n = (name) => Number(part.getAttribute(name));
+  const tag = part.tagName.toLowerCase();
+  if (tag === "line") {
+    const [x1, y1, x2, y2] = [n("x1"), n("y1"), n("x2"), n("y2")];
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const t = dx || dy ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy))) : 0;
+    return Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy)) <= slop;
+  }
+  if (tag === "rect") return x >= n("x") - slop && x <= n("x") + n("width") + slop && y >= n("y") - slop && y <= n("y") + n("height") + slop;
+  if (tag === "text") {
+    try {
+      const box = part.getBBox();
+      return x >= box.x - 2 && x <= box.x + box.width + 2 && y >= box.y - 2 && y <= box.y + box.height + 2;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 export function drawingTool(id) {
   return DRAWING_TOOLS.find((tool) => tool.id === id) ?? null;
