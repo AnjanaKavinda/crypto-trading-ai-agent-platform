@@ -19,13 +19,15 @@ const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
 const API = "http://127.0.0.1:8000";
 const COINS = [["BTC-USDT-SPOT", "BTCUSDT"], ["ETH-USDT-SPOT", "ETHUSDT"], ["BNB-USDT-SPOT", "BNBUSDT"], ["SOL-USDT-SPOT", "SOLUSDT"], ["XRP-USDT-SPOT", "XRPUSDT"]];
 const M = 60_000;
-// #713 4a: a fixed clock. The page and every SYNTHETIC time below start at
-// 12:00 UTC on a fixed day and then run at real speed, so the fixture's "today
-// recorded up to two hours ago" never falls before today's start (between
-// 00:00 and 02:00 UTC it did, and the test failed).
+// #713 4a: the Single footprint test runs on a fixed clock. Its page and
+// every SYNTHETIC time start at 12:00 UTC on a fixed day and then run at real
+// speed, so the fixture's "today recorded up to two hours ago" never falls
+// before today's start (between 00:00 and 02:00 UTC it did, and the test
+// failed). The other tests keep the real clock (offset 0).
 const CLOCK_START = Date.UTC(2026, 11, 10, 12, 0, 0);
-const REAL_START = Date.now();
-const now = () => CLOCK_START + (Date.now() - REAL_START);
+let clockOffset = 0;
+const now = () => Date.now() + clockOffset;
+const fixClock = () => { clockOffset = CLOCK_START - Date.now(); };
 
 let server;
 let origin;
@@ -59,8 +61,10 @@ async function openDesk({ recorder = null, preferences, timeframe = "4h", count 
   const requests = [];
   const sockets = [];
   const binance = [];
-  await page.clock.install({ time: now() });
-  await page.clock.resume();
+  if (clockOffset) {
+    await page.clock.install({ time: now() });
+    await page.clock.resume();
+  }
   await page.addInitScript(([value, frame, mode, chosen, auto]) => {
     if (sessionStorage.getItem("seeded")) return;
     localStorage.setItem("spot-research.desk-market.v1", chosen);
@@ -206,7 +210,9 @@ function syntheticRecorder({ requests }) {
   return { handler, served, recordedUntil };
 }
 
-test("#705: Single footprint (Futures BTC 1h): recorded cells exactly as served, GAP hatched and never filled, not-pulled / unverified states, the recorded → live handover; requests within the limits", async () => {
+test("#705: Single footprint (Futures BTC 1h): recorded cells exactly as served, GAP hatched and never filled, not-pulled / unverified states, the recorded → live handover; requests within the limits", async (t) => {
+  fixClock();
+  t.after(() => { clockOffset = 0; });
   const requests = [];
   const recorder = syntheticRecorder({ requests });
   const { page, sockets } = await openDesk({ recorder: recorder.handler, market: "futures", timeframe: "1h", futures: futuresApi, width: 1440, preferences: { mode: "pro", visible: [], volume: false, signals: false, chartStyle: "footprint" } });

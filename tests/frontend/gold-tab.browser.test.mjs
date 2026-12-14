@@ -20,10 +20,7 @@ const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
 const API = "http://127.0.0.1:8000";
 const COINS = [["BTC-USDT-SPOT", "BTCUSDT"], ["ETH-USDT-SPOT", "ETHUSDT"], ["BNB-USDT-SPOT", "BNBUSDT"], ["SOL-USDT-SPOT", "SOLUSDT"], ["XRP-USDT-SPOT", "XRPUSDT"]];
 const M = 60_000;
-// A fixed clock (as in the recorder-history test): 12:00 UTC on a fixed day, then real speed.
-const CLOCK_START = Date.UTC(2026, 11, 10, 12, 0, 0);
-const REAL_START = Date.now();
-const now = () => CLOCK_START + (Date.now() - REAL_START);
+const now = () => Date.now();
 
 let server;
 let origin;
@@ -57,8 +54,6 @@ async function openDesk({ gold = null, recorder = null, preferences, timeframe =
   const requests = [];
   const sockets = [];
   const binance = [];
-  await page.clock.install({ time: now() });
-  await page.clock.resume();
   await page.addInitScript(([value, frame, mode, chosen, auto]) => {
     if (sessionStorage.getItem("seeded")) return;
     localStorage.setItem("spot-research.desk-market.v1", chosen);
