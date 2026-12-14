@@ -60,7 +60,7 @@ FILL_CONVENTION = "next candle open x (1 + slippage), the backtest's fill"
 R_LABEL = "reference, not a target"
 UNREALISED_LABEL = (
     "unrealised, marked to the last closed candle's close, net of entry costs "
-    "only (entry slippage and fee; no exit costs, no funding), per 1 unit of "
+    "only (entry slippage and fee; no exit costs; funding not included), per 1 unit of "
     "notional invested"
 )
 TRAIL_LABEL = (

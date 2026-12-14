@@ -48,7 +48,7 @@ ORIGINLESS_GET_PATTERNS = tuple(
         rf"/api/research/(decision-journal|owner-outcomes)/(requests/)?{_UUID}",
         rf"/api/research/decision-journal/{_UUID}/signal-(links|candidates)",
         r"/api/research/forward/(trend-daily-regime|range-reversion-4h|ema-cross-1d)",
-        rf"/api/signals/{_UUID}",
+        rf"/api/signals/{_UUID}(/position)?",
         rf"/api/research/signal-outcomes(/{_UUID}|/scoreboard)?",
         r"/api/research/futures/(symbols|[A-Z0-9]{2,20})",
         r"/api/research/gold/PAXGUSDT",
