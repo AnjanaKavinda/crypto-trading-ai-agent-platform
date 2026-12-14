@@ -45,24 +45,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Spot symbols (default $RECORDER_SPOT_SYMBOLS or BTCUSDT,ETHUSDT)",
     )
     ticks = commands.add_parser(
-        "ticks", help="Write the sourced symbol tick/row file (#516, decision A)."
+        "ticks", help="Write the sourced symbol tick file (#516, decision A)."
     )
     ticks.add_argument(
         "--symbols", required=True, help="Extra symbols, comma separated"
-    )
-    ticks.add_argument(
-        "--klines-root",
-        type=Path,
-        default=Path("research-data/futures"),
-        help="E11a folder with um-futures/<SYMBOL>_klines_1d.csv (2021-2023 window)",
-    )
-    ticks.add_argument(
-        "--since-listing",
-        action="append",
-        default=[],
-        metavar="SYMBOL=ROOT",
-        help="Reference close since listing from ROOT (e.g. "
-        "XAUUSDT=research-data/futures/xau-forward)",
     )
     ticks.add_argument(
         "--exchange-info", type=Path, help="A saved exchangeInfo response"
@@ -172,43 +158,25 @@ def _ticks(args: argparse.Namespace) -> int:
 
     from trading_platform_api.recorder.symbols import SymbolError
     from trading_platform_api.recorder.ticks import (
-        KlineSource,
         build_document,
         fetch_exchange_info,
         write_document,
     )
 
-    sources = {
-        s.strip().upper(): KlineSource(args.klines_root)
-        for s in args.symbols.split(",")
-        if s.strip()
-    }
-    for item in args.since_listing:
-        symbol, _, root = item.partition("=")
-        if not root:
-            print(
-                f"refused: --since-listing needs SYMBOL=ROOT, not {item}",
-                file=sys.stderr,
-            )
-            return 2
-        sources[symbol.strip().upper()] = KlineSource(Path(root), since_listing=True)
-    now = datetime.now(UTC)
+    symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
     try:
         text = (
             args.exchange_info.read_text("utf-8")
             if args.exchange_info
             else fetch_exchange_info()
         )
-        document = build_document(text, now, sources, now)
+        document = build_document(text, datetime.now(UTC), symbols)
     except (SymbolError, OSError, ValueError) as exc:
         print(f"refused (nothing written): {exc}", file=sys.stderr)
         return 1
     digest = write_document(document, args.out)
     for symbol, entry in document["symbols"].items():
-        print(
-            f"{symbol}: tick {entry['tick_size']} footprint {entry['footprint_row']}"
-            f" book {entry['book_row']}"
-        )
+        print(f"{symbol}: tick {entry['tick_size']} rows {entry['rows']}")
     print(f"wrote {args.out} sha256 {digest}")
     return 0
 

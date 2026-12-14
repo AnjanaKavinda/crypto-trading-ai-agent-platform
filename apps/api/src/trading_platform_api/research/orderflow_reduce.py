@@ -156,18 +156,15 @@ def recorder_trades(records: Iterable[dict[str, Any]], symbol: str) -> Iterator[
 
 
 def decimal_row(previous_close: Decimal) -> Decimal:
-    """The largest 1, 2 or 5 x 10^k that is <= 0.02 % of the close."""
-    if previous_close <= 0:
-        raise ReduceError("the previous close must be positive")
-    limit = previous_close * ROW_FRACTION
-    exponent = limit.adjusted()
-    best = Decimal(0)
-    for k in (exponent - 1, exponent):
-        for mantissa in (1, 2, 5):
-            value = Decimal(mantissa).scaleb(k)
-            if value <= limit and value > best:
-                best = value
-    return best
+    """The largest 1, 2 or 5 x 10^k that is <= 0.02 % of the close (one
+    implementation, shared with the recorder's summaries)."""
+    from trading_platform_api.recorder.symbols import SymbolError
+    from trading_platform_api.recorder.symbols import decimal_row as shared
+
+    try:
+        return shared(previous_close)
+    except SymbolError as exc:
+        raise ReduceError(str(exc)) from None
 
 
 def row_for(symbol: str, previous_close: Decimal | None) -> Decimal:

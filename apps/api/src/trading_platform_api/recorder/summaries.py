@@ -5,11 +5,20 @@ compressed JSON-lines files are written under ``summaries/<day>/``:
 
 - ``<market>-<SYMBOL>-footprint.jsonl.gz``: one line per minute (1440). Each
   line has buy-aggressor and sell-aggressor base volume and trade count per
-  fixed price row (BTC 1 USDT, ETH 0.1 USDT), from aggregate trades.
+  price row (BTC 1 USDT, ETH 0.1 USDT), from aggregate trades.
 - ``<market>-<SYMBOL>-book.jsonl.gz``: one line per 5 s (17280). Each line has
   the bid and ask size per row (BTC 5 USDT, ETH 0.5 USDT) within ±0.5 % of mid,
   from a book rebuilt with the live recorder's sequence rules
   (:class:`DepthSequencer`).
+
+Every other symbol's rows are per day (``owner-answer:orderflow-a-build-rows``
+item 3): footprint = the largest 1, 2 or 5 x 10^k <= 0.02 % of the previous
+UTC day's close in the same market, book = 5 x footprint. The close is the
+price of the last aggregate trade (highest id) the recorder recorded on the
+previous day, read from that day's summary manifest (``closes``) or, when
+that has none, from its verified raw files. With no close the symbol's
+footprint and book are GAP all day (``NO_PREVIOUS_CLOSE``). Each day's
+manifest records the rows used and their previous close under ``rows``.
 
 Nothing is estimated, filled or interpolated. A minute or a snapshot is
 ``GAP`` when its data cannot be proven complete:
@@ -73,7 +82,13 @@ from trading_platform_api.recorder.sequencer import (
     LIVE,
     DepthSequencer,
 )
-from trading_platform_api.recorder.symbols import DEFAULT, configured, rows_for
+from trading_platform_api.recorder.symbols import (
+    DEFAULT,
+    FIXED_ROWS,
+    Rows,
+    configured,
+    day_rows,
+)
 
 SCHEMA_V2 = "of5-recorder-summary-v2"  # v2: OUTSIDE_COVERED_RANGE sides (#706)
 SCHEMA = "of5-recorder-summary-v3"  # v3: + usdm liquidations (recorder-fields 2)
@@ -83,8 +98,8 @@ HEARTBEAT_MAX_GAP_MS = 5_000  # markPrice@1s: a longer silence is not "connected
 LABEL = "recorded (OF5) — not evidence"
 MARKETS = ("spot", "usdm")
 SCALE = 10**8  # prices are held as integer ticks of 1e-8
-# Rows per symbol: BTCUSDT/ETHUSDT fixed, others from recorder-symbol-ticks.json
-# (recorder/symbols.py). Kept for the API's defaults and older callers.
+# BTCUSDT/ETHUSDT rows (fixed); every other symbol's rows are per day
+# (symbols.day_rows), recorded in the day's manifest. Kept for older callers.
 FOOTPRINT_ROW = {"BTCUSDT": Decimal("1"), "ETHUSDT": Decimal("0.1")}
 BOOK_ROW = {"BTCUSDT": Decimal("5"), "ETHUSDT": Decimal("0.5")}
 DEFAULT_SYMBOLS: dict[str, tuple[str, ...]] = {
@@ -104,6 +119,7 @@ FILE_NAME = re.compile(
 )
 OK = "OK"
 GAP = "GAP"
+NO_PREVIOUS_CLOSE = "NO_PREVIOUS_CLOSE"
 
 
 class SummaryError(RuntimeError):
@@ -210,9 +226,15 @@ class Footprint:
     id_breaks: int = 0
     cells: dict[int, dict[int, list[Any]]] = field(default_factory=dict)
     status: list[str | None] = field(default_factory=lambda: [None] * 1440)
+    rows: Rows | None = None  # the day's rows; None: fixed rows or none at all
+    no_row: str = NO_PREVIOUS_CLOSE  # the GAP reason when there is no row
+    close: tuple[int, str, int] | None = None  # the day's last trade (id, price, T)
 
     def __post_init__(self) -> None:
-        self.row = int(rows_for(self.symbol).footprint * SCALE)
+        rows = self.rows or day_rows(self.symbol, None)
+        self.row = 0 if rows is None else int(rows.footprint * SCALE)
+        if self.row <= 0:
+            self.mark(0, 1439, self.no_row)
 
     def _minute(self, moment: int) -> int:
         return (moment - self.start) // MINUTE_MS
@@ -238,6 +260,9 @@ class Footprint:
         minute = self._minute(moment)
         if not 0 <= minute < 1440:
             return
+        self.close = (agg_id, str(data["p"]), moment)
+        if self.row <= 0:
+            return  # no row today: every minute is already GAP
         price = _tick(str(data["p"]))
         row = price - price % self.row
         cell = self.cells.setdefault(minute, {}).setdefault(
@@ -524,9 +549,14 @@ class Book:
     coverage: list[Decimal] = field(default_factory=list)
     resyncs: int = 0
     partial: int = 0
+    rows: Rows | None = None  # the day's rows; None: fixed rows or none at all
+    no_row: str = NO_PREVIOUS_CLOSE  # the GAP reason when there is no row
 
     def __post_init__(self) -> None:
-        self.row = int(rows_for(self.symbol).book * SCALE)
+        rows = self.rows or day_rows(self.symbol, None)
+        self.row = 0 if rows is None else int(rows.book * SCALE)
+        if self.row <= 0:
+            self.gap_slots = dict.fromkeys(range(17280), self.no_row)
 
     # emission ---------------------------------------------------------------
 
@@ -755,6 +785,113 @@ def _forced_slots(
     return slots
 
 
+ROW_RULE = (
+    "BTCUSDT/ETHUSDT fixed; other symbols per UTC day: footprint = largest "
+    "1/2/5 x 10^k <= 0.02% of the previous day's close in the same market, "
+    "book = 5 x footprint (owner-answer:orderflow-a-build-rows)"
+)
+
+
+def previous_closes(
+    root: Path, day: str, market: str, symbols: tuple[str, ...]
+) -> dict[str, dict[str, Any] | None]:
+    """The previous UTC day's close per non-fixed symbol, from the recorder's
+    own data: that day's summary manifest (``closes``) or, failing that, its
+    raw files when every one of them verifies. None when neither has it."""
+    need = [s for s in symbols if s not in FIXED_ROWS]
+    if not need:
+        return {}
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    found: dict[str, dict[str, Any] | None] = {}
+    try:
+        manifest = json.loads(
+            (root / "summaries" / before / "manifest.json").read_text("utf-8")
+        )
+    except (OSError, ValueError):
+        manifest = None
+    if isinstance(manifest, dict) and manifest.get("day") == before:
+        listed = (manifest.get("closes") or {}).get(market) or {}
+        for s in need:
+            if isinstance(listed.get(s), dict) and listed[s].get("close"):
+                found[s] = {
+                    "date": before,
+                    "close": str(listed[s]["close"]),
+                    "source": "summary manifest",
+                }
+    rest = [s for s in need if s not in found]
+    if rest:
+        found.update(_raw_closes(root, before, market, rest))
+    return {s: found.get(s) for s in need}
+
+
+def _raw_closes(
+    root: Path, day: str, market: str, symbols: list[str]
+) -> dict[str, dict[str, Any] | None]:
+    entries = _market_entries(manifest_entries(root, day), market)
+    usable = _verified(root, entries, required=False)
+    if not entries or len(usable) != len(entries):
+        return {}  # a missing or changed file could hold the last trade
+    start = _day_start(day)
+    last: dict[str, tuple[int, str]] = {}
+    for entry in usable:
+        with gzip.open(root / entry["file"], "rt", encoding="utf-8") as handle:
+            for line in handle:
+                if "@aggTrade" not in line:
+                    continue
+                try:
+                    message = json.loads(line).get("msg") or {}
+                    data = message.get("data") or {}
+                    symbol, agg_id = str(data.get("s")), int(data["a"])
+                    if data.get("e") != "aggTrade" or symbol not in symbols:
+                        continue
+                    if not start <= int(data["T"]) < start + DAY_MS:
+                        continue
+                    if symbol not in last or agg_id > last[symbol][0]:
+                        last[symbol] = (agg_id, str(data["p"]))
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
+    return {
+        s: {"date": day, "close": _amount(Decimal(p)), "source": "recorder raw"}
+        for s, (_, p) in last.items()
+    }
+
+
+def day_row_entries(
+    root: Path, day: str, market: str, symbols: tuple[str, ...]
+) -> dict[str, dict[str, Any]]:
+    """The rows each symbol uses on ``day`` in ``market``, with their source."""
+    closes = previous_closes(root, day, market, symbols)
+    entries: dict[str, dict[str, Any]] = {}
+    for s in symbols:
+        if s in FIXED_ROWS:
+            footprint, book = FIXED_ROWS[s]
+            entries[s] = {
+                "footprint": _amount(footprint),
+                "book": _amount(book),
+                "rule": "FIXED",
+            }
+            continue
+        close = closes.get(s)
+        rows = day_rows(s, None if close is None else Decimal(close["close"]))
+        entry: dict[str, Any] = {
+            "rule": "PER_DAY_PREVIOUS_CLOSE",
+            "previous_close": close,
+        }
+        if rows is None or (rows.footprint * SCALE) % 1 != 0:
+            reason = NO_PREVIOUS_CLOSE if rows is None else "ROW_BELOW_PRICE_SCALE"
+            entry |= {"footprint": None, "book": None, "reason": reason}
+        else:
+            entry |= {"footprint": _amount(rows.footprint), "book": _amount(rows.book)}
+        entries[s] = entry
+    return entries
+
+
+def _entry_rows(entry: dict[str, Any]) -> Rows | None:
+    if entry.get("footprint") is None:
+        return None
+    return Rows(Decimal(entry["footprint"]), Decimal(entry["book"]))
+
+
 def build_day(
     root: Path,
     day: str,
@@ -794,6 +931,8 @@ def build_day(
         shutil.rmtree(work)
     work.mkdir(parents=True)
     outputs: list[dict[str, Any]] = []
+    rows = {m: day_row_entries(root, day, m, chosen[m]) for m in MARKETS}
+    closes: dict[str, dict[str, Any]] = {m: {} for m in MARKETS}
     try:
         for market in MARKETS:
             files = [
@@ -803,7 +942,16 @@ def build_day(
             ]
             outputs.extend(
                 _build_market(
-                    root, work, market, files, gaps, start, day, chosen[market]
+                    root,
+                    work,
+                    market,
+                    files,
+                    gaps,
+                    start,
+                    day,
+                    chosen[market],
+                    rows[market],
+                    closes[market],
                 )
             )
         manifest = {
@@ -813,15 +961,18 @@ def build_day(
             "code_commit": commit,
             "liquidations_code_commit": commit,
             "symbols": {m: list(chosen[m]) for m in MARKETS},
+            "rows": rows,
+            "closes": closes,
             "parameters": {
                 "footprint_row": {
-                    s: str(rows_for(s).footprint)
-                    for s in sorted({*chosen["spot"], *chosen["usdm"]})
+                    s: str(FIXED_ROWS[s][0])
+                    for s in sorted({*chosen["spot"], *chosen["usdm"]} & {*FIXED_ROWS})
                 },
                 "book_row": {
-                    s: str(rows_for(s).book)
-                    for s in sorted({*chosen["spot"], *chosen["usdm"]})
+                    s: str(FIXED_ROWS[s][1])
+                    for s in sorted({*chosen["spot"], *chosen["usdm"]} & {*FIXED_ROWS})
                 },
+                "row_rule": ROW_RULE,
                 "book_band_fraction": str(BOOK_BAND),
                 "book_interval_ms": BOOK_INTERVAL_MS,
                 **LIQUIDATION_PARAMETERS,
@@ -865,14 +1016,26 @@ def _build_market(
     start: int,
     day: str,
     symbols: tuple[str, ...] = DEFAULT,
+    row_entries: dict[str, dict[str, Any]] | None = None,
+    closes: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """``row_entries``: the day's rows per symbol (:func:`day_row_entries`);
+    without them the fixed rows (BTCUSDT/ETHUSDT) are used."""
     names = {s: f"{market}-{s}" for s in symbols}
+    entries = row_entries or {}
+    rows = {s: _entry_rows(e) for s, e in entries.items()}
+    no_row = {s: str(e.get("reason") or NO_PREVIOUS_CLOSE) for s, e in entries.items()}
     handles = {
         s: gzip.GzipFile(work / f"{names[s]}-book.jsonl.gz", "wb", 6, mtime=0)
         for s in symbols
     }
     try:
-        footprints = {s: Footprint(s, start) for s in symbols}
+        footprints = {
+            s: Footprint(
+                s, start, rows=rows.get(s), no_row=no_row.get(s, NO_PREVIOUS_CLOSE)
+            )
+            for s in symbols
+        }
         books = {
             s: Book(
                 market,
@@ -880,6 +1043,8 @@ def _build_market(
                 start,
                 _forced_slots(gaps, market, s, start, BOOK_INTERVAL_MS, "depth"),
                 handles[s],
+                rows=rows.get(s),
+                no_row=no_row.get(s, NO_PREVIOUS_CLOSE),
             )
             for s in symbols
         }
@@ -900,6 +1065,13 @@ def _build_market(
         for s in symbols:
             books[s].finish()
             footprints[s].finish()
+            last = footprints[s].close
+            if closes is not None and last is not None:
+                closes[s] = {
+                    "close": _amount(Decimal(last[1])),
+                    "agg_id": last[0],
+                    "t": last[2],
+                }
     finally:
         for handle in handles.values():
             handle.close()

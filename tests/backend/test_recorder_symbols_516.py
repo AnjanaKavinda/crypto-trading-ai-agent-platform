@@ -22,8 +22,7 @@ from trading_platform_api.recorder import summaries as sm
 from trading_platform_api.recorder import symbols as sy
 from trading_platform_api.recorder.runner import Recorder, connections
 from trading_platform_api.recorder.storage import RecorderStore
-from trading_platform_api.recorder.ticks import KlineSource, build_document
-from trading_platform_api.research.futures_data import format_dataset
+from trading_platform_api.recorder.ticks import build_document
 
 D = Decimal
 DAY_MS = 86_400_000
@@ -44,78 +43,38 @@ def exchange_info(ticks: dict[str, str]) -> str:
     )
 
 
-def write_klines(root: Path, symbol: str, closes: dict[str, str]) -> None:
-    """SYNTHETIC 1d perpetual klines in the E11a format."""
-    rows = []
-    first, last = (
-        int(datetime.fromisoformat(d).replace(tzinfo=UTC).timestamp() * 1000)
-        for d in (min(closes), max(closes))
-    )
-    for at in range(first, last + DAY_MS, DAY_MS):  # contiguous days, close 3000
-        day = datetime.fromtimestamp(at / 1000, UTC).date().isoformat()
-        close = closes.get(day, "3000")
-        rows.append([str(at), close, close, close, close, "1", str(at + DAY_MS - 1)])
-    folder = root / "um-futures"
-    folder.mkdir(parents=True, exist_ok=True)
-    document = format_dataset(
-        rows,
-        symbol=symbol,
-        dataset="klines",
-        fetched_at=datetime(2026, 12, 14, tzinfo=UTC),
-        interval="1d",
-    )
-    (folder / f"{symbol}_klines_1d.csv").write_text(document, "utf-8", newline="\n")
-
-
-def ticks_file(path: Path, symbols: dict[str, tuple[str, str, str]]) -> Path:
-    """A SYNTHETIC ticks file: symbol -> (tick, footprint, reference close)."""
+def ticks_file(path: Path, symbols: dict[str, str]) -> Path:
+    """A SYNTHETIC ticks file: symbol -> tick (reference only)."""
     entries: dict[str, dict] = {
         "BTCUSDT": {"tick_size": "0.1", "footprint_row": "1", "book_row": "5"},
         "ETHUSDT": {"tick_size": "0.01", "footprint_row": "0.1", "book_row": "0.5"},
     }
-    for symbol, (tick, footprint, close) in symbols.items():
-        entries[symbol] = {
-            "tick_size": tick,
-            "footprint_row": footprint,
-            "book_row": str(D(footprint) * 5),
-            "reference": {
-                "close": close,
-                "date": "2022-06-18",
-                "klines_sha256": "a" * 64,
-            },
-        }
+    for symbol, tick in symbols.items():
+        entries[symbol] = {"tick_size": tick, "rows": "per day"}
     path.write_text(json.dumps({"symbols": entries}))
     return path
 
 
 @pytest.fixture
 def ticks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    path = ticks_file(tmp_path / "ticks.json", {"SOLUSDT": ("0.01", "0.52", "2600")})
+    path = ticks_file(tmp_path / "ticks.json", {"SOLUSDT": "0.01"})
     monkeypatch.setattr(sy, "TICKS_PATH", path)
     return path
 
 
-def test_footprint_row_is_the_largest_tick_multiple_within_0_02_percent() -> None:
-    assert sy.footprint_row(D("0.01"), D("2600")) == D("0.52")
-    assert sy.footprint_row(D("0.1"), D("15700")) == D("3.1")
-    with pytest.raises(sy.SymbolError, match="NO_ROW_WITHIN_0.02%"):
-        sy.footprint_row(D("0.001"), D("1.5"))  # tick wider than 0.02 % of 1.5
-
-
-def test_ticks_file_is_validated_and_btc_eth_rows_are_fixed(tmp_path: Path) -> None:
-    good = json.loads(
-        ticks_file(
-            tmp_path / "a.json", {"SOLUSDT": ("0.01", "0.52", "2600")}
-        ).read_text()
-    )
-    rows = sy.parse_ticks(good)
-    assert rows["BTCUSDT"] == sy.Rows(D("1"), D("5")) and rows["SOLUSDT"] == sy.Rows(
-        D("0.52"), D("2.60")
-    )
+def test_ticks_file_holds_ticks_only_and_btc_eth_rows_are_fixed(
+    tmp_path: Path,
+) -> None:
+    good = json.loads(ticks_file(tmp_path / "a.json", {"SOLUSDT": "0.01"}).read_text())
+    assert sy.parse_ticks(good) == {
+        "BTCUSDT": D("0.1"),
+        "ETHUSDT": D("0.01"),
+        "SOLUSDT": D("0.01"),
+    }
     for symbol, field, value in (
-        ("BTCUSDT", "footprint_row", "2"),
-        ("SOLUSDT", "footprint_row", "0.51"),  # not the largest multiple
-        ("SOLUSDT", "book_row", "2.5"),  # not 5 x footprint
+        ("BTCUSDT", "footprint_row", "2"),  # BTC/ETH rows stay fixed
+        ("SOLUSDT", "footprint_row", "0.5"),  # rows are per day, not in the file
+        ("SOLUSDT", "tick_size", "0"),
     ):
         bad = json.loads(json.dumps(good))
         bad["symbols"][symbol][field] = value
@@ -145,55 +104,18 @@ def test_setting_defaults_to_today_and_refuses_unknown_symbols(ticks: Path) -> N
     ) not in recorder.books
 
 
-def test_ticks_command_computes_rows_from_validated_klines(tmp_path: Path) -> None:
-    root = tmp_path / "futures"
-    # the lowest close outside 2021-2023 (2020-12-31, 2024-01-01) is ignored
-    write_klines(
-        root,
-        "SOLUSDT",
-        {
-            "2020-12-31": "100",
-            "2021-01-01": "3000",
-            "2022-06-18": "2600.37",
-            "2023-12-31": "2800",
-            "2024-01-01": "100",
-        },
-    )
+def test_ticks_command_records_tick_sizes_only() -> None:
     now = datetime(2026, 12, 14, 13, tzinfo=UTC)
     info = exchange_info({"BTCUSDT": "0.10", "ETHUSDT": "0.01", "SOLUSDT": "0.010"})
-    document = build_document(info, now, {"SOLUSDT": KlineSource(root)}, now)
+    document = build_document(info, now, ["SOLUSDT"])
     sol = document["symbols"]["SOLUSDT"]
-    assert (
-        sol["tick_size"] == "0.01"
-        and sol["footprint_row"] == "0.52"
-        and sol["book_row"] == "2.6"
-    )
-    reference = sol["reference"]
-    assert reference["close"] == "2600.37" and reference["date"] == "2022-06-18"
-    assert (
-        reference["window"]["first"] == "2021-01-01"
-        and len(reference["klines_sha256"]) == 64
-    )
+    assert sol["tick_size"] == "0.01" and "footprint_row" not in sol
     assert document["symbols"]["BTCUSDT"]["footprint_row"] == "1"  # fixed
-    assert (
-        document["computed_on"] == "2026-12-14"
-        and len(document["exchange_info"]["sha256"]) == 64
-    )
-    since = build_document(
-        info, now, {"SOLUSDT": KlineSource(root, since_listing=True)}, now
-    )
-    assert since["symbols"]["SOLUSDT"]["reference"]["close"] == "100"  # every row
-    assert since["symbols"]["SOLUSDT"]["footprint_row"] == "0.02"
+    assert len(document["exchange_info"]["sha256"]) == 64
     with pytest.raises(sy.SymbolError, match="not in exchangeInfo"):
         build_document(
-            exchange_info({"BTCUSDT": "0.1", "ETHUSDT": "0.01"}),
-            now,
-            {"SOLUSDT": KlineSource(root)},
-            now,
+            exchange_info({"BTCUSDT": "0.1", "ETHUSDT": "0.01"}), now, ["SOLUSDT"]
         )
-    tiny = exchange_info({"BTCUSDT": "0.1", "ETHUSDT": "0.01", "SOLUSDT": "1"})
-    with pytest.raises(sy.SymbolError, match="NO_ROW_WITHIN"):
-        build_document(tiny, now, {"SOLUSDT": KlineSource(root)}, now)
 
 
 def test_summaries_cover_the_configured_symbols(tmp_path: Path, ticks: Path) -> None:
@@ -210,7 +132,9 @@ def test_summaries_cover_the_configured_symbols(tmp_path: Path, ticks: Path) -> 
         "spot": ["BTCUSDT", "ETHUSDT"],
         "usdm": ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
     }
-    assert manifest["parameters"]["footprint_row"]["SOLUSDT"] == "0.52"
+    # no previous day recorded here: SOL has no row and is GAP, never guessed
+    assert manifest["rows"]["usdm"]["SOLUSDT"]["reason"] == "NO_PREVIOUS_CLOSE"
+    assert "SOLUSDT" not in manifest["parameters"]["footprint_row"]
     assert sm.verify_day(tmp_path, DAY) is None
     folder = tmp_path / "summaries" / DAY
     (folder / "usdm-SOLUSDT-book.jsonl.gz").unlink()
