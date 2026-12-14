@@ -219,7 +219,7 @@ Check the next day:
 - in `health.json`: `storage.nothing_deleted_reason`, and `disk.warning`, which reads `LOW_DISK` when free space is below 20 %;
 - `gaps.jsonl` has no new gap between 02:15 UTC and the run's `updated_at` in `maintenance.json`.
 
-With 14-day retention, the disk should settle at about 14–22 GB of raw files plus about 20 MB a day of summaries. On a 30 GB disk that leaves little room: when free space drops below 10 GB, a run falls back to 7 days (about 7–11 GB) until space recovers. Check `storage.retention` in `health.json` after each run. That 20 MB figure is a synthetic estimate; 8b gives the measured one.
+With 14-day retention, the disk should settle at about 14–22 GB of raw files plus about 20 MB a day of summaries (at two coins). Check your disk size in `disk.total_bytes` (and `disk.free_bytes`) in `maintenance.json`: on a disk of about 50 GB, about 20–28 GB stays free, so the 10 GB fallback to 7 days should not normally trigger. It guards against growth, for example more coins. Check `storage.retention` in `health.json` after each run. That 20 MB figure is a synthetic estimate; 8b gives the measured one.
 
 ### 8c2. After `owner-answer:recorder-retention-14`: rebuild the server image
 
