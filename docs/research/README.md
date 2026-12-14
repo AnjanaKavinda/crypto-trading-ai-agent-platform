@@ -1494,7 +1494,11 @@ The study was pre-registered in `claude-question:short-term-prereg` on #516 and 
   - Each copy keeps its provenance fields, gets its own `content_sha256`, and the record keeps the source file's sha256.
   - The screens then validate and read only those copies. An input holding a 2024+ row is refused.
 - **Trades in the window.** No entry is filled at or after 2024-01-01. A position still open closes at the last close before 2024.
-- **Ideas.** An idea is one feature variant plus one exit (`base`, `24h` or `48h`). The 24h and 48h exits keep the 2×ATR14 stop and exit at the open 24h or 48h after entry, skipping overlapping base entries.
+- **Ideas.** An idea is one feature variant plus one exit (`base`, `24h`, `48h`, `trail-3atr` or `be-2atr`). The 24h and 48h exits keep the 2×ATR14 stop and exit at the open 24h or 48h after entry, skipping overlapping base entries.
+  - **Managed stops** (`owner-answer:711-exit-ideas`, definitions in `claude-question:711-exit-ideas`). Both keep the base list's entries, the initial stop S0 = E − 2A, the base signal exit, liquidation before stops and exits at the open when a bar opens through the stop. E is the entry fill and A the ATR14 at the signal bar. Shorts mirror.
+    - `trail-3atr`: for each bar the stop is max(S0, H − 3A), where H is the highest high from the entry bar through the previous bar (H = E on the entry bar).
+    - `be-2atr`: once a bar's high reaches E + 2A (the entry bar counts), the stop is B = E × 1.0016 from the next bar's open. In the trigger bar only S0 applies.
+    - When one bar touches both the stop and a favourable level, the stop is taken (the worse outcome). Costs and fills are IF1's: 5 bps taker fee and 3 bps slippage per side.
   - **The seven feature variants:** `taker_1`, `taker_4`, `taker_24`, `funding`, `vol_regime`, `htf_trend` and `session`. Each uses only bars closed at or before the signal bar's close.
   - **The idea file** is written by the owner's session and posted on #711 before the first screen:
 
@@ -1507,7 +1511,8 @@ The study was pre-registered in `claude-question:short-term-prereg` on #516 and 
 - **The screened-ideas log.** The runner keeps an append-only, hash-chained log in `<out>/screened-ideas.jsonl` across all runs.
   - It refuses before reading any data once 12 distinct ideas (feature + exit) would be passed.
   - A changed variant is a new idea and needs a new name.
-  - A logged idea may be screened again only at the same code commit as its first screen. `graduate` refuses unless every screen and the base trades come from one commit.
+  - A logged idea may be screened again at the same code commit. At a **new** commit it is accepted only if its new screen is identical to its latest logged screen in everything but the `code_commit` field (same inputs, same trade lists, same results). It is then not a new idea, and its log row carries `rescreen_of` with the earlier commit and screen. Any difference refuses the whole run before anything is written: a changed variant is a new idea.
+  - `graduate` refuses unless every idea's latest screen and the base trades come from one commit.
 
 ```powershell
 .venv\Scripts\python -m trading_platform_api.research short-term `
@@ -1517,6 +1522,20 @@ The study was pre-registered in `claude-question:short-term-prereg` on #516 and 
 ```
 
 Each screen writes `<out>/screens/<name>-<sha256 prefix>.json`, which is never overwritten: a re-screen writes a new file. Each log row records the run's inputs fingerprint (every source and cut-copy sha256, plus the margin file). `graduate` refuses unless the screens and the base trades share one commit and one fingerprint. It lists trades, net return per trade at 1× and win rate by tier, overall, per year, per coin and per year×coin. There are no verdicts. The base trade lists and their digests are in `<out>/base-trades-2021-2023.json`.
+
+**Operator steps after the exit-types change (#711, `owner-answer:711-exit-ideas`). Do not run `graduate`.**
+1. Pull `dev` at the commit that adds the exits, with a clean tree.
+2. Re-screen the 7 logged ideas with the same idea file and the same data and margin file (the sandbox command above, `--ideas research-output/short-term-ideas.json`). Each must reproduce its logged screen; the log then shows 7 re-screen rows with both commits and still 7 distinct ideas. A refusal means something changed: stop and post the message on #711.
+3. Screen the 2 new ideas once, from a second idea file (for example `research-output/short-term-ideas-exits.json`, the file in `claude-question:711-exit-ideas`):
+
+   ```json
+   {"study": "futures-short-term-quality-v1", "ideas": [
+     {"name": "taker-4-be-2atr", "feature": "taker_4", "exit": "be-2atr", "description": "Taker-buy share over 4 bars, with the stop moved to break-even after costs once price has gained 2 ATR"},
+     {"name": "taker-4-trail-3atr", "feature": "taker_4", "exit": "trail-3atr", "description": "Taker-buy share over 4 bars, with a stop trailing 3 ATR below the highest high since entry"}
+   ]}
+   ```
+
+4. The run reports 9 of 12 distinct ideas. Post the printed digests and the new screen files' sha256 on #711. `graduate` waits until the reserve slots are settled.
 
 **Graduate: once.** The selection rule is fixed in `owner-answer:711-ambiguities` 3–6.
 - **Score.** The score is the idea whose strong-minus-weak net return per trade is above zero in all six year×coin cells, with the largest pooled difference. The strong end is the better end, chosen on 2021–2023:

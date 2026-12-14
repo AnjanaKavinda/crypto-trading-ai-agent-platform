@@ -449,8 +449,7 @@ def test_rescreen_only_at_the_same_commit_and_graduate_refuses_mixed(
     log = [{"name": "f", "key": "funding@base", "code_commit": COMMIT}]
     idea = st.Idea("f", "funding", "base", "SYNTHETIC")
     st.check_cap(log, [idea], COMMIT)  # same commit: allowed, not a new idea
-    with pytest.raises(StudyError, match="changed variant, which is a new idea"):
-        st.check_cap(log, [idea], "d" * 40)
+    # Another commit is checked after screening (test_short_term_exits_711).
     out = tmp_path / "out"
     (out / "screens").mkdir(parents=True)
     (out / st.BASE_TRADES_NAME).write_text(
