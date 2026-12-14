@@ -409,6 +409,9 @@ def test_the_command_prints_a_refused_line_not_a_traceback(
         raise of.ReduceError("NETWORK_UNAVAILABLE: SYNTHETIC")
 
     monkeypatch.setattr(of, "archive_day", offline)
+    from trading_platform_api.research import provenance
+
+    monkeypatch.setattr(provenance, "code_commit", lambda _git: "c" * 40)
     args = argparse.Namespace(
         data_dir=tmp_path / "data",
         symbols="BTCUSDT",
@@ -422,3 +425,40 @@ def test_the_command_prints_a_refused_line_not_a_traceback(
     err = capsys.readouterr().err
     assert "REFUSED BTCUSDT 2022-06-02: NETWORK_UNAVAILABLE" in err
     assert "Traceback" not in err
+
+
+def test_consistency_gate_requires_identical_output_for_the_fixed_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert of.GATE_DAYS == ("2021-01-15", "2022-06-15", "2023-12-15")  # fixed rule
+    monkeypatch.setattr(
+        of.shutil, "disk_usage", lambda _: usage(10**12, 0, 100 * 10**9)
+    )
+    root = tmp_path / "data"
+    fetch, _, _ = archive(
+        tmp_path, sweep_run(0, ["100", "100.01", "100.02", "100.04", "100.06"])
+    )
+    close = {"date": "2022-06-01", "close": "50", "klines_sha256": "a" * 64}
+    done = of.archive_day(
+        root, "SOLUSDT", DAY, close, fetch=fetch, code_commit="4019ed5" + "0" * 33
+    )
+    assert done["code_commit"] == "4019ed5" + "0" * 33  # recorded per manifest line
+    footprint = (root / done["output"]).read_bytes()
+
+    report = of.consistency_gate(root, fetch=fetch, symbols=["SOLUSDT"], days=[DAY])
+    assert report["status"] == "CONSISTENT"
+    assert report["checked"][0]["current_sha256"] == done["output_sha256"]
+    assert (root / done["output"]).read_bytes() == footprint  # untouched
+    assert not (root / "tmp" / "gate").exists()
+
+    # A changed reducer (SYNTHETIC: a different sweep threshold) is refused.
+    monkeypatch.setattr(of, "LARGE_OTHERS", D(10**12))  # the sweep no longer counts
+    with pytest.raises(
+        of.ReduceError,
+        match="CONSISTENCY_GATE_FAILED: .*SOLUSDT 2022-06-02 OUTPUT_SHA256_MISMATCH"
+        "; SOLUSDT 2022-06-03 NOT_REDUCED",
+    ):
+        of.consistency_gate(
+            root, fetch=fetch, symbols=["SOLUSDT"], days=[DAY, "2022-06-03"]
+        )
+    assert (root / done["output"]).read_bytes() == footprint
