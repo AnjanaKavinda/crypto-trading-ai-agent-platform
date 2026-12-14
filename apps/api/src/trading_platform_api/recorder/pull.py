@@ -21,6 +21,7 @@ Copied data is labelled "recorded (OF5) — not evidence".
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import posixpath
@@ -34,6 +35,8 @@ from typing import Any, Protocol
 
 from trading_platform_api.recorder.summaries import (
     DAY,
+    SCHEMA,
+    SCHEMA_V2,
     SUMMARY_FILE,
     read_verified_manifest,
 )
@@ -48,6 +51,7 @@ KEYS = (
     "RECORDER_REMOTE_DIR",
 )
 TIMEOUT_SECONDS = 300
+PULL_LOG = "pull-log.jsonl"
 
 
 class PullError(RuntimeError):
@@ -248,6 +252,17 @@ class SshTransport:
         )
 
 
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _log(dest: Path, entry: dict[str, Any]) -> None:
+    with (dest / PULL_LOG).open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(entry, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def local_status(dest: Path, day: str) -> str | None:
     """None when ``dest/<day>`` verifies against its manifest; else the reason."""
     return read_verified_manifest(dest / day, day)[1]
@@ -266,7 +281,9 @@ def pull(
                 {"day": day, "status": "REJECTED", "detail": "not a UTC day"}
             )
             continue
-        if local_status(dest, day) is None:
+        local, reason = read_verified_manifest(dest / day, day)
+        upgrade = local is not None and local.get("schema") == SCHEMA_V2
+        if reason is None and not upgrade:
             results.append({"day": day, "status": "ALREADY_VERIFIED"})
             continue
         work = dest / f".{day}.pulling"
@@ -275,6 +292,17 @@ def pull(
         try:
             transport.fetch(day, "manifest.json", work / "manifest.json")
             manifest = json.loads((work / "manifest.json").read_text("utf-8"))
+            if upgrade and manifest.get("schema") != SCHEMA:
+                # The server's copy is still v2 (no liquidations): keep ours.
+                shutil.rmtree(work, ignore_errors=True)
+                results.append(
+                    {
+                        "day": day,
+                        "status": "ALREADY_VERIFIED",
+                        "detail": "v2; the server has no liquidation summary",
+                    }
+                )
+                continue
             for item in manifest.get("files") or []:
                 name = str(item.get("file"))
                 if not SUMMARY_FILE.fullmatch(name):
@@ -284,6 +312,28 @@ def pull(
             if reason is not None:
                 raise PullError(reason)
             final = dest / day
+            if upgrade:
+                # v2 -> v3 once the whole v3 day verifies; summaries are
+                # derived from raw, so replacing the v2 copy loses nothing.
+                replaced = _file_sha256(final / "manifest.json")
+                retired = dest / f".{day}.replaced"
+                shutil.rmtree(retired, ignore_errors=True)
+                os.replace(final, retired)
+                os.replace(work, final)
+                shutil.rmtree(retired, ignore_errors=True)
+                _log(
+                    dest,
+                    {
+                        "day": day,
+                        "replaced_schema": SCHEMA_V2,
+                        "replaced_manifest_sha256": replaced,
+                        "new_manifest_sha256": _file_sha256(final / "manifest.json"),
+                    },
+                )
+                results.append(
+                    {"day": day, "status": "UPGRADED", "files": len(manifest["files"])}
+                )
+                continue
             if final.exists():
                 shutil.rmtree(final)  # an unverified earlier copy
             os.replace(work, final)

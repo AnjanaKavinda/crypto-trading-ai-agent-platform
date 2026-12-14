@@ -732,7 +732,13 @@ def recorder_pull_check(dest: Path, transport: Any) -> CheckResult:
         detail = "; ".join(f"{r['day']} REJECTED {r.get('detail')}" for r in rejected)
         return CheckResult(name, False, detail)
     held = sum(1 for r in results if r["status"] == "ALREADY_VERIFIED")
+    upgraded = [r["day"] for r in results if r["status"] == "UPGRADED"]
     days = f" ({', '.join(pulled)})" if pulled else ""
+    more = (
+        f"; {len(upgraded)} upgraded to v3 with liquidations ({', '.join(upgraded)})"
+        if upgraded
+        else ""
+    )
     return CheckResult(
-        name, True, f"pulled {len(pulled)} day(s){days}; {held} already verified"
+        name, True, f"pulled {len(pulled)} day(s){days}; {held} already verified{more}"
     )

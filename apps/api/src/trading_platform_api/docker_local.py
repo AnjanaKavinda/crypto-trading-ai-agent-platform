@@ -50,6 +50,7 @@ ORIGINLESS_GET_PATTERNS = tuple(
         r"/api/research/futures/(symbols|[A-Z0-9]{2,20})",
         r"/api/research/gold/PAXGUSDT",
         r"/api/research/recorder/(spot|usdm)/(BTCUSDT|ETHUSDT)/(footprint|book)",
+        r"/api/research/recorder/usdm/(BTCUSDT|ETHUSDT)/liquidations",
     )
 )
 

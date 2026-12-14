@@ -5,7 +5,9 @@ Serves the OF5 recorder summaries that ``recorder-pull`` copied to
 folder ``TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR``, default ``./research-data``,
 is mounted there): recorded footprint aggregated from the
 per-minute summaries to the chart's timeframe and row size, and 5 s book
-snapshots for the heatmap, with every GAP mark kept.
+snapshots for the heatmap, with every GAP mark kept, and (schema v3) per-minute
+perpetual liquidations aggregated to the chart's timeframe, labelled a lower
+bound (Binance pushes at most one liquidation per symbol per second).
 
 - Aggregation is exact (Decimal sums of the stored rows). A bar is ``GAP``
   when any of its minutes is GAP: it carries no rows, never a partial or
@@ -36,9 +38,12 @@ from trading_platform_api.recorder.runner import SYMBOLS
 from trading_platform_api.recorder.summaries import (
     BOOK_INTERVAL_MS,
     BOOK_ROW,
+    COMPLETENESS,
     FOOTPRINT_ROW,
     LABEL,
+    LIQUIDATION_MARKET,
     MARKETS,
+    SIDES,
     read_verified_manifest,
 )
 from trading_platform_api.strategy_api import StrategySignalApiError
@@ -353,6 +358,106 @@ def book_view(
     }
 
 
+def liquidations_view(
+    root: Path, symbol: str, timeframe: str, start: int, end: int
+) -> dict[str, Any]:
+    step = TIMEFRAMES[timeframe] * MINUTE_MS
+    first = start - start % step
+    last = end if end % step == 0 else end - end % step + step
+    if last <= first:
+        raise error(422, "RECORDER_RANGE_INVALID", "end must be after start.")
+    if (
+        last - first
+    ) // step > MAX_FOOTPRINT_BARS or last - first > MAX_FOOTPRINT_DAYS * DAY_MS:
+        raise error(
+            422,
+            "RECORDER_RANGE_TOO_LARGE",
+            f"At most {MAX_FOOTPRINT_BARS} bars and {MAX_FOOTPRINT_DAYS} days per request.",
+        )
+    days = [(d, verified_day(root, d)) for d in _days(first, last)]
+    name = f"{LIQUIDATION_MARKET}-{symbol}-liquidations.jsonl.gz"
+    for day, manifest in days:
+        if not any(f.get("file") == name for f in manifest["files"]):
+            raise error(
+                404,
+                "LIQUIDATIONS_NOT_SUMMARISED",
+                f"The summary for {day} has no liquidation file (schema v2); "
+                "nothing is served.",
+            )
+    bars: dict[int, dict[str, Any]] = {}
+    for day, _ in days:
+        for line in _lines(root / day / name):
+            t = int(line["t"])
+            if not first <= t < last:
+                continue
+            bar = bars.setdefault(
+                t - t % step,
+                {
+                    "gap_minutes": 0,
+                    "minutes": 0,
+                    "sides": {
+                        s: [0, Decimal(0), Decimal(0), None] for s in SIDES.values()
+                    },
+                },
+            )
+            bar["minutes"] += 1
+            if line["status"] != "OK":
+                bar["gap_minutes"] += 1
+                continue
+            for side, cell in bar["sides"].items():
+                found = line[side]
+                cell[0] += int(found["count"])
+                cell[1] += Decimal(found["base"])
+                cell[2] += Decimal(found["quote"])
+                big = found.get("largest")
+                if big is not None and (
+                    cell[3] is None or Decimal(big["size"]) > Decimal(cell[3]["size"])
+                ):
+                    cell[3] = big
+    out = []
+    expected = TIMEFRAMES[timeframe]
+    for t in range(first, last, step):
+        found_bar = bars.get(t)
+        if (
+            found_bar is None
+            or found_bar["minutes"] != expected
+            or found_bar["gap_minutes"]
+        ):
+            out.append(
+                {
+                    "t": t,
+                    "status": "GAP",
+                    "gap_minutes": expected
+                    if found_bar is None
+                    else found_bar["gap_minutes"] + expected - found_bar["minutes"],
+                }
+            )
+            continue
+        bar_out: dict[str, Any] = {"t": t, "status": "OK"}
+        for side, cell in found_bar["sides"].items():
+            bar_out[side] = {
+                "count": cell[0],
+                "base": _amount(cell[1]),
+                "quote": _amount(cell[2]),
+                "largest": cell[3],
+            }
+        out.append(bar_out)
+    return {
+        "label": LABEL,
+        "evidence": False,
+        "market": LIQUIDATION_MARKET,
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "completeness": COMPLETENESS,
+        "completeness_note": (
+            "Binance's @forceOrder stream pushes at most the latest liquidation per"
+            " symbol per second: counts and sizes are a lower bound."
+        ),
+        "bars": out,
+        "provenance": _provenance(days, "liquidations", LIQUIDATION_MARKET, symbol),
+    }
+
+
 def _check(market: str, symbol: str) -> None:
     if market not in MARKETS:
         raise error(404, "RECORDER_MARKET_UNKNOWN", f"Markets: {', '.join(MARKETS)}.")
@@ -418,6 +523,31 @@ def create_recorder_router() -> APIRouter:
             symbol,
             timeframe,
             row or str(FOOTPRINT_ROW[symbol]),
+            _parse_time(start, "start"),
+            _parse_time(end, "end"),
+        )
+        return JSONResponse(content, headers=headers)
+
+    @router.get("/usdm/{symbol}/liquidations")
+    async def liquidations(
+        request: Request,
+        symbol: str,
+        start: str = Query(..., max_length=40),
+        end: str = Query(..., max_length=40),
+        timeframe: str = Query(default="1m", max_length=4),
+    ) -> JSONResponse:
+        _local_only(request)
+        _check(LIQUIDATION_MARKET, symbol)
+        if timeframe not in TIMEFRAMES:
+            raise error(
+                422,
+                "RECORDER_TIMEFRAME_UNSUPPORTED",
+                f"Timeframes: {', '.join(TIMEFRAMES)}.",
+            )
+        content = liquidations_view(
+            recorder_root(),
+            symbol,
+            timeframe,
             _parse_time(start, "start"),
             _parse_time(end, "end"),
         )
