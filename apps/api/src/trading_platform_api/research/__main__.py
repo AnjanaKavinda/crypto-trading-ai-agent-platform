@@ -372,6 +372,13 @@ def _parser() -> argparse.ArgumentParser:
         "--remote-dir", default=None, help="Default: RECORDER_REMOTE_DIR"
     )
     puller.add_argument("--env-file", default=Path(".env"), type=Path)
+    puller.add_argument(
+        "--archive-dir",
+        default=None,
+        type=Path,
+        help="Also archive finished raw days here (default: "
+        "RECORDER_RAW_ARCHIVE_DIR, environment or .env; unset = no archive).",
+    )
 
     engine = commands.add_parser(
         "signal-engine",
@@ -661,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_recorder_pull_command(args)
     if args.command == "daily-check":
         generated_at = datetime.now(UTC)
+        from trading_platform_api.recorder.archive import archive_dir
         from trading_platform_api.recorder.pull import (
             SshTransport,
             default_dest,
@@ -669,6 +677,7 @@ def main(argv: list[str] | None = None) -> int:
 
         pull_config = load_config()
         recorder_dest = args.recorder_dest or default_dest()
+        raw_archive = archive_dir()
         recorder_pull = (
             None
             if pull_config is None
@@ -682,6 +691,13 @@ def main(argv: list[str] | None = None) -> int:
             xau_margin_tiers=args.xau_margin_tiers,
             desk_futures=args.desk_futures_data,
             recorder_pull=recorder_pull,
+            recorder_archive=(
+                None
+                if pull_config is None or raw_archive is None
+                else lambda: daily_check.recorder_archive_check(
+                    raw_archive, SshTransport(pull_config)
+                )
+            ),
         )
         path = daily_check.write_report(
             results, out=args.out, generated_at=generated_at, base_url=args.base_url
@@ -971,8 +987,17 @@ def run_recorder_pull_command(args: argparse.Namespace) -> int:
     for item in results:
         detail = f" {item['detail']}" if item.get("detail") else ""
         print(f"{item['status']} {item['day']}{detail}")
+    failed = any(item["status"] == "REJECTED" for item in results)
+    from trading_platform_api.recorder.archive import archive_dir
+    from trading_platform_api.research.daily_check import recorder_archive_check
+
+    raw_archive = archive_dir(args.archive_dir, args.env_file)
+    if raw_archive is not None:
+        line = recorder_archive_check(raw_archive, SshTransport(config))
+        print(f"{'READY' if line.ready else 'PROBLEM'} {line.name}: {line.detail}")
+        failed = failed or not line.ready
     print("Recorded (OF5) — not evidence.")
-    return 1 if any(item["status"] == "REJECTED" for item in results) else 0
+    return 1 if failed else 0
 
 
 def run_short_term_command(args: argparse.Namespace) -> int:

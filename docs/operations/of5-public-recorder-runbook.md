@@ -28,7 +28,7 @@ server's address, passwords, SSH keys or provider credentials.
 | `gaps.jsonl` | Every `DISCONNECTED`, `SEQUENCE_GAP`, `SNAPSHOT_NOT_BRIDGED` and `SNAPSHOT_FAILED`. Gaps are recorded, never filled or patched. |
 | `health.json` | Heartbeat, rewritten every 10 s. Shows connection states, last message times, message counts, book states (`LIVE` / `SYNCING` / `AWAITING_SNAPSHOT`) and recent gaps. |
 | `summaries/<day>/` | Per-day summaries (#699, step 8): per market and symbol, a per-minute footprint and 5 s book snapshots, plus `manifest.json` (sha256 of every summary file, the raw files read with their sha256, the day's recorder gaps, the code commit). Labelled "recorded (OF5) — not evidence". |
-| `maintenance.json` | The last `maintain` run: days summarised, summary errors, raw days deleted, old days kept and why, free disk. Also shown in `health.json` under `storage` and `disk`. |
+| `maintenance.json` | The last `maintain` run: days summarised, summary errors, the retention applied (`retention`), raw days deleted, old days kept and why, free disk. Also shown in `health.json` under `storage` and `disk`. |
 | `retention.jsonl` | One line per deleted raw day: day, files, bytes, time. |
 
 **Order-book rules (from Binance's documented sync procedure):**
@@ -116,13 +116,13 @@ The stop and start appear in `gaps.jsonl` as a disconnect, and the next file is 
 
 Copy closed files off the server with `rsync`/`scp` from your own machine, using your SSH key. Check copies against `manifests/*.jsonl` (`sha256sum`). Never copy a file that has no manifest line yet.
 
-## 8. Summaries and 7-day raw retention (#699)
+## 8. Summaries and raw retention (#699; 14 days from `owner-answer:recorder-retention-14`)
 
 `maintain` runs **beside** the recorder (`docker exec`) and never changes raw recording. It does two things:
 
 1. It builds `summaries/<day>/` for every finished UTC day that has none. A day counts as finished from 01:15 UTC the next day, once the next day's 00 h file is closed.
 2. It deletes a raw day only when **all** of these hold:
-   - the day is older than 7 days;
+   - the day is older than the retention setting: **14 days** by default (`RECORDER_RAW_KEEP_DAYS` in the container, or `maintain --keep-days N`, at least 7). **When the server has less than 10 GB free, that run keeps 7 days instead** and says so in `maintenance.json` and in `health.json` under `storage.retention` (`applied_days`, and `fallback_reason` starting `LOW_DISK_FALLBACK`);
    - its summaries exist and every file matches `manifest.json`;
    - they were built from exactly the raw files that the day's recorder manifest lists.
 
@@ -219,7 +219,13 @@ Check the next day:
 - in `health.json`: `storage.nothing_deleted_reason`, and `disk.warning`, which reads `LOW_DISK` when free space is below 20 %;
 - `gaps.jsonl` has no new gap between 02:15 UTC and the run's `updated_at` in `maintenance.json`.
 
-With retention on, the disk should settle at about 7–11 GB of raw files plus about 20 MB a day of summaries. That 20 MB figure is a synthetic estimate; 8b gives the measured one.
+With 14-day retention, the disk should settle at about 14–22 GB of raw files plus about 20 MB a day of summaries (at two coins). Check your disk size in `disk.total_bytes` (and `disk.free_bytes`) in `maintenance.json`: on a disk of about 50 GB, about 20–28 GB stays free, so the 10 GB fallback to 7 days should not normally trigger. It guards against growth, for example more coins. Check `storage.retention` in `health.json` after each run. That 20 MB figure is a synthetic estimate; 8b gives the measured one.
+
+### 8c2. After `owner-answer:recorder-retention-14`: rebuild the server image
+
+1. Run step 6 (update) on the server, with the `--build-arg CODE_COMMIT=...` line. No new `docker run` option is needed: 14 days is the default. To choose another value, add `-e RECORDER_RAW_KEEP_DAYS=<days>` to the `docker run` line (at least 7).
+2. Preview with a dry run: `docker exec public-recorder python -m trading_platform_api.recorder maintain --out /data --dry-run`. Its `retention` shows `configured_days: 14` and `applied_days: 14` (or 7, with `fallback_reason`, if the disk is below 10 GB free).
+3. The 02:15 UTC cron line (8c) is unchanged.
 
 ### 8d. Pull to your PC (_OWNER_ setup, once)
 
@@ -228,7 +234,7 @@ With retention on, the disk should settle at about 7–11 GB of raw files plus a
 2. It checks every file's sha256 against the manifest.
 3. It moves the day into place only when all of them match.
 
-A mismatch rejects the whole day, and nothing of it is kept. Raw files are never copied.
+A mismatch rejects the whole day, and nothing of it is kept. The pull itself never copies raw files; the raw-day archive below does, when it is configured.
 
 The server's address, user and key path stay on your PC. Put them in your local `.env`, which is never committed:
 
@@ -245,7 +251,14 @@ Connect once by hand with `ssh` first, so the server is in your `known_hosts`. T
 python -m trading_platform_api.research recorder-pull     # PULLED / ALREADY_VERIFIED / REJECTED per day
 ```
 
-**Daily check:** when the three `RECORDER_SSH_*` values are set, `daily-check` also runs the pull as one line ("recorder pull …"). A rejected day or an unreachable server is a PROBLEM. When they are not set, the step is skipped.
+**Raw-day archive (`owner-answer:recorder-fields` 1):** set `RECORDER_RAW_ARCHIVE_DIR` in the same local `.env` (for example `RECORDER_RAW_ARCHIVE_DIR=D:/of5-raw`), and `recorder-pull` and `daily-check` also copy every **finished** raw day still on the server into it, in the recorder's own layout (`data/<market>/<day>/…` and `manifests/<day>.jsonl`). The server's raw root is the folder holding `summaries/` (the parent of `RECORDER_REMOTE_DIR`, default `/srv/recorder`).
+1. It copies the day's recorder manifest first. If the drive's free space after the day's listed bytes would drop below **20 GB**, the day is refused (`REFUSED FREE_SPACE_FLOOR`) before any data file is copied.
+2. It copies each listed file into `<archive>/.staging/<day>/` and checks its sha256 and size against the manifest. A staged file that already verifies is reused. A file that fails is moved, never deleted, to `<archive>/.rejected/<day>/<name>.<UTC time>` and copied once more. If that copy also fails, the day is refused and reported (`REJECTED`).
+3. Only then are the files moved into place, with `manifests/<day>.jsonl` last. That file marks the day archived, and `archive-log.jsonl` gets one line. An archived day is never copied or overwritten again.
+
+Nothing is ever deleted, on the server or on the drive; clear `.rejected/` by hand once you have looked at it. Days you copied by hand in the same layout count as archived when every listed file is present with its size. The full sha256 check runs when a day is archived; the daily check then confirms each archived day's files are present with their sizes.
+
+**Daily check:** when the three `RECORDER_SSH_*` values are set, `daily-check` also runs the pull as one line ("recorder pull …"). With `RECORDER_RAW_ARCHIVE_DIR` set it adds "recorder raw archive …": the days archived this run, the days in the archive and the drive's free space. It is a PROBLEM when free space is below 20 GB, when a day was refused or rejected, or when a finished day older than 5 days that is still on the server is not archived (server retention deletes after 14 days, or 7 when its disk is low). Days already deleted on the server are not counted. A rejected day or an unreachable server is a PROBLEM. When they are not set, the step is skipped.
 
 **Desk API (read-only):** the local stack serves the pulled days from `<research root>/recorder`, which it sees through the research mount (`TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR`, default `./research-data`). Every response is labelled "recorded (OF5) — not evidence".
 - `GET /api/research/recorder/days`: the pulled days and whether each verifies.
