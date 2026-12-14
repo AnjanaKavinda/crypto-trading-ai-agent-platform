@@ -60,17 +60,17 @@ SOURCE = "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issu
 # Pinned before exit_rule_text / exit_level were added (equal to the trial
 # ledger's strategy_sha256 for each of these versions).
 PINNED_SHA256 = {
-    "bb-reversion-1d": "eaff160d8ee0aa816f84192f6cf6094f959845f5a9590d9e8fe6934d2d87dcc7",
-    "donchian-20-10": "66d97a098038738242ef34a5c241722ac8c3f95fd7151418e5bf3ed6e385b5e5",
-    "ema-cross-1d": "f0f80642028d59e360ed34f26cb287275c7665016524e08b12f3817be44fbfb2",
-    "ema-trend-atr-stop": "534253499a2fd5e5dc605b7c7c0f5dcac4a59c1a14ac11f75ac85bc169b05e9a",
-    "range-reversion-4h": "e6d0f9456ab8f12ad7da67d5661b41e89c80e5c5af30a1ef79f440f80878e466",
-    "rsi2-uptrend": "f1632b2d1597efc0afe6d9e7f30a48a2f6503164a25f199e8c9807e568402fd4",
-    "sma200-long-cash": "43bf4e3d9aa3578cf345294bac09885a35ebb4f088ebdeb054820fe726bd820a",
-    "sma200-voltarget": "7a983cb1b3b0b42e0a711207b02f04cd5f8e841238957f6140d30602e10caae6",
-    "trend-daily-regime": "1d9e6f419db69d9a8c719c2d29219bcb7117a797c8acd38a9e60603cfc4fbee2",
-    "tsmom-28d": "8e8b0fef401121512479e3fbcfd8d5690d496344ba825d65e53343bec15baa68",
-    "tsmom-84d": "43ed5939b37bb113ea69d094ae3f8f340be51ee1325c29d266d172a81fc924b4",
+    "bb-reversion-1d": "eaff160d8ee0aa816f84192f6cf6094f959845f5a9590d9e8fe6934d2d87dcc7",  # pragma: allowlist secret
+    "donchian-20-10": "66d97a098038738242ef34a5c241722ac8c3f95fd7151418e5bf3ed6e385b5e5",  # pragma: allowlist secret
+    "ema-cross-1d": "f0f80642028d59e360ed34f26cb287275c7665016524e08b12f3817be44fbfb2",  # pragma: allowlist secret
+    "ema-trend-atr-stop": "534253499a2fd5e5dc605b7c7c0f5dcac4a59c1a14ac11f75ac85bc169b05e9a",  # pragma: allowlist secret
+    "range-reversion-4h": "e6d0f9456ab8f12ad7da67d5661b41e89c80e5c5af30a1ef79f440f80878e466",  # pragma: allowlist secret
+    "rsi2-uptrend": "f1632b2d1597efc0afe6d9e7f30a48a2f6503164a25f199e8c9807e568402fd4",  # pragma: allowlist secret
+    "sma200-long-cash": "43bf4e3d9aa3578cf345294bac09885a35ebb4f088ebdeb054820fe726bd820a",  # pragma: allowlist secret
+    "sma200-voltarget": "7a983cb1b3b0b42e0a711207b02f04cd5f8e841238957f6140d30602e10caae6",  # pragma: allowlist secret
+    "trend-daily-regime": "1d9e6f419db69d9a8c719c2d29219bcb7117a797c8acd38a9e60603cfc4fbee2",  # pragma: allowlist secret
+    "tsmom-28d": "8e8b0fef401121512479e3fbcfd8d5690d496344ba825d65e53343bec15baa68",  # pragma: allowlist secret
+    "tsmom-84d": "43ed5939b37bb113ea69d094ae3f8f340be51ee1325c29d266d172a81fc924b4",  # pragma: allowlist secret
 }
 
 
