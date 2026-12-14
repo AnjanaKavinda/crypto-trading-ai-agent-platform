@@ -94,10 +94,14 @@ def check_base_rule(protocol: if1.IntradayProtocol = if1.PROTOCOL) -> str:
     return found
 
 
-def coin_protocol(coin: str) -> if1.IntradayProtocol:
-    """IF1's protocol with one coin and the I1 rule; every rule parameter kept."""
-    if coin not in COINS:
-        raise StudyError(f"{coin} is not a study coin ({', '.join(COINS)}).")
+def coin_protocol(
+    coin: str, coins: tuple[str, ...] | None = None
+) -> if1.IntradayProtocol:
+    """IF1's protocol with one coin and the I1 rule; every rule parameter kept.
+    ``coins`` is the calling study's coin list (default: this study's)."""
+    allowed = COINS if coins is None else coins
+    if coin not in allowed or coin not in if1.PROTOCOL.symbols:
+        raise StudyError(f"{coin} is not a study coin ({', '.join(allowed)}).")
     return replace(
         if1.PROTOCOL, symbols=(coin,), rules=(BASE_RULE,), timeframes=(BASE_INTERVAL,)
     )
@@ -160,11 +164,13 @@ def base_trades(
     files: dict[str, if1.FileCheck],
     window: if1.SetWindow,
     margins: MarginSchedule,
+    *,
+    coins: tuple[str, ...] | None = None,
 ) -> dict[str, list[BaseTrade]]:
     """I1-1h on one coin over ``window``, one list per cost level (IF1's replay;
     rows at or after the window end are hashed, never parsed)."""
     check_base_rule()
-    protocol = coin_protocol(coin)
+    protocol = coin_protocol(coin, coins)
     checks = {coin: files}
     starts = if1.symbol_starts(checks, window.start_ms, BASE_INTERVAL)
     with localcontext() as context:
@@ -234,12 +240,14 @@ def cut_copy(source: Path, target: Path, end_ms: int) -> dict[str, Any]:
     }
 
 
-def make_sandbox_inputs(source_root: Path, out: Path) -> dict[str, Any]:
+def make_sandbox_inputs(
+    source_root: Path, out: Path, coins: tuple[str, ...] | None = None
+) -> dict[str, Any]:
     """Cut copies of every coin's 1h klines, 1h mark and funding file."""
     end = _ms(SANDBOX_END_EXCLUSIVE)
     folder = out / SANDBOX_INPUTS / "um-futures"
     record: dict[str, Any] = {"end_exclusive": SANDBOX_END_EXCLUSIVE, "files": {}}
-    for coin in COINS:
+    for coin in COINS if coins is None else coins:
         for name, path in _source_files(source_root, coin).items():
             record["files"][f"{coin}:{name}"] = cut_copy(path, folder / path.name, end)
     return record
@@ -257,14 +265,20 @@ def load_margins(path: Path) -> MarginSchedule:
 
 
 def sandbox_checks(
-    root: Path, margins: MarginSchedule
+    root: Path,
+    margins: MarginSchedule,
+    *,
+    coins: tuple[str, ...] | None = None,
+    taker: bool = True,
 ) -> dict[str, dict[str, if1.FileCheck]]:
     """Validate the cut copies with IF1's reader; refuse any 2024+ row, a file
-    without taker-buy columns, a short warm-up or uncovered margin tiers."""
+    without taker-buy columns (when ``taker``), a short warm-up or uncovered
+    margin tiers."""
     end = _ms(SANDBOX_END_EXCLUSIVE)
     checks: dict[str, dict[str, if1.FileCheck]] = {}
     problems: list[str] = []
-    for coin in COINS:
+    coins = COINS if coins is None else coins
+    for coin in coins:
         try:
             paths = _source_files(root, coin)
             hours = paths["funding"].stem.rsplit("_", 1)[1]
@@ -283,7 +297,7 @@ def sandbox_checks(
                 problems.append(f"{coin} {name}: holds a row at or after 2024-01-01")
         with paths["klines_1h"].open("r", encoding="utf-8") as handle:
             handle.readline()
-            if handle.readline().strip().count(",") != 8:
+            if taker and handle.readline().strip().count(",") != 8:
                 problems.append(
                     f"{coin} klines_1h: no taker-buy columns (re-fetch, README #711)"
                 )
@@ -293,7 +307,12 @@ def sandbox_checks(
         if start:
             problems.append(f"{coin} klines_1h: {start}")
         problems += if1.settlement_problems(
-            root, coin, files, files["klines_1h"].first_ms, end, coin_protocol(coin)
+            root,
+            coin,
+            files,
+            files["klines_1h"].first_ms,
+            end,
+            coin_protocol(coin, coins),
         )
         try:
             if1._check_margin_coverage(
@@ -424,13 +443,15 @@ def time_exit_trades(
     margins: MarginSchedule,
     base: list[BaseTrade],
     hold_ms: int,
+    *,
+    coins: tuple[str, ...] | None = None,
 ) -> list[BaseTrade]:
     """The base list's entries (one cost level) with a fixed time exit."""
     levels = {t.cost for t in base}
     if len(levels) > 1:
         raise StudyError("time exits take one cost level's base list at a time")
     level = levels.pop() if levels else "1x"
-    protocol = coin_protocol(coin)
+    protocol = coin_protocol(coin, coins)
     book = if1.Book(BASE_RULE, LEVELS[level], protocol, margins, protocol.capital_usdt)
     entries = {t.entry_ms: t for t in base}
     funding = {
@@ -589,6 +610,7 @@ def managed_exit_trades(
     exit_name: str,
     *,
     rule: dict[str, Decimal] | None = None,
+    coins: tuple[str, ...] | None = None,
 ) -> list[BaseTrade]:
     """The base list's entries (one cost level) with a managed stop."""
     levels = {t.cost for t in base}
@@ -599,7 +621,7 @@ def managed_exit_trades(
             raise StudyError(f"unknown managed exit {exit_name!r}")
         rule = MANAGED_EXITS[exit_name]
     level = levels.pop() if levels else "1x"
-    protocol = coin_protocol(coin)
+    protocol = coin_protocol(coin, coins)
     book = if1.Book(BASE_RULE, LEVELS[level], protocol, margins, protocol.capital_usdt)
     entries = {t.entry_ms: t for t in base}
     funding = {
@@ -708,14 +730,18 @@ def exit_trades(
     margins: MarginSchedule,
     base: list[BaseTrade],
     exit_name: str,
+    *,
+    coins: tuple[str, ...] | None = None,
 ) -> list[BaseTrade]:
     """One cost level's trade list at ``exit_name`` (base, time or managed)."""
     if exit_name in MANAGED_EXITS:
-        return managed_exit_trades(root, coin, files, window, margins, base, exit_name)
+        return managed_exit_trades(
+            root, coin, files, window, margins, base, exit_name, coins=coins
+        )
     hold = EXITS[exit_name]
     if hold is None:
         return base
-    return time_exit_trades(root, coin, files, window, margins, base, hold)
+    return time_exit_trades(root, coin, files, window, margins, base, hold, coins=coins)
 
 
 # --------------------------------------------------------------------------
@@ -1162,7 +1188,9 @@ def identity_check(
     for stage, window in windows.items():
         test = report[stage]["tests"][IF1_TEST]
         for coin in coins:
-            replayed = base_trades(root, coin, checks[coin], window, margins)
+            replayed = base_trades(
+                root, coin, checks[coin], window, margins, coins=coins
+            )
             for level, trades in replayed.items():
                 summary = test[f"costs_{level}"]
                 if summary.get("skipped_no_margin") != 0:
