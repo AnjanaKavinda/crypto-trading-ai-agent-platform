@@ -517,6 +517,10 @@ def time_exit_trades(
 #     the entry bar through bar t-1 (H = E on the entry bar).
 #   be-2atr: once a bar's high >= E + 2A (the entry bar counts), the stop is
 #     B = E x 1.0016 from the next bar's open; in the trigger bar only S0.
+#   level-1atr (owner-answer:711-levelstop): the stop is max(S0, L - 1A) from
+#     the entry bar, L the signal bar's breakout level (IF1's: the highest
+#     high of the 48 bars before the signal bar); if the fill is already at or
+#     below L - 1A, only S0 applies.
 # A stop and a favourable level touched in one bar: the stop is checked first
 # (the worse outcome). Costs and fills are IF1's (Book). Entries are the base
 # list's; a base entry that overlaps an open position is skipped, as for the
@@ -525,13 +529,24 @@ def time_exit_trades(
 MANAGED_EXITS = {
     "trail-3atr": {"trail_atr": D(3)},
     "be-2atr": {"trigger_atr": D(2), "break_even": D("0.0016")},
+    "level-1atr": {"level_atr": D(1)},
 }
 
 
-def new_state(fill: Decimal, distance: Decimal, s0: Decimal) -> dict[str, Any]:
-    """A managed position at entry: E, A (= the 2 x ATR14 distance / 2), S0."""
+def new_state(
+    fill: Decimal, distance: Decimal, s0: Decimal, level: Decimal | None = None
+) -> dict[str, Any]:
+    """A managed position at entry: E, A (= the 2 x ATR14 distance / 2), S0
+    and the signal bar's breakout level L."""
     atr = distance / if1.PROTOCOL.breakout_stop_atr
-    return {"fill": fill, "atr": atr, "s0": s0, "extreme": fill, "armed": False}
+    return {
+        "fill": fill,
+        "atr": atr,
+        "s0": s0,
+        "extreme": fill,
+        "armed": False,
+        "level": level,
+    }
 
 
 def managed_stop(side: int, state: dict[str, Any], rule: dict[str, Decimal]) -> Decimal:
@@ -540,6 +555,11 @@ def managed_stop(side: int, state: dict[str, Any], rule: dict[str, Decimal]) -> 
     if "trail_atr" in rule:
         trail = state["extreme"] - side * rule["trail_atr"] * atr
         return max(s0, trail) if side > 0 else min(s0, trail)
+    if "level_atr" in rule:
+        stop = state["level"] - side * rule["level_atr"] * atr
+        if side * (fill - stop) <= 0:
+            return s0  # the fill is already at or beyond the level stop
+        return max(s0, stop) if side > 0 else min(s0, stop)
     if state["armed"]:
         return fill * (1 + side * rule["break_even"])
     return s0
@@ -597,6 +617,11 @@ def managed_exit_trades(
     )
     next_mark = next(marks, None)
     signals = if1.SymbolSignals(protocol, BASE_INTERVAL)
+    # The breakout levels as IF1 computes them (SymbolSignals does not expose
+    # them): the extreme of the 48 bars before each bar.
+    highest = if1.PriorExtreme(protocol.breakout_bars, highest=True)
+    lowest = if1.PriorExtreme(protocol.breakout_bars, highest=False)
+    breakout: tuple[Decimal | None, Decimal | None] = (None, None)
     distance: Decimal | None = None  # 2 x ATR14 of the last closed bar
     pending_exit = False
     taken: dict[int, BaseTrade] = {}
@@ -636,7 +661,12 @@ def managed_exit_trades(
                 if coin in book.positions:
                     taken[bar.open_ms] = trade
                     opened = book.positions[coin]
-                    state = new_state(opened.fill, distance, opened.stop)
+                    edge = breakout[0] if opened.side > 0 else breakout[1]
+                    if "level_atr" in rule and edge is None:
+                        raise StudyError(
+                            f"{coin} {if1._iso(bar.open_ms)}: no breakout level"
+                        )
+                    state = new_state(opened.fill, distance, opened.stop, edge)
             held = book.positions.get(coin)
             if held is not None:
                 held.stop = managed_stop(held.side, state, rule)
@@ -647,6 +677,7 @@ def managed_exit_trades(
                 held.bars += 1
                 held.mtm = book.value(held, bar.close)
             signal = signals.update(bar, None, own=True)
+            breakout = (highest.update(bar.high), lowest.update(bar.low))
             if held is not None:
                 exits = signal.exit_long if held.side > 0 else signal.exit_short
                 pending_exit = exits[BASE_RULE]

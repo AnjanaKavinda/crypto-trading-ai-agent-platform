@@ -134,6 +134,7 @@ def test_a_stop_that_never_moves_reproduces_the_base_list(tmp_path: Path) -> Non
     for rule in (
         {"trail_atr": D(10) ** 9},
         {"trigger_atr": D(10) ** 9, "break_even": D("0.0016")},
+        {"level_atr": D(10) ** 9},
     ):
         pinned = st.managed_exit_trades(
             tmp_path, "BTCUSDT", files, window, margins, base, "x", rule=rule
