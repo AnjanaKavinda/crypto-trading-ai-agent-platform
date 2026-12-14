@@ -72,6 +72,32 @@ def test_authenticated_proxy_reads_without_origin(docker_environment):
 READ_ID = "00000000-0000-4000-8000-000000000001"
 
 
+def test_signal_position_read_passes_without_origin(docker_environment):
+    """#733: the desk's same-origin GET of a signal's position view."""
+    secret = docker_environment["LOCAL_PROXY_SECRET"]
+    settings = load_docker_local_settings(load_app_settings())
+    signal = "00000000-0000-5000-8000-000000000001"  # SYNTHETIC id
+
+    def scope(path: str) -> dict:
+        return {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "headers": [
+                (b"host", HOST.encode()),
+                (PROXY_HEADER.encode(), secret.encode()),
+            ],
+        }
+
+    assert settings.accepts(Request(scope(f"/api/signals/{signal}/position")))
+    for path in (
+        f"/api/signals/{signal}/positions",
+        f"/api/signals/{signal}/outcome",
+        f"/api/signals/{signal}/position/extra",
+    ):
+        assert not settings.accepts(Request(scope(path)))
+
+
 @pytest.mark.parametrize(
     "path",
     [
