@@ -12,6 +12,12 @@ E11b amendment rules) through the same loader as the carry study, and fails
 closed: an unconfigured root is 503, a missing file 404, a file that does not
 validate 422. Nothing is repaired, filled or fetched here.
 
+#713: XAUUSDT is read from ``<root>/xau-forward/um-futures/`` (the files the
+XAU forward daily check validates and stores) when that folder holds them, at
+1h and 1d only, and any other interval is refused; otherwise from
+``<root>/um-futures`` like the other perpetuals. Every response says whether order flow is recorded for
+the symbol (the OF5 recorder covers BTCUSDT and ETHUSDT only).
+
 This is RESEARCH DATA as of each file's ``fetched_at``, not current market
 data; symbols are the E11a research symbols only. No order path, no keys, no
 account data.
@@ -46,6 +52,39 @@ DEFAULT_LIMIT = 500
 MAX_LIMIT = 1000
 CANDLE_DATASETS = ("klines", "premium", "mark")
 REQUIRED = ("klines", "premium", "funding")
+# #713: XAUUSDT is read from the R1 forward folder the daily check validates
+# and stores (``<root>/xau-forward/um-futures``), at the intervals it stores.
+XAU_SYMBOL = "XAUUSDT"
+XAU_FOLDER = "xau-forward"
+XAU_INTERVALS = ("1h", "1d")
+# The OF5 recorder covers these symbols only (recorder/runner.py).
+ORDER_FLOW_SYMBOLS = ("BTCUSDT", "ETHUSDT")
+
+
+def order_flow(symbol: str) -> dict[str, Any]:
+    """Whether the OF5 recorder records order flow for ``symbol`` (#713)."""
+    if symbol in ORDER_FLOW_SYMBOLS:
+        return {"recorded": True, "reason": None}
+    return {
+        "recorded": False,
+        "reason": "ORDER_FLOW_NOT_RECORDED (the recorder covers BTCUSDT and "
+        "ETHUSDT only)",
+    }
+
+
+def xau_forward_root(root: Path, symbol: str) -> Path | None:
+    """``<root>/xau-forward`` when it holds the forward check's XAUUSDT files.
+
+    The forward folder is refreshed daily, so it is preferred; without it
+    XAUUSDT is read from ``<root>/um-futures`` like every other perpetual
+    (a ``research fetch --market um-futures`` folder).
+    """
+    forward = root / XAU_FOLDER
+    if symbol == XAU_SYMBOL and any(
+        (forward / "um-futures").glob(f"{XAU_SYMBOL}_klines_*.csv")
+    ):
+        return forward
+    return None
 
 
 def error(status: int, code: str, detail: str) -> StrategySignalApiError:
@@ -175,7 +214,12 @@ def _provenance(dataset: str, loaded: Dataset) -> dict[str, Any]:
 
 
 def futures_view(
-    root: Path, symbol: str, limit: int, interval: str = "1h"
+    root: Path,
+    symbol: str,
+    limit: int,
+    interval: str = "1h",
+    *,
+    xau_forward: bool = False,
 ) -> dict[str, Any]:
     step = interval_ms(interval)
     loaded = {name: load_dataset(root, symbol, name, interval) for name in REQUIRED}
@@ -183,7 +227,11 @@ def futures_view(
         loaded["mark"] = load_dataset(root, symbol, "mark", interval)
         mark_reason = None
     except FileNotFoundError:
-        mark_reason = "MARK_FILE_NOT_FETCHED (fetch with --include-mark)"
+        mark_reason = (
+            "MARK_NOT_STORED_AT_1D (the XAU forward check stores mark at 1h only)"
+            if xau_forward
+            else "MARK_FILE_NOT_FETCHED (fetch with --include-mark)"
+        )
     perp = loaded["klines"].rows[-limit:]
     first_ms = int(perp[0][0])
     end_ms = int(perp[-1][0]) + step
@@ -219,6 +267,8 @@ def futures_view(
         ),
         "mark_unavailable_reason": mark_reason,
         "provenance": [_provenance(name, item) for name, item in loaded.items()],
+        "order_flow": order_flow(symbol),
+        "data_folder": f"{XAU_FOLDER}/um-futures" if xau_forward else "um-futures",
         "authority": {
             "qualification_authorized": False,
             "approval_authorized": False,
@@ -239,6 +289,7 @@ def create_futures_router() -> APIRouter:
                 "label": LABEL,
                 "symbols": list(DATA_SYMBOLS),
                 "intervals": list(FUTURES_INTERVALS),
+                "symbol_intervals": {XAU_SYMBOL: list(XAU_INTERVALS)},
                 "research_only": True,
             },
             headers={"Cache-Control": "no-store"},
@@ -271,8 +322,22 @@ def create_futures_router() -> APIRouter:
                 "FUTURES_DATA_NOT_CONFIGURED",
                 f"Set {ROOT_ENV} to the research data folder.",
             )
+        forward = xau_forward_root(Path(raw_root), symbol)
+        if forward is not None and interval not in XAU_INTERVALS:
+            raise error(
+                422,
+                "FUTURES_INTERVAL_NOT_VALIDATED",
+                f"XAUUSDT is validated at {', '.join(XAU_INTERVALS)} only "
+                "(the files the XAU forward check stores).",
+            )
         try:
-            content = futures_view(Path(raw_root), symbol, limit, interval)
+            content = futures_view(
+                forward or Path(raw_root),
+                symbol,
+                limit,
+                interval,
+                xau_forward=forward is not None,
+            )
         except FileNotFoundError as exc:
             raise error(
                 404,

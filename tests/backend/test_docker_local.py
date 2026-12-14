@@ -97,6 +97,8 @@ READ_ID = "00000000-0000-4000-8000-000000000001"
         "/api/research/readiness",
         "/api/research/futures/symbols",
         "/api/research/futures/BTCUSDT",
+        "/api/research/futures/XAUUSDT",
+        "/api/research/gold/PAXGUSDT",
         "/api/research/recorder/days",
         "/api/research/recorder/spot/BTCUSDT/footprint",
         "/api/research/recorder/usdm/ETHUSDT/book",

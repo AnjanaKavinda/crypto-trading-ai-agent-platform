@@ -48,6 +48,7 @@ ORIGINLESS_GET_PATTERNS = tuple(
         rf"/api/signals/{_UUID}",
         rf"/api/research/signal-outcomes(/{_UUID}|/scoreboard)?",
         r"/api/research/futures/(symbols|[A-Z0-9]{2,20})",
+        r"/api/research/gold/PAXGUSDT",
         r"/api/research/recorder/(spot|usdm)/(BTCUSDT|ETHUSDT)/(footprint|book)",
     )
 )
