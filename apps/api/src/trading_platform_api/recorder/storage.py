@@ -8,7 +8,9 @@ Layout under the output root (all times UTC):
   of one hour (a restart starts a new segment; no file is ever reopened).
 - ``manifests/<YYYY-MM-DD>.jsonl``: one line per closed file with its SHA-256,
   size, record count and first/last receive time.
-- ``gaps.jsonl``: every disconnect, sequence gap and failed snapshot.
+- ``gaps.jsonl``: every disconnect, sequence gap and failed snapshot, and
+  every restart: ``STOPPED`` on a clean shutdown and ``STARTED`` on start,
+  with ``since``, the last record time of the previous run's closed files.
 - ``health.json``: the heartbeat, replaced atomically every few seconds.
 """
 
@@ -123,6 +125,22 @@ class RecorderStore:
         entry = {"recorded_at": _iso(_now_ms(self.clock)), **fields}
         self._append(self.root / "gaps.jsonl", entry)
         return entry
+
+    def last_record_iso(self, market: str) -> str | None:
+        """The latest ``last_recv`` of a closed file of ``market`` (manifests)."""
+        for manifest in sorted((self.root / "manifests").glob("*.jsonl"), reverse=True):
+            found = [
+                str(entry.get("last_recv"))
+                for entry in (
+                    json.loads(line)
+                    for line in manifest.read_text("utf-8").splitlines()
+                    if line.strip()
+                )
+                if str(entry.get("file", "")).split("/")[1:2] == [market]
+            ]
+            if found:
+                return max(found)
+        return None
 
     def health(self, body: dict[str, Any]) -> None:
         target = self.root / "health.json"
