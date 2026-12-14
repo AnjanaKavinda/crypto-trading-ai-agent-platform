@@ -462,7 +462,7 @@ def write_files(root: Path, *, crash: bool = False) -> tuple[Path, Path, Path]:
 def ledger(
     folder: Path, fxs_versions: int = 3, drop_to: int | None = None, filler: int = 0
 ) -> Path:
-    """The shipped ledger without its F-XS and F-VT rows (its last rows, so the
+    """The shipped ledger without its F-XS, F-VT and #711 rows (its last rows, so the
     chain stays intact), plus SYNTHETIC F-XS rows."""
     from trading_platform_api.research import trial_ledger
 
@@ -470,7 +470,8 @@ def ledger(
     rows = [
         r
         for r in shipped
-        if r.protocol_id not in ("futures-xs-trend", "futures-vt-trend")
+        if r.protocol_id
+        not in ("futures-xs-trend", "futures-vt-trend", "futures-short-term-quality-v1")
     ]
     if drop_to is not None:
         rows = rows[:drop_to]

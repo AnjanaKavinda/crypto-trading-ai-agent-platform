@@ -86,9 +86,27 @@ def test_record_must_match_the_posted_sha_and_graduate(tmp_path: Path) -> None:
         sm.load_record(nothing, write_record(nothing, graduates=False))
 
 
+def pre_study_ledger(folder: Path) -> Path:
+    """The shipped ledger without this study's own rows (its last rows, so the
+    chain stays intact): the SYNTHETIC records here screen 3 ideas."""
+    rows = [r for r in trial_ledger.load()[0] if r.protocol_id != st.STUDY_ID]
+    path = folder / "pre-study-ledger.jsonl"
+    path.write_text(trial_ledger.render(rows), encoding="ascii")
+    return path
+
+
 def test_trials_are_ledger_plus_screened_ideas(tmp_path: Path) -> None:
-    rows, _ = trial_ledger.load()
-    assert sm.ledger_trials(record()) == trial_ledger.trial_count(rows) + 3
+    # The shipped ledger holds this study's 10 screened ideas (#711 close).
+    shipped, _ = trial_ledger.load()
+    assert sm.ledger_trials(record(ideas_screened=10)) == 38
+    with pytest.raises(StudyError, match="not the record's 3"):
+        sm.ledger_trials(record())
+    rows, _ = trial_ledger.load(pre_study_ledger(tmp_path))
+    assert len(rows) == len(shipped) - 10
+    assert (
+        sm.ledger_trials(record(), pre_study_ledger(tmp_path))
+        == trial_ledger.trial_count(rows) + 3
+    )
     own = trial_ledger.next_row(
         rows,
         study_id=st.STUDY_ID,
@@ -144,17 +162,41 @@ def test_sealed_runs_once_through_a_claim_after_the_preflight(
     # a record that does not match: refused, nothing claimed
     with pytest.raises(StudyError):
         sm.run_sealed(
-            data, out, margins, path, "0" * 64, report_path, repo=tmp_path, git=git
+            data,
+            out,
+            margins,
+            path,
+            "0" * 64,
+            report_path,
+            repo=tmp_path,
+            git=git,
+            ledger_path=pre_study_ledger(tmp_path),
         )
     assert not (data / sm.CLAIM_NAME).exists()
     report = sm.run_sealed(
-        data, out, margins, path, digest, report_path, repo=tmp_path, git=git
+        data,
+        out,
+        margins,
+        path,
+        digest,
+        report_path,
+        repo=tmp_path,
+        git=git,
+        ledger_path=pre_study_ledger(tmp_path),
     )
     assert report["actionable"] is False and report["code_commit"] == COMMIT
     assert json.loads((out / sm.REPORT_NAME).read_text())["verdict"] == "UNDERPOWERED"
     with pytest.raises(StudyError, match="already claimed"):
         sm.run_sealed(
-            data, out, margins, path, digest, report_path, repo=tmp_path, git=git
+            data,
+            out,
+            margins,
+            path,
+            digest,
+            report_path,
+            repo=tmp_path,
+            git=git,
+            ledger_path=pre_study_ledger(tmp_path),
         )
     assert len(calls) == 1
 
@@ -314,6 +356,7 @@ def test_base_books_are_proven_before_the_claim_and_reused(
             tmp_path / "if1.json",
             repo=tmp_path,
             git=git,
+            ledger_path=pre_study_ledger(tmp_path),
         )
     assert not (data / sm.CLAIM_NAME).exists()
 
@@ -345,6 +388,7 @@ def test_a_failure_after_the_claim_is_recorded_as_unavailable(
             tmp_path / "if1.json",
             repo=tmp_path,
             git=git,
+            ledger_path=pre_study_ledger(tmp_path),
         )
     assert (data / sm.CLAIM_NAME).exists()  # the run is spent ...
     report = json.loads((out / sm.REPORT_NAME).read_text())  # ... and recorded
