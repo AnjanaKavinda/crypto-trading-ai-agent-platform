@@ -1530,6 +1530,82 @@ The rules come from `owner-answer:orderflow-a-prereg`, with the build answers in
 - **When it refuses.** It prints `REFUSED: CONSISTENCY_GATE_FAILED` and lists every coin-day with one of these reasons: `NOT_REDUCED`, `SOURCE_ZIP_CHANGED`, `ROW_CHANGED` or `OUTPUT_SHA256_MISMATCH`.
 - **Why the file name matters.** The gzip header records the file name, so the gate writes each footprint under the same base name as `footprints/<SYMBOL>/<day>.jsonl.gz`.
 
+### Track A part 2: sandbox screening
+
+Part 2 screens ideas on 2021-01-01 → 2023-12-31 only (`orderflow_screen.py`). Every output is labelled `RESEARCH_SIMULATION_ONLY - sandbox screen, no verdict, never actionable`. There is no order path and no verdict. The sealed stage (part 3) is not built; nothing here reads a 2024+ footprint or a 2024+ row of the cut copies.
+
+**Order of a sandbox run.** Each step fails closed before the next:
+1. **The consistency gate** (`orderflow-gate` above) runs first. If it refuses, the run stops and prints the listed coin-days.
+2. **Preflight.** It checks:
+   - a clean code commit;
+   - the idea file;
+   - that no graduation record exists;
+   - that the trial ledger holds exactly 38 trials outside this study and no row of it;
+   - the 12-idea cap.
+3. **The identity check** (#711's, on all six coins). The per-coin I1-1h replay must reproduce IF1's own per-symbol trade count and expectancy exactly, for both IF1 windows and both cost levels. The IF1 report must be the recorded one (sha256 `473227ba…e004`). This step reads IF1's full validated 1h files, the only step that reads rows after 2023. It outputs only the counts and expectancies already in IF1's report.
+4. **Cut copies.** It cuts copies of the six coins' 1h klines, 1h mark and funding at 2024-01-01 into `<out>/sandbox-inputs/`, then validates them. A 2024+ row is refused. Taker-buy columns are not needed.
+5. **Base trades, label and features.** The base trades are IF1's I1-1h trades, replayed per coin (strategy digest `1192c1ec…36dd`), longs and shorts. Costs are IF1's: a 5 bps taker fee, with 3 bps slippage for BTC and ETH and 5 bps for the others. The screens use the 1× lists.
+6. **Screens and log.** It writes the screens, the screened-ideas log and its checks, as for #711.
+
+**Definitions** (longs shown; shorts mirror, with the sell side and the rows below L):
+- **L** is the signal bar's breakout level as the I1 rule used it: the highest high (long) or lowest low (short) of the 48 bars before the signal bar. The run refuses if a signal bar's close is not beyond L. **ATR14** is the signal bar's Wilder ATR, half the 2×ATR stop distance.
+- **`holds_6h`** is true when no 1h low is at or below L in the 6 bars starting with the entry bar.
+- **The feature window** is the signal bar's 60 minutes and the 1,440 minutes before it.
+- **The features** are computed from exact Decimal sums of the footprint rows:
+  - `delta_level`: rows whose whole range lies in L × (1 ± 0.001);
+  - `large_share`: from the size buckets (BTC/ETH: the 250k–1M and ≥ 1M buckets; others: 50–250k and up);
+  - `absorption`: from the row containing L and every row above it, divided by max((close − L) ÷ ATR14, 0.1);
+  - `burst`: the largest one-minute (buy − sell) value, divided by the median one-minute total value;
+  - `sweeps`: buy sweeps minus sell sweeps;
+  - `trade_size`: value per underlying trade, divided by the same ratio over the 1,440 minutes before.
+
+**Exclusions** (one common event set for every idea):
+- **GAP.** An event with any GAP minute in its window is excluded. This includes a day-boundary id jump: the next day's first aggregate-trade id is not the previous day's last + 1. It marks GAP from the last minute with trades before midnight through the first minute with trades after it.
+- **Label incomplete.** An event with fewer than 6 bars from its entry bar to the end of 2023 is excluded.
+- **Where they are listed.** Excluded events are counted and listed per coin and year in every screen, with no verdict.
+- **Missing footprints.** A footprint day the events need that is not reduced, or whose sha256 differs from its manifest line, refuses the run.
+
+**Ideas, the cap and screens:**
+- **An idea** is one feature plus one exit, `base` or `level-1atr` (#711's level stop).
+- **The cap** is 12 distinct ideas in all. N = 38 + ideas screened; no ledger row is added here.
+- **The first idea file**, the six features at `base`, is the default: `docs/research/data/orderflow-a-ideas-1.json`. Each later idea file is posted on #516 for approval first.
+- **Tiers** are terciles per coin, with the cut values fixed on the sandbox trades at that idea's exit.
+- **Each screen** shows, per tier and in all, the trades, hold rate, net per trade at 1× and win rate. It gives them overall, per year, per coin group (BTC+ETH; the other four), per year × group and per coin.
+- **Re-screening.** A logged idea may be screened again only as #711 allows: at the same commit, or with an identical screen at a new commit.
+
+**Owner steps:**
+1. Reduce the full sandbox window (Part 1 above), then run `orderflow-gate`. Post the result on #516.
+2. Run the first screen. `--data` is IF1's data folder, holding `um-futures/` 1h klines, 1h mark and funding for the six coins:
+
+   ```powershell
+   .venv\Scripts\python -m trading_platform_api.research orderflow-screen --stage sandbox `
+     --data research-data/futures --margin-tiers research-data/futures/if1-margin-tiers.json `
+     --if1-report research-output/intraday-futures/intraday-futures-v1.json `
+     --out research-output/orderflow-a
+   ```
+
+   The sandbox run re-runs the gate itself first. The outputs in `research-output/orderflow-a/` are:
+   - `screens/<name>-<sha256 prefix>.json`, which are never overwritten;
+   - `screened-ideas.jsonl`, the hash-chained log;
+   - `base-trades-2021-2023.json`, which holds the base trades, the gate result, the identity rows and the inputs fingerprint;
+   - `events-2021-2023.json`, which holds every event's level, ATR, label and features, and the excluded events;
+   - `sandbox-inputs/`.
+3. Post the printed counts and the screen files' sha256 on #516. Do not run `graduate` until the reserve slots are settled.
+
+**Graduate: once.**
+- **Score.** The score is the idea with the largest pooled strong-minus-weak hold-rate difference. It must meet two conditions:
+  - the difference has the same sign (> 0) in all six year × coin-group cells;
+  - the strong tier's pooled net per trade at 1× is above zero.
+- **Strong end.** The strong end is T1 or T3, whichever has the higher pooled hold rate on the sandbox. It is then frozen.
+- **Filters.** At most two filters are chosen, the two largest improvements. Each must come from another feature at the same exit. Dropping its worst tier (lowest net per trade) must raise pooled net per trade on all trades at that exit in each of 2021, 2022 and 2023.
+- **Nothing graduates** when no idea qualifies.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-screen --stage graduate --out research-output/orderflow-a
+```
+
+It writes `graduation-record.json` exclusively and prints its sha256. The record holds the frozen cuts per coin, the strong end, the filters and N. Post the sha256 on #516. Part 1 fetches no 2024+ file without a graduating record matching that sha256 (`check_sealed`). If nothing graduates, the sealed set stays unspent.
+
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
 The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.

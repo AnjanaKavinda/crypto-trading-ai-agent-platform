@@ -1,0 +1,11 @@
+{
+  "study": "futures-orderflow-a-v1",
+  "ideas": [
+    {"name": "delta-level-base", "feature": "delta_level", "exit": "base", "description": "Aggressor volume imbalance in the rows within 0.1% of the breakout level, signal bar, at the base exit"},
+    {"name": "large-share-base", "feature": "large_share", "exit": "base", "description": "Share of the signal bar's aggressor value in large aggregate trades, at the base exit"},
+    {"name": "absorption-base", "feature": "absorption", "exit": "base", "description": "Aggressor value at or beyond the level per ATR of follow-through, signal bar, at the base exit"},
+    {"name": "burst-base", "feature": "burst", "exit": "base", "description": "Largest one-minute aggressor imbalance in the signal bar over the 24h median minute value, at the base exit"},
+    {"name": "sweeps-base", "feature": "sweeps", "exit": "base", "description": "Aggressor-side sweeps minus opposite sweeps in the signal bar, at the base exit"},
+    {"name": "trade-size-base", "feature": "trade_size", "exit": "base", "description": "Signal-bar value per underlying trade over the same ratio for the 24h before, at the base exit"}
+  ]
+}

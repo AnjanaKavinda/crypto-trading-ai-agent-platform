@@ -383,6 +383,45 @@ def _parser() -> argparse.ArgumentParser:
         help="Track A: re-reduce the fixed sample days and require identical sha256.",
     )
     gate.add_argument("--data-dir", type=Path, default=None)
+    screen = commands.add_parser(
+        "orderflow-screen",
+        help="Track A part 2: sandbox screens (2021-2023 only), then graduate.",
+    )
+    screen.add_argument(
+        "--stage",
+        required=True,
+        choices=("sandbox", "graduate"),
+        help="sandbox: gate, identity check, then screen the named ideas (12 in "
+        "all); graduate: apply the selection rule once and write the record.",
+    )
+    screen.add_argument(
+        "--data",
+        type=Path,
+        default=Path("research-data/futures"),
+        help="IF1's validated data folder (um-futures/ 1h klines, mark, funding)",
+    )
+    screen.add_argument(
+        "--ideas",
+        type=Path,
+        default=Path("docs/research/data/orderflow-a-ideas-1.json"),
+        help="The named idea file (default: the first run, six features at base)",
+    )
+    screen.add_argument("--margin-tiers", type=Path, help="IF1's margin file.")
+    screen.add_argument(
+        "--if1-report",
+        type=Path,
+        default=Path("research-output/intraday-futures/intraday-futures-v1.json"),
+    )
+    screen.add_argument(
+        "--data-dir", type=Path, default=None, help="Default: $ORDERFLOW_A_DATA_DIR"
+    )
+    screen.add_argument("--out", type=Path, default=Path("research-output/orderflow-a"))
+    screen.add_argument(
+        "--repo",
+        type=Path,
+        default=Path("."),
+        help="This repository checkout (its clean commit is recorded; V2 4A).",
+    )
 
     puller = commands.add_parser(
         "recorder-pull",
@@ -711,6 +750,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"REFUSED: {exc}", file=sys.stderr)
             return 1
         return 0
+    if args.command == "orderflow-screen":
+        return run_orderflow_screen_command(args)
     if args.command == "orderflow-storage":
         from trading_platform_api.research.orderflow_reduce import (
             ReduceError,
@@ -1116,6 +1157,66 @@ def run_orderflow_reduce_command(args: argparse.Namespace) -> int:
                 f" {result['output_bytes']} bytes, gap minutes {result['minutes_gap']}"
             )
     print("Research data only (futures-orderflow-a-v1); not evidence by itself.")
+    return 0
+
+
+def run_orderflow_screen_command(args: argparse.Namespace) -> int:
+    """Track A part 2: research only; no screen is a verdict or actionable."""
+    from trading_platform_api.research.orderflow_reduce import ReduceError, data_dir
+    from trading_platform_api.research.orderflow_screen import (
+        run_graduate,
+        run_sandbox,
+    )
+    from trading_platform_api.research.provenance import ProvenanceError
+
+    try:
+        if args.stage == "sandbox":
+            if args.margin_tiers is None:
+                print("--margin-tiers is required.", file=sys.stderr)
+                return 2
+            result = run_sandbox(
+                args.data,
+                args.out,
+                args.margin_tiers,
+                args.ideas,
+                args.if1_report,
+                data_dir(args.data_dir),
+                repo=args.repo,
+            )
+            for item in result["screened"]:
+                print(
+                    f"screened {item['name']} ({item['key']}): {item['trades']} trades"
+                )
+            print(
+                f"events {result['events']}, excluded {result['excluded']} (listed in"
+                " each screen)"
+            )
+            print(
+                f"distinct ideas screened: {result['distinct_ideas']} of"
+                f" {result['cap']}; N = {result['trials_n']}"
+            )
+            print(
+                f"wrote {args.out / 'screens'} and {args.out / 'screened-ideas.jsonl'}"
+            )
+            print(
+                "RESEARCH_SIMULATION_ONLY - sandbox screen, no verdict, never actionable"
+            )
+            return 0
+        record, digest = run_graduate(args.out, repo=args.repo)
+    except (StudyError, ProvenanceError, ReduceError) as exc:
+        print(
+            f"orderflow-screen {args.stage} refused (fail closed): {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    if record["graduates"]:
+        filters = ", ".join(item["idea"] for item in record["filters"]) or "none"
+        print(f"graduates: score {record['score']['idea']}; filters {filters}")
+    else:
+        print(f"nothing graduates ({record['selection']['reason']})")
+    print(
+        f"graduation record sha256 {digest}: post it on #516 before any 2024+ download"
+    )
     return 0
 
 

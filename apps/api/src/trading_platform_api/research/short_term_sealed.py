@@ -106,14 +106,20 @@ def ledger_trials(record: dict[str, Any], path: Path = trial_ledger.LEDGER_PATH)
 
 
 def sealed_checks(
-    root: Path, margins: MarginSchedule
+    root: Path,
+    margins: MarginSchedule,
+    *,
+    coins: tuple[str, ...] | None = None,
+    taker: bool = True,
 ) -> dict[str, dict[str, if1.FileCheck]]:
-    """IF1's reader on the full files through the sealed end (taker columns,
-    warm-up, settlements, margin coverage); fails closed before any claim."""
+    """IF1's reader on the full files through the sealed end (taker columns
+    when ``taker``, warm-up, settlements, margin coverage); fails closed
+    before any claim."""
     end = st._ms(st.SEALED_END_EXCLUSIVE)
     checks: dict[str, dict[str, if1.FileCheck]] = {}
     problems: list[str] = []
-    for coin in st.COINS:
+    coins = st.COINS if coins is None else coins
+    for coin in coins:
         try:
             paths = st._source_files(root, coin)
             hours = paths["funding"].stem.rsplit("_", 1)[1]
@@ -134,7 +140,7 @@ def sealed_checks(
             problems.append(f"{coin} funding: ends before the sealed end")
         with paths["klines_1h"].open("r", encoding="utf-8") as handle:
             handle.readline()
-            if handle.readline().strip().count(",") != 8:
+            if taker and handle.readline().strip().count(",") != 8:
                 problems.append(f"{coin} klines_1h: no taker-buy columns")
         start = if1.start_check(
             paths["klines_1h"], files["klines_1h"].first_ms, if1.PROTOCOL
@@ -142,7 +148,12 @@ def sealed_checks(
         if start:
             problems.append(f"{coin} klines_1h: {start}")
         problems += if1.settlement_problems(
-            root, coin, files, files["klines_1h"].first_ms, end, st.coin_protocol(coin)
+            root,
+            coin,
+            files,
+            files["klines_1h"].first_ms,
+            end,
+            st.coin_protocol(coin, coins),
         )
         try:
             if1._check_margin_coverage(
