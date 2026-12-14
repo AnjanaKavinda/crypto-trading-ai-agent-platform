@@ -223,7 +223,7 @@ With retention on, the disk should settle at about 7–11 GB of raw files plus a
 
 ### 8d. Pull to your PC (_OWNER_ setup, once)
 
-`recorder-pull` copies each new `summaries/<day>/` from the server to `research-data/recorder/<day>/`. It works in this order:
+`recorder-pull` copies each new `summaries/<day>/` from the server to `<research root>/recorder/<day>/`, where the research root is `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR` from the environment or `.env` (default `research-data`). That is the folder the stack mounts for the desk API, so with `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR=./research-data/futures` the days land in `research-data/futures/recorder/`. `--dest` overrides it. It works in this order:
 1. It copies `manifest.json` first, then every file the manifest lists.
 2. It checks every file's sha256 against the manifest.
 3. It moves the day into place only when all of them match.
@@ -247,7 +247,7 @@ python -m trading_platform_api.research recorder-pull     # PULLED / ALREADY_VER
 
 **Daily check:** when the three `RECORDER_SSH_*` values are set, `daily-check` also runs the pull as one line ("recorder pull …"). A rejected day or an unreachable server is a PROBLEM. When they are not set, the step is skipped.
 
-**Desk API (read-only):** the local stack serves the pulled days, which it sees under `./research-data/recorder` through the existing research-data mount. Every response is labelled "recorded (OF5) — not evidence".
+**Desk API (read-only):** the local stack serves the pulled days from `<research root>/recorder`, which it sees through the research mount (`TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR`, default `./research-data`). Every response is labelled "recorded (OF5) — not evidence".
 - `GET /api/research/recorder/days`: the pulled days and whether each verifies.
 - `GET /api/research/recorder/{spot|usdm}/{BTCUSDT|ETHUSDT}/footprint?start=…&end=…&timeframe=1h&row=10`: footprint aggregated exactly from the per-minute summaries.
   - `row` must be a multiple of 1 USDT (BTC) or 0.1 USDT (ETH).
