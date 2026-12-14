@@ -319,3 +319,21 @@ def test_data_dir_comes_from_the_setting(tmp_path: Path) -> None:
         of.data_dir(env_file=env, environ={})
     env.write_text("ORDERFLOW_A_DATA_DIR=D:/orderflow-a\n")
     assert of.data_dir(env_file=env, environ={}) == Path("D:/orderflow-a")
+
+
+def test_a_fresh_data_folder_is_created_before_the_floor_check(
+    tmp_path: Path,
+) -> None:
+    # The real shutil.disk_usage (not patched): it fails on a missing folder.
+    root = tmp_path / "fresh" / "orderflow-a"
+    fetch, _, _ = archive(
+        tmp_path, sweep_run(0, ["100", "100.01", "100.02", "100.04", "100.06"])
+    )
+    close = {"date": "2022-06-01", "close": "50", "klines_sha256": "a" * 64}
+    done = of.archive_day(root, "SOLUSDT", DAY, close, fetch=fetch, floor=0)
+    assert done["status"] == "REDUCED"
+    assert (root / "tmp").is_dir() and (root / "footprints").is_dir()
+    blocker = tmp_path / "a-file"
+    blocker.write_text("SYNTHETIC: not a folder")
+    with pytest.raises(of.ReduceError, match="DATA_FOLDER_UNAVAILABLE: .*a-file"):
+        of.archive_day(blocker / "data", "SOLUSDT", DAY, close, fetch=fetch, floor=0)

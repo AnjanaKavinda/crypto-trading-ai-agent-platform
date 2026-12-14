@@ -410,7 +410,22 @@ def data_dir(
     return Path(value)
 
 
+def prepare_root(root: Path) -> None:
+    """Create the data folder with ``tmp/`` and ``footprints/`` (a fresh
+    ``ORDERFLOW_A_DATA_DIR`` is fine); a path that cannot be created is
+    refused with its name."""
+    try:
+        for folder in (root / "tmp", root / "footprints"):
+            folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ReduceError(
+            f"DATA_FOLDER_UNAVAILABLE: cannot create the data folder {root} "
+            f"({exc.strerror or exc}); check {DATA_ENV}"
+        ) from None
+
+
 def check_floor(root: Path, floor: int = FLOOR_BYTES) -> int:
+    prepare_root(root)  # disk_usage needs an existing folder
     free = shutil.disk_usage(root).free
     if free < floor:
         raise ReduceError(
