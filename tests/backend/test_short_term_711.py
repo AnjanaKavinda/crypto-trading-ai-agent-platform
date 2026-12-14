@@ -521,3 +521,44 @@ def test_screens_are_immutable_and_graduate_refuses_mixed_inputs(
     with pytest.raises(StudyError, match="different inputs"):
         st.run_graduate(out, repo=tmp_path, git=git)
     assert not (out / st.GRADUATION_NAME).exists()
+
+
+def _margin_file(path: Path, symbols: tuple[str, ...]) -> Path:
+    """SYNTHETIC tier file (not Binance's values), one tier per symbol."""
+    path.write_text(
+        json.dumps(
+            {
+                "source": "https://example.invalid/synthetic-margin-tiers",
+                "retrieved_at": "2026-01-30T00:00:00Z",
+                "tiers": [
+                    {
+                        "symbol": symbol,
+                        "effective_from": "2019-12-01T00:00:00Z",
+                        "effective_until": "2027-01-01T00:00:00Z",
+                        "notional_floor": "0",
+                        "notional_cap": "10000",
+                        "maintenance_rate": "0.0065",
+                        "maintenance_amount": "0",
+                    }
+                    for symbol in symbols
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_margin_file_with_all_if1_symbols_loads(tmp_path: Path) -> None:
+    """IF1's margin file holds tiers for all 13 IF1 symbols; the study reads it
+    with IF1's list (the operator's sandbox refused it as an invalid tier)."""
+    path = _margin_file(tmp_path / "m.json", if1.PROTOCOL.symbols)
+    margins = st.load_margins(path)
+    assert {tier.symbol for tier in margins.tiers} == set(if1.PROTOCOL.symbols)
+    assert set(st.COINS) <= {tier.symbol for tier in margins.tiers}
+
+
+def test_margin_tier_outside_if1_symbols_still_refused(tmp_path: Path) -> None:
+    path = _margin_file(tmp_path / "m.json", (*st.COINS, "NOTACOINUSDT"))
+    with pytest.raises(StudyError, match="Invalid maintenance-margin tier"):
+        st.load_margins(path)

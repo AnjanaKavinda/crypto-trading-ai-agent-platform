@@ -35,10 +35,7 @@ from trading_platform_api.research import intraday_futures as if1
 from trading_platform_api.research import selectivity, trial_ledger
 from trading_platform_api.research import short_term as st
 from trading_platform_api.research import statistics_v2 as v2
-from trading_platform_api.research.carry_inputs import (
-    MarginSchedule,
-    load_margin_schedule,
-)
+from trading_platform_api.research.carry_inputs import MarginSchedule
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.provenance import Git, code_commit, run_git
 from trading_platform_api.research.report import StudyError, _jsonable
@@ -708,7 +705,7 @@ def run_sealed(
     commit = code_commit(git or run_git(st._repo(repo)))
     record = load_record(record_path, record_sha256)
     trials = ledger_trials(record, ledger_path)
-    margins = load_margin_schedule(margin_path, st.COINS)
+    margins = st.load_margins(margin_path)
     checks = sealed_checks(data, margins)
     with localcontext() as context:
         context.prec = st.PRECISION
