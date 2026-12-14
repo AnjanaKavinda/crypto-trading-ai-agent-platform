@@ -724,7 +724,7 @@ def _forced_slots(
         if entry.get("market") != market:
             continue
         conn, gap_symbol = entry.get("conn"), entry.get("symbol")
-        restart = str(entry.get("kind", "")).split()[0] in RESTART_KINDS
+        restart = (str(entry.get("kind", "")).split() or [""])[0] in RESTART_KINDS
         if restart and conn is None and gap_symbol is None:
             # A restart stops every connection of the market: the whole hole
             # (since the previous run's last record) is GAP, never "fewer trades".

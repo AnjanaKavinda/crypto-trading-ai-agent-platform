@@ -118,6 +118,8 @@ def test_forced_slots_cover_the_whole_hole_and_reach_back_a_day(tmp_path: Path) 
         and max(depth) == (10 * 60_000 + 9_000) // 5_000
     )
     assert sm._forced_slots(gaps, "spot", "BTCUSDT", start, 60_000, "trade") == {}
+    odd = [{"recorded_at": iso(start), "market": "usdm", "symbol": None, "conn": None}]
+    assert sm._forced_slots(odd, "usdm", "BTCUSDT", start, 60_000, "depth") == {}
     # a restart just after midnight marks the previous day's last minute too
     late = {
         "recorded_at": "2026-12-02T00:00:05.000Z",
