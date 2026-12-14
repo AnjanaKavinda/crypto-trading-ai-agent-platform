@@ -94,8 +94,10 @@ def test_rows_follow_the_previous_close_and_are_recorded(tmp_path: Path) -> None
     assert entry["previous_close"] == {
         "date": BEFORE,
         "close": "150.37",
+        "t": S - 5_000,
         "source": "summary manifest",
     }
+    assert "close_source_note" not in entry  # 23:59:55 is not stale
     minute = footprint(tmp_path, DAY)[0]
     assert minute["status"] == "OK" and minute["rows"] == [
         ["150.4", "2", "0", 1, 0],
@@ -109,6 +111,7 @@ def test_rows_follow_the_previous_close_and_are_recorded(tmp_path: Path) -> None
     assert again["rows"]["usdm"]["SOLUSDT"]["previous_close"] == {
         "date": BEFORE,
         "close": "150.37",
+        "t": S - 5_000,
         "source": "recorder raw",
     }
     assert footprint(tmp_path, DAY)[0]["rows"] == minute["rows"]
@@ -161,3 +164,17 @@ def test_api_uses_each_days_stored_row(tmp_path: Path) -> None:
     btc = recorder_api.book_view(root, "usdm", "BTCUSDT", None, S, S + 5_000, 5)
     assert btc["row"] == "5"  # fixed rows unchanged
     assert recorder_api._lcm([D("0.02"), D("0.05")]) == D("0.1")
+
+
+def test_a_close_recorded_before_23_55_is_noted_but_still_used(
+    tmp_path: Path,
+) -> None:
+    store = RecorderStore(tmp_path, clock=lambda: datetime(2026, 12, 3, tzinfo=UTC))
+    early = S - 6 * 60_000 - 1  # 23:53:59.999: the recording ended early
+    store.write("usdm", "usdm-market", sol_trade(20, "150.37", early), early)
+    store.write("usdm", "usdm-market", sol_trade(21, "150.5", S + 1_000), S + 1_000)
+    store.close_all()
+    entry = sm.build_day(tmp_path, DAY, COMMIT, CHOSEN)["rows"]["usdm"]["SOLUSDT"]
+    assert entry["close_source_note"] == "LAST_RECORDED_TRADE_STALE"
+    assert entry["last_trade_at"] == "2026-11-30T23:53:59.999Z"
+    assert (entry["footprint"], entry["book"]) == ("0.02", "0.1")  # still follows it

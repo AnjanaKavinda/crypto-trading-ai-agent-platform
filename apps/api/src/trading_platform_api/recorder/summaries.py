@@ -785,6 +785,14 @@ def _forced_slots(
     return slots
 
 
+STALE_CLOSE_MS = 5 * MINUTE_MS  # a last trade before 23:55 UTC is noted
+
+
+def _iso(moment: int) -> str:
+    text = datetime.fromtimestamp(moment / 1000, UTC).isoformat(timespec="milliseconds")
+    return text.replace("+00:00", "Z")
+
+
 ROW_RULE = (
     "BTCUSDT/ETHUSDT fixed; other symbols per UTC day: footprint = largest "
     "1/2/5 x 10^k <= 0.02% of the previous day's close in the same market, "
@@ -816,6 +824,7 @@ def previous_closes(
                 found[s] = {
                     "date": before,
                     "close": str(listed[s]["close"]),
+                    "t": listed[s].get("t"),
                     "source": "summary manifest",
                 }
     rest = [s for s in need if s not in found]
@@ -832,7 +841,7 @@ def _raw_closes(
     if not entries or len(usable) != len(entries):
         return {}  # a missing or changed file could hold the last trade
     start = _day_start(day)
-    last: dict[str, tuple[int, str]] = {}
+    last: dict[str, tuple[int, str, int]] = {}
     for entry in usable:
         with gzip.open(root / entry["file"], "rt", encoding="utf-8") as handle:
             for line in handle:
@@ -847,12 +856,12 @@ def _raw_closes(
                     if not start <= int(data["T"]) < start + DAY_MS:
                         continue
                     if symbol not in last or agg_id > last[symbol][0]:
-                        last[symbol] = (agg_id, str(data["p"]))
+                        last[symbol] = (agg_id, str(data["p"]), int(data["T"]))
                 except (AttributeError, KeyError, TypeError, ValueError):
                     continue
     return {
-        s: {"date": day, "close": _amount(Decimal(p)), "source": "recorder raw"}
-        for s, (_, p) in last.items()
+        s: {"date": day, "close": _amount(Decimal(p)), "t": t, "source": "recorder raw"}
+        for s, (_, p, t) in last.items()
     }
 
 
@@ -877,6 +886,14 @@ def day_row_entries(
             "rule": "PER_DAY_PREVIOUS_CLOSE",
             "previous_close": close,
         }
+        moment = None if close is None else close.get("t")
+        if isinstance(moment, int) and moment < _day_start(day) - STALE_CLOSE_MS:
+            # The recording ended early on the previous day: the row still
+            # follows this close, but it is visible (owner, #729 default 2).
+            entry |= {
+                "close_source_note": "LAST_RECORDED_TRADE_STALE",
+                "last_trade_at": _iso(moment),
+            }
         if rows is None or (rows.footprint * SCALE) % 1 != 0:
             reason = NO_PREVIOUS_CLOSE if rows is None else "ROW_BELOW_PRICE_SCALE"
             entry |= {"footprint": None, "book": None, "reason": reason}

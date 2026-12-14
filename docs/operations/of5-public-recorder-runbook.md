@@ -243,7 +243,7 @@ The recorder records `RECORDER_SYMBOLS` on the perpetual market and `RECORDER_SP
 **Rows** (`owner-answer:orderflow-a-build-rows` item 3, the same rule as the Track A reducer):
 - BTCUSDT and ETHUSDT keep footprint 1 / 0.1 USDT and book 5 / 0.5 USDT.
 - Every other symbol (the Track A coins and XAUUSDT), per UTC day: footprint row = the largest 1, 2 or 5 × 10^k that is ≤ 0.02 % of the **previous day's close** in the same market; book row = 5 × footprint row.
-- The previous close is the price of the last aggregate trade (highest id) the recorder recorded on the previous day. It is read from that day's summary manifest (`closes`), or from its raw files when every one of them verifies.
+- The previous close is the price of the last aggregate trade (highest id) the recorder recorded on the previous day. It is read from that day's summary manifest (`closes`), or from its raw files when every one of them verifies. If that last trade is before 23:55 UTC (the recording ended early), the row still follows it and the day's `rows` entry says so: `close_source_note: LAST_RECORDED_TRADE_STALE` with `last_trade_at`.
 - With no previous close (the first day of a symbol, or a previous day whose raw files are gone or do not verify), that symbol's footprint and book are GAP all day (`NO_PREVIOUS_CLOSE`). Nothing is guessed.
 - Each day's `manifest.json` records the rows used and their previous close under `rows`. The desk API reads each day's row from there. A requested row must be a multiple of every day's row in the range; the default is their least common multiple.
 - The ticks file keeps each symbol's `tickSize` for reference only; it holds no rows for these symbols.
