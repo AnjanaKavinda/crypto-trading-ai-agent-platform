@@ -4,8 +4,10 @@
 ``summaries/`` folder over SSH, copies each day it does not yet hold verified
 (``manifest.json`` first, then every file it lists) with ``scp``, checks every
 file's sha256 against the manifest, and only then moves the day into
-``research-data/recorder/<day>/``. A mismatch rejects the whole day: nothing
-of it is kept.
+``<research root>/recorder/<day>/``. A mismatch rejects the whole day: nothing
+of it is kept. The research root is ``TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR``
+(environment or ``.env``), the folder the Docker stack mounts for the desk API,
+so pulled days land where the desk reads them; unset, it is ``research-data``.
 
 The server's address, user and key path come only from local configuration:
 command-line arguments, the environment, or the repository's ``.env`` file
@@ -37,6 +39,7 @@ from trading_platform_api.recorder.summaries import (
 
 DEFAULT_REMOTE_DIR = "/srv/recorder/summaries"
 DEFAULT_DEST = Path("research-data/recorder")
+HOST_DIR_KEY = "TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR"
 KEYS = (
     "RECORDER_SSH_HOST",
     "RECORDER_SSH_USER",
@@ -64,16 +67,34 @@ class PullConfig:
         return text
 
 
-def _env_file(path: Path) -> dict[str, str]:
-    """Only the four recorder keys from a ``KEY=VALUE`` file (nothing exported)."""
+def _env_file(path: Path, keys: Sequence[str] = KEYS) -> dict[str, str]:
+    """Only the named keys from a ``KEY=VALUE`` file (nothing exported)."""
     values: dict[str, str] = {}
     if not path.is_file():
         return values
     for line in path.read_text("utf-8").splitlines():
         key, sep, value = line.strip().partition("=")
-        if sep and key.strip() in KEYS:
+        if sep and key.strip() in keys:
             values[key.strip()] = value.strip().strip("'\"")
     return values
+
+
+def default_dest(
+    env_file: Path = Path(".env"), environ: dict[str, str] | None = None
+) -> Path:
+    """``<research root>/recorder``: the folder the desk API reads.
+
+    The Docker stack mounts ``TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR``
+    (default ``./research-data``) as the API's research root and serves
+    ``<root>/recorder``; the pull follows the same setting, from the
+    environment, then ``.env``."""
+    env = os.environ if environ is None else environ
+    value = (
+        env.get(HOST_DIR_KEY)
+        or _env_file(env_file, (HOST_DIR_KEY,)).get(HOST_DIR_KEY)
+        or ""
+    ).strip()
+    return Path(value) / "recorder" if value else DEFAULT_DEST
 
 
 def load_config(
