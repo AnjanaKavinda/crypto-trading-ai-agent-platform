@@ -9,7 +9,9 @@ import {
   loadDrawings,
   positionSummary,
   priceRange,
+  removeDrawing,
   saveDrawings,
+  toolTitle,
 } from "../../apps/web/src/chart-drawings.mjs";
 import { priceScale } from "../../apps/web/src/chart-interaction.mjs";
 
@@ -26,10 +28,31 @@ function memoryStorage() {
   };
 }
 
-test("toolbar lists every prototype tool and labels short as research only", () => {
+test("toolbar lists every prototype tool and labels short as research only on Spot only", () => {
   assert.deepEqual(DRAWING_TOOLS.map((tool) => tool.id),
     ["cursor", "cross", "hline", "trend", "rect", "long", "short", "range", "fib", "note", "clear"]);
-  assert.match(DRAWING_TOOLS.find((tool) => tool.id === "short").title, /Spot cannot short — research only/);
+  const short = DRAWING_TOOLS.find((tool) => tool.id === "short");
+  assert.match(toolTitle(short, { spot: true }), /Spot cannot short — research only/);
+  assert.doesNotMatch(toolTitle(short, { spot: false }), /cannot short/, "Futures can short: no Spot note");
+  assert.equal(toolTitle(DRAWING_TOOLS[2], { spot: false }), DRAWING_TOOLS[2].title);
+});
+
+test("removeDrawing removes only that drawing under the same key, and only if it is still the one selected", () => {
+  const storage = memoryStorage();
+  const key = drawingsKey("BTC-USDT-PERP", "1h");
+  const other = drawingsKey("BTC-USDT-SPOT", "1h");
+  const a = createDrawing("hline", [{ time: T1, price: 100 }]);
+  const b = createDrawing("hline", [{ time: T2, price: 101 }]);
+  saveDrawings(storage, key, [a, b]);
+  saveDrawings(storage, other, [a]);
+  assert.equal(removeDrawing(storage, key, 0, b), false, "a changed list never loses another drawing");
+  assert.deepEqual(loadDrawings(storage, key), [a, b]);
+  assert.equal(removeDrawing(storage, key, 0, a), true);
+  assert.deepEqual(loadDrawings(storage, key), [b]);
+  assert.deepEqual(loadDrawings(storage, other), [a], "the other key is untouched");
+  assert.equal(removeDrawing(storage, key, 5, b), false);
+  assert.equal(removeDrawing(storage, key, 0, b), true);
+  assert.equal(storage.getItem(key), null, "the last one removed clears the key");
 });
 
 test("drawings are anchored to candle times and prices and validated", () => {
