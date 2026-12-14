@@ -235,6 +235,7 @@ def run_daily_check(
     futures_fetch: Callable[..., dict[str, str]] = fetch_futures_data,
     desk_futures: Path | None = None,
     recorder_pull: Callable[[], CheckResult] | None = None,
+    recorder_archive: Callable[[], CheckResult] | None = None,
 ) -> list[CheckResult]:
     base = base_url.rstrip("/")
     parts = urlsplit(base)
@@ -312,6 +313,9 @@ def run_daily_check(
     if recorder_pull is not None:
         # #699: copy new OF5 recorder summaries, when the pull is configured.
         results.append(recorder_pull())
+    if recorder_archive is not None:
+        # owner-answer:recorder-fields 1: archive finished raw days locally.
+        results.append(recorder_archive())
     results.extend(signal_engine_checks(base, origin, transport))
     results.append(signal_outcome_check(base, origin, transport))
     return results
@@ -672,6 +676,45 @@ def write_report(
         encoding="utf-8",
     )
     return path
+
+
+def recorder_archive_check(
+    root: Path, transport: Any, now: datetime | None = None
+) -> CheckResult:
+    """One daily-check line for the raw-day archive (never names the server).
+
+    PROBLEM when free space is under the 20 GB floor, a day was refused or
+    rejected, or a finished server day older than 5 days is not archived."""
+    from trading_platform_api.recorder.archive import FLOOR_BYTES, STALE_DAYS, archive
+    from trading_platform_api.recorder.pull import PullError
+
+    name = "recorder raw archive (OF5 raw days, recorded — not evidence)"
+    try:
+        status = archive(transport, root, now or datetime.now(UTC))
+    except (PullError, OSError) as exc:
+        return CheckResult(name, False, f"archive failed (nothing deleted): {exc}")
+    results = status["results"]
+    done = [r["day"] for r in results if r["status"] == "ARCHIVED"]
+    failed = [r for r in results if r["status"] in ("REFUSED", "REJECTED")]
+    days = status["archived_days"]
+    span = f" ({days[0]} .. {days[-1]})" if days else ""
+    parts = [
+        f"archived {len(done)} day(s) this run"
+        + (f" ({', '.join(done)})" if done else ""),
+        f"{len(days)} day(s) in the archive{span}",
+        f"free {status['free_bytes'] / 10**9:.1f} GB (floor {FLOOR_BYTES // 10**9} GB)",
+    ]
+    problems = [
+        f"{r['day']} {r['status']} {r.get('detail', '')}".strip() for r in failed
+    ]
+    if status["below_floor"]:
+        problems.append(f"FREE SPACE BELOW THE {FLOOR_BYTES // 10**9} GB FLOOR")
+    if status["stale_unarchived"]:
+        problems.append(
+            f"not archived, older than {STALE_DAYS} days: "
+            + ", ".join(status["stale_unarchived"])
+        )
+    return CheckResult(name, not problems, "; ".join(problems + parts))
 
 
 def recorder_pull_check(dest: Path, transport: Any) -> CheckResult:

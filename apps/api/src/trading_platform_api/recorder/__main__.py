@@ -5,8 +5,9 @@ YYYY-MM-DD`` prints the measured storage and gap count for one UTC day from
 its manifest, for the first-day storage estimate (OF5, #603).
 
 ``summarize --day`` builds one day's summaries; ``maintain`` builds every
-finished day that has none, then deletes raw days older than 7 days whose
-summaries verify (``--dry-run`` lists what it would do). Both run beside the
+finished day that has none, then deletes raw days older than the retention
+setting (``--keep-days`` or ``RECORDER_RAW_KEEP_DAYS``, default 14; 7 when the
+disk has under 10 GB free) whose summaries verify (``--dry-run`` lists what it would do). Both run beside the
 recorder (``docker exec``) and never change raw recording (#699).
 """
 
@@ -20,7 +21,7 @@ import signal
 import sys
 from pathlib import Path
 
-from trading_platform_api.recorder.retention import maintain
+from trading_platform_api.recorder.retention import RetentionSettingError, maintain
 from trading_platform_api.recorder.runner import Recorder, httpx_snapshot_fetcher
 from trading_platform_api.recorder.storage import RecorderStore, day_summary
 from trading_platform_api.recorder.summaries import (
@@ -43,7 +44,14 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--day", required=True, help="UTC day, YYYY-MM-DD")
     build.add_argument("--code-commit", help="Default: $RECORDER_CODE_COMMIT")
     upkeep = commands.add_parser(
-        "maintain", help="Build missing summaries, then apply 7-day raw retention."
+        "maintain", help="Build missing summaries, then apply raw retention."
+    )
+    upkeep.add_argument(
+        "--keep-days",
+        type=int,
+        default=None,
+        help="Raw days to keep (default: $RECORDER_RAW_KEEP_DAYS or 14; 7 when"
+        " under 10 GB free)",
     )
     upkeep.add_argument("--out", type=Path, required=True)
     upkeep.add_argument("--dry-run", action="store_true")
@@ -58,8 +66,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "summarize":
                 result = build_day(args.out, args.day, commit)
             else:
-                result = maintain(args.out, commit, dry_run=args.dry_run)
-        except SummaryError as exc:
+                result = maintain(
+                    args.out, commit, dry_run=args.dry_run, keep_days=args.keep_days
+                )
+        except (SummaryError, RetentionSettingError) as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
         print(json.dumps(result, indent=2, sort_keys=True))

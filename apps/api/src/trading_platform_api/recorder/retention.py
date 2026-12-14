@@ -6,7 +6,10 @@ the live recorder and its raw files are never touched by the build.
 
 Retention deletes a raw day only when **all** hold:
 
-- the day is older than 7 days (UTC);
+- the day is older than the retention setting (UTC): ``RECORDER_RAW_KEEP_DAYS``
+  or ``maintain --keep-days``, default 14 days (owner-answer:recorder-retention-14).
+  When the disk has less than 10 GB free, that run uses 7 days instead and
+  says so (``retention`` in ``maintenance.json`` and ``health.json``);
 - ``summaries/<day>/manifest.json`` exists and every summary file matches its
   sha256 (:func:`verify_day`);
 - the summaries were built from exactly the raw files the day's recorder
@@ -25,7 +28,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -38,7 +41,10 @@ from trading_platform_api.recorder.summaries import (
     verify_day,
 )
 
-KEEP_DAYS = 7
+KEEP_DAYS = 14
+FALLBACK_KEEP_DAYS = 7
+FALLBACK_FREE_BYTES = 10 * 10**9  # below 10 GB free, the run keeps 7 days
+KEEP_DAYS_ENV = "RECORDER_RAW_KEEP_DAYS"
 LOW_DISK_FRACTION = 0.20
 STATUS_FILE = "maintenance.json"
 LOG_FILE = "retention.jsonl"
@@ -63,19 +69,62 @@ def disk_status(root: Path) -> dict[str, Any]:
     }
 
 
+class RetentionSettingError(ValueError):
+    """The retention setting is not a whole number of days >= 7."""
+
+
+def configured_keep_days(
+    given: int | None = None, environ: Mapping[str, str] | None = None
+) -> int:
+    """``--keep-days``, then ``RECORDER_RAW_KEEP_DAYS``, then 14."""
+    raw: object = given
+    if raw is None:
+        raw = (os.environ if environ is None else environ).get(KEEP_DAYS_ENV) or None
+    if raw is None:
+        return KEEP_DAYS
+    try:
+        days = int(str(raw).strip())
+    except ValueError:
+        raise RetentionSettingError(f"{KEEP_DAYS_ENV} must be a whole number") from None
+    if days < FALLBACK_KEEP_DAYS:
+        raise RetentionSettingError(
+            f"raw retention must be at least {FALLBACK_KEEP_DAYS} days, not {days}"
+        )
+    return days
+
+
+def retention_days(root: Path, configured: int) -> dict[str, Any]:
+    """The days this run keeps: the setting, or 7 when the disk is low."""
+    free = shutil.disk_usage(root).free
+    low = free < FALLBACK_FREE_BYTES and configured > FALLBACK_KEEP_DAYS
+    return {
+        "configured_days": configured,
+        "applied_days": FALLBACK_KEEP_DAYS if low else configured,
+        "fallback_reason": (
+            f"LOW_DISK_FALLBACK: {free / 10**9:.1f} GB free, below"
+            f" {FALLBACK_FREE_BYTES // 10**9} GB; this run keeps"
+            f" {FALLBACK_KEEP_DAYS} days instead of {configured}"
+            if low
+            else None
+        ),
+    }
+
+
 def raw_days(root: Path) -> list[str]:
     found = {p.name for p in (root / "data").glob("*/*") if p.is_dir()}
     return sorted(found)
 
 
-def plan_retention(root: Path, today: date) -> dict[str, Any]:
+def plan_retention(
+    root: Path, today: date, keep_days: int = KEEP_DAYS
+) -> dict[str, Any]:
     """What retention would delete now, and why every other old day is kept."""
     delete: list[dict[str, Any]] = []
     kept: dict[str, str] = {}
     unlisted: dict[str, list[str]] = {}
     for day in raw_days(root):
         age = (today - date.fromisoformat(day)).days
-        if age <= KEEP_DAYS:
+        if age <= keep_days:
             continue
         reason = verify_day(root, day)
         if reason is not None:
@@ -99,9 +148,14 @@ def plan_retention(root: Path, today: date) -> dict[str, Any]:
 
 
 def apply_retention(
-    root: Path, today: date, *, dry_run: bool, now: datetime
+    root: Path,
+    today: date,
+    *,
+    dry_run: bool,
+    now: datetime,
+    keep_days: int = KEEP_DAYS,
 ) -> dict[str, Any]:
-    plan = plan_retention(root, today)
+    plan = plan_retention(root, today, keep_days)
     if dry_run:
         return {"dry_run": True, **plan}
     for item in plan["delete"]:
@@ -129,7 +183,7 @@ def _listed_size(root: Path, day: str) -> dict[str, int]:
 
 
 def _nothing_deleted_reason(
-    root: Path, today: date, retention: dict[str, Any]
+    root: Path, today: date, retention: dict[str, Any], keep_days: int
 ) -> str | None:
     if retention["delete"]:
         return None
@@ -138,10 +192,10 @@ def _nothing_deleted_reason(
             f"{day} {reason}" for day, reason in sorted(retention["kept"].items())
         )
     old = [
-        d for d in raw_days(root) if (today - date.fromisoformat(d)).days > KEEP_DAYS
+        d for d in raw_days(root) if (today - date.fromisoformat(d)).days > keep_days
     ]
     if not old:
-        return f"No raw day is older than {KEEP_DAYS} days."
+        return f"No raw day is older than {keep_days} days."
     return "Only files with no manifest line remain in old raw days (kept)."
 
 
@@ -150,9 +204,11 @@ def maintain(
     commit: str,
     *,
     dry_run: bool = False,
+    keep_days: int | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, Any]:
     now = clock()
+    days = retention_days(root, configured_keep_days(keep_days))
     built: list[str] = []
     errors: dict[str, str] = {}
     for day in buildable_days(root, now):
@@ -165,7 +221,9 @@ def maintain(
         except SummaryError as exc:
             errors[day] = str(exc)
     today = now.astimezone(UTC).date()
-    retention = apply_retention(root, today, dry_run=dry_run, now=now)
+    retention = apply_retention(
+        root, today, dry_run=dry_run, now=now, keep_days=days["applied_days"]
+    )
     kept = dict(retention["kept"])
     deletions = [
         {"day": i["day"], "files": len(i["files"]), "bytes": i["bytes"]}
@@ -176,6 +234,7 @@ def maintain(
         "dry_run": dry_run,
         ("summaries_to_build" if dry_run else "summaries_built"): built,
         "summary_errors": errors,
+        "retention": days,
         ("would_delete" if dry_run else "deleted"): deletions,
     }
     if dry_run:
@@ -193,7 +252,7 @@ def maintain(
         "nothing_deleted_reason": (
             None
             if dry_run and status["would_delete_after_build"]
-            else _nothing_deleted_reason(root, today, retention)
+            else _nothing_deleted_reason(root, today, retention, days["applied_days"])
         ),
         "disk": disk_status(root),
     }
@@ -223,6 +282,7 @@ def storage_status(root: Path) -> dict[str, Any]:
         "status": "ERRORS" if status.get("summary_errors") else "OK",
         "updated_at": status.get("updated_at"),
         "summary_errors": status.get("summary_errors"),
+        "retention": status.get("retention"),
         "deleted": status.get("deleted"),
         "kept": status.get("kept"),
         "nothing_deleted_reason": status.get("nothing_deleted_reason"),

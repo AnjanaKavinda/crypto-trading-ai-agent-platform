@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import shlex
 import shutil
 import subprocess
@@ -190,6 +191,49 @@ class SshTransport:
         )
         return sorted(
             n.strip() for n in output.splitlines() if DAY.fullmatch(n.strip())
+        )
+
+    @property
+    def raw_root(self) -> str:
+        """The server's recorder root: the folder holding ``summaries/``."""
+        return posixpath.dirname(self.config.remote_dir.rstrip("/")) or "/"
+
+    def list_raw_days(self) -> list[str]:
+        """Days that still have a raw folder on the server (archive, #516)."""
+        target = f"{self.config.user}@{self.config.host}"
+        data = shlex.quote(posixpath.join(self.raw_root, "data"))
+        output = self._call(
+            [
+                "ssh",
+                *self._options(),
+                target,
+                f"find {data} -mindepth 2 -maxdepth 2 -type d",
+            ],
+            "Listing the server's raw days",
+        )
+        days = {
+            line.strip().rstrip("/").rsplit("/", 1)[-1] for line in output.splitlines()
+        }
+        return sorted(d for d in days if DAY.fullmatch(d))
+
+    def fetch_raw(self, relative: str, target: Path) -> None:
+        from trading_platform_api.recorder.archive import raw_name_ok
+
+        parts = relative.split("/")
+        day = (
+            parts[2]
+            if parts[0] == "data" and len(parts) == 4
+            else relative.removeprefix("manifests/").removesuffix(".jsonl")
+        )
+        if not DAY.fullmatch(day) or not raw_name_ok(relative, day):
+            raise PullError(f"Refused an unexpected remote name {relative}.")
+        remote = (
+            f"{self.config.user}@{self.config.host}:"
+            f"{posixpath.join(self.raw_root, relative)}"
+        )
+        self._call(
+            ["scp", "-q", *self._options(), remote, str(target)],
+            f"Copying {relative}",
         )
 
     def fetch(self, day: str, name: str, target: Path) -> None:

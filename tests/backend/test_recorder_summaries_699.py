@@ -238,11 +238,15 @@ def test_buildable_days_wait_for_the_next_hour_file(tmp_path: Path) -> None:
 
 def test_retention_deletes_only_old_verified_days(built: Path) -> None:
     day = date.fromisoformat(DAY)
-    assert plan_retention(built, day + timedelta(days=7))["delete"] == []  # not old
+    assert plan_retention(built, day + timedelta(days=7), 7)["delete"] == []  # not old
     unlisted = built / "data" / "usdm" / DAY / "usdm-20261201T05-0.jsonl.gz"
     unlisted.write_bytes(b"crashed file with no manifest line")
     dry = maintain(
-        built, COMMIT, dry_run=True, clock=lambda: datetime(2026, 12, 9, 2, tzinfo=UTC)
+        built,
+        COMMIT,
+        dry_run=True,
+        keep_days=7,
+        clock=lambda: datetime(2026, 12, 9, 2, tzinfo=UTC),
     )
     assert [d["day"] for d in dry["would_delete"]] == [DAY]
     # the unsummarised warm-up day is previewed as deleted once a real run builds it
@@ -253,7 +257,9 @@ def test_retention_deletes_only_old_verified_days(built: Path) -> None:
         len(list((built / "data" / "usdm" / DAY).iterdir())) == 2
     )  # dry run: nothing gone
     assert not (built / "retention.jsonl").exists()
-    result = maintain(built, COMMIT, clock=lambda: datetime(2026, 12, 9, 2, tzinfo=UTC))
+    result = maintain(
+        built, COMMIT, keep_days=7, clock=lambda: datetime(2026, 12, 9, 2, tzinfo=UTC)
+    )
     # maintain also summarised the warm-up day (2026-11-30), so it went too
     assert [d["day"] for d in result["deleted"]] == ["2026-11-30", DAY]
     assert result["unlisted_kept"] == {DAY: [unlisted.relative_to(built).as_posix()]}
@@ -271,12 +277,12 @@ def test_retention_never_deletes_unsummarised_or_unverified_days(
     shutil.rmtree(tmp_path / "data" / "usdm" / "2026-11-30")  # no warm-up day here
     (tmp_path / "manifests" / "2026-11-30.jsonl").unlink()
     old = datetime(2026, 12, 9, 2, tzinfo=UTC)
-    plan = plan_retention(tmp_path, old.date())
+    plan = plan_retention(tmp_path, old.date(), 7)
     assert plan["delete"] == [] and plan["kept"] == {DAY: "NO_SUMMARY"}
     build_day(tmp_path, DAY, COMMIT)
     target = tmp_path / "summaries" / DAY / "usdm-BTCUSDT-book.jsonl.gz"
     target.write_bytes(target.read_bytes() + b"x")
-    status = maintain(tmp_path, COMMIT, clock=lambda: old)
+    status = maintain(tmp_path, COMMIT, keep_days=7, clock=lambda: old)
     assert status["deleted"] == []
     assert status["kept"][DAY].startswith("SUMMARY_FILE_SHA256_MISMATCH")
     assert "2026-12-01 SUMMARY_FILE_SHA256_MISMATCH" in status["nothing_deleted_reason"]
