@@ -25,7 +25,7 @@ from trading_platform_api.recorder.pull import (
     load_config,
     pull,
 )
-from trading_platform_api.recorder.summaries import LABEL, SCHEMA
+from trading_platform_api.recorder.summaries import LABEL, SCHEMA_V2
 from trading_platform_api.research.daily_check import recorder_pull_check
 
 DAY = "2026-12-11"  # SYNTHETIC
@@ -92,7 +92,7 @@ def write_summary_day(folder: Path, day: str = DAY) -> Path:
                     {**entry, "market": market, "symbol": symbol, "kind": kind}
                 )
     manifest = {
-        "schema": SCHEMA,
+        "schema": SCHEMA_V2,  # a v2 day stays valid and readable
         "label": LABEL,
         "day": day,
         "code_commit": "c" * 40,
@@ -139,8 +139,15 @@ def test_pull_copies_verified_days_and_rejects_a_sha_mismatch(tmp_path: Path) ->
     assert not (dest / "2026-12-12").exists()  # nothing of a rejected day is kept
     assert [p.name for p in dest.iterdir()] == [DAY]  # no leftover work folder
     again = FolderTransport(server)
-    assert pull(again, dest, days=[DAY]) == [{"day": DAY, "status": "ALREADY_VERIFIED"}]
-    assert again.fetched == []
+    # a v2 day: only the server's manifest is read, to see whether it is v3 yet
+    assert pull(again, dest, days=[DAY]) == [
+        {
+            "day": DAY,
+            "status": "ALREADY_VERIFIED",
+            "detail": "v2; the server has no liquidation summary",
+        }
+    ]
+    assert again.fetched == [f"{DAY}/manifest.json"]
     check = recorder_pull_check(dest, FolderTransport(server))
     assert not check.ready and "2026-12-12 REJECTED" in check.detail
 

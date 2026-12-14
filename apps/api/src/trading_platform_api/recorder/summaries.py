@@ -25,6 +25,25 @@ The book is known only within the price range of the last applied REST
 snapshot (1000 levels), so each line lists only rows fully inside that range
 and states it (``lo``/``hi``). Every hourly REST snapshot refreshes it.
 
+Schema v3 (owner-answer:recorder-fields 2) adds, for the perpetual market only:
+
+- ``usdm-<SYMBOL>-liquidations.jsonl.gz``: one line per minute (1440). Each
+  line has, per side (``long_liquidated`` = forced SELL, ``short_liquidated``
+  = forced BUY), the count, total base size (filled quantity ``z``), total
+  quote value (``z`` x average price ``ap``) and the largest single order
+  (size and price), from the recorded ``@forceOrder`` messages; an order with
+  ``z`` = 0 is skipped. A minute with none is an explicit zero row only when
+  the perpetual market connection was proven connected for the whole minute
+  (``markPrice@1s`` heartbeats no more than 5 s apart across it and no
+  recorder gap on that connection); otherwise it is ``GAP``, so "no
+  liquidations" is never confused with "not recorded". Binance pushes at most
+  the latest liquidation per symbol per second, so the counts and sizes are a
+  **lower bound** (``completeness: LOWER_BOUND_1_PER_SECOND``).
+
+A v2 summary (no liquidation files) stays valid and readable. ``maintain``
+adds the two liquidation files to a v2 day while its raw files exist
+(:func:`add_liquidations`); nothing else is rebuilt.
+
 ``summaries/<day>/manifest.json`` lists each output file with its sha256,
 the raw files read with their sha256 from the recorder manifests, every
 recorder gap of the day, the parameters and the code commit. The day folder
@@ -34,6 +53,7 @@ match its manifest stops the build. Recorded data is not evidence.
 
 from __future__ import annotations
 
+import bisect
 import gzip
 import json
 import os
@@ -55,7 +75,11 @@ from trading_platform_api.recorder.sequencer import (
     DepthSequencer,
 )
 
-SCHEMA = "of5-recorder-summary-v2"  # v2: OUTSIDE_COVERED_RANGE sides (#706)
+SCHEMA_V2 = "of5-recorder-summary-v2"  # v2: OUTSIDE_COVERED_RANGE sides (#706)
+SCHEMA = "of5-recorder-summary-v3"  # v3: + usdm liquidations (recorder-fields 2)
+LIQUIDATION_MARKET = "usdm"
+COMPLETENESS = "LOWER_BOUND_1_PER_SECOND"
+HEARTBEAT_MAX_GAP_MS = 5_000  # markPrice@1s: a longer silence is not "connected"
 LABEL = "recorded (OF5) — not evidence"
 MARKETS = ("spot", "usdm")
 SCALE = 10**8  # prices are held as integer ticks of 1e-8
@@ -66,7 +90,7 @@ BOOK_INTERVAL_MS = 5_000
 MINUTE_MS = 60_000
 DAY_MS = 86_400_000
 RECENT_EVENTS = 600  # about 60 s of 100 ms diffs, replayed onto a new snapshot
-TRADE_CONN = {"spot": "spot", "usdm": "usdm-market"}
+TRADE_CONN = {"spot": "spot", "usdm": "usdm-market"}  # also forceOrder, markPrice
 DEPTH_CONN = {"spot": "spot", "usdm": "usdm-public"}
 COMMIT = re.compile(r"[0-9a-f]{40}")
 FILE_NAME = re.compile(
@@ -234,6 +258,184 @@ class Footprint:
                     ],
                 )
             yield line
+
+
+# ---- liquidations (schema v3, usdm only) ---------------------------------------
+
+SIDES = {"SELL": "long_liquidated", "BUY": "short_liquidated"}
+
+
+@dataclass
+class Liquidations:
+    symbol: str
+    start: int
+    heartbeats: list[int] = field(default_factory=list)
+    sides: dict[int, dict[str, list[Any]]] = field(default_factory=dict)
+    forced: dict[int, str] = field(default_factory=dict)
+    orders: int = 0
+    skipped_zero_fill: int = 0
+    statuses: dict[str, int] = field(default_factory=dict)
+    status: list[str | None] = field(default_factory=list)
+
+    def heartbeat(self, data: dict[str, Any]) -> None:
+        self.heartbeats.append(int(data["E"]))
+
+    def order(self, data: dict[str, Any]) -> None:
+        order = data["o"]
+        side = SIDES.get(str(order.get("S")))
+        size = Decimal(str(order["z"]))
+        if side is None:
+            return
+        if size == 0:
+            self.skipped_zero_fill += 1
+            return
+        minute = (int(order["T"]) - self.start) // MINUTE_MS
+        if not 0 <= minute < 1440:
+            return
+        price = Decimal(str(order["ap"]))
+        key = str(order.get("X", ""))
+        self.statuses[key] = self.statuses.get(key, 0) + 1
+        self.orders += 1
+        cell = self.sides.setdefault(minute, {}).setdefault(
+            side, [0, Decimal(0), Decimal(0), Decimal(0), Decimal(0)]
+        )
+        cell[0] += 1
+        cell[1] += size
+        cell[2] += size * price
+        if size > cell[3]:
+            cell[3], cell[4] = size, price
+
+    def finish(self) -> None:
+        """Mark every minute not proven connected for the whole minute."""
+        beats = sorted(set(self.heartbeats))
+        self.status = [None] * 1440
+        for minute in range(1440):
+            if minute in self.forced:
+                self.status[minute] = self.forced[minute]
+                continue
+            low = self.start + minute * MINUTE_MS
+            high = low + MINUTE_MS
+            # the last heartbeat at or before the minute's start, every one
+            # inside it, and the first at or after its end
+            i = bisect.bisect_right(beats, low) - 1
+            j = bisect.bisect_left(beats, high)
+            if i < 0 or j >= len(beats):
+                self.status[minute] = "NO_HEARTBEAT_AROUND_MINUTE"
+                continue
+            chain = beats[i : j + 1]
+            if (
+                low - chain[0] > HEARTBEAT_MAX_GAP_MS
+                or chain[-1] - high > HEARTBEAT_MAX_GAP_MS
+                or any(
+                    b - a > HEARTBEAT_MAX_GAP_MS
+                    for a, b in zip(chain, chain[1:], strict=False)
+                )
+            ):
+                self.status[minute] = "NOT_CONNECTED_WHOLE_MINUTE"
+
+    def lines(self) -> Iterator[dict[str, Any]]:
+        for minute in range(1440):
+            line: dict[str, Any] = {"t": self.start + minute * MINUTE_MS}
+            reason = self.status[minute]
+            if reason is not None:
+                line.update(status=GAP, reason=reason)
+            else:
+                found = self.sides.get(minute, {})
+                line["status"] = OK
+                for side in SIDES.values():
+                    cell = found.get(side)
+                    line[side] = (
+                        {"count": 0, "base": "0", "quote": "0", "largest": None}
+                        if cell is None
+                        else {
+                            "count": cell[0],
+                            "base": _amount(cell[1]),
+                            "quote": _amount(cell[2]),
+                            "largest": {
+                                "size": _amount(cell[3]),
+                                "price": _amount(cell[4]),
+                            },
+                        }
+                    )
+            yield line
+
+    def counts(self) -> dict[str, Any]:
+        in_gap = sum(
+            c[0]
+            for minute, found in self.sides.items()
+            if self.status[minute] is not None
+            for c in found.values()
+        )
+        return {
+            "completeness": COMPLETENESS,
+            "minutes_ok": sum(1 for r in self.status if r is None),
+            "minutes_gap": sum(1 for r in self.status if r is not None),
+            "orders": self.orders,
+            "orders_in_gap_minutes": in_gap,
+            "skipped_zero_fill": self.skipped_zero_fill,
+            "order_statuses": dict(sorted(self.statuses.items())),
+        }
+
+
+def _liquidation_side(liquidations: dict[str, Liquidations]) -> Any:
+    def handle(record: dict[str, Any]) -> None:
+        message = record.get("msg")
+        data = message.get("data") if isinstance(message, dict) else None
+        if not isinstance(data, dict):
+            return
+        try:
+            if data.get("e") == "markPriceUpdate":
+                target = liquidations.get(str(data.get("s", "")))
+                if target is not None:
+                    target.heartbeat(data)
+            elif data.get("e") == "forceOrder" and isinstance(data.get("o"), dict):
+                target = liquidations.get(str(data["o"].get("s", "")))
+                if target is not None:
+                    target.order(data)
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            return  # malformed: never guessed; heartbeat loss shows as GAP
+
+    return handle
+
+
+def _write_liquidations(
+    work: Path,
+    liquidations: dict[str, Liquidations],
+) -> list[dict[str, Any]]:
+    outputs = []
+    for symbol, item in liquidations.items():
+        item.finish()
+        path = work / f"{LIQUIDATION_MARKET}-{symbol}-liquidations.jsonl.gz"
+        with gzip.GzipFile(path, "wb", 6, mtime=0) as handle:
+            for line in item.lines():
+                handle.write((json.dumps(line, separators=(",", ":")) + "\n").encode())
+        outputs.append(
+            _output(
+                work, path, LIQUIDATION_MARKET, symbol, "liquidations", item.counts()
+            )
+        )
+    return outputs
+
+
+def _new_liquidations(
+    gaps: list[dict[str, Any]], start: int
+) -> dict[str, Liquidations]:
+    out = {}
+    for symbol in SYMBOLS:
+        item = Liquidations(symbol, start)
+        item.forced = _forced_slots(
+            gaps, LIQUIDATION_MARKET, symbol, start, MINUTE_MS, "trade"
+        )
+        out[symbol] = item
+    return out
+
+
+LIQUIDATION_PARAMETERS = {
+    "liquidation_stream": "forceOrder (usdm-market connection)",
+    "liquidation_completeness": COMPLETENESS,
+    "liquidation_size": "filled quantity z; value z x average price ap; z = 0 skipped",
+    "liquidation_heartbeat": "markPrice@1s, at most 5 s apart across the minute",
+}
 
 
 # ---- order book ----------------------------------------------------------------
@@ -467,10 +669,17 @@ class Book:
 # ---- the day build ---------------------------------------------------------------
 
 
-def _records(path: Path) -> Iterator[dict[str, Any]]:
+def _records(path: Path, side: Any = None) -> Iterator[dict[str, Any]]:
+    """The trade and depth records; mark-price and liquidation lines go to
+    ``side`` (schema v3) when given, else they are skipped."""
     with gzip.open(path, "rt", encoding="utf-8") as handle:
         for line in handle:
             if "@markPrice" in line or "@forceOrder" in line:
+                if side is not None:
+                    try:
+                        side(json.loads(line))
+                    except ValueError:
+                        pass
                 continue
             try:
                 yield json.loads(line)
@@ -563,11 +772,13 @@ def build_day(root: Path, day: str, commit: str) -> dict[str, Any]:
             "label": LABEL,
             "day": day,
             "code_commit": commit,
+            "liquidations_code_commit": commit,
             "parameters": {
                 "footprint_row": {s: str(v) for s, v in FOOTPRINT_ROW.items()},
                 "book_row": {s: str(v) for s, v in BOOK_ROW.items()},
                 "book_band_fraction": str(BOOK_BAND),
                 "book_interval_ms": BOOK_INTERVAL_MS,
+                **LIQUIDATION_PARAMETERS,
             },
             "raw_files": [_raw(e) for e in sorted(day_files, key=lambda e: e["file"])],
             "context_files": [
@@ -630,8 +841,12 @@ def _build_market(
                 gaps, market, s, start, MINUTE_MS, "trade"
             ).items():
                 footprints[s].mark(minute, minute, reason)
+        liquidations = (
+            _new_liquidations(gaps, start) if market == LIQUIDATION_MARKET else None
+        )
+        side = None if liquidations is None else _liquidation_side(liquidations)
         for entry in files:
-            for record in _records(root / entry["file"]):
+            for record in _records(root / entry["file"], side):
                 _dispatch(record, footprints, books)
         for s in SYMBOLS:
             books[s].finish()
@@ -682,6 +897,8 @@ def _build_market(
                 },
             )
         )
+    if liquidations is not None:
+        outputs.extend(_write_liquidations(work, liquidations))
     return outputs
 
 
@@ -735,7 +952,14 @@ def _dispatch(
 # ---- verification (used by retention and later by the pull) -----------------------
 
 
-SUMMARY_FILE = re.compile(r"^(spot|usdm)-[A-Z0-9]+-(footprint|book)\.jsonl\.gz$")
+SUMMARY_FILE = re.compile(
+    r"^((spot|usdm)-[A-Z0-9]+-(footprint|book)|usdm-[A-Z0-9]+-liquidations)\.jsonl\.gz$"
+)
+# Accepted schemas and their file counts: v2 summaries stay valid (no rebuild).
+SCHEMA_FILES = {
+    SCHEMA_V2: len(MARKETS) * len(SYMBOLS) * 2,
+    SCHEMA: len(MARKETS) * len(SYMBOLS) * 2 + len(SYMBOLS),
+}
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -753,9 +977,9 @@ def read_verified_manifest(
         return None, "SUMMARY_MANIFEST_UNREADABLE"
     if not isinstance(manifest, dict):
         return None, "SUMMARY_MANIFEST_UNREADABLE"
-    if manifest.get("schema") != SCHEMA or manifest.get("day") != day:
+    if manifest.get("schema") not in SCHEMA_FILES or manifest.get("day") != day:
         return None, "SUMMARY_MANIFEST_MISMATCH"
-    expected = len(MARKETS) * len(SYMBOLS) * 2
+    expected = SCHEMA_FILES[manifest["schema"]]
     files = manifest.get("files") or []
     if len(files) != expected:
         return None, "SUMMARY_INCOMPLETE"
@@ -800,9 +1024,103 @@ def buildable_days(root: Path, now: datetime) -> list[str]:
 
 
 def outdated_summary(folder: Path) -> bool:
-    """True for a summary folder written under an older schema (#706)."""
+    """True for a summary folder written under a retired schema (v1, #706).
+    v2 is not outdated: it gains liquidation files instead (add_liquidations)."""
     try:
         manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
     except (OSError, ValueError):
         return False  # incomplete or unreadable: left for the owner, never replaced
-    return isinstance(manifest, dict) and manifest.get("schema") != SCHEMA
+    return isinstance(manifest, dict) and manifest.get("schema") not in SCHEMA_FILES
+
+
+def lacks_liquidations(root: Path, day: str) -> bool:
+    """A verified v2 summary (no liquidation files) whose raw day is still here."""
+    manifest, reason = read_verified_manifest(root / "summaries" / day, day)
+    return (
+        reason is None
+        and manifest is not None
+        and manifest.get("schema") == SCHEMA_V2
+        and any(
+            e["file"].split("/")[1] == LIQUIDATION_MARKET
+            for e in manifest_entries(root, day)
+        )
+    )
+
+
+def liquidation_days(root: Path) -> list[str]:
+    folder = root / "summaries"
+    if not folder.is_dir():
+        return []
+    return sorted(
+        p.name
+        for p in folder.iterdir()
+        if p.is_dir() and DAY.fullmatch(p.name) and lacks_liquidations(root, p.name)
+    )
+
+
+def add_liquidations(root: Path, day: str, commit: str) -> dict[str, Any]:
+    """Add the two liquidation files to a v2 day from its raw files and make
+    the manifest v3. The eight v2 files stay byte-identical; nothing else is
+    rebuilt. The manifest is replaced atomically, last."""
+    if not COMMIT.fullmatch(commit):
+        raise SummaryError("The code commit is not a full 40-hex git SHA.")
+    folder = root / "summaries" / day
+    if verify_day(root, day) is not None or not lacks_liquidations(root, day):
+        raise SummaryError(f"{day}: not a verified v2 summary with its raw day here.")
+    manifest = json.loads((folder / "manifest.json").read_text("utf-8"))
+    when = date.fromisoformat(day)
+    entries = _market_entries(manifest_entries(root, day), LIQUIDATION_MARKET)
+    before = [
+        e
+        for e in _market_entries(
+            manifest_entries(root, (when - timedelta(days=1)).isoformat()),
+            LIQUIDATION_MARKET,
+        )
+        if _order(e)[0].endswith("T23")
+    ]
+    after = [
+        e
+        for e in _market_entries(
+            manifest_entries(root, (when + timedelta(days=1)).isoformat()),
+            LIQUIDATION_MARKET,
+        )
+        if _order(e)[0].endswith("T00")
+    ]
+    files = [
+        *_verified(root, before, required=False),
+        *_verified(root, entries, required=True),
+        *_verified(root, after, required=False),
+    ]
+    start = _day_start(day)
+    liquidations = _new_liquidations(recorder_gaps(root, day), start)
+    side = _liquidation_side(liquidations)
+    for entry in files:
+        with gzip.open(root / entry["file"], "rt", encoding="utf-8") as handle:
+            for line in handle:  # only mark-price and liquidation lines are parsed
+                if "@markPrice" in line or "@forceOrder" in line:
+                    try:
+                        side(json.loads(line))
+                    except ValueError:
+                        continue
+    work = root / "summaries" / f".{day}.liquidations"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    try:
+        outputs = _write_liquidations(work, liquidations)
+        for item in outputs:
+            os.replace(work / item["file"], folder / item["file"])
+        upgraded = {
+            **manifest,
+            "schema": SCHEMA,
+            "liquidations_code_commit": commit,
+            "parameters": {**manifest.get("parameters", {}), **LIQUIDATION_PARAMETERS},
+            "files": [*manifest["files"], *outputs],
+        }
+        temporary = work / "manifest.json"
+        temporary.write_text(
+            json.dumps(upgraded, indent=2, sort_keys=True) + "\n", "utf-8"
+        )
+        os.replace(temporary, folder / "manifest.json")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return upgraded

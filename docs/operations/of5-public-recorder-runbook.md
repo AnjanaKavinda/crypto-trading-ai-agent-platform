@@ -124,7 +124,10 @@ Copy closed files off the server with `rsync`/`scp` from your own machine, using
 2. It deletes a raw day only when **all** of these hold:
    - the day is older than the retention setting: **14 days** by default (`RECORDER_RAW_KEEP_DAYS` in the container, or `maintain --keep-days N`, at least 7). **When the server has less than 10 GB free, that run keeps 7 days instead** and says so in `maintenance.json` and in `health.json` under `storage.retention` (`applied_days`, and `fallback_reason` starting `LOW_DISK_FALLBACK`);
    - its summaries exist and every file matches `manifest.json`;
-   - they were built from exactly the raw files that the day's recorder manifest lists.
+   - they were built from exactly the raw files that the day's recorder manifest lists;
+   - the summary has its liquidation files (schema v3). A v2 summary whose liquidation build failed keeps its raw day (`NO_LIQUIDATION_SUMMARY` in `maintenance.json`).
+
+Before retention, `maintain` adds the two liquidation files to every v2 day whose raw files are still on the server (`liquidations_added`, or `liquidations_to_add` in a dry run; failures in `liquidation_errors`). Nothing else is rebuilt, and a v2 day whose raw files are gone stays v2, valid and readable.
 
 A data file with no manifest line is never deleted (`unlisted_kept`). Recorder manifests, `gaps.jsonl` and summaries are never deleted.
 
@@ -133,6 +136,7 @@ A data file with no manifest line is never deleted (`unlisted_kept`). Recorder m
 | Kind | Content | Rows |
 | --- | --- | --- |
 | footprint | Per minute: buy- and sell-aggressor base volume and trade count per price row, from aggregate trades. | BTC 1 USDT, ETH 0.1 USDT |
+| liquidations (perpetual only, schema v3) | Per minute and side (`long_liquidated` = forced SELL, `short_liquidated` = forced BUY): count, total base size (filled quantity `z`), total quote value (`z` × average price `ap`) and the largest single order (size and price), from the recorded `@forceOrder` messages; an order with `z` = 0 is skipped. A minute with none is an explicit zero row only when the perpetual market connection was connected for the whole minute (`markPrice@1s` heartbeats at most 5 s apart across it, and no recorder gap on that connection); otherwise it is `GAP`. **Lower bound:** Binance pushes at most the latest liquidation per symbol per second, so counts and sizes are a lower bound (`completeness: LOWER_BOUND_1_PER_SECOND` in the manifest and every API response). | — |
 | book | Every 5 s: bid and ask size per row within ±0.5 % of mid, from a book rebuilt with the recorder's sequence rules. Only rows inside the last REST snapshot's 1000-level range (`lo`/`hi`) are listed. When one side has no level inside that range (the price has moved to or past its edge), the line is still listed with the covered rows nearest that edge and `outside_covered_range: "ask"` or `"bid"`; best bid and ask are then `null`, never estimated (#706). | BTC 5 USDT, ETH 0.5 USDT |
 
 A minute or snapshot is `GAP` when its data cannot be proven complete, and the reason is given. GAPs are never filled or interpolated. The causes are:
@@ -221,11 +225,15 @@ Check the next day:
 
 With 14-day retention, the disk should settle at about 14–22 GB of raw files plus about 20 MB a day of summaries (at two coins). Check your disk size in `disk.total_bytes` (and `disk.free_bytes`) in `maintenance.json`: on a disk of about 50 GB, about 20–28 GB stays free, so the 10 GB fallback to 7 days should not normally trigger. It guards against growth, for example more coins. Check `storage.retention` in `health.json` after each run. That 20 MB figure is a synthetic estimate; 8b gives the measured one.
 
-### 8c2. After `owner-answer:recorder-retention-14`: rebuild the server image
+### 8c2. Rebuild the server image: 14-day retention (#724) and liquidation summaries
+
+One rebuild covers both `owner-answer:recorder-retention-14` and the liquidation summaries (`owner-answer:recorder-fields` 2).
 
 1. Run step 6 (update) on the server, with the `--build-arg CODE_COMMIT=...` line. No new `docker run` option is needed: 14 days is the default. To choose another value, add `-e RECORDER_RAW_KEEP_DAYS=<days>` to the `docker run` line (at least 7).
-2. Preview with a dry run: `docker exec public-recorder python -m trading_platform_api.recorder maintain --out /data --dry-run`. Its `retention` shows `configured_days: 14` and `applied_days: 14` (or 7, with `fallback_reason`, if the disk is below 10 GB free).
-3. The 02:15 UTC cron line (8c) is unchanged.
+2. Preview with a dry run: `docker exec public-recorder python -m trading_platform_api.recorder maintain --out /data --dry-run`.
+   - Its `retention` shows `configured_days: 14` and `applied_days: 14` (or 7, with `fallback_reason`, if the disk is below 10 GB free).
+   - `liquidations_to_add` lists the v2 days that still have raw files; they get their liquidation files on the next real run. In a dry run those days show as kept with `NO_LIQUIDATION_SUMMARY`.
+3. The 02:15 UTC cron line (8c) is unchanged. After the next run, check `liquidations_added` and that `liquidation_errors` is empty in `maintenance.json`, and post the `orders`, `minutes_ok` and `minutes_gap` counts of one day's two liquidation files (from its `manifest.json`) on #516.
 
 ### 8d. Pull to your PC (_OWNER_ setup, once)
 
@@ -235,6 +243,8 @@ With 14-day retention, the disk should settle at about 14–22 GB of raw files p
 3. It moves the day into place only when all of them match.
 
 A mismatch rejects the whole day, and nothing of it is kept. The pull itself never copies raw files; the raw-day archive below does, when it is configured.
+
+A day you already hold as v2 is upgraded once the server's copy is v3 (with liquidations): the pull reads the server's manifest, copies the whole v3 day, verifies every file and only then replaces the local day folder (`UPGRADED`). `pull-log.jsonl` records the replaced manifest's sha256. Summaries are derived from the raw files, so nothing is lost. While the server's copy is still v2, the day stays `ALREADY_VERIFIED`.
 
 The server's address, user and key path stay on your PC. Put them in your local `.env`, which is never committed:
 
@@ -265,6 +275,7 @@ Nothing is ever deleted, on the server or on the drive; clear `.rejected/` by ha
 - `GET /api/research/recorder/{spot|usdm}/{BTCUSDT|ETHUSDT}/footprint?start=…&end=…&timeframe=1h&row=10`: footprint aggregated exactly from the per-minute summaries.
   - `row` must be a multiple of 1 USDT (BTC) or 0.1 USDT (ETH).
   - A bar containing any GAP minute is GAP, with no rows.
+- `GET /api/research/recorder/usdm/{BTCUSDT|ETHUSDT}/liquidations?start=…&end=…&timeframe=1h`: liquidations per side aggregated exactly from the per-minute summaries, labelled `completeness: LOWER_BOUND_1_PER_SECOND`. A bar containing any GAP minute is GAP. A day without liquidation files (v2) returns 404 `LIQUIDATIONS_NOT_SUMMARISED`.
 - `GET /api/research/recorder/{market}/{symbol}/book?start=…&end=…&row=5&every=5`: 5 s book snapshots for the heatmap.
   - A coarser row is listed only when it lies wholly inside the covered range.
   - At most 4320 snapshots per request.

@@ -73,7 +73,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
         print(json.dumps(result, indent=2, sort_keys=True))
-        return 1 if result.get("summary_errors") else 0
+        return (
+            1 if result.get("summary_errors") or result.get("liquidation_errors") else 0
+        )
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
     recorder = Recorder(RecorderStore(args.out), httpx_snapshot_fetcher())
 

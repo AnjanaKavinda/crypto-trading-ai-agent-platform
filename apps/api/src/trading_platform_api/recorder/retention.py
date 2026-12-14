@@ -13,7 +13,12 @@ Retention deletes a raw day only when **all** hold:
 - ``summaries/<day>/manifest.json`` exists and every summary file matches its
   sha256 (:func:`verify_day`);
 - the summaries were built from exactly the raw files the day's recorder
-  manifest lists now.
+  manifest lists now;
+- the summary has its liquidation files (schema v3): a v2 summary whose
+  liquidation build failed keeps its raw day (``NO_LIQUIDATION_SUMMARY``).
+
+Before retention, ``maintain`` adds the liquidation files to every v2 day
+whose raw files are still here (``add_liquidations``; nothing else rebuilt).
 
 Only files listed in the recorder manifest are deleted (a file with no
 manifest line was never verified, so it is kept and reported). Recorder
@@ -35,8 +40,11 @@ from typing import Any
 
 from trading_platform_api.recorder.summaries import (
     SummaryError,
+    add_liquidations,
     build_day,
     buildable_days,
+    lacks_liquidations,
+    liquidation_days,
     manifest_entries,
     verify_day,
 )
@@ -127,6 +135,8 @@ def plan_retention(
         if age <= keep_days:
             continue
         reason = verify_day(root, day)
+        if reason is None and lacks_liquidations(root, day):
+            reason = "NO_LIQUIDATION_SUMMARY"
         if reason is not None:
             kept[day] = reason
             continue
@@ -220,6 +230,18 @@ def maintain(
             built.append(day)
         except SummaryError as exc:
             errors[day] = str(exc)
+    # Schema v3: liquidation files for v2 days whose raw files are still here.
+    liquidations: list[str] = []
+    liquidation_errors: dict[str, str] = {}
+    for day in liquidation_days(root):
+        if dry_run:
+            liquidations.append(day)
+            continue
+        try:
+            add_liquidations(root, day, commit)
+            liquidations.append(day)
+        except (SummaryError, OSError, ValueError) as exc:
+            liquidation_errors[day] = str(exc)
     today = now.astimezone(UTC).date()
     retention = apply_retention(
         root, today, dry_run=dry_run, now=now, keep_days=days["applied_days"]
@@ -234,6 +256,8 @@ def maintain(
         "dry_run": dry_run,
         ("summaries_to_build" if dry_run else "summaries_built"): built,
         "summary_errors": errors,
+        ("liquidations_to_add" if dry_run else "liquidations_added"): liquidations,
+        "liquidation_errors": liquidation_errors,
         "retention": days,
         ("would_delete" if dry_run else "deleted"): deletions,
     }
@@ -279,9 +303,14 @@ def storage_status(root: Path) -> dict[str, Any]:
             "nothing_deleted_reason": "maintenance.json unreadable.",
         }
     return {
-        "status": "ERRORS" if status.get("summary_errors") else "OK",
+        "status": (
+            "ERRORS"
+            if status.get("summary_errors") or status.get("liquidation_errors")
+            else "OK"
+        ),
         "updated_at": status.get("updated_at"),
         "summary_errors": status.get("summary_errors"),
+        "liquidation_errors": status.get("liquidation_errors"),
         "retention": status.get("retention"),
         "deleted": status.get("deleted"),
         "kept": status.get("kept"),
