@@ -58,6 +58,7 @@ import io
 import json
 import os
 import shutil
+import time
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
@@ -467,6 +468,52 @@ def http_fetch(url: str, target: Path) -> None:
                 handle.write(chunk)
 
 
+RETRY_DELAYS = (10.0, 60.0, 300.0)  # seconds before retries 1, 2 and 3
+
+
+def _transient(exc: BaseException) -> bool:
+    """A network failure worth retrying: no connection (DNS included), a
+    read timeout, a broken response, or a 5xx from the archive."""
+    import httpx
+
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    return isinstance(
+        exc,
+        (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.ReadTimeout,
+            httpx.RemoteProtocolError,
+        ),
+    )
+
+
+def fetch_with_retry(
+    fetch: Fetch,
+    url: str,
+    target: Path,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """``fetch`` with up to 3 retries (10 s, 60 s, 300 s) on a transient
+    network error; a partial file is removed before each retry. Still failing:
+    ``NETWORK_UNAVAILABLE`` (the day is refused, nothing recorded)."""
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            fetch(url, target)
+            return
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            if not _transient(exc):
+                raise
+            if attempt == len(RETRY_DELAYS):
+                raise ReduceError(
+                    f"NETWORK_UNAVAILABLE: {url} failed {attempt + 1} times "
+                    f"(last: {type(exc).__name__}: {exc}); the day was not reduced"
+                ) from None
+            sleep(RETRY_DELAYS[attempt])
+
+
 def _file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -507,6 +554,7 @@ def archive_day(
     previous_close: dict[str, Any] | None,
     *,
     fetch: Fetch = http_fetch,
+    sleep: Callable[[float], None] = time.sleep,
     graduation: Path | None = None,
     graduation_sha256: str | None = None,
     floor: int = FLOOR_BYTES,
@@ -530,8 +578,8 @@ def archive_day(
     url = f"{ARCHIVE}/{symbol}/{name}"
     zip_path, check_path = tmp / name, tmp / f"{name}.CHECKSUM"
     try:
-        fetch(f"{url}.CHECKSUM", check_path)
-        fetch(url, zip_path)
+        fetch_with_retry(fetch, f"{url}.CHECKSUM", check_path, sleep)
+        fetch_with_retry(fetch, url, zip_path, sleep)
         expected = check_path.read_text("utf-8").split()[0].strip().lower()
         actual = _file_sha256(zip_path)
         if actual != expected:

@@ -337,3 +337,88 @@ def test_a_fresh_data_folder_is_created_before_the_floor_check(
     blocker.write_text("SYNTHETIC: not a folder")
     with pytest.raises(of.ReduceError, match="DATA_FOLDER_UNAVAILABLE: .*a-file"):
         of.archive_day(blocker / "data", "SOLUSDT", DAY, close, fetch=fetch, floor=0)
+
+
+def test_transient_network_errors_are_retried_then_the_day_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    monkeypatch.setattr(
+        of.shutil, "disk_usage", lambda _: usage(10**12, 0, 100 * 10**9)
+    )
+    root = tmp_path / "data"
+    good, _, _ = archive(
+        tmp_path, sweep_run(0, ["100", "100.01", "100.02", "100.04", "100.06"])
+    )
+    close = {"date": "2022-06-01", "close": "50", "klines_sha256": "a" * 64}
+    waits: list[float] = []
+    failures = [
+        httpx.ConnectError("[Errno 11001] getaddrinfo failed"),  # SYNTHETIC
+        httpx.ReadTimeout("timed out"),
+    ]
+
+    def flaky(url: str, target: Path) -> None:
+        if not url.endswith(".CHECKSUM") and failures:
+            target.write_bytes(b"partial")  # a partial download, removed
+            raise failures.pop(0)
+        good(url, target)
+
+    done = of.archive_day(root, "SOLUSDT", DAY, close, fetch=flaky, sleep=waits.append)
+    assert done["status"] == "REDUCED" and waits == [10.0, 60.0]
+    assert list((root / "tmp").iterdir()) == []
+
+    def down(url: str, target: Path) -> None:
+        target.write_bytes(b"partial")
+        request = httpx.Request("GET", url)
+        raise httpx.HTTPStatusError(
+            "503", request=request, response=httpx.Response(503, request=request)
+        )
+
+    waits.clear()
+    with pytest.raises(of.ReduceError, match="NETWORK_UNAVAILABLE: .* 4 times"):
+        of.archive_day(
+            root, "SOLUSDT", "2022-06-03", close, fetch=down, sleep=waits.append
+        )
+    assert waits == [10.0, 60.0, 300.0]
+    assert list((root / "tmp").iterdir()) == []
+    assert ("SOLUSDT", "2022-06-03") not in of.reduced(root)
+
+    def missing(url: str, target: Path) -> None:  # a 404 is not retried
+        request = httpx.Request("GET", url)
+        raise httpx.HTTPStatusError(
+            "404", request=request, response=httpx.Response(404, request=request)
+        )
+
+    waits.clear()
+    with pytest.raises(httpx.HTTPStatusError):
+        of.archive_day(
+            root, "SOLUSDT", "2022-06-04", close, fetch=missing, sleep=waits.append
+        )
+    assert waits == []
+
+
+def test_the_command_prints_a_refused_line_not_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    import argparse
+
+    from trading_platform_api.research.__main__ import run_orderflow_reduce_command
+
+    def offline(*_args: object, **_kwargs: object) -> dict:
+        raise of.ReduceError("NETWORK_UNAVAILABLE: SYNTHETIC")
+
+    monkeypatch.setattr(of, "archive_day", offline)
+    args = argparse.Namespace(
+        data_dir=tmp_path / "data",
+        symbols="BTCUSDT",
+        start="2022-06-02",
+        end="2022-06-03",
+        klines_root=tmp_path / "klines",
+        graduation_record=None,
+        graduation_sha256=None,
+    )
+    assert run_orderflow_reduce_command(args) == 1
+    err = capsys.readouterr().err
+    assert "REFUSED BTCUSDT 2022-06-02: NETWORK_UNAVAILABLE" in err
+    assert "Traceback" not in err

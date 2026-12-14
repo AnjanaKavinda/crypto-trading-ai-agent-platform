@@ -1045,6 +1045,8 @@ def run_orderflow_reduce_command(args: argparse.Namespace) -> int:
     from datetime import date as date_type
     from datetime import timedelta as delta
 
+    import httpx
+
     from trading_platform_api.research.orderflow_reduce import (
         COINS,
         FIXED_ROWS,
@@ -1082,7 +1084,8 @@ def run_orderflow_reduce_command(args: argparse.Namespace) -> int:
                     graduation=args.graduation_record,
                     graduation_sha256=args.graduation_sha256,
                 )
-            except (ReduceError, OSError, ValueError) as exc:
+            except (ReduceError, OSError, ValueError, httpx.HTTPError) as exc:
+                # a non-transient HTTP error (e.g. 404) is a clean refusal too
                 print(f"REFUSED {symbol} {day}: {exc}", file=sys.stderr)
                 return 1
             print(

@@ -1515,7 +1515,7 @@ The rules come from `owner-answer:orderflow-a-prereg`, with the build answers in
    .venv\Scripts\python -m trading_platform_api.research orderflow-storage
    ```
 
-   Post the storage report on #516. The full sandbox run is the same command with `--end 2023-12-31`, which is the default. It stops at the first refusal, and days already reduced (output sha256 matching the manifest) are skipped.
+   Post the storage report on #516. The full sandbox run is the same command with `--end 2023-12-31`, which is the default. It stops at the first refusal, and days already reduced (output sha256 matching the manifest) are skipped. A transient network error (no connection or DNS, a timeout, a broken response, or a 5xx) is retried 3 times, after 10 s, 60 s and 300 s, with any partial file removed first. If it still fails, that day is refused with `REFUSED <coin> <day>: NETWORK_UNAVAILABLE …` and nothing is recorded for it. Run the same command again to resume.
 
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
