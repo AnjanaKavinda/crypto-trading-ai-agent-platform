@@ -3,6 +3,14 @@
 A strategy is an immutable parameter set plus deterministic rules. Any change
 to a rule or parameter must ship as a new ``version``; results are always
 reported against ``content_sha256``.
+
+Each strategy also describes its exit rule for display (#516
+``owner-answer:signal-boxes-api``): ``exit_rule_text()`` built from its own
+parameters, ``exit_rule_values(candles)`` with the exit rule's indicator
+values at the last candle, and, where the exit is "the close crosses a single
+price level", that level per bar as ``StrategySignals.exit_level``. These are
+methods and a display-only series: they never change ``describe()``,
+``content_sha256``, the entry/exit/stop decisions or any backtest result.
 """
 
 from __future__ import annotations
@@ -45,6 +53,15 @@ class StrategySignals:
     # Fraction of equity invested at entry, known at the signal close and held
     # for the trade; None = the whole equity (tournament C8 only).
     position_fraction: tuple[Decimal | None, ...] | None = None
+    # Display only (never read by the backtest): the price level the exit rule
+    # compares the close with, per bar, for strategies whose exit is "the close
+    # crosses a single level" (C1, C3, C6, C7, C8, range reversion). None for
+    # the others (two-average crosses, momentum).
+    exit_level: tuple[Decimal | None, ...] | None = None
+
+
+def _last(values: list[Decimal | None]) -> Decimal | None:
+    return values[-1] if values else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +130,21 @@ class EmaTrendAtrStop:
             )
         first = max(self.slow_period, self.atr_period + 1)
         return StrategySignals(tuple(enter), tuple(leave), tuple(stops), first)
+
+    def exit_rule_text(self) -> str:
+        return (
+            f"exit at the next open after EMA{self.fast_period} crosses below "
+            f"EMA{self.slow_period}"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        closes = [item.close for item in candles]
+        return {
+            f"EMA{self.fast_period}": _last(ema(closes, self.fast_period)),
+            f"EMA{self.slow_period}": _last(ema(closes, self.slow_period)),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +234,21 @@ class TrendDailyRegime:
             tuple(enter), tuple(leave), tuple(stops), first, tuple(trails)
         )
 
+    def exit_rule_text(self) -> str:
+        return (
+            f"exit at the next open after a close with EMA{self.fast_period} "
+            f"below EMA{self.slow_period}"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        closes = [item.close for item in candles]
+        return {
+            f"EMA{self.fast_period}": _last(ema(closes, self.fast_period)),
+            f"EMA{self.slow_period}": _last(ema(closes, self.slow_period)),
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class RangeReversion4h:
@@ -289,7 +336,21 @@ class RangeReversion4h:
             tuple(stops),
             first,
             max_bars_held=self.max_bars_held,
+            exit_level=tuple(None if band is None else band[0] for band in bands),
         )
+
+    def exit_rule_text(self) -> str:
+        return (
+            "exit at the next open after a close at or above the middle "
+            f"Bollinger band (SMA{self.band_period}), or after "
+            f"{self.max_bars_held} bars held"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        band = bollinger([item.close for item in candles], self.band_period)
+        return {f"SMA{self.band_period}": band[-1][0] if band and band[-1] else None}
 
 
 # --- Spot candidate tournament v1 (pre-registered on #516, 2026-11-27) -----
@@ -309,6 +370,7 @@ def _stopless(
     *,
     max_bars_held: int | None = None,
     position_fraction: tuple[Decimal | None, ...] | None = None,
+    exit_level: tuple[Decimal | None, ...] | None = None,
 ) -> StrategySignals:
     return StrategySignals(
         tuple(enter),
@@ -318,6 +380,7 @@ def _stopless(
         max_bars_held=max_bars_held,
         stopless=True,
         position_fraction=position_fraction,
+        exit_level=exit_level,
     )
 
 
@@ -342,7 +405,18 @@ class Sma200LongCash:
         base = sma(closes, self.regime_period)
         enter = [b is not None and c > b for c, b in zip(closes, base)]
         leave = [b is not None and c <= b for c, b in zip(closes, base)]
-        return _stopless(enter, leave, self.regime_period - 1)
+        return _stopless(enter, leave, self.regime_period - 1, exit_level=tuple(base))
+
+    def exit_rule_text(self) -> str:
+        return (
+            f"exit at the next open after a close at or below SMA{self.regime_period}"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        closes = [item.close for item in candles]
+        return {f"SMA{self.regime_period}": _last(sma(closes, self.regime_period))}
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,6 +457,21 @@ class EmaCross1d:
             leave.append(was_f >= was_s and now_f < now_s)
         return _stopless(enter, leave, self.slow_period)
 
+    def exit_rule_text(self) -> str:
+        return (
+            f"exit at the next open after EMA{self.fast_period} crosses below "
+            f"EMA{self.slow_period}"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        closes = [item.close for item in candles]
+        return {
+            f"EMA{self.fast_period}": _last(ema(closes, self.fast_period)),
+            f"EMA{self.slow_period}": _last(ema(closes, self.slow_period)),
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class Donchian2010:
@@ -407,7 +496,24 @@ class Donchian2010:
         lower = prior_lowest_low(candles, self.exit_period)
         enter = [u is not None and c.close > u for c, u in zip(candles, upper)]
         leave = [d is not None and c.close < d for c, d in zip(candles, lower)]
-        return _stopless(enter, leave, max(self.entry_period, self.exit_period))
+        return _stopless(
+            enter,
+            leave,
+            max(self.entry_period, self.exit_period),
+            exit_level=tuple(lower),
+        )
+
+    def exit_rule_text(self) -> str:
+        return (
+            "exit at the next open after a close below the lowest low of the "
+            f"prior {self.exit_period} bars"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        lower = prior_lowest_low(candles, self.exit_period)
+        return {f"prior_{self.exit_period}_bar_low": _last(lower)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,6 +542,23 @@ class TimeSeriesMomentum:
         enter = [m is not None and m > 0 for m in momentum]
         leave = [m is not None and m <= 0 for m in momentum]
         return _stopless(enter, leave, n)
+
+    def exit_rule_text(self) -> str:
+        return (
+            f"exit at the next open after a close at or below the close "
+            f"{self.lookback} bars earlier ({self.lookback}-bar momentum <= 0)"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        n = self.lookback
+        value = (
+            candles[-1].close / candles[-1 - n].close - Decimal(1)
+            if len(candles) > n
+            else None
+        )
+        return {f"momentum_{n}": value}
 
 
 @dataclass(frozen=True, slots=True)
@@ -472,7 +595,25 @@ class Rsi2Uptrend:
         ]
         leave = [f is not None and c > f for c, f in zip(closes, fast)]
         first = max(self.regime_period - 1, self.rsi_period, self.exit_period - 1)
-        return _stopless(enter, leave, first, max_bars_held=self.max_bars_held)
+        return _stopless(
+            enter,
+            leave,
+            first,
+            max_bars_held=self.max_bars_held,
+            exit_level=tuple(fast),
+        )
+
+    def exit_rule_text(self) -> str:
+        return (
+            f"exit at the next open after a close above SMA{self.exit_period}, "
+            f"or after {self.max_bars_held} bars held"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        closes = [item.close for item in candles]
+        return {f"SMA{self.exit_period}": _last(sma(closes, self.exit_period))}
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,7 +663,21 @@ class BbReversion1d:
             tuple(stops),
             max(self.band_period - 1, self.atr_period),
             max_bars_held=self.max_bars_held,
+            exit_level=tuple(None if band is None else band[0] for band in bands),
         )
+
+    def exit_rule_text(self) -> str:
+        return (
+            "exit at the next open after a close at or above the middle "
+            f"Bollinger band (SMA{self.band_period}), or after "
+            f"{self.max_bars_held} bars held"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        band = bollinger([item.close for item in candles], self.band_period)
+        return {f"SMA{self.band_period}": band[-1][0] if band and band[-1] else None}
 
 
 @dataclass(frozen=True, slots=True)
@@ -569,7 +724,19 @@ class Sma200VolTarget:
             list(base.exit_long),
             max(self.regime_period - 1, self.vol_period),
             position_fraction=tuple(fraction),
+            exit_level=base.exit_level,
         )
+
+    def exit_rule_text(self) -> str:
+        return (
+            f"exit at the next open after a close at or below SMA{self.regime_period}"
+        )
+
+    def exit_rule_values(
+        self, candles: tuple[Candle, ...]
+    ) -> dict[str, Decimal | None]:
+        closes = [item.close for item in candles]
+        return {f"SMA{self.regime_period}": _last(sma(closes, self.regime_period))}
 
 
 TournamentCandidate = (

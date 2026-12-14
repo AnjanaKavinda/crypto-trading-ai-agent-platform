@@ -975,6 +975,13 @@ $env:TRADING_PLATFORM_FUTURES_RESEARCH_ROOT = "C:\path\to\research-data"
   where `research fetch` writes) read-only at `/futures-research` in the api
   container and sets the root to it. Run `docker compose up -d` again after
   changing it.
+- Study reports (#516 `owner-answer:signal-boxes-api`): `compose.yaml` also
+  mounts the host folder `TRADING_PLATFORM_RESEARCH_REPORTS_HOST_DIR` (default
+  `./research-output`, where the study commands write their JSON reports)
+  read-only at `/research-reports` and sets
+  `TRADING_PLATFORM_RESEARCH_REPORTS_DIR` to it. The signal position view reads
+  tested expectations from there; a missing folder only makes them
+  `UNAVAILABLE`.
 - **XAUUSDT (#713):** read from `<root>/xau-forward/um-futures/`, the files
   the daily check's XAU forward step validates and stores, when that folder
   holds them (otherwise from `<root>/um-futures/` like the other perpetuals;
@@ -1219,6 +1226,41 @@ Read-only, local research mode only (the desk reads it same-origin):
   `SIGNALS_FILTER_INVALID`. List items omit the indicator values.
 - `GET /api/signals/{signal_id}` — one record with its full evidence; 404
   `SIGNAL_NOT_FOUND` when unknown.
+- `GET /api/signals/{signal_id}/position` — the fields for the signal
+  position boxes (#516 `owner-answer:signal-boxes-api`), computed on read from
+  the stored C-110 signal, the stored C-111 outcome and the validated candles
+  C-111 uses; nothing is stored and no contract changes. Labelled SIMULATED,
+  "RESEARCH — not an order"; no order path.
+  - `strategy`: `stopless`, `trailing_stop`, `max_bars_held`, `target_defined`
+    (false for every engine strategy), `exit_rule_text` (built from the
+    strategy's parameters; it does not change `strategy_sha256`).
+  - `position.status`: `AWAITING_ENTRY` (the candle after the signal is not in
+    the validated candles yet), `OPEN`, `CLOSED` (outcome and exit from the
+    stored C-111 only) or `UNAVAILABLE` with a `reason`. BUY only: a SELL is
+    `NO_SHORT_ENTRIES_IN_ENGINE`, EXIT / NO_TRADE are `NOT_AN_ENTRY_SIGNAL`.
+    Stale, missing or invalid candles, or a replay that disagrees with the
+    signal, give `UNAVAILABLE` (e.g. `DATA_STALE`); a replay that has exited
+    before C-111 stores the outcome is `EXITED_OUTCOME_NOT_STORED`.
+  - `position.entry`: entry time and fill (next open × (1 + slippage), the
+    backtest's fill), the stop at fill (fill − the strategy's stop distance
+    at the signal bar; none when stopless) and 1R/2R levels labelled
+    "reference, not a target".
+  - `position.open`: bars held, unrealised return marked to the latest closed
+    candle net of entry costs only, the trailed stop (trend-daily-regime), and
+    the live rule-exit level where the exit is "the close crosses one price
+    level" (C1/C8 SMA200, C3 prior 10-bar low, C6 SMA5, C7 and range
+    reversion middle band); otherwise `rule_exit_reason: NOT_A_PRICE_LEVEL`
+    with the rule's indicator values now (EMA20/EMA50, momentum).
+  - `tested_expectations`: trades, win rate, average win and loss and
+    expectancy from the study report whose sha256 the latest trial-ledger row
+    for the same `strategy_sha256`, market and timeframe records, read from
+    the reports folder `TRADING_PLATFORM_RESEARCH_REPORTS_DIR` and verified by
+    hashing the file; the candidate is matched by its `content_sha256` and the
+    judged set (S1, S2, S3, S5) that contains the signal's symbol. Never
+    computed here; otherwise `UNAVAILABLE` (`NO_RECORDED_REPORT`,
+    `REPORTS_FOLDER_NOT_CONFIGURED`, `REPORTS_FOLDER_NOT_FOUND`,
+    `REPORT_FILE_NOT_FOUND`, `REPORT_SHA256_MISMATCH`,
+    `CANDIDATE_NOT_IN_REPORT`, `SYMBOL_NOT_IN_REPORT`).
 
 Every item has a `label`: `ACTIONABLE_SIMULATED` only when C-110 derives it as
 actionable (FORWARD_PASS, VALID and fresh data, not NO_TRADE), otherwise

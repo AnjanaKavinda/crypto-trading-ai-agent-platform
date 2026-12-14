@@ -7,6 +7,9 @@
   created records; the response says how many were scanned and sets
   ``complete: false`` when the scan limit was reached (SE2d, #595).
 - ``GET /api/signals/{signal_id}`` returns one record with its full evidence.
+- ``GET /api/signals/{signal_id}/position`` returns the signal's simulated
+  position, strategy facts and tested expectations, computed on read
+  (``signal_position.py``; #516 ``owner-answer:signal-boxes-api``).
 
 Every item carries a ``label``: only a record that C-110 derives as
 actionable (FORWARD_PASS, VALID and fresh data, not NO_TRADE) is labelled
@@ -19,6 +22,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -81,7 +86,9 @@ def latest_per_key(records: list[SignalRecord]) -> list[SignalRecord]:
     return [latest[key] for key in sorted(latest)]
 
 
-def create_signals_router() -> APIRouter:
+def create_signals_router(
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> APIRouter:
     router = APIRouter(prefix="/api/signals", tags=["signals"])
 
     def store(request: Request) -> SignalStore:
@@ -166,6 +173,37 @@ def create_signals_router() -> APIRouter:
                     404, "SIGNAL_NOT_FOUND", "No signal is recorded with this id."
                 )
             return {"label": LABEL, "signal": view(record)}
+
+        return await respond(run())
+
+    @router.get("/{signal_id}/position")
+    async def read_position(signal_id: str, request: Request) -> JSONResponse:
+        try:
+            canonical = str(UUID(signal_id))
+        except ValueError as exc:
+            raise error(422, "SIGNAL_ID_INVALID") from exc
+        if canonical != signal_id:
+            raise error(422, "SIGNAL_ID_INVALID")
+        signals = store(request)
+
+        async def run() -> dict[str, Any]:
+            from trading_platform_api.signal_position import signal_position
+
+            record = await signals.find(canonical)
+            if record is None:
+                raise error(
+                    404, "SIGNAL_NOT_FOUND", "No signal is recorded with this id."
+                )
+            return {
+                "label": LABEL,
+                **await signal_position(
+                    record,
+                    spot=getattr(request.app.state, "spot_research_service", None),
+                    outcomes=getattr(request.app.state, "signal_outcome_store", None),
+                    now=clock(),
+                    correlation_id=getattr(request.state, "correlation_id", None),
+                ),
+            }
 
         return await respond(run())
 
