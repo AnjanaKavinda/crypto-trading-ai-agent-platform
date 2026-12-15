@@ -1648,6 +1648,23 @@ Part 2 screens ideas on 2021-01-01 → 2023-12-31 only (`orderflow_screen.py`). 
 
 It writes `graduation-record.json` exclusively and prints its sha256. The record holds the frozen cuts per coin, the strong end, the filters and N. Post the sha256 on #516. Part 1 fetches no 2024+ file without a graduating record matching that sha256 (`check_sealed`). If nothing graduates, the sealed set stays unspent.
 
+**Absorption diagnostic: read-only, descriptive, not an idea.** Specified in `claude-note:orderflow-a-sealed-tests` (section 3) and approved in `owner-answer:orderflow-a-screen-review`.
+- **Reads, each verified first:**
+  - `events-2021-2023.json`, `base-trades-2021-2023.json` and `graduation-record.json`, each checked against the sha256 posted on #516;
+  - the run's cut 2021–2023 1h klines in `sandbox-inputs/`, for the signal-bar close. Each event's level and ATR14 must match.
+- **Never reads or writes:** no footprints, no download, no `screened-ideas.jsonl` entry and no ledger row. N stays 44, and any 2024+ row refuses the run.
+- **Writes:** `diagnostics/absorption-diagnostic-<sha16>.json` and `.md`, and never overwrites them. The JSON contains:
+  - absorption split into distance beyond the level (`progress`) and the share of buy value at L and beyond (`share`);
+  - each part alone by tercile;
+  - the nine share-within-progress cells, pooled and by year;
+  - the overlap with the record's frozen tiers;
+  - the 0.1 floor counts;
+  - a power check of the frozen book (strong tier after both filters) on the 2021–2023 sandbox trades. Its daily one-book series is an approximation: each trade's net is realised on its exit day on one sixth of equity, with no mark-to-market and no liquidation check.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-screen --stage diagnose-absorption --out research-output/orderflow-a
+```
+
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
 The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.

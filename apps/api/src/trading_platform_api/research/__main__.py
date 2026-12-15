@@ -397,9 +397,10 @@ def _parser() -> argparse.ArgumentParser:
     screen.add_argument(
         "--stage",
         required=True,
-        choices=("sandbox", "graduate"),
+        choices=("sandbox", "graduate", "diagnose-absorption"),
         help="sandbox: gate, identity check, then screen the named ideas (12 in "
-        "all); graduate: apply the selection rule once and write the record.",
+        "all); graduate: apply the selection rule once and write the record; "
+        "diagnose-absorption: the read-only absorption diagnostic (not an idea).",
     )
     screen.add_argument(
         "--data",
@@ -1177,6 +1178,23 @@ def run_orderflow_screen_command(args: argparse.Namespace) -> int:
     )
     from trading_platform_api.research.provenance import ProvenanceError
 
+    if args.stage == "diagnose-absorption":
+        from trading_platform_api.research.orderflow_diagnose import run_diagnose
+
+        try:
+            json_path, md_path, digest = run_diagnose(args.out, repo=args.repo)
+        except (StudyError, ProvenanceError, OSError, ValueError) as exc:
+            print(
+                f"orderflow-screen diagnose-absorption refused (fail closed): {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"wrote {json_path} (sha256 {digest}) and {md_path}")
+        print(
+            "RESEARCH_SIMULATION_ONLY - descriptive diagnostic, not an idea;"
+            " N unchanged, no verdict"
+        )
+        return 0
     try:
         if args.stage == "sandbox":
             if args.margin_tiers is None:
