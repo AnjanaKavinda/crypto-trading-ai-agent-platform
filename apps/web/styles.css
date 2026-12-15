@@ -1220,3 +1220,52 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 
 /* #705: the recorded (OF5) state in the Single footprint legend. */
 .chart-container .legend-recorded { color: #c4b5fd; }
+
+/* #516 event calendar + Binance announcements (News — not evidence). */
+.status-chip.chip-events { color: #cbd5e1; }
+.status-chip.chip-events[data-level="AMBER"] { color: #fbbf24; border-color: #92400e; }
+.status-chip.chip-events[data-level="RED"] { color: #fca5a5; border-color: #b91c1c; }
+.events-card .events-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem .6rem; margin-top: .3rem; }
+.events-card h3, .event-reactions h3 { margin: 0; font-size: .82rem; }
+.events-list { list-style: none; margin: .3rem 0 .5rem; padding: 0; display: grid; gap: .45rem; font-size: .78rem; }
+.events-row { display: grid; grid-template-columns: 4.6rem 1fr; gap: .1rem .5rem; }
+.events-row .events-what { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .35rem; }
+.events-row .events-what small { flex-basis: 100%; }
+.events-row .events-time { color: var(--muted); }
+.events-row[data-level="AMBER"] .events-countdown { color: #fbbf24; font-weight: 700; }
+.events-row[data-level="RED"] .events-countdown { color: #f87171; font-weight: 700; }
+.events-impact { display: inline-block; padding: 0 .35rem; border-radius: .6rem; font-size: .68rem; border: 1px solid #475569; color: #cbd5e1; }
+.events-impact-high { border-color: #b91c1c; color: #fca5a5; }
+.events-impact-medium { border-color: #92400e; color: #fbbf24; }
+.events-announcement { display: grid; gap: .1rem; color: var(--muted); }
+.events-announcement.highlighted { color: inherit; }
+.events-announcement .events-time { font-size: .72rem; color: var(--muted); }
+.events-news-note { margin: .2rem 0 0; color: #fbbf24; font-size: .72rem; }
+.events-unavailable { margin: .2rem 0 .4rem; }
+.event-reactions { display: grid; gap: .45rem; }
+.events-reactions-table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+.events-reactions-table th, .events-reactions-table td { text-align: left; padding: .25rem .5rem .25rem 0; border-bottom: 1px solid var(--border); }
+.events-average { white-space: nowrap; }
+.events-bar { display: inline-block; height: .45rem; margin-left: .5rem; border-radius: 2px; background: #f59e0b; vertical-align: middle; }
+.events-status { color: var(--muted); }
+.decision-event-warning:empty { display: none; }
+.events-warning { border: 1px solid #b45309; background: rgba(120, 53, 15, .25); border-radius: .4rem; padding: .5rem .65rem; display: grid; gap: .3rem; font-size: .78rem; }
+.events-warning[data-level="RED"] { border-color: #dc2626; background: rgba(127, 29, 29, .3); }
+.events-warning-line { margin: 0; color: #fde68a; }
+.events-warning[data-level="RED"] .events-warning-line { color: #fecaca; }
+.events-warning-foot { margin: 0; color: var(--muted); font-size: .72rem; }
+.chart-overlay .event-line { stroke-width: 1; stroke-dasharray: 4 4; }
+.chart-overlay .event-marker-calendar .event-line { stroke: #f59e0b; }
+.chart-overlay .event-marker-binance .event-line { stroke: #60a5fa; }
+.chart-container .chart-overlay .event-tag { pointer-events: auto; cursor: help; outline: none; }
+.chart-overlay .event-tag rect { stroke-width: 1; }
+.chart-overlay .event-marker-calendar .event-tag rect { fill: #451a03; stroke: #f59e0b; }
+.chart-overlay .event-marker-binance .event-tag rect { fill: #0c1e3a; stroke: #60a5fa; }
+.chart-overlay .event-tag:focus-visible rect { stroke-width: 2; }
+.chart-overlay .event-tag text { font: 700 9.5px "JetBrains Mono", ui-monospace, monospace; }
+.chart-overlay .event-marker-calendar .event-tag text { fill: #fbbf24; }
+.chart-overlay .event-marker-binance .event-tag text { fill: #93c5fd; }
+.chart-overlay .event-markers-note { fill: #fbbf24; font: 10px "JetBrains Mono", ui-monospace, monospace; }
+.event-tip { position: absolute; z-index: 5; width: 280px; transform: translateY(-100%); padding: .45rem .55rem; border-radius: .4rem; border: 1px solid #f59e0b; background: #0b1220; color: #e2e8f0; font: 11px/1.45 "JetBrains Mono", ui-monospace, monospace; pointer-events: none; display: grid; gap: .1rem; }
+.event-tip[data-kind="binance"] { border-color: #60a5fa; }
+.event-tip[hidden] { display: none; }
