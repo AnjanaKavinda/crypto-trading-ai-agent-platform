@@ -35,6 +35,7 @@ ORIGINLESS_GET_PATHS = frozenset(
         "/api/research/signal-engine/registry",
         "/api/research/readiness",
         "/api/research/recorder/days",
+        "/api/research/events/upcoming",
     }
 )
 _UUID = r"[0-9A-Fa-f-]{32,36}"
