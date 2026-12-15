@@ -118,6 +118,11 @@ export function createDeskChart(target, { document = globalThis.document, compac
   // cannot be widened after the fit. Every other chart keeps the rule above.
   let followFit = false;
   let fewerBars = null;
+  // The last visible range seen, kept if a rebuilt chart cannot read its own
+  // yet (the user's zoom survives every rebuild that keeps the range).
+  let lastLogical = null;
+  // The right strip in pixels (DOM ladder, volume profile) the chart reserves.
+  let appliedStrip = null;
   const touched = () => { userInput = Date.now(); pendingFit = false; autoFit = false; followFit = false; };
   const applyFit = ({ all = false } = {}) => {
     if (!chart || !model?.bars?.length || root.clientWidth <= 0) return;
@@ -184,6 +189,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       }
     });
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+      lastLogical = chart.timeScale().getVisibleLogicalRange() ?? lastLogical;
       const visible = chart.timeScale().getVisibleRange();
       if (visible) { target.dataset.visibleFrom = String(visible.from); target.dataset.visibleTo = String(visible.to); }
       redrawOverlay();
@@ -294,10 +300,19 @@ export function createDeskChart(target, { document = globalThis.document, compac
     // model: { structure, style, scaleMode, bars, volume, overlays, panes,
     // priceLines, height, transparent, secondsVisible, keepRange }
     render(next) {
-      const previous = chart ? chart.timeScale().getVisibleLogicalRange() : null;
+      const previous = chart ? chart.timeScale().getVisibleLogicalRange() ?? lastLogical : null;
       const previousBars = model?.bars ?? [];
       const rebuilt = !chart || next.structure !== structure;
-      if (rebuilt) build(next);
+      if (rebuilt) { build(next); appliedStrip = (next.rightStrip ?? 0) + RIGHT_GAP_PX; }
+      // #516: a new right strip (the DOM ladder shown or hidden, the volume
+      // profile) only moves the free space on the right; the chart is not
+      // rebuilt and the user's visible candles stay exactly as they were.
+      const strip = (next.rightStrip ?? 0) + RIGHT_GAP_PX;
+      if (!rebuilt && strip !== appliedStrip) {
+        appliedStrip = strip;
+        chart.timeScale().applyOptions({ rightOffsetPixels: strip });
+        if (previous) chart.timeScale().setVisibleLogicalRange(previous);
+      }
       model = next;
       stage.style.height = `${next.height}px`;
       if (main) {
