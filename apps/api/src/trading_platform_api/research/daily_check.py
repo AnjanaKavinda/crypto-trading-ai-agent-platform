@@ -236,6 +236,9 @@ def run_daily_check(
     desk_futures: Path | None = None,
     recorder_pull: Callable[[], CheckResult] | None = None,
     recorder_archive: Callable[[], CheckResult] | None = None,
+    events_data: Path | None = None,
+    events_fetch: Callable[[str, dict[str, str | int]], bytes] | None = None,
+    announcements_read: Callable[[], list[Any]] | None = None,
 ) -> list[CheckResult]:
     base = base_url.rstrip("/")
     parts = urlsplit(base)
@@ -310,6 +313,13 @@ def run_daily_check(
             CheckResult(*item)
             for item in desk_futures_results(desk_futures, as_of, futures_fetch)
         )
+    if events_data is not None:
+        # #516 event calendar PR 3: announcement capture + forward reactions.
+        results.extend(
+            event_reaction_checks(
+                events_data, as_of, announcements_read, events_fetch, sleep
+            )
+        )
     if recorder_pull is not None:
         # #699: copy new OF5 recorder summaries, when the pull is configured.
         results.append(recorder_pull())
@@ -318,6 +328,89 @@ def run_daily_check(
         results.append(recorder_archive())
     results.extend(signal_engine_checks(base, origin, transport))
     results.append(signal_outcome_check(base, origin, transport))
+    return results
+
+
+def _read_announcements_live() -> list[Any]:
+    import asyncio
+
+    from trading_platform_api.research.announcements import (
+        TIMEOUT_SECONDS,
+        fetch_announcements,
+    )
+
+    async def read() -> list[Any]:
+        async with httpx.AsyncClient(
+            timeout=TIMEOUT_SECONDS, follow_redirects=False
+        ) as client:
+            return await fetch_announcements(client)
+
+    return asyncio.run(read())
+
+
+def event_reaction_checks(
+    root: Path,
+    now: datetime,
+    read: Callable[[], list[Any]] | None,
+    fetch: Callable[[str, dict[str, str | int]], bytes] | None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[CheckResult]:
+    """Two report lines: announcement capture (best-effort) and reactions.
+
+    Descriptive only (owner-answer:event-impact-analysis): nothing here is a
+    trading rule or feeds the signal engine. An unavailable announcement
+    reader is reported but never a PROBLEM (best-effort, never blocking).
+    """
+    from trading_platform_api.research import event_reactions
+    from trading_platform_api.research.event_calendar import (
+        EventCalendarError,
+        load_calendar,
+    )
+
+    capture_name = "binance announcements capture (best-effort, news — not evidence)"
+    reactions_name = "event reactions (descriptive — not evidence)"
+    results: list[CheckResult] = []
+    try:
+        run = event_reactions.capture_announcements(
+            root, read or _read_announcements_live, now
+        )
+    except (OSError, ValueError) as exc:
+        results.append(
+            CheckResult(
+                capture_name, False, f"capture failed ({type(exc).__name__}: {exc})"
+            )
+        )
+    else:
+        if run["status"] == "AVAILABLE":
+            detail = f"read {run['read']}, new {run['new']}"
+        else:
+            detail = (
+                f"announcements unavailable — {run['reason']}: {run['detail']} "
+                "(best-effort; recorded, nothing invented)"
+            )
+        results.append(CheckResult(capture_name, True, detail))
+    try:
+        calendar = load_calendar()
+        if fetch is None:
+            with httpx.Client(timeout=20.0, follow_redirects=False) as client:
+                counts = event_reactions.run_reactions(
+                    root, calendar, event_reactions.httpx_fetch(client, sleep), now
+                )
+        else:
+            counts = event_reactions.run_reactions(root, calendar, fetch, now)
+    except (OSError, ValueError, EventCalendarError) as exc:
+        results.append(
+            CheckResult(reactions_name, False, f"not run ({type(exc).__name__}: {exc})")
+        )
+        return results
+    detail = (
+        f"done {counts['done_total']} (new {len(counts['measured'])}), "
+        f"pending {counts['pending']}, incomplete {len(counts['incomplete'])}, "
+        f"failed {len(counts['failed'])}"
+        + (f", deferred to next run {counts['deferred']}" if counts["deferred"] else "")
+        + (f"; failed: {'; '.join(counts['failed'])}" if counts["failed"] else "")
+    )
+    results.append(CheckResult(reactions_name, not counts["failed"], detail))
     return results
 
 

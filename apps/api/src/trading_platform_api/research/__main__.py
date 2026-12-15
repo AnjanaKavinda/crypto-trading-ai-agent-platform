@@ -337,6 +337,13 @@ def _parser() -> argparse.ArgumentParser:
         "at 1h/4h/1d from each stored file's start (#675).",
     )
     check.add_argument(
+        "--events-data",
+        default=Path("research-data/events"),
+        type=Path,
+        help="Forward event-reaction log and captured Binance announcements "
+        "(#516; the API reads it through its research-data mount).",
+    )
+    check.add_argument(
         "--xau-margin-tiers",
         default=Path("docs/research/data/xau-margin-tiers.json"),
         type=Path,
@@ -789,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
             xau_data=args.xau_data,
             xau_margin_tiers=args.xau_margin_tiers,
             desk_futures=args.desk_futures_data,
+            events_data=args.events_data,
             recorder_pull=recorder_pull,
             recorder_archive=(
                 None

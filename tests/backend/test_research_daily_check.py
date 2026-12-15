@@ -321,6 +321,7 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
         "xau_data": Path("research-data/xau-forward"),
         "xau_margin_tiers": Path("docs/research/data/xau-margin-tiers.json"),
         "desk_futures": Path("research-data/futures"),
+        "events_data": Path("research-data/events"),  # #516 event reactions
         "recorder_pull": None,  # #699: runs only when RECORDER_SSH_* are configured
         "recorder_archive": None,  # also needs RECORDER_RAW_ARCHIVE_DIR
     }
