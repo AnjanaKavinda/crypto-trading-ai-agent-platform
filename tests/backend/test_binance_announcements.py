@@ -25,6 +25,7 @@ from trading_platform_api.main import create_app
 from trading_platform_api.research.announcements import (
     ALL_USDM,
     LIST_PATH,
+    USDM_UNNAMED,
     affected_markets,
 )
 
@@ -113,6 +114,24 @@ def client() -> TestClient:
         ("USDⓈ-M Futures System Upgrade on 2026-12-20", (ALL_USDM,)),
         ("Binance Futures Scheduled System Maintenance", (ALL_USDM,)),
         ("Wallet Maintenance for the ABC Network", ()),  # not futures
+        # v2 (owner review of #736). Real catalog-49 title, 2026-12-15:
+        (
+            "Updates on Tick Size for Multiple USDⓈ-M Perpetual Futures Contracts",
+            (USDM_UNNAMED,),
+        ),
+        # SYNTHETIC titles:
+        (
+            "Binance Futures Will Update Margin Tiers of Several Contracts",
+            (USDM_UNNAMED,),
+        ),
+        (
+            "Binance Futures Will Delist Multiple USDⓈ-M Perpetual Contracts",
+            (USDM_UNNAMED,),
+        ),
+        ("Binance Futures Will Update the Leverage of ABCUSDT", ()),  # other coin named
+        ("Binance Futures Will Update Margin Tiers of BTCUSDT", ("BTCUSDT",)),
+        ("Binance Futures Will Launch USDⓈ-M Gold Perpetual Contract", ("XAUUSDT",)),
+        ("Tether Gold (XAUT) Deposits Resume", ("XAUUSDT",)),  # name match by rule
         ("Binance Will List XYZ", ()),
     ],
 )
@@ -260,3 +279,20 @@ def test_docker_gate_allows_the_origin_less_get(docker_environment):  # noqa: F8
     assert settings.accepts(Request(scope(URL)))
     assert not settings.accepts(Request(scope(URL, "POST")))
     assert not settings.accepts(Request(scope(f"{URL}/extra")))
+
+
+def test_unnamed_usdm_contract_change_is_served_as_open_to_check(monkeypatch):
+    real = "Updates on Tick Size for Multiple USDⓈ-M Perpetual Futures Contracts"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        catalog = int(request.url.params["catalogId"])
+        rows = [("e" * 32, real, T0 + 9)] if catalog == 49 else []
+        return httpx.Response(200, json=payload(catalog, rows))
+
+    serve(monkeypatch, handler)
+    with client() as api:
+        body = api.get(URL).json()
+    assert body["tag_rule_version"] == "announcement-tags-v2"
+    [item] = body["items"]
+    assert (item["tag"], item["tag_label"]) == ("usdm_unnamed", USDM_UNNAMED)
+    assert item["affects"] == [USDM_UNNAMED]

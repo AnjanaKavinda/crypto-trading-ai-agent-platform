@@ -1813,8 +1813,12 @@ reads the **undocumented** binance.com website list, accepted by the owner as
 best-effort (`best_effort: true`). It is public, keyless and read-only, cached in
 memory for 10 minutes, and always answers 200: any problem gives
 `status: UNAVAILABLE` with a reason ("Announcements unavailable — …") and an empty
-list, never a partial one. Each item is tagged (`announcement-tags-v1`) with the
-markets it names (BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, BNBUSDT, DOGEUSDT, XAUUSDT),
-`all USDⓈ-M` for a futures maintenance notice naming no ticker, else
+list, never a partial one. Each item is tagged (`announcement-tags-v2`) with the
+markets it names by ticker, pair or coin name (Bitcoin, Ethereum, Solana,
+Dogecoin, gold) out of BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, BNBUSDT, DOGEUSDT and
+XAUUSDT; `all USDⓈ-M` for a futures maintenance notice naming no ticker;
+`USDⓈ-M — coins not named, open to check` (`usdm_unnamed`) for a futures contract
+change (tick size, margin tiers, leverage, funding, settlement, contract
+specifications, delisting or launch of contracts) that names no pair; else
 `none of yours`. `TRADING_PLATFORM_ANNOUNCEMENTS=disabled` turns the read off.
 News — not evidence.

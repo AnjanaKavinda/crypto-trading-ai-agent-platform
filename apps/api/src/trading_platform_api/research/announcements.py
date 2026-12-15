@@ -16,7 +16,11 @@ a partial list is never served as complete) and never blocks anything else.
 Each item is tagged with the owner's markets it affects, by a versioned rule
 (``TAG_RULE_VERSION``): a ticker or coin-name match in the title gives those
 markets; a USDⓈ-M futures maintenance notice with no ticker gives
-``all USDⓈ-M``; anything else is ``none of yours``. News — not evidence.
+``all USDⓈ-M``; a futures contract change that names none of the markets
+(tick size, margin tiers, leverage, funding, settlement, contract
+specifications, delisting or launch of contracts) and names no other pair gives
+``USDⓈ-M — coins not named, open to check`` (v2, owner review of #736);
+anything else is ``none of yours``. News — not evidence.
 """
 
 from __future__ import annotations
@@ -45,7 +49,7 @@ USER_AGENT = "trading-platform-research/1 (read-only announcements)"
 SOURCE_LABEL = "binance.com website announcement list (undocumented; best-effort)"
 SUCCESS_CODE = "000000"
 
-TAG_RULE_VERSION = "announcement-tags-v1"
+TAG_RULE_VERSION = "announcement-tags-v2"
 MARKETS = (
     "BTCUSDT",
     "ETHUSDT",
@@ -57,6 +61,7 @@ MARKETS = (
 )
 ALL_USDM = "all USDⓈ-M"
 NONE_OF_YOURS = "none of yours"
+USDM_UNNAMED = "USDⓈ-M — coins not named, open to check"
 _BASES = {market.removesuffix("USDT"): market for market in MARKETS}
 # A ticker on its own or as a pair (BTC, BTCUSDT, BTC/USDT), not inside a
 # longer ticker (BTCDOM, 1000BTC, WBTC) and not as the quote of another pair
@@ -69,6 +74,7 @@ _NAMES = {
     "ethereum": "ETHUSDT",
     "solana": "SOLUSDT",
     "dogecoin": "DOGEUSDT",
+    "gold": "XAUUSDT",
 }
 _NAME = re.compile(r"\b(" + "|".join(_NAMES) + r")\b", re.IGNORECASE)
 _FUTURES = re.compile(
@@ -77,6 +83,16 @@ _FUTURES = re.compile(
 _MAINTENANCE = re.compile(
     r"\bmaintenance\b|\bupgrade\b|\bsuspen(d|sion)\b|\bdowntime\b", re.IGNORECASE
 )
+# A contract change on USD-M futures (v2): it may touch the owner's markets
+# even when the title names no coin.
+_CONTRACT_CHANGE = re.compile(
+    r"\btick sizes?\b|\bmargin tiers?\b|\bleverage\b|\bfunding\b|\bsettle"
+    r"|\bcontract specifications?\b|\bdelist|\blaunch|\bmultiple\b|\bcontracts?\b",
+    re.IGNORECASE,
+)
+# Any pair named in the title (XYZUSDT, 1000PEPEUSDC): a contract change that
+# names only other coins' contracts is not open to check.
+_ANY_PAIR = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9]{2,20}USD[TC](?![A-Za-z0-9])")
 _CODE = re.compile(r"^[A-Za-z0-9]{8,64}$")
 _EARLIEST_MS = int(datetime(2017, 1, 1, tzinfo=UTC).timestamp() * 1000)
 
@@ -104,6 +120,8 @@ class Announcement:
     def tag(self) -> str:
         if self.affects == (ALL_USDM,):
             return "all_usdm"
+        if self.affects == (USDM_UNNAMED,):
+            return "usdm_unnamed"
         return "markets" if self.affects else "none_of_yours"
 
 
@@ -113,8 +131,11 @@ def affected_markets(title: str) -> tuple[str, ...]:
     found |= {_NAMES[m.group(1).lower()] for m in _NAME.finditer(title)}
     if found:
         return tuple(market for market in MARKETS if market in found)
-    if _FUTURES.search(title) and _MAINTENANCE.search(title):
-        return (ALL_USDM,)
+    if _FUTURES.search(title):
+        if _MAINTENANCE.search(title):
+            return (ALL_USDM,)
+        if _CONTRACT_CHANGE.search(title) and not _ANY_PAIR.search(title):
+            return (USDM_UNNAMED,)
     return ()
 
 
