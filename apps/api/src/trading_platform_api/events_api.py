@@ -16,17 +16,31 @@ recorded time this way, so the C-107 record does not change.
 Fails closed: a calendar that does not validate is 503, and a moment outside
 the calendar's coverage is 422 ``EVENT_CALENDAR_NOT_COVERED`` instead of an
 empty list. News — not evidence: nothing here is a signal, rule or order.
+
+``GET /api/research/events/announcements`` (PR 2) serves recent Binance
+announcements from the undocumented binance.com list, labelled best-effort and
+tagged with the owner's markets (``research/announcements.py``). It is read
+live, cached in memory for a few minutes, and always answers 200: a failure is
+``status: UNAVAILABLE`` with the reason, so it never blocks anything else.
+``TRADING_PLATFORM_ANNOUNCEMENTS=disabled`` turns the outbound read off.
 """
 
 from __future__ import annotations
 
+import os
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
-from trading_platform_api.research import event_calendar
+from trading_platform_api.research import announcements, event_calendar
+from trading_platform_api.research.announcements import (
+    Announcement,
+    AnnouncementsUnavailable,
+)
 from trading_platform_api.research.event_calendar import (
     TIME_BASIS_LABELS,
     CalendarEvent,
@@ -45,6 +59,21 @@ _AUTHORITY = {
     "approval_authorized": False,
     "execution_authorized": False,
 }
+
+
+ANNOUNCEMENTS_ENV = "TRADING_PLATFORM_ANNOUNCEMENTS"
+ANNOUNCEMENTS_TTL_SECONDS = 600.0
+ANNOUNCEMENTS_FAILURE_TTL_SECONDS = 120.0
+DEFAULT_ANNOUNCEMENTS = 50
+# (expires at, monotonic clock) -> the last read: items or the failure.
+_ANNOUNCEMENTS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def announcement_client() -> httpx.AsyncClient:
+    """Plain client: no auth, no cookies kept between reads, no redirects."""
+    return httpx.AsyncClient(
+        timeout=announcements.TIMEOUT_SECONDS, follow_redirects=False
+    )
 
 
 def error(status: int, code: str, detail: str) -> StrategySignalApiError:
@@ -131,6 +160,77 @@ def _parse_at(value: str) -> datetime:
     return moment.astimezone(UTC)
 
 
+def _announcement(item: Announcement) -> dict[str, Any]:
+    return {
+        "id": item.code,
+        "title": item.title,
+        "published_utc": _iso(item.published),
+        "category": item.category,
+        "catalog_id": item.catalog_id,
+        "catalog_name": item.catalog_name,
+        "link": announcements.ARTICLE_URL.format(code=item.code),
+        "affects": list(item.affects),
+        "tag": item.tag,
+        "tag_label": (
+            ", ".join(item.affects) if item.affects else announcements.NONE_OF_YOURS
+        ),
+    }
+
+
+def _announcements_base() -> dict[str, Any]:
+    return {
+        "label": LABEL,
+        "best_effort": True,
+        "source": {
+            "name": announcements.SOURCE_LABEL,
+            "endpoint": announcements.BASE_URL + announcements.LIST_PATH,
+            "catalogs": {
+                str(key): value for key, value in announcements.CATALOGS.items()
+            },
+            "documented": False,
+            "keyless": True,
+        },
+        "tag_rule_version": announcements.TAG_RULE_VERSION,
+        "markets": list(announcements.MARKETS),
+        "authority": _AUTHORITY,
+    }
+
+
+def _unavailable(reason: str, detail: str) -> dict[str, Any]:
+    return {
+        "status": "UNAVAILABLE",
+        "reason": reason,
+        "detail": f"Announcements unavailable — {detail}",
+        "items": [],
+    }
+
+
+async def read_announcements() -> dict[str, Any]:
+    """The last read, or a new one when the cached one has expired."""
+    now = time.monotonic()
+    cached = _ANNOUNCEMENTS_CACHE.get("latest")
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    fetched_at = _iso(datetime.now(UTC))
+    try:
+        async with announcement_client() as client:
+            items = await announcements.fetch_announcements(client)
+    except AnnouncementsUnavailable as exc:
+        result = {**_unavailable(exc.reason, exc.detail), "fetched_at": fetched_at}
+        ttl = ANNOUNCEMENTS_FAILURE_TTL_SECONDS
+    else:
+        result = {
+            "status": "AVAILABLE",
+            "reason": None,
+            "detail": None,
+            "items": [_announcement(item) for item in items],
+            "fetched_at": fetched_at,
+        }
+        ttl = ANNOUNCEMENTS_TTL_SECONDS
+    _ANNOUNCEMENTS_CACHE["latest"] = (now + ttl, result)
+    return result
+
+
 def create_events_router() -> APIRouter:
     router = APIRouter(prefix="/api/research/events", tags=["events"])
 
@@ -153,6 +253,27 @@ def create_events_router() -> APIRouter:
         content = upcoming_view(
             calendar, as_of, limit, "at" if at is not None else "now"
         )
+        return JSONResponse(content, headers={"Cache-Control": "no-store"})
+
+    @router.get("/announcements")
+    async def announcements_view(
+        request: Request,
+        limit: int = Query(default=DEFAULT_ANNOUNCEMENTS, ge=1, le=MAX_LIMIT),
+    ) -> JSONResponse:
+        _local_only(request)
+        base = _announcements_base()
+        if os.environ.get(ANNOUNCEMENTS_ENV, "enabled").strip().lower() == "disabled":
+            content = {
+                **base,
+                **_unavailable(
+                    "ANNOUNCEMENTS_DISABLED",
+                    f"{ANNOUNCEMENTS_ENV} is disabled; nothing was read.",
+                ),
+                "fetched_at": None,
+            }
+        else:
+            result = await read_announcements()
+            content = {**base, **result, "items": result["items"][:limit]}
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
     return router
