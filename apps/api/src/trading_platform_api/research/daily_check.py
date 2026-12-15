@@ -398,7 +398,7 @@ def event_reaction_checks(
                 )
         else:
             counts = event_reactions.run_reactions(root, calendar, fetch, now)
-    except (OSError, ValueError, EventCalendarError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, EventCalendarError) as exc:
         results.append(
             CheckResult(reactions_name, False, f"not run ({type(exc).__name__}: {exc})")
         )

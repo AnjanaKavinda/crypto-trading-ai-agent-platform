@@ -320,6 +320,11 @@ def test_daily_check_lines(tmp_path: Path):
     )
     assert lines[1].ready is False and "failed" in lines[1].detail
 
+    # A damaged capture file is a PROBLEM line, never a crash of the daily check.
+    (root / "announcements.jsonl").write_text('{"tag": "markets"}\n', "utf-8")
+    lines = daily_check.event_reaction_checks(root, NOW, lambda: [], broken)
+    assert lines[1].ready is False and lines[1].detail.startswith("not run (KeyError")
+
 
 # --- the endpoint -----------------------------------------------------------------
 
