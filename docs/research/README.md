@@ -1784,3 +1784,22 @@ It writes `<out>/graduation-record.json` exclusively and prints its sha256. **Po
   - whether the aggTrades condition is met.
 
 **Identity check (part 2's preflight).** Before the sealed claim, the per-coin replay must reproduce IF1's own per-symbol I1-1h trade count and expectancy exactly: every coin, both of IF1's windows and both cost levels. IF1 skipped no I1-1h entry for margin (`claude-note:711-if1-identity-figures`). The IF1 report must be the recorded one (sha256 `473227ba…e004`). A mismatch refuses, with no claim spent.
+
+## Economic event calendar (#516, `owner-answer:event-calendar-defaults`)
+
+`apps/api/src/trading_platform_api/research/data/event-calendar-v1.jsonl` is the
+committed calendar for 2026-12-15 to 2027-12-31: BLS CPI, Employment Situation
+(NFP) and PPI at 08:30 ET (official BLS schedule pages), and FOMC policy decisions
+(14:00 ET) and press conferences (14:30 ET) on the Fed's 2027 meeting dates. The
+Fed publishes dates only, so FOMC times are labelled "Fed practice, not official
+schedule". Each line carries its UTC time explicitly; the loader only checks it
+against the US Eastern local time. Changes go through a PR; events are never
+deleted (a moved or cancelled event keeps its line with `status: cancelled`).
+
+`GET /api/research/events/upcoming[?at=<ISO time with offset>&limit=N]` serves the
+upcoming events, the next high-impact event, and the high-impact events within
+24 h (amber) and 60 min (red) for the "Record my decision" warning (never
+blocking), with the file's sha256. `at` derives a past decision's event context
+from its recorded time without changing the C-107 record. A moment outside the
+coverage is `422 EVENT_CALENDAR_NOT_COVERED`; a file that does not validate is
+`503 EVENT_CALENDAR_INVALID`. News — not evidence.

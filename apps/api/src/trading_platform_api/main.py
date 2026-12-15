@@ -25,6 +25,7 @@ from trading_platform_api.docker_local import (
     DockerLocalSettings,
     load_docker_local_settings,
 )
+from trading_platform_api.events_api import create_events_router
 from trading_platform_api.forward_api import ForwardService, create_forward_router
 from trading_platform_api.futures_api import create_futures_router
 from trading_platform_api.gold_api import create_gold_router
@@ -369,6 +370,7 @@ def create_app(
     app.include_router(create_futures_router())
     app.include_router(create_gold_router())
     app.include_router(create_recorder_router())
+    app.include_router(create_events_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
