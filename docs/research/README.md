@@ -1803,3 +1803,18 @@ blocking), with the file's sha256. `at` derives a past decision's event context
 from its recorded time without changing the C-107 record. A moment outside the
 coverage is `422 EVENT_CALENDAR_NOT_COVERED`; a file that does not validate is
 `503 EVENT_CALENDAR_INVALID`. News — not evidence.
+
+### Binance announcements (best-effort, PR 2)
+
+`GET /api/research/events/announcements[?limit=N]` lists recent Binance
+announcements (listing, news, maintenance and delisting catalogs: title, publish
+time, link). Binance's only documented announcement feed needs an API key, so this
+reads the **undocumented** binance.com website list, accepted by the owner as
+best-effort (`best_effort: true`). It is public, keyless and read-only, cached in
+memory for 10 minutes, and always answers 200: any problem gives
+`status: UNAVAILABLE` with a reason ("Announcements unavailable — …") and an empty
+list, never a partial one. Each item is tagged (`announcement-tags-v1`) with the
+markets it names (BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, BNBUSDT, DOGEUSDT, XAUUSDT),
+`all USDⓈ-M` for a futures maintenance notice naming no ticker, else
+`none of yours`. `TRADING_PLATFORM_ANNOUNCEMENTS=disabled` turns the read off.
+News — not evidence.
