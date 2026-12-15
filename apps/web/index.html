@@ -20,6 +20,7 @@
         <button type="button" role="tab" id="tab-my-results" aria-controls="panel-my-results" aria-selected="false" tabindex="-1">My results</button>
       </div>
       <div class="desk-status" role="group" aria-label="Desk status">
+        <span id="desk-events" class="status-chip chip-events" role="status" aria-live="polite" data-level="NONE" hidden>Events: reading…</span>
         <span id="desk-mode" class="status-chip chip-mode">Mode: RESEARCH</span>
         <span id="desk-live" class="status-chip chip-live" title="This interface has no order, approval or execution path.">Live trading: OFF</span>
         <span id="desk-futures-badge" class="status-chip chip-futures" hidden>Research only — simulation, no account, live OFF</span>
@@ -200,6 +201,7 @@
               <summary>More chart controls</summary>
               <div class="chart-overflow-content">
                 <button id="pro-signals" type="button" aria-pressed="false">SIGNALS / evidence</button>
+                <button id="event-markers-toggle" type="button" aria-pressed="true" title="Economic calendar (amber) and Binance announcements (blue) on the chart; markers show when things happened, not signals">Event markers</button>
                 <div class="pillbar-side">
                   <button id="drawer-toggle" class="ghost-button" type="button" aria-expanded="true" aria-controls="chart-drawer">Hide details ▸</button>
                   <button id="fullscreen-button" class="ghost-button" type="button" aria-pressed="false">⛶ Full screen</button>
@@ -252,6 +254,10 @@
             <aside id="ladder-slot" class="ladder-slot card" aria-label="DOM ladder" tabindex="-1"></aside>
 
             <aside id="chart-drawer" class="chart-drawer" aria-label="Chart details">
+              <section id="events-card" class="card drawer-section events-card" aria-labelledby="events-heading">
+                <h2 id="events-heading" class="card-title">Events</h2>
+                <div id="events-body" aria-live="polite"></div>
+              </section>
               <section id="strategy-markers-panel" class="card drawer-section" tabindex="-1" aria-labelledby="markers-heading">
                 <h2 id="markers-heading" class="card-title">Strategy markers and evidence</h2>
                 <div id="markers-controls" class="markers-controls"></div>
@@ -364,6 +370,7 @@
               <button type="button" role="tab" id="of-tab-evidence" aria-controls="of-panel-evidence" aria-selected="false" tabindex="-1">Evidence &amp; decision state</button>
               <button type="button" role="tab" id="of-tab-readiness" aria-controls="of-panel-readiness" aria-selected="false" tabindex="-1">Data readiness</button>
               <button type="button" role="tab" id="of-tab-decision" aria-controls="of-panel-decision" aria-selected="false" tabindex="-1">Record my decision</button>
+              <button type="button" role="tab" id="of-tab-reactions" aria-controls="of-panel-reactions" aria-selected="false" tabindex="-1">Event reactions</button>
             </div>
             <div id="of-panel-signals" role="tabpanel" aria-labelledby="of-tab-signals">
               <div id="of-signals" class="of-signals"></div>
@@ -384,8 +391,12 @@
                 <section id="decision-panel" class="card drawer-section" aria-labelledby="decision-heading">
                   <h2 id="decision-heading" class="card-title">Record my decision</h2>
                   <p id="decision-note" class="card-note" role="status">No snapshot is loaded. Load a chart first.</p>
+                  <div id="decision-event-warning" class="decision-event-warning"></div>
                   <div id="decision-body"></div>
                 </section>
+            </div>
+            <div id="of-panel-reactions" role="tabpanel" aria-labelledby="of-tab-reactions" hidden>
+              <div id="event-reactions" class="event-reactions"></div>
             </div>
           </section>
           <div id="of-status" class="of-status" role="status" aria-label="Status bar"></div>

@@ -1,0 +1,4148 @@
+{
+ "_note": "SYNTHETIC test fixture: GET /api/research/events/{upcoming,announcements,reactions} bodies produced by the #735-#738 backend code (TestClient on the real routes). The calendar is the committed event-calendar-v1 file; announcements and the klines behind every reaction are SYNTHETIC (flat 100/101/99 candles), not market data or research results. Every sha256 digest is replaced by a placeholder 64-hex value (repeated pattern) so no high-entropy string is committed.",
+ "upcomingNone": {
+  "label": "RESEARCH — News, not evidence",
+  "as_of": "2026-12-15T09:18:00Z",
+  "as_of_reference": "at",
+  "calendar": {
+   "version": "event-calendar-v1",
+   "file": "research/data/event-calendar-v1.jsonl",
+   "sha256": "0303030303030303030303030303030303030303030303030303030303030303",
+   "coverage_start": "2026-12-15T00:00:00Z",
+   "coverage_end": "2028-01-01T00:00:00Z",
+   "retrieved_at": "2026-12-15",
+   "notes": "Times are as published: BLS release schedule pages (08:30 ET); FOMC meeting dates from the Federal Reserve's revised 2027 schedule (2026-11-12). The Fed publishes no times: decision 14:00 ET and press conference 14:30 ET are Fed practice, not official schedule. Oct 26-27 2027 is a strategy-only meeting with no policy decision. No FOMC meeting is scheduled in December 2027.",
+   "events_total": 51
+  },
+  "next_high_impact": {
+   "id": "nfp-2027-01-08",
+   "name": "Employment Situation (jobs report, NFP)",
+   "type": "nfp",
+   "impact": "high",
+   "scheduled_utc": "2027-01-08T13:30:00Z",
+   "scheduled_local": "2027-01-08T08:30",
+   "time_zone": "America/New_York",
+   "time_basis": "official_schedule",
+   "time_basis_label": "Official schedule",
+   "reference_period": "2026-12",
+   "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+   "seconds_to_event": 2088720
+  },
+  "decision_warning": {
+   "level": "NONE",
+   "blocking": false,
+   "within_24h": [],
+   "within_60m": [],
+   "window_beyond_coverage": false
+  },
+  "events": [
+   {
+    "id": "ppi-2026-12-15",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2026-12-15T13:30:00Z",
+    "scheduled_local": "2026-12-15T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-11",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 15120
+   },
+   {
+    "id": "nfp-2027-01-08",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-01-08T13:30:00Z",
+    "scheduled_local": "2027-01-08T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 2088720
+   },
+   {
+    "id": "cpi-2027-01-13",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-01-13T13:30:00Z",
+    "scheduled_local": "2027-01-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 2520720
+   },
+   {
+    "id": "ppi-2027-01-14",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-01-14T13:30:00Z",
+    "scheduled_local": "2027-01-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 2607120
+   },
+   {
+    "id": "fomc-decision-2027-01-27",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-01-27T19:00:00Z",
+    "scheduled_local": "2027-01-27T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 3750120
+   },
+   {
+    "id": "fomc-press-2027-01-27",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-01-27T19:30:00Z",
+    "scheduled_local": "2027-01-27T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 3751920
+   },
+   {
+    "id": "nfp-2027-02-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-02-05T13:30:00Z",
+    "scheduled_local": "2027-02-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 4507920
+   },
+   {
+    "id": "cpi-2027-02-11",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-02-11T13:30:00Z",
+    "scheduled_local": "2027-02-11T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 5026320
+   },
+   {
+    "id": "ppi-2027-02-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-02-12T13:30:00Z",
+    "scheduled_local": "2027-02-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 5112720
+   },
+   {
+    "id": "nfp-2027-03-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-03-05T13:30:00Z",
+    "scheduled_local": "2027-03-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 6927120
+   },
+   {
+    "id": "cpi-2027-03-10",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-03-10T13:30:00Z",
+    "scheduled_local": "2027-03-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 7359120
+   },
+   {
+    "id": "ppi-2027-03-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-03-12T13:30:00Z",
+    "scheduled_local": "2027-03-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 7531920
+   },
+   {
+    "id": "fomc-decision-2027-03-17",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-03-17T18:00:00Z",
+    "scheduled_local": "2027-03-17T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 7980120
+   },
+   {
+    "id": "fomc-press-2027-03-17",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-03-17T18:30:00Z",
+    "scheduled_local": "2027-03-17T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 7981920
+   },
+   {
+    "id": "nfp-2027-04-02",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-04-02T12:30:00Z",
+    "scheduled_local": "2027-04-02T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 9342720
+   },
+   {
+    "id": "cpi-2027-04-13",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-04-13T12:30:00Z",
+    "scheduled_local": "2027-04-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 10293120
+   },
+   {
+    "id": "ppi-2027-04-14",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-04-14T12:30:00Z",
+    "scheduled_local": "2027-04-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 10379520
+   },
+   {
+    "id": "fomc-decision-2027-04-28",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-04-28T18:00:00Z",
+    "scheduled_local": "2027-04-28T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 11608920
+   },
+   {
+    "id": "fomc-press-2027-04-28",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-04-28T18:30:00Z",
+    "scheduled_local": "2027-04-28T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 11610720
+   },
+   {
+    "id": "nfp-2027-05-07",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-05-07T12:30:00Z",
+    "scheduled_local": "2027-05-07T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-04",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 12366720
+   }
+  ],
+  "events_beyond_coverage_unknown": true,
+  "authority": {
+   "qualification_authorized": false,
+   "approval_authorized": false,
+   "execution_authorized": false
+  }
+ },
+ "upcomingAmber": {
+  "label": "RESEARCH — News, not evidence",
+  "as_of": "2027-01-08T09:18:00Z",
+  "as_of_reference": "at",
+  "calendar": {
+   "version": "event-calendar-v1",
+   "file": "research/data/event-calendar-v1.jsonl",
+   "sha256": "0303030303030303030303030303030303030303030303030303030303030303",
+   "coverage_start": "2026-12-15T00:00:00Z",
+   "coverage_end": "2028-01-01T00:00:00Z",
+   "retrieved_at": "2026-12-15",
+   "notes": "Times are as published: BLS release schedule pages (08:30 ET); FOMC meeting dates from the Federal Reserve's revised 2027 schedule (2026-11-12). The Fed publishes no times: decision 14:00 ET and press conference 14:30 ET are Fed practice, not official schedule. Oct 26-27 2027 is a strategy-only meeting with no policy decision. No FOMC meeting is scheduled in December 2027.",
+   "events_total": 51
+  },
+  "next_high_impact": {
+   "id": "nfp-2027-01-08",
+   "name": "Employment Situation (jobs report, NFP)",
+   "type": "nfp",
+   "impact": "high",
+   "scheduled_utc": "2027-01-08T13:30:00Z",
+   "scheduled_local": "2027-01-08T08:30",
+   "time_zone": "America/New_York",
+   "time_basis": "official_schedule",
+   "time_basis_label": "Official schedule",
+   "reference_period": "2026-12",
+   "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+   "seconds_to_event": 15120
+  },
+  "decision_warning": {
+   "level": "AMBER",
+   "blocking": false,
+   "within_24h": [
+    {
+     "id": "nfp-2027-01-08",
+     "name": "Employment Situation (jobs report, NFP)",
+     "type": "nfp",
+     "impact": "high",
+     "scheduled_utc": "2027-01-08T13:30:00Z",
+     "scheduled_local": "2027-01-08T08:30",
+     "time_zone": "America/New_York",
+     "time_basis": "official_schedule",
+     "time_basis_label": "Official schedule",
+     "reference_period": "2026-12",
+     "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+     "seconds_to_event": 15120
+    }
+   ],
+   "within_60m": [],
+   "window_beyond_coverage": false
+  },
+  "events": [
+   {
+    "id": "nfp-2027-01-08",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-01-08T13:30:00Z",
+    "scheduled_local": "2027-01-08T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 15120
+   },
+   {
+    "id": "cpi-2027-01-13",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-01-13T13:30:00Z",
+    "scheduled_local": "2027-01-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 447120
+   },
+   {
+    "id": "ppi-2027-01-14",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-01-14T13:30:00Z",
+    "scheduled_local": "2027-01-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 533520
+   },
+   {
+    "id": "fomc-decision-2027-01-27",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-01-27T19:00:00Z",
+    "scheduled_local": "2027-01-27T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 1676520
+   },
+   {
+    "id": "fomc-press-2027-01-27",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-01-27T19:30:00Z",
+    "scheduled_local": "2027-01-27T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 1678320
+   },
+   {
+    "id": "nfp-2027-02-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-02-05T13:30:00Z",
+    "scheduled_local": "2027-02-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 2434320
+   },
+   {
+    "id": "cpi-2027-02-11",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-02-11T13:30:00Z",
+    "scheduled_local": "2027-02-11T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 2952720
+   },
+   {
+    "id": "ppi-2027-02-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-02-12T13:30:00Z",
+    "scheduled_local": "2027-02-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 3039120
+   },
+   {
+    "id": "nfp-2027-03-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-03-05T13:30:00Z",
+    "scheduled_local": "2027-03-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 4853520
+   },
+   {
+    "id": "cpi-2027-03-10",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-03-10T13:30:00Z",
+    "scheduled_local": "2027-03-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 5285520
+   },
+   {
+    "id": "ppi-2027-03-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-03-12T13:30:00Z",
+    "scheduled_local": "2027-03-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 5458320
+   },
+   {
+    "id": "fomc-decision-2027-03-17",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-03-17T18:00:00Z",
+    "scheduled_local": "2027-03-17T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 5906520
+   },
+   {
+    "id": "fomc-press-2027-03-17",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-03-17T18:30:00Z",
+    "scheduled_local": "2027-03-17T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 5908320
+   },
+   {
+    "id": "nfp-2027-04-02",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-04-02T12:30:00Z",
+    "scheduled_local": "2027-04-02T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 7269120
+   },
+   {
+    "id": "cpi-2027-04-13",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-04-13T12:30:00Z",
+    "scheduled_local": "2027-04-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 8219520
+   },
+   {
+    "id": "ppi-2027-04-14",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-04-14T12:30:00Z",
+    "scheduled_local": "2027-04-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 8305920
+   },
+   {
+    "id": "fomc-decision-2027-04-28",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-04-28T18:00:00Z",
+    "scheduled_local": "2027-04-28T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 9535320
+   },
+   {
+    "id": "fomc-press-2027-04-28",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-04-28T18:30:00Z",
+    "scheduled_local": "2027-04-28T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 9537120
+   },
+   {
+    "id": "nfp-2027-05-07",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-05-07T12:30:00Z",
+    "scheduled_local": "2027-05-07T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-04",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 10293120
+   },
+   {
+    "id": "cpi-2027-05-12",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-05-12T12:30:00Z",
+    "scheduled_local": "2027-05-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-04",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 10725120
+   }
+  ],
+  "events_beyond_coverage_unknown": true,
+  "authority": {
+   "qualification_authorized": false,
+   "approval_authorized": false,
+   "execution_authorized": false
+  }
+ },
+ "upcomingRed": {
+  "label": "RESEARCH — News, not evidence",
+  "as_of": "2027-01-08T12:45:00Z",
+  "as_of_reference": "at",
+  "calendar": {
+   "version": "event-calendar-v1",
+   "file": "research/data/event-calendar-v1.jsonl",
+   "sha256": "0303030303030303030303030303030303030303030303030303030303030303",
+   "coverage_start": "2026-12-15T00:00:00Z",
+   "coverage_end": "2028-01-01T00:00:00Z",
+   "retrieved_at": "2026-12-15",
+   "notes": "Times are as published: BLS release schedule pages (08:30 ET); FOMC meeting dates from the Federal Reserve's revised 2027 schedule (2026-11-12). The Fed publishes no times: decision 14:00 ET and press conference 14:30 ET are Fed practice, not official schedule. Oct 26-27 2027 is a strategy-only meeting with no policy decision. No FOMC meeting is scheduled in December 2027.",
+   "events_total": 51
+  },
+  "next_high_impact": {
+   "id": "nfp-2027-01-08",
+   "name": "Employment Situation (jobs report, NFP)",
+   "type": "nfp",
+   "impact": "high",
+   "scheduled_utc": "2027-01-08T13:30:00Z",
+   "scheduled_local": "2027-01-08T08:30",
+   "time_zone": "America/New_York",
+   "time_basis": "official_schedule",
+   "time_basis_label": "Official schedule",
+   "reference_period": "2026-12",
+   "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+   "seconds_to_event": 2700
+  },
+  "decision_warning": {
+   "level": "RED",
+   "blocking": false,
+   "within_24h": [
+    {
+     "id": "nfp-2027-01-08",
+     "name": "Employment Situation (jobs report, NFP)",
+     "type": "nfp",
+     "impact": "high",
+     "scheduled_utc": "2027-01-08T13:30:00Z",
+     "scheduled_local": "2027-01-08T08:30",
+     "time_zone": "America/New_York",
+     "time_basis": "official_schedule",
+     "time_basis_label": "Official schedule",
+     "reference_period": "2026-12",
+     "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+     "seconds_to_event": 2700
+    }
+   ],
+   "within_60m": [
+    {
+     "id": "nfp-2027-01-08",
+     "name": "Employment Situation (jobs report, NFP)",
+     "type": "nfp",
+     "impact": "high",
+     "scheduled_utc": "2027-01-08T13:30:00Z",
+     "scheduled_local": "2027-01-08T08:30",
+     "time_zone": "America/New_York",
+     "time_basis": "official_schedule",
+     "time_basis_label": "Official schedule",
+     "reference_period": "2026-12",
+     "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+     "seconds_to_event": 2700
+    }
+   ],
+   "window_beyond_coverage": false
+  },
+  "events": [
+   {
+    "id": "nfp-2027-01-08",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-01-08T13:30:00Z",
+    "scheduled_local": "2027-01-08T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 2700
+   },
+   {
+    "id": "cpi-2027-01-13",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-01-13T13:30:00Z",
+    "scheduled_local": "2027-01-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 434700
+   },
+   {
+    "id": "ppi-2027-01-14",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-01-14T13:30:00Z",
+    "scheduled_local": "2027-01-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 521100
+   },
+   {
+    "id": "fomc-decision-2027-01-27",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-01-27T19:00:00Z",
+    "scheduled_local": "2027-01-27T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 1664100
+   },
+   {
+    "id": "fomc-press-2027-01-27",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-01-27T19:30:00Z",
+    "scheduled_local": "2027-01-27T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 1665900
+   },
+   {
+    "id": "nfp-2027-02-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-02-05T13:30:00Z",
+    "scheduled_local": "2027-02-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 2421900
+   },
+   {
+    "id": "cpi-2027-02-11",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-02-11T13:30:00Z",
+    "scheduled_local": "2027-02-11T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 2940300
+   },
+   {
+    "id": "ppi-2027-02-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-02-12T13:30:00Z",
+    "scheduled_local": "2027-02-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 3026700
+   },
+   {
+    "id": "nfp-2027-03-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-03-05T13:30:00Z",
+    "scheduled_local": "2027-03-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 4841100
+   },
+   {
+    "id": "cpi-2027-03-10",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-03-10T13:30:00Z",
+    "scheduled_local": "2027-03-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 5273100
+   },
+   {
+    "id": "ppi-2027-03-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-03-12T13:30:00Z",
+    "scheduled_local": "2027-03-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 5445900
+   },
+   {
+    "id": "fomc-decision-2027-03-17",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-03-17T18:00:00Z",
+    "scheduled_local": "2027-03-17T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 5894100
+   },
+   {
+    "id": "fomc-press-2027-03-17",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-03-17T18:30:00Z",
+    "scheduled_local": "2027-03-17T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 5895900
+   },
+   {
+    "id": "nfp-2027-04-02",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-04-02T12:30:00Z",
+    "scheduled_local": "2027-04-02T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 7256700
+   },
+   {
+    "id": "cpi-2027-04-13",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-04-13T12:30:00Z",
+    "scheduled_local": "2027-04-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 8207100
+   },
+   {
+    "id": "ppi-2027-04-14",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-04-14T12:30:00Z",
+    "scheduled_local": "2027-04-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 8293500
+   },
+   {
+    "id": "fomc-decision-2027-04-28",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-04-28T18:00:00Z",
+    "scheduled_local": "2027-04-28T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 9522900
+   },
+   {
+    "id": "fomc-press-2027-04-28",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-04-28T18:30:00Z",
+    "scheduled_local": "2027-04-28T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 9524700
+   },
+   {
+    "id": "nfp-2027-05-07",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-05-07T12:30:00Z",
+    "scheduled_local": "2027-05-07T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-04",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 10280700
+   },
+   {
+    "id": "cpi-2027-05-12",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-05-12T12:30:00Z",
+    "scheduled_local": "2027-05-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-04",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 10712700
+   }
+  ],
+  "events_beyond_coverage_unknown": true,
+  "authority": {
+   "qualification_authorized": false,
+   "approval_authorized": false,
+   "execution_authorized": false
+  }
+ },
+ "calendarAll": {
+  "label": "RESEARCH — News, not evidence",
+  "as_of": "2026-12-15T00:00:00Z",
+  "as_of_reference": "at",
+  "calendar": {
+   "version": "event-calendar-v1",
+   "file": "research/data/event-calendar-v1.jsonl",
+   "sha256": "0303030303030303030303030303030303030303030303030303030303030303",
+   "coverage_start": "2026-12-15T00:00:00Z",
+   "coverage_end": "2028-01-01T00:00:00Z",
+   "retrieved_at": "2026-12-15",
+   "notes": "Times are as published: BLS release schedule pages (08:30 ET); FOMC meeting dates from the Federal Reserve's revised 2027 schedule (2026-11-12). The Fed publishes no times: decision 14:00 ET and press conference 14:30 ET are Fed practice, not official schedule. Oct 26-27 2027 is a strategy-only meeting with no policy decision. No FOMC meeting is scheduled in December 2027.",
+   "events_total": 51
+  },
+  "next_high_impact": {
+   "id": "nfp-2027-01-08",
+   "name": "Employment Situation (jobs report, NFP)",
+   "type": "nfp",
+   "impact": "high",
+   "scheduled_utc": "2027-01-08T13:30:00Z",
+   "scheduled_local": "2027-01-08T08:30",
+   "time_zone": "America/New_York",
+   "time_basis": "official_schedule",
+   "time_basis_label": "Official schedule",
+   "reference_period": "2026-12",
+   "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+   "seconds_to_event": 2122200
+  },
+  "decision_warning": {
+   "level": "NONE",
+   "blocking": false,
+   "within_24h": [],
+   "within_60m": [],
+   "window_beyond_coverage": false
+  },
+  "events": [
+   {
+    "id": "ppi-2026-12-15",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2026-12-15T13:30:00Z",
+    "scheduled_local": "2026-12-15T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-11",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 48600
+   },
+   {
+    "id": "nfp-2027-01-08",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-01-08T13:30:00Z",
+    "scheduled_local": "2027-01-08T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 2122200
+   },
+   {
+    "id": "cpi-2027-01-13",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-01-13T13:30:00Z",
+    "scheduled_local": "2027-01-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 2554200
+   },
+   {
+    "id": "ppi-2027-01-14",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-01-14T13:30:00Z",
+    "scheduled_local": "2027-01-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2026-12",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 2640600
+   },
+   {
+    "id": "fomc-decision-2027-01-27",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-01-27T19:00:00Z",
+    "scheduled_local": "2027-01-27T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 3783600
+   },
+   {
+    "id": "fomc-press-2027-01-27",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-01-27T19:30:00Z",
+    "scheduled_local": "2027-01-27T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 3785400
+   },
+   {
+    "id": "nfp-2027-02-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-02-05T13:30:00Z",
+    "scheduled_local": "2027-02-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 4541400
+   },
+   {
+    "id": "cpi-2027-02-11",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-02-11T13:30:00Z",
+    "scheduled_local": "2027-02-11T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 5059800
+   },
+   {
+    "id": "ppi-2027-02-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-02-12T13:30:00Z",
+    "scheduled_local": "2027-02-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-01",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 5146200
+   },
+   {
+    "id": "nfp-2027-03-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-03-05T13:30:00Z",
+    "scheduled_local": "2027-03-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 6960600
+   },
+   {
+    "id": "cpi-2027-03-10",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-03-10T13:30:00Z",
+    "scheduled_local": "2027-03-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 7392600
+   },
+   {
+    "id": "ppi-2027-03-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-03-12T13:30:00Z",
+    "scheduled_local": "2027-03-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-02",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 7565400
+   },
+   {
+    "id": "fomc-decision-2027-03-17",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-03-17T18:00:00Z",
+    "scheduled_local": "2027-03-17T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 8013600
+   },
+   {
+    "id": "fomc-press-2027-03-17",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-03-17T18:30:00Z",
+    "scheduled_local": "2027-03-17T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 8015400
+   },
+   {
+    "id": "nfp-2027-04-02",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-04-02T12:30:00Z",
+    "scheduled_local": "2027-04-02T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 9376200
+   },
+   {
+    "id": "cpi-2027-04-13",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-04-13T12:30:00Z",
+    "scheduled_local": "2027-04-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 10326600
+   },
+   {
+    "id": "ppi-2027-04-14",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-04-14T12:30:00Z",
+    "scheduled_local": "2027-04-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-03",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 10413000
+   },
+   {
+    "id": "fomc-decision-2027-04-28",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-04-28T18:00:00Z",
+    "scheduled_local": "2027-04-28T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 11642400
+   },
+   {
+    "id": "fomc-press-2027-04-28",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-04-28T18:30:00Z",
+    "scheduled_local": "2027-04-28T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 11644200
+   },
+   {
+    "id": "nfp-2027-05-07",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-05-07T12:30:00Z",
+    "scheduled_local": "2027-05-07T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-04",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 12400200
+   },
+   {
+    "id": "cpi-2027-05-12",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-05-12T12:30:00Z",
+    "scheduled_local": "2027-05-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-04",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 12832200
+   },
+   {
+    "id": "ppi-2027-05-13",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-05-13T12:30:00Z",
+    "scheduled_local": "2027-05-13T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-04",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 12918600
+   },
+   {
+    "id": "nfp-2027-06-04",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-06-04T12:30:00Z",
+    "scheduled_local": "2027-06-04T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-05",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 14819400
+   },
+   {
+    "id": "fomc-decision-2027-06-09",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-06-09T18:00:00Z",
+    "scheduled_local": "2027-06-09T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 15271200
+   },
+   {
+    "id": "fomc-press-2027-06-09",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-06-09T18:30:00Z",
+    "scheduled_local": "2027-06-09T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 15273000
+   },
+   {
+    "id": "cpi-2027-06-10",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-06-10T12:30:00Z",
+    "scheduled_local": "2027-06-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-05",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 15337800
+   },
+   {
+    "id": "ppi-2027-06-11",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-06-11T12:30:00Z",
+    "scheduled_local": "2027-06-11T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-05",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 15424200
+   },
+   {
+    "id": "nfp-2027-07-02",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-07-02T12:30:00Z",
+    "scheduled_local": "2027-07-02T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-06",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 17238600
+   },
+   {
+    "id": "cpi-2027-07-14",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-07-14T12:30:00Z",
+    "scheduled_local": "2027-07-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-06",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 18275400
+   },
+   {
+    "id": "ppi-2027-07-15",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-07-15T12:30:00Z",
+    "scheduled_local": "2027-07-15T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-06",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 18361800
+   },
+   {
+    "id": "fomc-decision-2027-07-28",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-07-28T18:00:00Z",
+    "scheduled_local": "2027-07-28T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 19504800
+   },
+   {
+    "id": "fomc-press-2027-07-28",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-07-28T18:30:00Z",
+    "scheduled_local": "2027-07-28T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 19506600
+   },
+   {
+    "id": "nfp-2027-08-06",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-08-06T12:30:00Z",
+    "scheduled_local": "2027-08-06T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-07",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 20262600
+   },
+   {
+    "id": "ppi-2027-08-10",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-08-10T12:30:00Z",
+    "scheduled_local": "2027-08-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-07",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 20608200
+   },
+   {
+    "id": "cpi-2027-08-11",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-08-11T12:30:00Z",
+    "scheduled_local": "2027-08-11T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-07",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 20694600
+   },
+   {
+    "id": "nfp-2027-09-03",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-09-03T12:30:00Z",
+    "scheduled_local": "2027-09-03T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-08",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 22681800
+   },
+   {
+    "id": "ppi-2027-09-10",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-09-10T12:30:00Z",
+    "scheduled_local": "2027-09-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-08",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 23286600
+   },
+   {
+    "id": "cpi-2027-09-14",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-09-14T12:30:00Z",
+    "scheduled_local": "2027-09-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-08",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 23632200
+   },
+   {
+    "id": "fomc-decision-2027-09-15",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-09-15T18:00:00Z",
+    "scheduled_local": "2027-09-15T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 23738400
+   },
+   {
+    "id": "fomc-press-2027-09-15",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-09-15T18:30:00Z",
+    "scheduled_local": "2027-09-15T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 23740200
+   },
+   {
+    "id": "nfp-2027-10-08",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-10-08T12:30:00Z",
+    "scheduled_local": "2027-10-08T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-09",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 25705800
+   },
+   {
+    "id": "cpi-2027-10-14",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-10-14T12:30:00Z",
+    "scheduled_local": "2027-10-14T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-09",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 26224200
+   },
+   {
+    "id": "ppi-2027-10-15",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-10-15T12:30:00Z",
+    "scheduled_local": "2027-10-15T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-09",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 26310600
+   },
+   {
+    "id": "nfp-2027-11-05",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-11-05T12:30:00Z",
+    "scheduled_local": "2027-11-05T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-10",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 28125000
+   },
+   {
+    "id": "cpi-2027-11-10",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-11-10T13:30:00Z",
+    "scheduled_local": "2027-11-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-10",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 28560600
+   },
+   {
+    "id": "ppi-2027-11-12",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-11-12T13:30:00Z",
+    "scheduled_local": "2027-11-12T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-10",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 28733400
+   },
+   {
+    "id": "fomc-decision-2027-11-17",
+    "name": "FOMC policy decision (statement)",
+    "type": "fomc_decision",
+    "impact": "high",
+    "scheduled_utc": "2027-11-17T19:00:00Z",
+    "scheduled_local": "2027-11-17T14:00",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 29185200
+   },
+   {
+    "id": "fomc-press-2027-11-17",
+    "name": "FOMC press conference",
+    "type": "fomc_press",
+    "impact": "high",
+    "scheduled_utc": "2027-11-17T19:30:00Z",
+    "scheduled_local": "2027-11-17T14:30",
+    "time_zone": "America/New_York",
+    "time_basis": "fed_practice",
+    "time_basis_label": "Fed practice, not official schedule",
+    "reference_period": null,
+    "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+    "seconds_to_event": 29187000
+   },
+   {
+    "id": "nfp-2027-12-03",
+    "name": "Employment Situation (jobs report, NFP)",
+    "type": "nfp",
+    "impact": "high",
+    "scheduled_utc": "2027-12-03T13:30:00Z",
+    "scheduled_local": "2027-12-03T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-11",
+    "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+    "seconds_to_event": 30547800
+   },
+   {
+    "id": "cpi-2027-12-10",
+    "name": "Consumer Price Index (CPI)",
+    "type": "cpi",
+    "impact": "high",
+    "scheduled_utc": "2027-12-10T13:30:00Z",
+    "scheduled_local": "2027-12-10T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-11",
+    "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    "seconds_to_event": 31152600
+   },
+   {
+    "id": "ppi-2027-12-15",
+    "name": "Producer Price Index (PPI)",
+    "type": "ppi",
+    "impact": "medium",
+    "scheduled_utc": "2027-12-15T13:30:00Z",
+    "scheduled_local": "2027-12-15T08:30",
+    "time_zone": "America/New_York",
+    "time_basis": "official_schedule",
+    "time_basis_label": "Official schedule",
+    "reference_period": "2027-11",
+    "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+    "seconds_to_event": 31584600
+   }
+  ],
+  "events_beyond_coverage_unknown": true,
+  "authority": {
+   "qualification_authorized": false,
+   "approval_authorized": false,
+   "execution_authorized": false
+  }
+ },
+ "notCovered": {
+  "status": 422,
+  "body": {
+   "type": "urn:trading-platform:problem:event-calendar-not-covered",
+   "title": "Event calendar unavailable",
+   "status": 422,
+   "detail": "2026-01-01T00:00:00Z is outside the calendar's coverage (2026-12-15T00:00:00Z to 2028-01-01T00:00:00Z); events there are unknown, not absent.",
+   "instance": "urn:trading-platform:problem-instance:44485c15-15ac-4469-9fe6-89e96ec67cd2",
+   "code": "EVENT_CALENDAR_NOT_COVERED",
+   "correlation_id": "44485c15-15ac-4469-9fe6-89e96ec67cd2",
+   "timestamp": "2026-12-15T09:03:15.668331Z",
+   "errors": [],
+   "errors_truncated": false
+  }
+ },
+ "announcements": {
+  "label": "RESEARCH — News, not evidence",
+  "best_effort": true,
+  "source": {
+   "name": "binance.com website announcement list (undocumented; best-effort)",
+   "endpoint": "https://www.binance.com/bapi/apex/v1/public/apex/cms/article/list/query",
+   "catalogs": {
+    "48": "listing",
+    "49": "news",
+    "157": "maintenance",
+    "161": "delisting"
+   },
+   "documented": false,
+   "keyless": true
+  },
+  "tag_rule_version": "announcement-tags-v2",
+  "markets": [
+   "BTCUSDT",
+   "ETHUSDT",
+   "SOLUSDT",
+   "XRPUSDT",
+   "BNBUSDT",
+   "DOGEUSDT",
+   "XAUUSDT"
+  ],
+  "authority": {
+   "qualification_authorized": false,
+   "approval_authorized": false,
+   "execution_authorized": false
+  },
+  "status": "AVAILABLE",
+  "reason": null,
+  "detail": null,
+  "items": [
+   {
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Binance Futures Scheduled System Maintenance",
+    "published_utc": "2026-12-15T02:00:30Z",
+    "category": "maintenance",
+    "catalog_id": 157,
+    "catalog_name": "SYNTHETIC maintenance",
+    "link": "https://www.binance.com/en/support/announcement/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "affects": [
+     "all USDⓈ-M"
+    ],
+    "tag": "all_usdm",
+    "tag_label": "all USDⓈ-M"
+   },
+   {
+    "id": "cccccccccccccccccccccccccccccccc",
+    "title": "Binance Futures Will Update Leverage and Margin Tiers of BTCUSDT and ETHUSDT Perpetual Contracts",
+    "published_utc": "2026-12-15T09:00:00Z",
+    "category": "news",
+    "catalog_id": 49,
+    "catalog_name": "SYNTHETIC news",
+    "link": "https://www.binance.com/en/support/announcement/cccccccccccccccccccccccccccccccc",
+    "affects": [
+     "BTCUSDT",
+     "ETHUSDT"
+    ],
+    "tag": "markets",
+    "tag_label": "BTCUSDT, ETHUSDT"
+   },
+   {
+    "id": "dddddddddddddddddddddddddddddddd",
+    "title": "Binance Futures Will Update Leverage and Margin Tiers of Multiple USDⓈ-M Perpetual Contracts",
+    "published_utc": "2026-12-15T07:00:00Z",
+    "category": "news",
+    "catalog_id": 49,
+    "catalog_name": "SYNTHETIC news",
+    "link": "https://www.binance.com/en/support/announcement/dddddddddddddddddddddddddddddddd",
+    "affects": [
+     "USDⓈ-M — coins not named, open to check"
+    ],
+    "tag": "usdm_unnamed",
+    "tag_label": "USDⓈ-M — coins not named, open to check"
+   },
+   {
+    "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "title": "Wallet Maintenance for the ABC Network",
+    "published_utc": "2026-12-15T05:00:00Z",
+    "category": "maintenance",
+    "catalog_id": 157,
+    "catalog_name": "SYNTHETIC maintenance",
+    "link": "https://www.binance.com/en/support/announcement/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "affects": [],
+    "tag": "none_of_yours",
+    "tag_label": "none of yours"
+   }
+  ],
+  "fetched_at": "2026-12-15T09:18:00Z"
+ },
+ "announcementsUnavailable": {
+  "label": "RESEARCH — News, not evidence",
+  "best_effort": true,
+  "source": {
+   "name": "binance.com website announcement list (undocumented; best-effort)",
+   "endpoint": "https://www.binance.com/bapi/apex/v1/public/apex/cms/article/list/query",
+   "catalogs": {
+    "48": "listing",
+    "49": "news",
+    "157": "maintenance",
+    "161": "delisting"
+   },
+   "documented": false,
+   "keyless": true
+  },
+  "tag_rule_version": "announcement-tags-v2",
+  "markets": [
+   "BTCUSDT",
+   "ETHUSDT",
+   "SOLUSDT",
+   "XRPUSDT",
+   "BNBUSDT",
+   "DOGEUSDT",
+   "XAUUSDT"
+  ],
+  "authority": {
+   "qualification_authorized": false,
+   "approval_authorized": false,
+   "execution_authorized": false
+  },
+  "status": "UNAVAILABLE",
+  "reason": "ANNOUNCEMENTS_HTTP_ERROR",
+  "detail": "Announcements unavailable — catalog 48: HTTP 403",
+  "items": [],
+  "fetched_at": "2026-12-15T09:18:00Z"
+ },
+ "reactions": {
+  "label": "RESEARCH — News, not evidence",
+  "descriptive_only": true,
+  "note": "Averages are shown with n only; no verdict, no trading rule, nothing feeds the signal engine.",
+  "time_note": "Binance announcements use the publish time as the event time; maintenance windows in titles are not read (v1).",
+  "windows": [
+   "-60m",
+   "+5m",
+   "+15m",
+   "+1h",
+   "+4h",
+   "+24h"
+  ],
+  "minimums": {
+   "cpi": 12,
+   "nfp": 12,
+   "ppi": 12,
+   "fomc_decision": 8,
+   "fomc_press": 8,
+   "binance_listing": 12,
+   "binance_news": 12,
+   "binance_maintenance": 12,
+   "binance_delisting": 12
+  },
+  "records_total": 4,
+  "status": "RECORDED",
+  "last_announcement_run": {
+   "new": 4,
+   "read": 4,
+   "run_at": "2026-12-16T14:00:00Z",
+   "status": "AVAILABLE"
+  },
+  "summary": [
+   {
+    "event_type": "binance_maintenance",
+    "market": "BNBUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_maintenance",
+    "market": "BTCUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_maintenance",
+    "market": "DOGEUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_maintenance",
+    "market": "ETHUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_maintenance",
+    "market": "SOLUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_maintenance",
+    "market": "XAUUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_maintenance",
+    "market": "XRPUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_news",
+    "market": "BNBUSDT",
+    "window": "+1h",
+    "n": 2,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 2,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_news",
+    "market": "BTCUSDT",
+    "window": "+1h",
+    "n": 2,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 2,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_news",
+    "market": "DOGEUSDT",
+    "window": "+1h",
+    "n": 2,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 2,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_news",
+    "market": "ETHUSDT",
+    "window": "+1h",
+    "n": 2,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 2,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_news",
+    "market": "SOLUSDT",
+    "window": "+1h",
+    "n": 2,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 2,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_news",
+    "market": "XAUUSDT",
+    "window": "+1h",
+    "n": 2,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 2,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "binance_news",
+    "market": "XRPUSDT",
+    "window": "+1h",
+    "n": 2,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 2,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "ppi",
+    "market": "BNBUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "ppi",
+    "market": "BTCUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "ppi",
+    "market": "DOGEUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "ppi",
+    "market": "ETHUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "ppi",
+    "market": "SOLUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "ppi",
+    "market": "XAUUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   },
+   {
+    "event_type": "ppi",
+    "market": "XRPUSDT",
+    "window": "+1h",
+    "n": 1,
+    "minimum": 12,
+    "average_1h_range": "0.020000000000",
+    "baseline_median": "0.020000000000",
+    "baseline_n": 1,
+    "status": "too few to conclude (need 12)"
+   }
+  ],
+  "events": [
+   {
+    "anchor_minute_utc": "2026-12-15T13:30:00Z",
+    "calendar_sha256": "0303030303030303030303030303030303030303030303030303030303030303",
+    "calendar_version": "event-calendar-v1",
+    "event_id": "ppi-2026-12-15",
+    "event_time_utc": "2026-12-15T13:30:00Z",
+    "event_type": "ppi",
+    "impact": "medium",
+    "markets": {
+     "BNBUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/ppi-2026-12-15/BNBUSDT_1h.json.gz",
+       "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/ppi-2026-12-15/BNBUSDT_1m.json.gz",
+       "sha256": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "BTCUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/ppi-2026-12-15/BTCUSDT_1h.json.gz",
+       "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/ppi-2026-12-15/BTCUSDT_1m.json.gz",
+       "sha256": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "DOGEUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/ppi-2026-12-15/DOGEUSDT_1h.json.gz",
+       "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/ppi-2026-12-15/DOGEUSDT_1m.json.gz",
+       "sha256": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "ETHUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/ppi-2026-12-15/ETHUSDT_1h.json.gz",
+       "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/ppi-2026-12-15/ETHUSDT_1m.json.gz",
+       "sha256": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "SOLUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/ppi-2026-12-15/SOLUSDT_1h.json.gz",
+       "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/ppi-2026-12-15/SOLUSDT_1m.json.gz",
+       "sha256": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "XAUUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/ppi-2026-12-15/XAUUSDT_1h.json.gz",
+       "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/ppi-2026-12-15/XAUUSDT_1m.json.gz",
+       "sha256": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "XRPUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/ppi-2026-12-15/XRPUSDT_1h.json.gz",
+       "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/ppi-2026-12-15/XRPUSDT_1m.json.gz",
+       "sha256": "2121212121212121212121212121212121212121212121212121212121212121"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     }
+    },
+    "name": "Producer Price Index (PPI)",
+    "record_version": "event-reaction-v1",
+    "recorded_at": "2026-12-16T14:00:00Z",
+    "source": "calendar",
+    "time_basis": "official_schedule"
+   },
+   {
+    "affects": [
+     "BTCUSDT",
+     "ETHUSDT"
+    ],
+    "anchor_minute_utc": "2026-12-15T09:00:00Z",
+    "event_id": "binance-cccccccccccccccccccccccccccccccc",
+    "event_time_utc": "2026-12-15T09:00:00Z",
+    "event_type": "binance_news",
+    "markets": {
+     "BNBUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/BNBUSDT_1h.json.gz",
+       "sha256": "3838383838383838383838383838383838383838383838383838383838383838"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/BNBUSDT_1m.json.gz",
+       "sha256": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "BTCUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/BTCUSDT_1h.json.gz",
+       "sha256": "3838383838383838383838383838383838383838383838383838383838383838"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/BTCUSDT_1m.json.gz",
+       "sha256": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "DOGEUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/DOGEUSDT_1h.json.gz",
+       "sha256": "3838383838383838383838383838383838383838383838383838383838383838"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/DOGEUSDT_1m.json.gz",
+       "sha256": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "ETHUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/ETHUSDT_1h.json.gz",
+       "sha256": "3838383838383838383838383838383838383838383838383838383838383838"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/ETHUSDT_1m.json.gz",
+       "sha256": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "SOLUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/SOLUSDT_1h.json.gz",
+       "sha256": "3838383838383838383838383838383838383838383838383838383838383838"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/SOLUSDT_1m.json.gz",
+       "sha256": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "XAUUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/XAUUSDT_1h.json.gz",
+       "sha256": "3838383838383838383838383838383838383838383838383838383838383838"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/XAUUSDT_1m.json.gz",
+       "sha256": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "XRPUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/XRPUSDT_1h.json.gz",
+       "sha256": "3838383838383838383838383838383838383838383838383838383838383838"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-cccccccccccccccccccccccccccccccc/XRPUSDT_1m.json.gz",
+       "sha256": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     }
+    },
+    "name": "Binance Futures Will Update Leverage and Margin Tiers of BTCUSDT and ETHUSDT Perpetual Contracts",
+    "record_version": "event-reaction-v1",
+    "recorded_at": "2026-12-16T14:00:00Z",
+    "source": "binance",
+    "tag": "markets",
+    "tag_rule_version": "announcement-tags-v2",
+    "time_note": "Binance announcements use the publish time as the event time; maintenance windows in titles are not read (v1)."
+   },
+   {
+    "affects": [
+     "USDⓈ-M — coins not named, open to check"
+    ],
+    "anchor_minute_utc": "2026-12-15T07:00:00Z",
+    "event_id": "binance-dddddddddddddddddddddddddddddddd",
+    "event_time_utc": "2026-12-15T07:00:00Z",
+    "event_type": "binance_news",
+    "markets": {
+     "BNBUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/BNBUSDT_1h.json.gz",
+       "sha256": "5656565656565656565656565656565656565656565656565656565656565656"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/BNBUSDT_1m.json.gz",
+       "sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "BTCUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/BTCUSDT_1h.json.gz",
+       "sha256": "5656565656565656565656565656565656565656565656565656565656565656"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/BTCUSDT_1m.json.gz",
+       "sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "DOGEUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/DOGEUSDT_1h.json.gz",
+       "sha256": "5656565656565656565656565656565656565656565656565656565656565656"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/DOGEUSDT_1m.json.gz",
+       "sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "ETHUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/ETHUSDT_1h.json.gz",
+       "sha256": "5656565656565656565656565656565656565656565656565656565656565656"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/ETHUSDT_1m.json.gz",
+       "sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "SOLUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/SOLUSDT_1h.json.gz",
+       "sha256": "5656565656565656565656565656565656565656565656565656565656565656"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/SOLUSDT_1m.json.gz",
+       "sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "XAUUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/XAUUSDT_1h.json.gz",
+       "sha256": "5656565656565656565656565656565656565656565656565656565656565656"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/XAUUSDT_1m.json.gz",
+       "sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "XRPUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/XRPUSDT_1h.json.gz",
+       "sha256": "5656565656565656565656565656565656565656565656565656565656565656"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-dddddddddddddddddddddddddddddddd/XRPUSDT_1m.json.gz",
+       "sha256": "6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     }
+    },
+    "name": "Binance Futures Will Update Leverage and Margin Tiers of Multiple USDⓈ-M Perpetual Contracts",
+    "record_version": "event-reaction-v1",
+    "recorded_at": "2026-12-16T14:00:00Z",
+    "source": "binance",
+    "tag": "usdm_unnamed",
+    "tag_rule_version": "announcement-tags-v2",
+    "time_note": "Binance announcements use the publish time as the event time; maintenance windows in titles are not read (v1)."
+   },
+   {
+    "affects": [
+     "all USDⓈ-M"
+    ],
+    "anchor_minute_utc": "2026-12-15T02:00:00Z",
+    "event_id": "binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "event_time_utc": "2026-12-15T02:00:30Z",
+    "event_type": "binance_maintenance",
+    "markets": {
+     "BNBUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/BNBUSDT_1h.json.gz",
+       "sha256": "7474747474747474747474747474747474747474747474747474747474747474"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/BNBUSDT_1m.json.gz",
+       "sha256": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "BTCUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/BTCUSDT_1h.json.gz",
+       "sha256": "7474747474747474747474747474747474747474747474747474747474747474"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/BTCUSDT_1m.json.gz",
+       "sha256": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "DOGEUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/DOGEUSDT_1h.json.gz",
+       "sha256": "7474747474747474747474747474747474747474747474747474747474747474"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/DOGEUSDT_1m.json.gz",
+       "sha256": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "ETHUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ETHUSDT_1h.json.gz",
+       "sha256": "7474747474747474747474747474747474747474747474747474747474747474"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ETHUSDT_1m.json.gz",
+       "sha256": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "SOLUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/SOLUSDT_1h.json.gz",
+       "sha256": "7474747474747474747474747474747474747474747474747474747474747474"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/SOLUSDT_1m.json.gz",
+       "sha256": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "XAUUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/XAUUSDT_1h.json.gz",
+       "sha256": "7474747474747474747474747474747474747474747474747474747474747474"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/XAUUSDT_1m.json.gz",
+       "sha256": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     },
+     "XRPUSDT": {
+      "anchor_open": "100",
+      "baseline": {
+       "hours_excluded_event": 0,
+       "hours_missing": 0,
+       "hours_unchecked": 8,
+       "hours_used": 8,
+       "median_1h_range": "0.020000000000",
+       "status": "AVAILABLE"
+      },
+      "raw_1h": {
+       "bytes": 102399,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/XRPUSDT_1h.json.gz",
+       "sha256": "7474747474747474747474747474747474747474747474747474747474747474"
+      },
+      "raw_1m": {
+       "bytes": 130500,
+       "file": "raw/binance-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/XRPUSDT_1m.json.gz",
+       "sha256": "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b"
+      },
+      "status": "COMPLETE",
+      "windows": {
+       "+15m": {
+        "candles": 15,
+        "expected": 15,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+1h": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+24h": {
+        "candles": 1440,
+        "expected": 1440,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+4h": {
+        "candles": 240,
+        "expected": 240,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "+5m": {
+        "candles": 5,
+        "expected": 5,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       },
+       "-60m": {
+        "candles": 60,
+        "expected": 60,
+        "range": "0.020000000000",
+        "return": "0.000000000000",
+        "status": "COMPLETE"
+       }
+      }
+     }
+    },
+    "name": "Binance Futures Scheduled System Maintenance",
+    "record_version": "event-reaction-v1",
+    "recorded_at": "2026-12-16T14:00:00Z",
+    "source": "binance",
+    "tag": "all_usdm",
+    "tag_rule_version": "announcement-tags-v2",
+    "time_note": "Binance announcements use the publish time as the event time; maintenance windows in titles are not read (v1)."
+   }
+  ],
+  "authority": {
+   "qualification_authorized": false,
+   "approval_authorized": false,
+   "execution_authorized": false
+  }
+ },
+ "reactionsEmpty": {
+  "label": "RESEARCH — News, not evidence",
+  "descriptive_only": true,
+  "note": "Averages are shown with n only; no verdict, no trading rule, nothing feeds the signal engine.",
+  "time_note": "Binance announcements use the publish time as the event time; maintenance windows in titles are not read (v1).",
+  "windows": [
+   "-60m",
+   "+5m",
+   "+15m",
+   "+1h",
+   "+4h",
+   "+24h"
+  ],
+  "minimums": {
+   "cpi": 12,
+   "nfp": 12,
+   "ppi": 12,
+   "fomc_decision": 8,
+   "fomc_press": 8,
+   "binance_listing": 12,
+   "binance_news": 12,
+   "binance_maintenance": 12,
+   "binance_delisting": 12
+  },
+  "records_total": 0,
+  "status": "NO_RECORDS_YET",
+  "last_announcement_run": null,
+  "summary": [],
+  "events": [],
+  "authority": {
+   "qualification_authorized": false,
+   "approval_authorized": false,
+   "execution_authorized": false
+  }
+ }
+}

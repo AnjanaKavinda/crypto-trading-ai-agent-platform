@@ -107,6 +107,7 @@ import { markerStrategyOptions, parseStrategyKey, timeframeMismatch, verdictBann
 import { movePane, niceTicks, orderedPanes, PANE_DEFINITIONS, paneRange } from "./chart-panes.mjs";
 import { plainReading } from "./plain-reading.mjs";
 import { boxOnChart, drawSignalBox } from "./signal-box.mjs";
+import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
 
 const EDUCATION = Object.freeze({
   "ema-20": {
@@ -801,6 +802,8 @@ globalThis.document?.addEventListener("keydown", (event) => {
 // #516 signal position boxes: the position of the signal opened in the
 // Signals panel (GET /api/signals/{id}/position), drawn on the main chart.
 const signalBox = { view: null };
+// #516 event calendar: the events module (chip, card, reactions, reminder, markers).
+let events = null;
 const markerState = { response: null, error: null, selected: 0, accountSize: null, riskPct: null, onSelect: null, choice: null };
 
 function currentMarkers(snapshot, preferences) {
@@ -1701,6 +1704,28 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         const openIndex = new Map(allCandles.map(({ source }, index) => [Date.parse(source.open_time), index]));
         drawSignalBox(svg, signalBox.view, { svgNode, clipUrl, priceY: g.priceY, right: width, spacing: g.spacing, formatPrice,
           openX: (time) => { const index = openIndex.get(Date.parse(time)); return index === undefined ? null : xOfIndex(index); } });
+      }
+      if (events) {
+        const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };
+        events.chartChanged(chart);
+        const markers = events.markers(chart);
+        if (markers.length) {
+          // A time inside (or after) the loaded candles, on the chart's own time scale.
+          const opens = allCandles.map(({ source }) => Date.parse(source.open_time));
+          const xOfTime = (ms) => {
+            if (!opens.length || !(ms >= opens[0])) return null;
+            let lo = 0;
+            let hi = opens.length - 1;
+            while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (opens[mid] <= ms) lo = mid; else hi = mid - 1; }
+            const end = lo + 1 < opens.length ? opens[lo + 1] : opens[lo] + timeframeMs;
+            const logical = ms >= end ? lo + 0.5 + (ms - end) / timeframeMs : lo - 0.5 + (ms - opens[lo]) / (end - opens[lo]);
+            // The scale maps whole indexes reliably (a half index reads 0): whole index + fraction x spacing.
+            const whole = Math.floor(logical);
+            const x = g.chart?.timeScale().logicalToCoordinate(whole);
+            return x === null || x === undefined || !Number.isFinite(x) ? null : x + (logical - whole) * g.spacing;
+          };
+          drawEventMarkers(svg, markers, { svgNode, clipUrl, xOfTime, width, height, tipHost: host.stage });
+        }
       }
     }
     if (ctx.layer || footprintLayer) {
@@ -3374,6 +3399,7 @@ export async function mountCharts({ desk }) {
     setSignals,
     onPosition: (view) => { signalBox.view = view; MAIN_CHART.host?.redraw(); },
   });
+  events = mountEvents({ document, onMarkers: () => MAIN_CHART.host?.redraw() });
   refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
