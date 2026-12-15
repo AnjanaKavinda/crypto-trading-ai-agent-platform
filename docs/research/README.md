@@ -1822,3 +1822,44 @@ change (tick size, margin tiers, leverage, funding, settlement, contract
 specifications, delisting or launch of contracts) that names no pair; else
 `none of yours`. `TRADING_PLATFORM_ANNOUNCEMENTS=disabled` turns the read off.
 News — not evidence.
+
+### Forward event-reaction log (PR 3, descriptive only)
+
+`owner-answer:event-impact-analysis`. The daily check (`daily-check`, folder
+`--events-data`, default `research-data/events`) adds two lines: the Binance
+announcement capture and the event reactions. Nothing here is evidence for a
+strategy: no trial-ledger entry, no trading rule, nothing feeds the signal engine.
+
+- **Announcement capture.** Every announcement read is appended once (by code) to
+  `announcements.jsonl` with its tags and `tag_rule_version`, so items that scroll
+  off Binance's newest-20 lists stay logged. Each run adds a line to
+  `announcement-runs.jsonl`; an unavailable reader is recorded with its reason
+  (best-effort, never a PROBLEM) and no item is invented.
+- **Events.** Every active calendar event, and every captured announcement tagged
+  `markets`, `all_usdm` or `usdm_unnamed`, once its time + 24 h + 15 min has
+  passed. **Binance announcements use the publish time as the event time; v1 does
+  not read maintenance windows out of titles.** T is the event time floored to the
+  minute.
+- **Prices.** Public Binance USDⓈ-M klines (no key) for BTCUSDT, ETHUSDT, SOLUSDT,
+  XRPUSDT, BNBUSDT, DOGEUSDT and XAUUSDT: 1m from T − 60 m to T + 24 h (1,500
+  candles, one request per market) and 1h for the baseline. Each raw response is
+  stored gzip-compressed under `raw/<event id>/` with the sha256 of the raw bytes.
+- **Windows** (Decimal; the anchor is the open of the candle at T): `-60m` return
+  anchor / open(T − 60 m) − 1 and range over [T − 60 m, T); `+5m`, `+15m`, `+1h`,
+  `+4h`, `+24h` return close(T + k − 1 m) / anchor − 1 and range over [T, T + k).
+  Ranges are (high − low) / anchor. A window with any missing candle is
+  `INCOMPLETE` with the reason; nothing is filled or estimated.
+- **Baseline ("normal hour").** The median (high − low) / open of the 1h candles at
+  the same weekday and UTC hour in the previous 8 weeks, leaving out hours within
+  ± 2 h of a calendar event. Hours before the calendar's coverage (2026-12-15)
+  cannot be checked for events; they are used and counted as `hours_unchecked`.
+- **Idempotent, catch-up.** One line per event in `reactions.jsonl`; a rerun never
+  duplicates. A fetch failure writes nothing for that event (retried next run) and
+  never stops the others. At most 25 events per run; the rest stay pending.
+  The report line gives done, pending, incomplete and failed.
+- **Summary.** `GET /api/research/events/reactions[?event_type=&limit=]`: per event
+  type and market, n (events with a complete +1h window), the average +1h range,
+  the median of the per-event baselines, and "too few to conclude (need N)" below
+  the minimums: 12 for `cpi`, `nfp`, `ppi` and each Binance category; 8 for
+  `fomc_decision` and `fomc_press`. Averages always come with n; there is no
+  verdict. A log line that does not validate fails closed (422).

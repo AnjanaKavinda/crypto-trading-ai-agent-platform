@@ -23,6 +23,13 @@ tagged with the owner's markets (``research/announcements.py``). It is read
 live, cached in memory for a few minutes, and always answers 200: a failure is
 ``status: UNAVAILABLE`` with the reason, so it never blocks anything else.
 ``TRADING_PLATFORM_ANNOUNCEMENTS=disabled`` turns the outbound read off.
+
+``GET /api/research/events/reactions`` (PR 3) summarises the forward
+event-reaction log the daily check writes under ``<research root>/events``
+(``research/event_reactions.py``): per event type and market, n, the average
++1h range, the median of the per-event baselines and "too few to conclude
+(need N)" below the owner's minimums. Averages always come with n; there is no
+verdict. Read-only; a log line that does not validate fails closed (422).
 """
 
 from __future__ import annotations
@@ -30,13 +37,20 @@ from __future__ import annotations
 import os
 import time
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
-from trading_platform_api.research import announcements, event_calendar
+from trading_platform_api.futures_api import ROOT_ENV
+from trading_platform_api.research import (
+    announcements,
+    event_calendar,
+    event_reactions,
+)
 from trading_platform_api.research.announcements import (
     Announcement,
     AnnouncementsUnavailable,
@@ -67,6 +81,21 @@ ANNOUNCEMENTS_FAILURE_TTL_SECONDS = 120.0
 DEFAULT_ANNOUNCEMENTS = 50
 # (expires at, monotonic clock) -> the last read: items or the failure.
 _ANNOUNCEMENTS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+EVENTS_FOLDER = "events"
+# owner-answer:event-calendar-defaults (b): minimum n before any summary is
+# more than "too few to conclude".
+REACTION_MINIMUMS = {
+    "cpi": 12,
+    "nfp": 12,
+    "ppi": 12,
+    "fomc_decision": 8,
+    "fomc_press": 8,
+    **{f"binance_{category}": 12 for category in announcements.CATALOGS.values()},
+}
+REACTION_WINDOW = "+1h"
+DEFAULT_REACTION_EVENTS = 20
 
 
 def announcement_client() -> httpx.AsyncClient:
@@ -231,6 +260,104 @@ async def read_announcements() -> dict[str, Any]:
     return result
 
 
+def _reaction_error(detail: str) -> StrategySignalApiError:
+    return StrategySignalApiError(
+        status=422,
+        code="EVENT_REACTIONS_INVALID",
+        title="Event reactions unavailable",
+        detail=f"The event-reaction log failed validation; nothing is served ({detail}).",
+    )
+
+
+def _number(value: Any, where: str) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise _reaction_error(f"{where}: not a number") from exc
+    if not number.is_finite():
+        raise _reaction_error(f"{where}: not a number")
+    return number
+
+
+def reactions_view(
+    records: list[dict[str, Any]],
+    last_run: dict[str, Any] | None,
+    limit: int,
+    event_type: str | None,
+) -> dict[str, Any]:
+    groups: dict[tuple[str, str], dict[str, list[Decimal]]] = {}
+    for record in records:
+        if record.get("record_version") != event_reactions.RECORD_VERSION:
+            raise _reaction_error("unknown record_version")
+        kind, event_id, markets = (
+            record.get("event_type"),
+            record.get("event_id"),
+            record.get("markets"),
+        )
+        if not isinstance(kind, str) or not isinstance(event_id, str):
+            raise _reaction_error("a record without event_type or event_id")
+        if not isinstance(markets, dict):
+            raise _reaction_error(f"{event_id}: no markets")
+        for market, data in markets.items():
+            if market not in announcements.MARKETS or not isinstance(data, dict):
+                raise _reaction_error(f"{event_id}: unknown market {market!r}")
+            window = (data.get("windows") or {}).get(REACTION_WINDOW) or {}
+            if window.get("status") != "COMPLETE":
+                continue
+            group = groups.setdefault((kind, market), {"ranges": [], "baselines": []})
+            group["ranges"].append(_number(window.get("range"), f"{event_id} {market}"))
+            baseline = data.get("baseline") or {}
+            if baseline.get("status") == "AVAILABLE":
+                group["baselines"].append(
+                    _number(baseline.get("median_1h_range"), f"{event_id} {market}")
+                )
+    summary = []
+    for (kind, market), group in sorted(groups.items()):
+        n = len(group["ranges"])
+        minimum = REACTION_MINIMUMS.get(kind)
+        enough = minimum is not None and n >= minimum
+        summary.append(
+            {
+                "event_type": kind,
+                "market": market,
+                "window": REACTION_WINDOW,
+                "n": n,
+                "minimum": minimum,
+                "average_1h_range": event_reactions.decimal_text(
+                    sum(group["ranges"], Decimal(0)) / n
+                ),
+                "baseline_median": None
+                if not group["baselines"]
+                else event_reactions.decimal_text(
+                    event_reactions.median(group["baselines"])
+                ),
+                "baseline_n": len(group["baselines"]),
+                "status": f"descriptive, n = {n} (minimum {minimum})"
+                if enough
+                else f"too few to conclude (need {minimum})",
+            }
+        )
+    chosen = [r for r in records if event_type is None or r["event_type"] == event_type]
+    if event_type is not None:
+        summary = [g for g in summary if g["event_type"] == event_type]
+    recent = sorted(chosen, key=lambda r: str(r.get("event_time_utc")), reverse=True)
+    return {
+        "label": LABEL,
+        "descriptive_only": True,
+        "note": "Averages are shown with n only; no verdict, no trading rule, "
+        "nothing feeds the signal engine.",
+        "time_note": event_reactions.TIME_NOTE,
+        "windows": ["-60m"] + [name for name, _ in event_reactions.WINDOWS],
+        "minimums": REACTION_MINIMUMS,
+        "records_total": len(records),
+        "status": "RECORDED" if records else "NO_RECORDS_YET",
+        "last_announcement_run": last_run,
+        "summary": summary,
+        "events": recent[:limit],
+        "authority": _AUTHORITY,
+    }
+
+
 def create_events_router() -> APIRouter:
     router = APIRouter(prefix="/api/research/events", tags=["events"])
 
@@ -274,6 +401,34 @@ def create_events_router() -> APIRouter:
         else:
             result = await read_announcements()
             content = {**base, **result, "items": result["items"][:limit]}
+        return JSONResponse(content, headers={"Cache-Control": "no-store"})
+
+    @router.get("/reactions")
+    async def reactions(
+        request: Request,
+        limit: int = Query(default=DEFAULT_REACTION_EVENTS, ge=0, le=MAX_LIMIT),
+        event_type: str | None = Query(default=None, max_length=40),
+    ) -> JSONResponse:
+        _local_only(request)
+        raw_root = os.environ.get(ROOT_ENV)
+        if not raw_root:
+            raise StrategySignalApiError(
+                status=503,
+                code="EVENT_REACTIONS_NOT_CONFIGURED",
+                title="Event reactions unavailable",
+                detail=f"Set {ROOT_ENV} to the research data folder.",
+            )
+        folder = Path(raw_root) / EVENTS_FOLDER
+        try:
+            records = event_reactions.read_jsonl(
+                folder / event_reactions.REACTIONS_FILE
+            )
+            runs = event_reactions.read_jsonl(
+                folder / event_reactions.ANNOUNCEMENT_RUNS_FILE
+            )
+        except (OSError, ValueError) as exc:
+            raise _reaction_error(str(exc)) from exc
+        content = reactions_view(records, runs[-1] if runs else None, limit, event_type)
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
     return router
