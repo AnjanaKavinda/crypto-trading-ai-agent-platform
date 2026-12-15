@@ -1269,3 +1269,20 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .event-tip { position: absolute; z-index: 5; width: 280px; transform: translateY(-100%); padding: .45rem .55rem; border-radius: .4rem; border: 1px solid #f59e0b; background: #0b1220; color: #e2e8f0; font: 11px/1.45 "JetBrains Mono", ui-monospace, monospace; pointer-events: none; display: grid; gap: .1rem; }
 .event-tip[data-kind="binance"] { border-color: #60a5fa; }
 .event-tip[hidden] { display: none; }
+/* #516 follow-up: where the details drawer is hidden (Futures, gold, 3 panels)
+   the Events card sits under the DOM ladder and Time & Sales; nothing else moves. */
+.events-side { display: none; min-width: 0; }
+.charts-workspace.order-flow-desk[data-events-side="true"] .events-side:not(:empty) { display: block; }
+.events-side .events-card { padding: .6rem; max-height: 560px; overflow-y: auto; }
+.events-side .events-card .card-title { font-size: .9rem; }
+@media (min-width: 1401px) {
+  .charts-workspace.order-flow-desk[data-events-side="true"] .charts-grid { grid-template-rows: auto 1fr; }
+  .charts-workspace.order-flow-desk[data-events-side="true"] .of-main { grid-row: 1 / span 2; }
+  .charts-workspace.order-flow-desk[data-events-side="true"] .drawing-tools { grid-row: 1 / span 2; align-self: start; }
+  /* The card takes the height the chart column leaves beside it (scrolling inside), so it adds none. */
+  .charts-workspace.order-flow-desk[data-events-side="true"] .events-side { grid-column: 3; grid-row: 2; align-self: stretch; position: relative; min-height: 220px; }
+  .charts-workspace.order-flow-desk[data-events-side="true"] .events-side .events-card { position: absolute; inset: 0; max-height: none; }
+}
+@media (max-width: 1400px) {
+  .charts-workspace.order-flow-desk[data-events-side="true"] .events-side { grid-column: 2; }
+}

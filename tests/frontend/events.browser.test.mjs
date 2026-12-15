@@ -56,19 +56,19 @@ test.after(async () => {
 });
 
 // events: (name, url) => [status, body] for /api/research/events/<name>.
-async function openDesk({ events }) {
+async function openDesk({ events, market = "spot" }) {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   page.setDefaultTimeout(15_000);
   const requests = [];
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(() => {
+  await page.addInitScript((chosen) => {
     if (sessionStorage.getItem("seeded")) return;
     localStorage.setItem("spot-research.desk-selection.v1", JSON.stringify({ instrumentId: "BTC-USDT-SPOT", timeframe: "1h" }));
-    localStorage.setItem("spot-research.desk-market.v1", "spot");
+    localStorage.setItem("spot-research.desk-market.v1", chosen);
     localStorage.setItem("spot-research.auto-refresh.v1", "off");
     sessionStorage.setItem("seeded", "1");
-  });
+  }, market);
   await page.route(`${API}/**`, (route) => {
     const url = new URL(route.request().url());
     requests.push({ method: route.request().method(), path: url.pathname, search: url.search });
@@ -87,7 +87,7 @@ async function openDesk({ events }) {
     return json({ code: "FORWARD_STRATEGY_NOT_REGISTERED" }, 404);
   });
   await page.goto(`${origin}/#charts`);
-  await page.locator("#chart-container svg.chart-overlay").waitFor();
+  if (market === "spot") await page.locator("#chart-container svg.chart-overlay").waitFor();
   return { page, requests, errors };
 }
 
@@ -198,5 +198,31 @@ test("before the API is rebuilt: short 'not available yet' lines, no errors, no 
     assert.deepEqual(second.errors, []);
   } finally {
     await second.page.close();
+  }
+});
+
+test("Futures and 3 panels: the same Events card sits under the DOM ladder and Time & Sales; Spot Single keeps it in the details column", async () => {
+  // SYNTHETIC: no Futures research routes are served here, so the Futures chart is blocked; the card still shows.
+  const { page, errors } = await openDesk({ events: served(), market: "futures" });
+  try {
+    await page.waitForFunction(() => document.querySelector("#charts-workspace")?.dataset.view === "futures");
+    const card = page.locator("#events-side > #events-card");
+    await card.waitFor();
+    assert.equal(await page.locator("#events-card").count(), 1, "one card, moved, not copied");
+    await page.locator("#events-upcoming").waitFor();
+    const [ladder, events] = [await page.locator("#ladder-slot").boundingBox(), await card.boundingBox()];
+    assert.ok(events.width > 100 && Math.abs(events.x - ladder.x) < 1 && events.y >= ladder.y + ladder.height, JSON.stringify({ ladder, events }));
+    assert.match(await card.innerText(), /Upcoming[\s\S]*Producer Price Index \(PPI\)[\s\S]*Binance announcements[\s\S]*News — not evidence/);
+    await page.locator("#of-market [data-market=spot]").click();
+    await page.waitForFunction(() => document.querySelector("#chart-drawer")?.firstElementChild?.id === "events-card");
+    assert.ok(await page.locator("#chart-drawer > #events-card").isVisible());
+    await page.locator("#layout-switch [data-layout=panels]").click();
+    await page.locator("#events-side > #events-card").waitFor();
+    assert.ok(await page.locator("#events-card").isVisible(), "3 panels on Spot");
+    await page.locator("#layout-switch [data-layout=single]").click();
+    await page.waitForFunction(() => document.querySelector("#chart-drawer")?.firstElementChild?.id === "events-card");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
   }
 });
