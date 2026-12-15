@@ -224,6 +224,23 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
     renderToggle();
     onMarkers();
   });
+  // The Events card sits in the details drawer (Spot, Single); where the
+  // drawer is hidden by design (Futures, gold, 3 panels) the same card moves
+  // under the DOM ladder and Time & Sales.
+  const placeCard = () => {
+    const card = $("events-card");
+    const workspace = $("charts-workspace");
+    const drawer = $("chart-drawer");
+    const side = $("events-side");
+    if (!card || !workspace || !drawer || !side) return;
+    const besideLadder = workspace.dataset.view !== "spot" || workspace.dataset.layout === "panels";
+    if (besideLadder && card.parentElement !== side) side.append(card);
+    else if (!besideLadder && card.parentElement !== drawer) drawer.prepend(card);
+    workspace.dataset.eventsSide = String(besideLadder);
+  };
+  placeCard();
+  const workspace = $("charts-workspace");
+  if (workspace && typeof MutationObserver === "function") new MutationObserver(placeCard).observe(workspace, { attributes: true, attributeFilter: ["data-view", "data-layout"] });
   renderAll();
   void load();
   setInterval(() => { void load(); }, REFRESH_MS);
