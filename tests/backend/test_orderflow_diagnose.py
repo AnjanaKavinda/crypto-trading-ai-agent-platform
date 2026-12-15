@@ -274,3 +274,39 @@ def test_kline_loader_refuses_2024_rows(tmp_path: Path) -> None:
     write_data(tmp_path)  # SYNTHETIC rows dated 2025-2026
     with pytest.raises(StudyError, match="at or after 2024-01-01"):
         od.kline_levels(tmp_path, "BTCUSDT")
+
+
+def _end_of_data(base_doc: dict, index: int, exit_ms: int, reason: str) -> None:
+    """SYNTHETIC: event ``index``'s 1x and 1.5x trades closed at ``exit_ms``."""
+    for key in (f"{COIN}:1x", f"{COIN}:1.5x"):
+        base_doc["trades"][key][index].update(exit_ms=exit_ms, reason=reason)
+
+
+def test_end_of_data_close_is_kept_and_a_later_exit_refuses(tmp_path: Path) -> None:
+    # Event 13 (strong tier, net +0.01) is still open when the cut data end:
+    # the replay closes it at 2024-01-01 00:00 UTC with END_OF_SET.
+    events_doc, base_doc, levels = synthetic()
+    _end_of_data(base_doc, 13, od.END_MS, od.END_OF_DATA)
+    shas = write(tmp_path / "a", events_doc, base_doc)
+    json_path, md_path, _digest = run(tmp_path / "a", levels, shas)
+    body = json.loads(json_path.read_text())
+    assert body["inputs"]["events_read"] == 18
+    assert body["inputs"]["closed_at_end_of_data"]["1x"] == 1
+    assert body["inputs"]["closed_at_end_of_data"]["1.5x"] == 1
+    power = body["power_check"]
+    assert power["trades"]["all"]["trades"] == 5
+    book = power["book_1x_approximation"]
+    assert book["daily_observations"] == 1095  # realised on 2023-12-31, not lost
+    expected = D(1000) * (1 + D("0.01") / 6) ** 3
+    assert abs(D(book["final_equity_usdt"]) - expected) < D("1e-20")
+    assert "END_OF_SET" in md_path.read_text()
+    # An exit after 2024-01-01 00:00, or a 00:00 exit that is not the
+    # end-of-data close, still refuses.
+    for exit_ms, reason in ((od.END_MS + HOUR_MS, od.END_OF_DATA), (od.END_MS, "X")):
+        events_doc, base_doc, levels = synthetic()
+        _end_of_data(base_doc, 13, exit_ms, reason)
+        out = tmp_path / f"b{exit_ms}{reason}"
+        shas = write(out, events_doc, base_doc)
+        with pytest.raises(StudyError, match="sealed rows are refused"):
+            run(out, levels, shas)
+        assert not (out / "diagnostics").exists()

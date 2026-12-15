@@ -54,6 +54,7 @@ GRADUATION_SHA256 = "ae26576ede75be6bf80bfb378010699d3e12e8dc84d65a9730d81b6a4f1
 CAPITAL = D(1000)
 SLEEVE = D(6)  # one sixth of equity per coin
 DAY_MS = 24 * HOUR_MS
+END_OF_DATA = "END_OF_SET"  # the replay's close of a trade open when the data end
 FOLDER = "diagnostics"
 NAME = "absorption-diagnostic"
 YEARS = tuple(str(y) for y in ofs.YEARS)
@@ -105,6 +106,16 @@ def kline_levels(root: Path, coin: str) -> dict[int, ofs.Level]:
         raise StudyError(f"{coin} klines_1h: holds a row at or after 2024-01-01")
     levels, _bars = ofs.hourly(root, coin, {"klines_1h": check}, END_MS)
     return levels
+
+
+def _exit_inside(trade: dict[str, Any]) -> bool:
+    """An exit inside 2021-2023, or the replay's end-of-data close of a trade
+    still open when the cut data end (exit time exactly 2024-01-01 00:00 UTC,
+    reason END_OF_SET); any later exit refuses."""
+    leave = int(trade["exit_ms"])
+    if START_MS <= leave < END_MS:
+        return True
+    return leave == END_MS and trade.get("reason") == END_OF_DATA
 
 
 def _cell() -> dict[str, Any]:
@@ -175,10 +186,13 @@ def join(
             continue
         entry, leave = int(trade["entry_ms"]), int(trade["exit_ms"])
         other = wider.get((coin, close_ms))
-        if not all(
-            START_MS <= ms < END_MS
-            for ms in (close_ms, entry, leave)
-            + (() if other is None else (int(other["exit_ms"]),))
+        if not (
+            START_MS <= close_ms < END_MS
+            and START_MS <= entry < END_MS
+            and all(
+                _exit_inside(item)
+                for item in (trade, *(() if other is None else (other,)))
+            )
         ):
             raise StudyError(f"{where}: outside 2021-2023 (sealed rows are refused)")
         level = levels[coin].get(close_ms - HOUR_MS)
@@ -205,6 +219,12 @@ def join(
                 "net_1_5x": None if other is None else D(other["net"]),
                 "entry_ms": entry,
                 "exit_ms": leave,
+                # An end-of-data close at 2024-01-01 00:00 is realised on 2023-12-31.
+                "exit_day_ms": (leave - 1 if leave == END_MS else leave)
+                - (leave - 1 if leave == END_MS else leave) % DAY_MS,
+                "end_of_data_1x": trade.get("reason") == END_OF_DATA,
+                "end_of_data_1_5x": other is not None
+                and other.get("reason") == END_OF_DATA,
                 "values": {
                     f: None if event.get(f) is None else D(event[f])
                     for f in ofs.FEATURES
@@ -358,7 +378,7 @@ def power_check(rows: list[dict[str, Any]], record: dict[str, Any]) -> dict[str,
         }
     by_day: dict[int, Decimal] = {}
     for r in selected:
-        day = r["exit_ms"] - r["exit_ms"] % DAY_MS
+        day = r["exit_day_ms"]
         by_day[day] = by_day.get(day, D(0)) + r["net"] / SLEEVE
     equity = [CAPITAL]
     for day in range(START_MS, END_MS, DAY_MS):
@@ -376,7 +396,7 @@ def power_check(rows: list[dict[str, Any]], record: dict[str, Any]) -> dict[str,
         day
         for r in selected
         for day in range(
-            r["entry_ms"] - r["entry_ms"] % DAY_MS, r["exit_ms"] + 1, DAY_MS
+            r["entry_ms"] - r["entry_ms"] % DAY_MS, r["exit_day_ms"] + 1, DAY_MS
         )
     }
     return {
@@ -421,6 +441,9 @@ def markdown(body: dict[str, Any], digest: str) -> str:
         f" base trades sha256 `{body['inputs']['base_trades_sha256']}`",
         f"- events {t['events']}, used {t['events_used']} (absorption defined);"
         f" floor applied to {t['table_5_floor']['events_floored']}",
+        "- trades closed at the end of the 2021-2023 data (END_OF_SET, kept as in"
+        f" the screens): 1x {body['inputs']['closed_at_end_of_data']['1x']},"
+        f" 1.5x {body['inputs']['closed_at_end_of_data']['1.5x']}",
         "",
     ]
 
@@ -600,6 +623,14 @@ def run_diagnose(
             "graduation_record_sha256": graduation_sha256,
             "klines": f"{st.SANDBOX_INPUTS}/ (cut 2021-2023 1h; level and ATR14 checked per event)",
             "excluded_events_in_file": len(events.get("excluded") or []),
+            "events_read": len(rows),
+            "closed_at_end_of_data": {
+                "1x": sum(r["end_of_data_1x"] for r in rows),
+                "1.5x": sum(r["end_of_data_1_5x"] for r in rows),
+                "rule": "a trade still open when the cut 2021-2023 data end is closed"
+                " by the replay at 2024-01-01 00:00 UTC (END_OF_SET), as in the"
+                " screens; it is kept and realised on 2023-12-31",
+            },
         },
         "definitions": {
             "progress_raw": "side x (signal-bar close - L) / ATR14",
