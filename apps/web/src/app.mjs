@@ -1541,7 +1541,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
   const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
-    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : "", `strip${rightStrip}`, footprintView ? "footprint" : ""].join("#");
+    // #516: the right strip is not part of the structure: showing or hiding the DOM ladder never rebuilds the chart (it kept resetting the zoom).
+    ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : "", footprintView ? "footprint" : ""].join("#");
   const sameSnapshot = ctx.lastSnapshot === chartRangeKey(snapshot);
   ctx.lastSnapshot = chartRangeKey(snapshot);
   const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
