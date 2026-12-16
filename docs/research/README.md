@@ -1697,6 +1697,57 @@ It writes `research-output/sweep-reclaim/counts-<sha>.json` and `.md`: events pe
 - **Position exclusion:** "no event while a position is open" needs exits, which are outcomes. So each count is given twice: without exclusion, and as a lower bound (`min`) in which every position is held for the full 12-hour time exit.
 - **Count check:** the pre-registered threshold (≥ 100 events a year) is printed but not applied.
 
+## Level-1 order-flow imbalance: `futures-ofi-l1-v1` (H1-L1)
+
+Implements the [approved pre-registration](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7768230947) (`owner-answer:h1-l1-prereg`). Its text is committed as `docs/research/data/ofi-l1-v1-prereg.md`, and the freeze record holds that file's sha256. Research only: there is **no PASS and nothing is actionable**. No aggregate trades are read.
+
+**1. Development download** (owner PC, public archive, no key). One raw bookTicker day at a time is downloaded, checksum-verified, reduced to a per-minute feature file and deleted. The 1m kline days (volume and taker-buy volume) are kept because they are small.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research ofi-l1-reduce --data research-data/futures/ofi-l1
+```
+
+- **Defaults:** BTCUSDT and ETHUSDT, 2023-05-16 → 2023-12-31. It is resumable, and **no 2024 day is ever downloaded here.**
+- **Header:** a file must start with its header line, and the manifest records `timestamp_field` (`transaction_time`, else `event_time`).
+- **Archive problems:** a day whose checksum fails, or that is not in the archive, is recorded and later dropped. A network failure stops the run; run it again.
+
+**2. Develop** (calibration features only, then one development run):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research ofi-l1 --stage develop --data research-data/futures/ofi-l1
+```
+
+It writes `research-output/ofi-l1/develop-<sha>.json` and `.md`:
+- calibration means, standard deviations (population) and nOFI 10th/90th percentiles (nearest rank);
+- the section 5 fit with per-coin intercepts, the R and R+TFI baselines and the explained shares;
+- b2's one-sided lower bound from the day-block stationary bootstrap (seed 20261216, mean block 3 days, 98,000 resamples, index int(5 % / 49 × 98,000) = 100, 0-based);
+- results by coin and month, the section 6 events and the dropped grid points by reason;
+- the development gate (b2 > 0, else `NOT_CONFIRMED`).
+
+**3. Freeze**, after the development report is posted:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research ofi-l1 --stage freeze --report research-output/ofi-l1/develop-<sha>.json
+```
+
+It writes `freeze-record.json` (code commit, calibration statistics and thresholds, the pre-registration text's sha256, the development report's sha256 and gate) once, and prints its sha256 to post on #516.
+
+**4. Sealed** (once):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research ofi-l1 --stage sealed --freeze-record research-output/ofi-l1/freeze-record.json --freeze-sha256 <posted sha256>
+```
+
+- **It refuses** without the record, on a sha256 mismatch, on a changed commit or pre-registration text, when the development gate was missed, and on a second run (`sealed-claim.json`).
+- **Only then** does it download 2024-01-01 → 2024-03-30 and give the section 8 outcome.
+
+**Rules as coded:**
+- **Minutes:** minute *t* covers (t − 60 s, t].
+- **Gap check:** a grid point drops when any stretch of more than 60 s inside its feature or outcome window has no row, or when a minute is missing, has a state not known from its start, or is touched by another day's out-of-day rows.
+- **TFI** is the ratio of sums over the klines opening at t − 300 s … t − 60 s.
+- **Windows:** grid points belong to the UTC date of *t*. No outcome reaches past the window's end, so development never reads 2024.
+- **Valid sealed day:** a sealed day counts as valid when both its bookTicker and kline files were verified.
+
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
 The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.

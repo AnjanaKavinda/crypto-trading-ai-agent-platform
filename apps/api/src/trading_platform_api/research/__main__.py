@@ -469,6 +469,35 @@ def _parser() -> argparse.ArgumentParser:
         help="counts: the universe JSON (default: <out>/crowded-positioning-universe.json)",
     )
 
+    ofi_reduce = commands.add_parser(
+        "ofi-l1-reduce",
+        help="futures-ofi-l1-v1: reduce bookTicker days and fetch 1m klines, one raw"
+        " day at a time (development window only; never a 2024 day).",
+    )
+    ofi_reduce.add_argument(
+        "--data", type=Path, default=Path("research-data/futures/ofi-l1")
+    )
+    ofi_reduce.add_argument("--coins", default="BTCUSDT,ETHUSDT")
+    ofi_reduce.add_argument("--start", default="2023-05-16")
+    ofi_reduce.add_argument("--end", default="2023-12-31", help="Inclusive UTC day")
+    ofi_study = commands.add_parser(
+        "ofi-l1",
+        help="futures-ofi-l1-v1: develop (calibration + development), freeze, or"
+        " sealed (once, with the posted freeze record).",
+    )
+    ofi_study.add_argument(
+        "--stage", required=True, choices=("develop", "freeze", "sealed")
+    )
+    ofi_study.add_argument(
+        "--data", type=Path, default=Path("research-data/futures/ofi-l1")
+    )
+    ofi_study.add_argument("--out", type=Path, default=Path("research-output/ofi-l1"))
+    ofi_study.add_argument("--report", type=Path, help="freeze: the develop report")
+    ofi_study.add_argument(
+        "--freeze-record", type=Path, help="sealed: <out>/freeze-record.json"
+    )
+    ofi_study.add_argument("--freeze-sha256", help="sealed: the sha256 posted on #516")
+
     puller = commands.add_parser(
         "recorder-pull",
         help="Copy verified OF5 recorder summaries from the server over SSH (#699).",
@@ -783,6 +812,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":
         return run_crowded_positioning_command(args)
+    if args.command in ("ofi-l1-reduce", "ofi-l1"):
+        return run_ofi_l1_command(args)
     if args.command == "orderflow-reduce":
         return run_orderflow_reduce_command(args)
     if args.command == "orderflow-gate":
@@ -1215,6 +1246,59 @@ def run_crowded_positioning_command(args: argparse.Namespace) -> int:
         return 2
     print(f"wrote {args.out}. {crowded.LABEL}")
     return 0 if args.stage == "counts" or report["status"] == "OK" else 1
+
+
+def run_ofi_l1_command(args: argparse.Namespace) -> int:
+    """futures-ofi-l1-v1: the reducer and the three stages; a clean commit."""
+    from datetime import date as date_type
+
+    from trading_platform_api.research import ofi_l1, provenance
+
+    try:
+        commit = provenance.code_commit(
+            provenance.run_git(Path(__file__).resolve().parent)
+        )
+        if args.command == "ofi-l1-reduce":
+            coins = [c.strip().upper() for c in args.coins.split(",") if c.strip()]
+            ofi_l1.reduce_range(
+                args.data,
+                coins,
+                date_type.fromisoformat(args.start),
+                date_type.fromisoformat(args.end),
+                code_commit=commit,
+            )
+            return 0
+        if args.stage == "develop":
+            path, digest, document = ofi_l1.develop(
+                args.data, args.out, code_commit=commit
+            )
+            print(f"development gate: {document['development_gate']['result']}")
+        elif args.stage == "freeze":
+            if args.report is None:
+                raise ofi_l1.OfiError("freeze needs --report (the develop report)")
+            path, digest = ofi_l1.freeze(args.report, args.out, code_commit=commit)
+            print(
+                f"freeze record sha256 {digest}: post it on #516 before the sealed stage"
+            )
+            return 0
+        else:
+            if args.freeze_record is None or not args.freeze_sha256:
+                raise ofi_l1.OfiError(
+                    "sealed needs --freeze-record and the posted --freeze-sha256"
+                )
+            path, digest, document = ofi_l1.sealed(
+                args.data,
+                args.out,
+                args.freeze_record,
+                args.freeze_sha256,
+                code_commit=commit,
+            )
+            print(f"outcome: {document['outcome']}")
+    except (ofi_l1.OfiError, ofi_l1.of.ReduceError, provenance.ProvenanceError) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
+    return 0
 
 
 def run_orderflow_reduce_command(args: argparse.Namespace) -> int:
