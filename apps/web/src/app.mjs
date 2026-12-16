@@ -2024,7 +2024,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       header.append(label, valueSpan(series.key, series.color, pane.id === "volume" ? 2 : PRICE_UNIT_INDICATORS.has(pane.id) ? priceDecimals : 2, series.percent));
       valueAt.set(series.key, series.data);
     }
-    if (main && pane.id !== "volume") {
+    // #516 Item 2: the CVD pane is not an indicator pane (no collapse / move tools, which also overprinted its title).
+    if (main && pane.id !== "volume" && pane.id !== "of-cvd") {
       const tools = element("span", undefined, "pane-tools");
       for (const [action, glyph, label] of [
         ["collapse", pane.collapsed ? "▸" : "▾", `${pane.collapsed ? "Expand" : "Collapse"} the ${pane.title} pane`],

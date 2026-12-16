@@ -183,6 +183,9 @@ test("#516 Item 2: off by default; stacked zones (diagonal rule) with hover-only
     await page.waitForFunction(() => document.querySelector("#chart-container").chartModel?.panes.some((pane) => pane.id === "of-cvd"));
     const pane = await cvdPane(page);
     assert.match(pane.title, /^CVD · real trades · reset Session 00:00 UTC$/);
+    // Its header is the title and value only (no indicator-pane tools over the title).
+    assert.equal(await page.locator('#chart-container .indicator-pane[data-pane="of-cvd"] .pane-tools').count(), 0);
+    assert.match(await page.locator('#chart-container .indicator-pane[data-pane="of-cvd"]').innerText(), /^CVD · real trades · reset Session 00:00 UTC/);
     const data = pane.series[0].data;
     assert.ok(data.length > 10);
     let gaps = 0;
