@@ -476,6 +476,9 @@ def ledger(
             "futures-vt-trend",
             "futures-short-term-quality-v1",
             "futures-orderflow-a-v1",
+            "futures-sweep-reclaim-v1",
+            "futures-crowded-positioning-v1",
+            "futures-level-failed-aggression-v1",
         )
     ]
     if drop_to is not None:
