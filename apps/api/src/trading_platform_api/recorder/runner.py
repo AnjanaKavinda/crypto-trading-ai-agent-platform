@@ -52,9 +52,12 @@ def connections(
 ) -> tuple[Connection, ...]:
     """Public stream URLs. USDⓈ-M serves trades, mark price and forced orders
     on ``/market`` and the order book on ``/public``. ``symbols`` are the
-    perpetual symbols; Spot records ``spot_symbols`` (default: the same)."""
+    perpetual symbols; Spot records ``spot_symbols`` (default: the same). An
+    empty ``spot_symbols`` opens no Spot connection (USD-M only)."""
     spot = symbols if spot_symbols is None else spot_symbols
-    return (
+    if not symbols:
+        raise ValueError("the recorder needs at least one USD-M symbol")
+    spot_connection = (
         Connection(
             "spot",
             "spot",
@@ -62,6 +65,9 @@ def connections(
             + _streams(spot, ("aggTrade", "depth@100ms")),
             True,
         ),
+    )
+    return (
+        *(spot_connection if spot else ()),
         Connection(
             "usdm-market",
             "usdm",
@@ -344,9 +350,10 @@ class Recorder:
     # ---- restarts (claude-note:recorder-rebuild-dc7dbdb) -------------------
 
     def record_started(self) -> None:
-        """One ``STARTED`` gap per market: the hole since the previous run's
-        last closed record (a crash included) is never silently recorded."""
-        for market in ("spot", "usdm"):
+        """One ``STARTED`` gap per recorded market: the hole since the previous
+        run's last closed record (a crash included) is never silently recorded.
+        A market with no symbols (Spot set to ``none``) gets no gap lines."""
+        for market in self._recorded_markets():
             entry = self.store.gap(
                 market=market,
                 symbol=None,
@@ -357,8 +364,11 @@ class Recorder:
             self.recent_gaps = [entry, *self.recent_gaps][:20]
             self.gaps_total += 1
 
+    def _recorded_markets(self) -> tuple[str, ...]:
+        return tuple(m for m in ("spot", "usdm") if self.market_symbols[m])
+
     def record_stopped(self) -> None:
-        for market in ("spot", "usdm"):
+        for market in self._recorded_markets():
             self.store.gap(market=market, symbol=None, conn=None, kind="STOPPED")
 
     async def run(self) -> None:

@@ -19,7 +19,9 @@ bound (Binance pushes at most one liquidation per symbol per second).
   the snapshot's covered range.
 - Every response is labelled "recorded (OF5) — not evidence".
 - Fails closed: an unconfigured root is 503, a day not pulled 404, a day whose
-  files do not match its manifest 422. Nothing is fetched, repaired or filled.
+  manifest does not list the market and symbol (not recorded, for example
+  Spot set to ``none``) 404 ``RECORDER_NOT_RECORDED``, a day whose files do
+  not match its manifest 422. Nothing is fetched, repaired or filled.
 
 No order path, no keys, no account data; local research mode only.
 """
@@ -46,6 +48,7 @@ from trading_platform_api.recorder.summaries import (
     LIQUIDATION_MARKET,
     MARKETS,
     SIDES,
+    manifest_symbols,
     read_verified_manifest,
 )
 from trading_platform_api.recorder.symbols import FIXED_ROWS, allowed
@@ -238,6 +241,20 @@ def _provenance(
     return out
 
 
+def _recorded(days: list[tuple[str, dict[str, Any]]], market: str, symbol: str) -> None:
+    """Fail closed with 404 when a day in the range did not record ``market``
+    ``symbol`` (its manifest does not list it: for example Spot set to ``none``,
+    owner-answer:orderflow-hybrid-r1 1d). Nothing is served or filled."""
+    for day, manifest in days:
+        if symbol not in manifest_symbols(manifest)[market]:
+            raise error(
+                404,
+                "RECORDER_NOT_RECORDED",
+                f"{market} {symbol} was not recorded on {day} (recorder setting);"
+                " nothing is served.",
+            )
+
+
 def footprint_view(
     root: Path,
     market: str,
@@ -261,6 +278,7 @@ def footprint_view(
             f"At most {MAX_FOOTPRINT_BARS} bars and {MAX_FOOTPRINT_DAYS} days per request.",
         )
     days = [(d, verified_day(root, d)) for d in _days(first, last)]
+    _recorded(days, market, symbol)
     row = _row(row_text, days, market, symbol, "footprint")
     name = f"{market}-{symbol}-footprint.jsonl.gz"
     bars: dict[int, dict[str, Any]] = {}
@@ -348,6 +366,7 @@ def book_view(
             f"At most {MAX_BOOK_SNAPSHOTS} snapshots per request; raise every.",
         )
     days = [(d, verified_day(root, d)) for d in _days(start, end)]
+    _recorded(days, market, symbol)
     row = _row(row_text, days, market, symbol, "book")
     name = f"{market}-{symbol}-book.jsonl.gz"
     snapshots = []
