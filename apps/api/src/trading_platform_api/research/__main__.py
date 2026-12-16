@@ -385,6 +385,29 @@ def _parser() -> argparse.ArgumentParser:
         "orderflow-storage", help="Track A: reduced bytes per coin-day, from the files."
     )
     storage.add_argument("--data-dir", type=Path, default=None)
+    sweep_fetch = commands.add_parser(
+        "sweep-fetch",
+        help="futures-sweep-reclaim-v1 step 1: fetch and validate BTC/ETH USD-M 1m"
+        " klines, 2020-12 to 2023-12 (public archive; no 2024+ month).",
+    )
+    sweep_fetch.add_argument(
+        "--data", type=Path, default=Path("research-data/futures/sweep-1m")
+    )
+    sweep_fetch.add_argument("--symbols", default="BTCUSDT,ETHUSDT")
+    sweep_count = commands.add_parser(
+        "sweep-count",
+        help="futures-sweep-reclaim-v1 step 1: counts only (A, B events; C fills)"
+        " per year and coin; no returns, no outcomes.",
+    )
+    sweep_count.add_argument(
+        "--data", type=Path, default=Path("research-data/futures/sweep-1m")
+    )
+    sweep_count.add_argument(
+        "--footprints", type=Path, default=None, help="Default: $ORDERFLOW_A_DATA_DIR"
+    )
+    sweep_count.add_argument(
+        "--out", type=Path, default=Path("research-output/sweep-reclaim")
+    )
     gate = commands.add_parser(
         "orderflow-gate",
         help="Track A: re-reduce the fixed sample days and require identical sha256.",
@@ -760,6 +783,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "orderflow-screen":
         return run_orderflow_screen_command(args)
+    if args.command in ("sweep-fetch", "sweep-count"):
+        return run_sweep_command(args)
     if args.command == "orderflow-storage":
         from trading_platform_api.research.orderflow_reduce import (
             ReduceError,
@@ -1106,6 +1131,50 @@ def run_recorder_pull_command(args: argparse.Namespace) -> int:
         failed = failed or not line.ready
     print("Recorded (OF5) — not evidence.")
     return 1 if failed else 0
+
+
+def run_sweep_command(args: argparse.Namespace) -> int:
+    """futures-sweep-reclaim-v1 step 1: fetch (stops at the first refusal) or
+    the counts-only event counter. A clean code commit is required."""
+    from trading_platform_api.research import provenance
+    from trading_platform_api.research import sweep_reclaim as sw
+    from trading_platform_api.research.orderflow_reduce import (
+        ReduceError,
+        data_dir,
+        manifest_path,
+    )
+
+    try:
+        commit = provenance.code_commit(
+            provenance.run_git(Path(__file__).resolve().parent)
+        )
+        if args.command == "sweep-fetch":
+            symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+            for symbol in symbols:
+                for month in sw.months():
+                    result = sw.fetch_month(
+                        args.data, symbol, month, code_commit=commit
+                    )
+                    print(
+                        f"{result['status']} {symbol} {month}: {result['rows']} rows,"
+                        f" sha256 {result['zip_sha256']}"
+                    )
+            return 0
+        root = data_dir(args.footprints)
+        minutes = {s: sw.load_minutes(args.data, s) for s in sw.COINS}
+        counts = sw.count(minutes, sw.Footprints(root))
+        path, digest = sw.write_counts(
+            args.out,
+            counts,
+            code_commit=commit,
+            klines_manifest_sha256=provenance.file_sha256(args.data / "manifest.jsonl"),
+            footprint_manifest_sha256=provenance.file_sha256(manifest_path(root)),
+        )
+    except (sw.SweepError, ReduceError, provenance.ProvenanceError) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
+    return 0
 
 
 def run_orderflow_reduce_command(args: argparse.Namespace) -> int:

@@ -1665,6 +1665,38 @@ It writes `graduation-record.json` exclusively and prints its sha256. The record
 .venv\Scripts\python -m trading_platform_api.research orderflow-screen --stage diagnose-absorption --out research-output/orderflow-a
 ```
 
+## Sweep and reclaim, step 1: 1m klines and event counts (`futures-sweep-reclaim-v1`)
+
+This is step 1 of the [approved pre-registration](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7764391935) (`owner-answer:sweep-reclaim-prereg`: ideas A, B and C; N = 47). It produces **counts only: no returns and no outcomes.** Nothing else is built until the counts are posted on #516. The 2024-01-01 → 2026-12-04 holdout is never fetched or read.
+
+**Fetch** (owner PC, public archive, no key): BTCUSDT and ETHUSDT USD-M 1m klines, monthly files from 2020-12 (warm-up) to 2023-12.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research sweep-fetch --data research-data/futures/sweep-1m
+```
+
+- Each zip's sha256 must match its `.CHECKSUM`. It is kept with a `manifest.jsonl` line (URL, sha256, rows, first and last open).
+- A month fails closed on any of these: a missing minute (GAP), a duplicate, a row outside the month, a close time other than open + 59,999 ms, or a high/low that does not bound open and close. A refused month leaves no file.
+- No month from 2024-01 on is fetched, and a 2024+ row is refused.
+
+**Count** (reads the fetched months and the Track A footprints, both sha256-checked):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research sweep-count --data research-data/futures/sweep-1m
+```
+
+It writes `research-output/sweep-reclaim/counts-<sha>.json` and `.md`: events per year (2021–2023) and coin for A and B, and fills for C.
+
+**Rules as coded (long side; shorts mirror):**
+- **L** is the lowest 1m low of the 48 completed hours before the run's hour.
+- **Run-through:** a minute's low is ≤ L × 0.9995.
+- **Reclaim:** the first close above L from the run-through minute through the 29 minutes after it. Entry is at the next minute's open.
+- **Limits:** one event per coin, direction and clock hour. With no reclaim, the scan resumes after the 30-minute window.
+- **B:** a `sell` sweep (a `buy` sweep for a high run) in a footprint minute from the run-through to the reclaim. A GAP minute there makes the event "unknown", which is counted apart.
+- **C:** a fill in the 30 minutes after the reclaim needs volume in a footprint row wholly beyond L. A GAP minute before a fill makes it "unknown".
+- **Position exclusion:** "no event while a position is open" needs exits, which are outcomes. So each count is given twice: without exclusion, and as a lower bound (`min`) in which every position is held for the full 12-hour time exit.
+- **Count check:** the pre-registered threshold (≥ 100 events a year) is printed but not applied.
+
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
 The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.
