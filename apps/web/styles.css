@@ -1225,21 +1225,43 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .status-chip.chip-events { color: #cbd5e1; }
 .status-chip.chip-events[data-level="AMBER"] { color: #fbbf24; border-color: #92400e; }
 .status-chip.chip-events[data-level="RED"] { color: #fca5a5; border-color: #b91c1c; }
+/* #516 item 1: the Events panel has its own 460 px column beside the research
+   panel from 1800 px wide (stacked under it below); compact rows, tabs, no inner scroll. */
+/* Side by side only where the research panel keeps its full layout (the Signals
+   table + evidence and the decision form need about 1300 px); stacked below. */
+.of-lower { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; align-items: start; }
+@media (min-width: 1800px) { .of-lower { grid-template-columns: minmax(0, 1fr) 460px; } }
+.events-card { container-type: inline-size; padding: .55rem .75rem .7rem; font-size: 12.5px; min-width: 0; overflow: hidden; }
+.events-card .card-title { font-size: 14px; margin: 0 0 .3rem; }
+.events-tabs { display: flex; gap: .3rem; margin: 0 0 .45rem; flex-wrap: wrap; }
+.events-tabs button { padding: .15rem .6rem; border-radius: .9rem; border: 1px solid var(--border); background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+.events-tabs button[aria-selected="true"] { background: #1e3a8a; border-color: #3b82f6; color: #fff; }
 .events-card .events-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem .6rem; margin-top: .3rem; }
 .events-card h3, .event-reactions h3 { margin: 0; font-size: .82rem; }
-.events-list { list-style: none; margin: .3rem 0 .5rem; padding: 0; display: grid; gap: .45rem; font-size: .78rem; }
-.events-row { display: grid; grid-template-columns: 4.6rem 1fr; gap: .1rem .5rem; }
-.events-row .events-what { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .35rem; }
-.events-row .events-what small { flex-basis: 100%; }
-.events-row .events-time { color: var(--muted); }
+.events-list { list-style: none; margin: .3rem 0 .4rem; padding: 0; display: grid; gap: .35rem; }
+.events-row, .events-announcement { display: grid; grid-template-columns: 4.9rem 7.2rem minmax(0, 1fr); grid-template-areas: "count local title" "count utc meta"; gap: 0 .5rem; align-items: baseline; }
+.events-announcement { grid-template-areas: "local local title" "utc utc meta"; grid-template-columns: 4.9rem 7.2rem minmax(0, 1fr); }
+.events-countdown { grid-area: count; white-space: nowrap; }
+.events-local { grid-area: local; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.events-utc { grid-area: utc; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
+.events-utc-inline { display: none; color: var(--muted); }
+.events-title { grid-area: title; display: flex; align-items: baseline; gap: .35rem; min-width: 0; }
+.events-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.events-meta { grid-area: meta; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; min-width: 0; }
+@container (min-width: 720px) {
+  .events-row { grid-template-columns: 5.4rem 15rem minmax(0, 1fr) 12rem; grid-template-areas: "count local title meta"; }
+  .events-announcement { grid-template-columns: 15rem minmax(0, 1fr) 22rem; grid-template-areas: "local title meta"; }
+  .events-row .events-utc, .events-announcement .events-utc { display: none; }
+  .events-utc-inline { display: inline; }
+}
+.events-more { font-size: 12px; background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; }
+.status-chip.chip-events { cursor: pointer; }
 .events-row[data-level="AMBER"] .events-countdown { color: #fbbf24; font-weight: 700; }
 .events-row[data-level="RED"] .events-countdown { color: #f87171; font-weight: 700; }
 .events-impact { display: inline-block; padding: 0 .35rem; border-radius: .6rem; font-size: .68rem; border: 1px solid #475569; color: #cbd5e1; }
 .events-impact-high { border-color: #b91c1c; color: #fca5a5; }
 .events-impact-medium { border-color: #92400e; color: #fbbf24; }
-.events-announcement { display: grid; gap: .1rem; color: var(--muted); }
-.events-announcement.highlighted { color: inherit; }
-.events-announcement .events-time { font-size: .72rem; color: var(--muted); }
+.events-announcement:not(.highlighted) { color: var(--muted); }
 .events-news-note { margin: .2rem 0 0; color: #fbbf24; font-size: .72rem; }
 .events-unavailable { margin: .2rem 0 .4rem; }
 .event-reactions { display: grid; gap: .45rem; }
@@ -1269,20 +1291,3 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .event-tip { position: absolute; z-index: 5; width: 280px; transform: translateY(-100%); padding: .45rem .55rem; border-radius: .4rem; border: 1px solid #f59e0b; background: #0b1220; color: #e2e8f0; font: 11px/1.45 "JetBrains Mono", ui-monospace, monospace; pointer-events: none; display: grid; gap: .1rem; }
 .event-tip[data-kind="binance"] { border-color: #60a5fa; }
 .event-tip[hidden] { display: none; }
-/* #516 follow-up: where the details drawer is hidden (Futures, gold, 3 panels)
-   the Events card sits under the DOM ladder and Time & Sales; nothing else moves. */
-.events-side { display: none; min-width: 0; }
-.charts-workspace.order-flow-desk[data-events-side="true"] .events-side:not(:empty) { display: block; }
-.events-side .events-card { padding: .6rem; max-height: 560px; overflow-y: auto; }
-.events-side .events-card .card-title { font-size: .9rem; }
-@media (min-width: 1401px) {
-  .charts-workspace.order-flow-desk[data-events-side="true"] .charts-grid { grid-template-rows: auto 1fr; }
-  .charts-workspace.order-flow-desk[data-events-side="true"] .of-main { grid-row: 1 / span 2; }
-  .charts-workspace.order-flow-desk[data-events-side="true"] .drawing-tools { grid-row: 1 / span 2; align-self: start; }
-  /* The card takes the height the chart column leaves beside it (scrolling inside), so it adds none. */
-  .charts-workspace.order-flow-desk[data-events-side="true"] .events-side { grid-column: 3; grid-row: 2; align-self: stretch; position: relative; min-height: 220px; }
-  .charts-workspace.order-flow-desk[data-events-side="true"] .events-side .events-card { position: absolute; inset: 0; max-height: none; }
-}
-@media (max-width: 1400px) {
-  .charts-workspace.order-flow-desk[data-events-side="true"] .events-side { grid-column: 2; }
-}

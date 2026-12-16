@@ -253,13 +253,7 @@
 
             <aside id="ladder-slot" class="ladder-slot card" aria-label="DOM ladder" tabindex="-1"></aside>
 
-            <div id="events-side" class="events-side" aria-label="Events"></div>
-
             <aside id="chart-drawer" class="chart-drawer" aria-label="Chart details">
-              <section id="events-card" class="card drawer-section events-card" aria-labelledby="events-heading">
-                <h2 id="events-heading" class="card-title">Events</h2>
-                <div id="events-body" aria-live="polite"></div>
-              </section>
               <section id="strategy-markers-panel" class="card drawer-section" tabindex="-1" aria-labelledby="markers-heading">
                 <h2 id="markers-heading" class="card-title">Strategy markers and evidence</h2>
                 <div id="markers-controls" class="markers-controls"></div>
@@ -366,6 +360,7 @@
             </aside>
           </div>
 
+          <div id="of-lower" class="of-lower">
           <section id="of-research" class="card of-research" aria-label="Research panel">
             <div id="of-research-tabs" class="of-research-tabs" role="tablist" aria-label="Research panel">
               <button type="button" role="tab" id="of-tab-signals" aria-controls="of-panel-signals" aria-selected="true">Signals</button>
@@ -401,6 +396,11 @@
               <div id="event-reactions" class="event-reactions"></div>
             </div>
           </section>
+          <section id="events-card" class="card events-card" aria-labelledby="events-heading">
+            <h2 id="events-heading" class="card-title">Events</h2>
+            <div id="events-body" aria-live="polite"></div>
+          </section>
+          </div>
           <div id="of-status" class="of-status" role="status" aria-label="Status bar"></div>
         </div>
 
