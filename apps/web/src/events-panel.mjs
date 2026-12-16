@@ -287,7 +287,14 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
       if ($("panel-charts")?.hidden) $("tab-charts")?.click();
       state.tab = "upcoming";
       renderCard();
-      requestAnimationFrame(() => $("events-card")?.scrollIntoView({ block: "start", behavior: "smooth" }));
+      requestAnimationFrame(() => {
+        const card = $("events-card");
+        if (!card) return;
+        // Land below the sticky header (its height read now: it wraps on narrow windows).
+        const header = document.querySelector(".desk-header");
+        card.style.scrollMarginTop = `${Math.ceil(header?.getBoundingClientRect().height ?? 0) + 8}px`;
+        card.scrollIntoView({ block: "start", behavior: "smooth" });
+      });
     };
     chip.addEventListener("click", go);
     chip.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); go(); } });

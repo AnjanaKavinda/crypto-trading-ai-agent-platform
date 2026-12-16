@@ -259,3 +259,37 @@ test("Events panel: its own column beside the research panel (stacked under it b
     }
   }
 });
+
+test("header chip: the Events panel and its tabs land below the sticky header (3200 and 1170 px)", async () => {
+  for (const width of [3200, 1170]) {
+    const { page, errors } = await openDesk({ events: served(), width });
+    try {
+      await page.locator("#events-upcoming li").first().waitFor();
+      // Room below the panel (as on a long page), so the scroll can bring it all the way up.
+      await page.addStyleTag({ content: "body { padding-bottom: 3000px; }" });
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.locator("#desk-events").click();
+      // The smooth scroll settles: the same position on consecutive samples, after at least 750 ms.
+      let last = null;
+      for (let i = 0, still = 0; i < 40 && still < 2; i += 1) {
+        await page.waitForTimeout(250);
+        const now = await page.evaluate(() => Math.round(scrollY));
+        still = i >= 2 && now === last ? still + 1 : 0;
+        last = now;
+      }
+      const g = await page.evaluate(() => {
+        const header = document.querySelector(".desk-header").getBoundingClientRect();
+        const card = document.querySelector("#events-card").getBoundingClientRect();
+        const tabs = document.querySelector(".events-tabs").getBoundingClientRect();
+        const atTabs = document.elementFromPoint(tabs.left + 20, tabs.top + tabs.height / 2);
+        return { headerBottom: header.bottom, cardTop: card.top, tabsTop: tabs.top, tabsBottom: tabs.bottom, sticky: getComputedStyle(document.querySelector(".desk-header")).position, tabsOnTop: Boolean(atTabs?.closest(".events-tabs")) };
+      });
+      assert.ok(g.cardTop >= g.headerBottom, `${width}: panel top ${g.cardTop} below the header ${g.headerBottom} (${g.sticky})`);
+      assert.ok(g.tabsTop >= g.headerBottom && g.tabsBottom <= (await page.evaluate(() => innerHeight)), `${width}: tabs visible`);
+      assert.ok(g.tabsOnTop, `${width}: nothing covers the tabs`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+});
