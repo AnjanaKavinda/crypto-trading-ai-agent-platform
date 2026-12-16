@@ -1244,17 +1244,34 @@ def verify_freeze(
 
 
 def claim_sealed(out: Path, access: SealedAccess) -> None:
-    """The sealed stage runs once: a second claim is refused."""
+    """The sealed result is computed once. The claim is written before any
+    2024 file is fetched. A run interrupted while downloading (no result yet)
+    may resume under the same freeze record. Once the result is written the
+    claim is marked complete and every later run is refused."""
     out.mkdir(parents=True, exist_ok=True)
+    path = out / "sealed-claim.json"
     try:
-        with (out / "sealed-claim.json").open("x", encoding="utf-8") as handle:
+        with path.open("x", encoding="utf-8") as handle:
             json.dump(
                 {"study": STUDY_ID, "freeze_sha256": access.freeze_sha256}, handle
             )
+        return
     except FileExistsError:
+        pass
+    claim = json.loads(path.read_text("utf-8"))
+    if claim.get("result_sha256") is not None:
         raise OfiError(
-            "the sealed stage already ran (sealed-claim.json exists); refused"
-        ) from None
+            "the sealed stage already ran (sealed-claim.json holds its result); refused"
+        )
+    if claim.get("freeze_sha256") != access.freeze_sha256:
+        raise OfiError("the sealed claim names another freeze record; refused")
+
+
+def complete_claim(out: Path, result_sha256: str) -> None:
+    path = out / "sealed-claim.json"
+    claim = json.loads(path.read_text("utf-8"))
+    claim["result_sha256"] = result_sha256
+    path.write_text(json.dumps(claim, sort_keys=True), encoding="utf-8")
 
 
 def sealed(
@@ -1350,6 +1367,7 @@ def sealed(
         )
         + [f"- Outcome: **{outcome}**"],
     )
+    complete_claim(out, digest)
     return path, digest, document
 
 

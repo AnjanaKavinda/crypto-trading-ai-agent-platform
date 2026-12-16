@@ -314,6 +314,10 @@ def test_sealed_refuses_without_freeze_on_a_missed_gate_and_on_a_second_run(
     with pytest.raises(RuntimeError, match="SYNTHETIC"):
         ofi.sealed(tmp_path, out, record, digest, code_commit=commit, fetch=first_fetch)
     assert calls and "2024-01-01" in calls[0]  # only now may a 2024 file be fetched
+    # interrupted before any result: the same freeze record may resume
+    with pytest.raises(RuntimeError, match="SYNTHETIC"):
+        ofi.sealed(tmp_path, out, record, digest, code_commit=commit, fetch=first_fetch)
+    ofi.complete_claim(out, "r" * 64)  # a result was written: never again
     with pytest.raises(ofi.OfiError, match="already ran"):
         ofi.sealed(tmp_path, out, record, digest, code_commit=commit, fetch=_never)
     with pytest.raises(ofi.OfiError, match="another commit"):

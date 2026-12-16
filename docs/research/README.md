@@ -1738,7 +1738,8 @@ It writes `freeze-record.json` (code commit, calibration statistics and threshol
 .venv\Scripts\python -m trading_platform_api.research ofi-l1 --stage sealed --freeze-record research-output/ofi-l1/freeze-record.json --freeze-sha256 <posted sha256>
 ```
 
-- **It refuses** without the record, on a sha256 mismatch, on a changed commit or pre-registration text, when the development gate was missed, and on a second run (`sealed-claim.json`).
+- **It refuses** without the record, on a sha256 mismatch, on a changed commit or pre-registration text, when the development gate was missed, and on any run after its result is written (`sealed-claim.json`).
+- **Interrupted download:** a run stopped before any result (for example a network failure) resumes under the same freeze record.
 - **Only then** does it download 2024-01-01 → 2024-03-30 and give the section 8 outcome.
 
 **Rules as coded:**
