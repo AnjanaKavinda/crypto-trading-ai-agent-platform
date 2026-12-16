@@ -1184,9 +1184,11 @@ def develop(
 
 
 def _prereg_sha256(path: Path = PREREG_PATH) -> str:
-    repo = Path(__file__).resolve().parents[5]
-    target = path if path.is_absolute() else repo / path
-    return of._file_sha256(target)
+    """The committed pre-registration text's sha256 (run from the repository
+    root, like the other study commands); a missing file is refused."""
+    if not path.is_file():
+        raise OfiError(f"{path} not found: run from the repository root")
+    return of._file_sha256(path)
 
 
 def freeze(report: Path, out: Path, *, code_commit: str) -> tuple[Path, str]:
