@@ -1697,6 +1697,43 @@ It writes `research-output/sweep-reclaim/counts-<sha>.json` and `.md`: events pe
 - **Position exclusion:** "no event while a position is open" needs exits, which are outcomes. So each count is given twice: without exclusion, and as a lower bound (`min`) in which every position is held for the full 12-hour time exit.
 - **Count check:** the pre-registered threshold (≥ 100 events a year) is printed but not applied.
 
+### Step 2: the development run (2021-01-01 → 2023-12-31)
+
+Step 1 passed (`claude-note:step1-count-checks`, with GO for A, B and C). This run follows the pre-registration's trade, cost and gate rules and that note's reporting list. It runs once and writes one report. No 2024+ row is requested or opened, there is no holdout test or freeze record, and the trial ledger is unchanged.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research sweep-develop --data research-data/futures/sweep-1m --inputs research-output/orderflow-a/sandbox-inputs --margin-tiers research-data/futures/if1-margin-tiers.json --counts research-output/sweep-reclaim/counts-2223fd10a260f1a0.json
+```
+
+**Inputs:**
+- the step-1 1m klines;
+- the Track A footprints (`$ORDERFLOW_A_DATA_DIR`), for B's sweep and C's fill;
+- the Track A cut copies of the 1h mark and 8h funding files, which hold no 2024 row (a file with one is refused);
+- IF1's margin tiers;
+- the step-1 counts file, which must match its posted sha256.
+
+It writes `research-output/sweep-reclaim/development-<sha>.json` and `.md`, plus `development-run.json`, so a second run is refused.
+
+**The report:**
+- For A, B and C, every trade: entry, stop, target, R %, exit and type, gross, costs, funding and net at 1× and 1.5×.
+- The book: daily equity at both cost levels, and the gate with its deciding condition.
+- Tables by year, then by coin and by side.
+- Sweep-specific counts:
+  - for B: the events in A but not in B, and the gap exclusions;
+  - for C: fills, unfilled events and stops in the fill minute;
+  - bars touching both stop and target.
+
+**Rules as coded:**
+- **Stop and target:**
+  - ATR14 is Wilder's on 1h bars made from the 1m klines, as of the last hour completed at entry.
+  - Levels come from the raw entry price, so costs do not move them.
+  - A bar opening beyond the target exits at the target.
+- **C's resting order:**
+  - C's notional is set when the order is placed.
+  - An event is skipped while a C order rests.
+  - C's 12-hour exit counts from the fill minute.
+- **Book:** the open-position value at each day end includes the exit costs.
+
 ## Level-1 order-flow imbalance: `futures-ofi-l1-v1` (H1-L1)
 
 Implements the [approved pre-registration](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7768230947) (`owner-answer:h1-l1-prereg`). Its text is committed as `docs/research/data/ofi-l1-v1-prereg.md`, and the freeze record holds that file's sha256. Research only: there is **no PASS and nothing is actionable**. No aggregate trades are read.
