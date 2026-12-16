@@ -160,7 +160,8 @@ test("UF1/UF2: order-flow tools, strategy menu, replay, status bar and research 
   try {
     await page.locator("#order-flow-menu summary").click();
     // UI Bundle 4: the menu lists the order-flow panels only; overlays moved to Indicators.
-    assert.deepEqual(await page.locator("#order-flow-panel .menu-section").allTextContents(), ["Order-flow panels"]);
+    // #516 Item 2: plus the footprint reading aids (stacked imbalances, CVD pane), off by default.
+    assert.deepEqual(await page.locator("#order-flow-panel .menu-section").allTextContents(), ["Order-flow panels", "Footprint reading aids"]);
     assert.match(await page.locator('[data-tool="book-heatmap"]').innerText(), /Book heatmap[\s\S]*Live view/);
     // #660 B6: Footprint and Tape are drawn from the live view (3-panel layout, T&S), so they say so.
     assert.match(await page.locator('[data-tool="footprint"]').innerText(), /Footprint[\s\S]*Live view/);

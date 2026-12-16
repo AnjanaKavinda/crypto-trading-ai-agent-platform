@@ -4,6 +4,7 @@
 // Below the chart: the research panel (evidence, data readiness, Record my
 // decision) and the status bar. Real API data only; no order path anywhere.
 import { badgeFor, READINESS, READINESS_STATUSES, readinessFor } from "./readiness.mjs";
+import { CVD_RESETS, EXTRAS_NOTE, MIN_ROWS_CHOICES, RATIO_CHOICES } from "./orderflow-extras.mjs";
 import { filterRows, GOLD_NOTE, PERP_NOTE, SYMBOL_VENUES, symbolButtonLabel, symbolRows, venueForMarket } from "./desk-symbols.mjs";
 import { effectiveMinimised, loadLayout, loadPanelSizes, MIN_PANEL_SHARE, panelColumns, PANELS, panelState, resizePanels, saveLayout, savePanelSizes, toggleMinimisedFor } from "./desk-layout.mjs";
 import { statusItems } from "./status-bar.mjs";
@@ -12,7 +13,7 @@ import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 import { goldDataToText, orderFlowNote } from "./gold-data.mjs";
 
-export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, depth = null, storage = globalThis.localStorage }) {
+export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, depth = null, extras = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
   const node = (tag, text, className) => {
     const el = document.createElement(tag);
@@ -215,6 +216,49 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       });
       el.append(text, toggle);
       panel.append(el);
+    }
+    // #516 Item 2: stacked imbalances and the CVD pane on the footprint (default off).
+    if (extras) {
+      const value = extras.get();
+      panel.append(node("p", "Footprint reading aids", "menu-section"));
+      const choice = (id, label, options, current, apply) => {
+        const select = node("select", undefined, "flow-select");
+        select.id = id;
+        select.setAttribute("aria-label", label);
+        for (const [optionValue, text] of options) {
+          const option = node("option", text);
+          option.value = String(optionValue);
+          select.append(option);
+        }
+        select.value = String(current);
+        select.addEventListener("change", () => apply(select.value));
+        return select;
+      };
+      const extraRow = (id, name, description, on, controls, flip) => {
+        const el = node("div", undefined, "flow-row flow-extra");
+        el.dataset.tool = id;
+        const text = node("div", undefined, "flow-text");
+        text.append(node("strong", name), node("span", description, "flow-description"));
+        const settings = node("div", undefined, "flow-settings");
+        settings.append(...controls);
+        text.append(settings);
+        const toggle = node("button", on ? "On" : "Off", "flow-toggle");
+        toggle.type = "button";
+        toggle.dataset.control = `toggle-${id}`;
+        toggle.setAttribute("aria-pressed", String(on));
+        toggle.setAttribute("aria-label", name);
+        toggle.addEventListener("click", flip);
+        el.append(text, toggle);
+        panel.append(el);
+      };
+      extraRow("stacked-imbalances", "Stacked imbalances", "3+ consecutive diagonal imbalance rows on one side, drawn until price trades through · real trades only", value.stacked, [
+        choice("stacked-min-rows", "Stacked imbalances: minimum rows", MIN_ROWS_CHOICES.map((rows) => [rows, `min ${rows} rows`]), value.minRows, (next) => { extras.set({ minRows: Number(next) }); renderOrderFlowMenu(); }),
+        choice("stacked-ratio", "Stacked imbalances: ratio", RATIO_CHOICES.map((ratio) => [ratio, `ratio ${ratio}:1`]), value.ratio, (next) => { extras.set({ ratio: Number(next) }); renderOrderFlowMenu(); }),
+      ], () => { extras.set({ stacked: !value.stacked }); renderOrderFlowMenu(); });
+      extraRow("cvd-pane", "CVD pane", "Cumulative buy − sell aggressor volume per candle under the Single footprint · candles without trades are gaps", value.cvd, [
+        choice("cvd-reset", "CVD pane: reset", CVD_RESETS.map((item) => [item.id, `reset: ${item.label}`]), value.reset, (next) => { extras.set({ reset: next }); renderOrderFlowMenu(); }),
+      ], () => { extras.set({ cvd: !value.cvd }); renderOrderFlowMenu(); });
+      panel.append(node("p", `${EXTRAS_NOTE}. Zones: Footprint chart type (Single) and the Footprint panel. CVD pane: Single footprint only. Divergence flags are information only, never a signal.`, "card-note"));
     }
     panel.append(node("p", "Live view panels draw public Binance streams from the moment the live view connects: display only, never evidence. Liquidation map stays a model estimate.", "card-note"));
     $("#order-flow-menu summary").textContent = `Order flow ${rows.filter((row) => row.tone !== "blocked").length}`;

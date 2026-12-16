@@ -7,6 +7,7 @@ import { bucketSize, liquidationModel, liquidationRows } from "./panel-models.mj
 import { FOOTPRINT_BEFORE_CONNECT, FOOTPRINT_VP_LABEL, footprintCandle, footprintCoverage, footprintLayout, footprintProfile } from "./chart-series.mjs";
 import { roundHalfAway } from "./chart-readability.mjs";
 import { RECORDER_LABEL } from "./recorder-history.mjs";
+import { stackedImbalances, zoneExtent } from "./orderflow-extras.mjs";
 
 const SHORT_REASON = Object.freeze({ "before-connect": "before connect", partial: "partial", "outside-buffer": "outside buffer" });
 // Bundle 13: the before-connect label, on two lines.
@@ -104,7 +105,7 @@ export const FOOTPRINT_NEEDS_LIVE = "Footprint: turn on Live view — cells are 
 // drawn. options.recordedText: the recorded state line (days, 404 / 422).
 export const RECORDED_GAP_TEXT = (minutes) => `GAP — ${minutes} min not recorded`;
 let gapPatternCount = 0;
-export function drawFootprint(document, g, state, { step: choice = "auto", profile = null, label = false, recordedText = null } = {}) {
+export function drawFootprint(document, g, state, { step: choice = "auto", profile = null, label = false, recordedText = null, stacked = null } = {}) {
   const liveOn = Boolean(state) && state.liveConnected !== false;
   const recorded = state?.recorded ?? null;
   // Bundle 13 (Single view): the live label, or what the footprint needs.
@@ -281,8 +282,78 @@ export function drawFootprint(document, g, state, { step: choice = "auto", profi
   }
   group.setAttribute("data-recorded", String(shownRecorded));
   g.svg.append(group);
+  // #516 Item 2: stacked imbalance zones: a translucent outlined band over the cells.
+  if (stacked) g.svg.append(drawStackedZones(document, g, footprint, stackedZoneStep(g, recorded), stacked, recorded));
   if (profile) drawFootprintProfile(document, g, footprintProfile(shownCells, layout.rowStep), { ...profile, rowStep: layout.rowStep, label: shownRecorded ? FOOTPRINT_VP_RECORDED_LABEL : FOOTPRINT_VP_LABEL });
   return { rowStep: layout.rowStep };
+}
+
+// #516 Item 2: zones use a fixed fine row (about 0.02% of the last price,
+// 1-2-2.5-5 rounded, a multiple of the recorded row), so they do not appear
+// or vanish as the zoom changes the footprint rows.
+export function stackedZoneStep(g, recorded = null) {
+  const close = (g.allCandles ?? g.candles).at(-1)?.values.close.numeric ?? 0;
+  const step = niceUp(Math.max(1e-9, close * 0.0002));
+  return recorded?.row > 0 ? Number((Math.ceil(step / recorded.row - 1e-9) * recorded.row).toPrecision(12)) : step;
+}
+// #516 Item 2: stacked imbalance zones (diagonal rule, orderflow-extras.mjs)
+// for every candle with real cells, from that candle to the right until a
+// later candle trades through. Hover: range, candle time, buy vs sell,
+// ratio, tested / untested. Reading aid, not evidence.
+// The text label shows on hover only (owner fix a: labels never collide with
+// each other or with the candle numbers). Zones of the forming (last) candle
+// are dashed and marked "forming": they can change until it closes.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const hhmm = (ms) => { const d = new Date(ms); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.toISOString().slice(11, 16)}`; };
+const zoneNumber = (value) => (Math.abs(value) >= 100 ? Math.round(value).toLocaleString("en-US") : String(Number(value.toPrecision(4))));
+export function drawStackedZones(document, g, footprint, step, { minRows = 3, ratio = 3 } = {}, recorded = null) {
+  const layer = svg(document, "g", { class: "stacked-zones", "data-min-rows": minRows, "data-ratio": ratio });
+  const all = g.allCandles ?? g.candles;
+  const start = g.view?.start ?? 0;
+  const bars = all.map((candle) => ({ open: Date.parse(candle.source.open_time), high: candle.values.high.numeric, low: candle.values.low.numeric }));
+  const last = bars.at(-1);
+  const right = g.left + g.plotWidth;
+  let count = 0;
+  bars.forEach((bar, index) => {
+    const cells = footprint.get(bar.open);
+    if (!cells?.size) return;
+    for (const zone of stackedImbalances(cells, step, { minRows, ratio })) {
+      const extent = zoneExtent(zone, bars, index);
+      const x0 = g.xOf(index - start) - g.spacing * 0.46;
+      const x1 = extent.end === null ? right : g.xOf(extent.end - start);
+      if (!Number.isFinite(x0) || !Number.isFinite(x1) || x1 <= g.left || x0 >= right) continue;
+      const top = g.priceY(zone.high);
+      const bottom = g.priceY(zone.low);
+      if (top === null || bottom === null) continue;
+      const left = Math.max(g.left, x0);
+      const width = Math.max(1, Math.min(right, x1) - left);
+      const height = Math.max(3, bottom - top);
+      const where = zone.side === "buy" ? (last.low > zone.high ? "price above zone" : "price in zone") : (last.high < zone.low ? "price below zone" : "price in zone");
+      const state = extent.through !== null ? `Traded through ${hhmm(extent.through)} UTC`
+        : extent.tested !== null ? `Tested ${hhmm(extent.tested)} UTC · ${where}` : `Untested · ${where}`;
+      const source = recorded?.cells?.get(bar.open) === cells ? RECORDER_LABEL : "trades since connect; live view, not evidence";
+      const ratioValue = zone.side === "buy" ? zone.buy / Math.max(zone.sell, 1e-12) : zone.sell / Math.max(zone.buy, 1e-12);
+      const forming = index === bars.length - 1;
+      const node = svg(document, "g", { class: `stacked-zone ${zone.side}${extent.end === null ? " open" : " closed"}${forming ? " forming" : ""}`, "data-side": zone.side, "data-rows": zone.rows, "data-low": zone.low, "data-high": zone.high, "data-open": bar.open });
+      const fill = svg(document, "rect", { x: left, y: top, width, height, class: "stacked-zone-fill" });
+      fill.append(svg(document, "title", {}, [
+        `Stacked ${zone.side} imbalance · ${zone.rows} rows of ${step} (diagonal ≥ ${ratio}:1)${forming ? " · forming candle, may change until it closes" : ""}`,
+        `${zoneNumber(zone.high)} – ${zoneNumber(zone.low)} · candle ${hhmm(bar.open)} UTC`,
+        `buy ${zoneNumber(zone.buy)} vs sell ${zoneNumber(zone.sell)} (ratio ${ratioValue.toFixed(1)})`,
+        state,
+        `${source} · reading aid, not evidence of an edge`,
+      ].join("\n")));
+      // Hover on the edge bar (the fill lets the cells beneath keep their own hover).
+      const edge = svg(document, "rect", { x: left, y: top, width: Math.min(4, width), height: Math.max(6, height), class: "stacked-zone-edge" });
+      edge.append(fill.firstChild.cloneNode(true));
+      node.append(fill, edge);
+      node.append(svg(document, "text", { x: left + 7, y: zone.side === "buy" ? top + height + 10 : top - 3, class: "stacked-zone-label" }, `stacked ${zone.side} · ${zone.rows} rows${forming ? " · forming" : ""}`));
+      layer.append(node);
+      count += 1;
+    }
+  });
+  layer.setAttribute("data-zones", String(count));
+  return layer;
 }
 
 // Bundle 13: the footprint's volume profile in its strip ({ right, width }),
