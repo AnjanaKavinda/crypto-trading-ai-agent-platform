@@ -938,6 +938,7 @@ def build_day(
         for e in manifest_entries(root, (when + timedelta(days=1)).isoformat())
         if _order(e)[0].endswith("T00")
     ]
+    chosen = _switch_day_spot(root, day, chosen, entries)
     day_files = _verified(root, entries, required=True)
     warm = _verified(root, before, required=False)
     tail = _verified(root, after, required=False)
@@ -1018,6 +1019,30 @@ def build_day(
         shutil.rmtree(work, ignore_errors=True)
         raise
     return manifest
+
+
+def _switch_day_spot(
+    root: Path,
+    day: str,
+    chosen: dict[str, tuple[str, ...]],
+    entries: list[dict[str, Any]],
+) -> dict[str, tuple[str, ...]]:
+    """Spot set to ``none`` (owner-answer:orderflow-hybrid-r1 1d) while the
+    day still has raw Spot files (the day Spot stopped): summarise them with
+    the previous day's summarised Spot symbols, so the switch never drops
+    recorded Spot data; with no such summary, refuse (raw files are kept)."""
+    if chosen["spot"] or not _market_entries(entries, "spot"):
+        return chosen
+    previous = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    manifest, _reason = read_verified_manifest(root / "summaries" / previous, previous)
+    spot = () if manifest is None else manifest_symbols(manifest)["spot"]
+    if not spot:
+        raise SummaryError(
+            f"{day} has raw Spot files but Spot is set to none and {previous} has"
+            " no summarised Spot symbols; build it with RECORDER_SPOT_SYMBOLS set"
+            " to the symbols Spot recorded that day. Nothing was built."
+        )
+    return {**chosen, "spot": spot}
 
 
 def _raw(entry: dict[str, Any]) -> dict[str, Any]:

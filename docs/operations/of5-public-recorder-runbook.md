@@ -276,6 +276,24 @@ The recorder records `RECORDER_SYMBOLS` on the perpetual market and `RECORDER_SP
    For each market and symbol it gives messages, uncompressed bytes, raw bytes and summary bytes. Raw bytes are each file's compressed size shared out by the symbols' uncompressed shares; the day's total is exact. It also gives CPU and memory (mean and max), raw bytes at 14-day retention against the server disk, and the PC archive rate with days until the 20 GB floor.
 4. Stop the sampler (`pkill -f recorder-stats.csv`) and post the JSON on #516. Keeping or dropping each symbol is an owner decision; nothing changes automatically. To go back, run step 6 without `-e RECORDER_SYMBOLS`.
 
+### 8c4. USD-M only: BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT (`owner-answer:orderflow-hybrid-r1` 1d)
+
+Apply this only after the owner gives the go-ahead on #516. `RECORDER_SPOT_SYMBOLS=none` records no Spot. An empty value still means `BTCUSDT,ETHUSDT`, and `RECORDER_SYMBOLS=none` is refused. SOLUSDT and BNBUSDT are already in the committed ticks file.
+
+1. Run step 6 (update), adding `-e RECORDER_SYMBOLS=BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT -e RECORDER_SPOT_SYMBOLS=none` to the `docker run` line.
+2. Check `health.json`:
+   - 2 connections CONNECTED (`usdm-market`, `usdm-public`), with no `spot` connection;
+   - 4 books LIVE (`usdm:` only);
+   - `gaps.jsonl` gets the new `STARTED` line for `usdm` only. The old run's `STOPPED` line is written for both markets.
+3. After the next `maintain`:
+   - The day Spot stopped is summarised with Spot up to the stop (GAP after it). Its Spot symbols come from the previous day's summary.
+   - If that build is refused (no previous summary with Spot), build that one day by hand with the Spot symbols it recorded: `docker exec -e RECORDER_SPOT_SYMBOLS=BTCUSDT,ETHUSDT public-recorder python -m trading_platform_api.recorder summarize --out /data --day <day>`.
+   - Later days list `spot: []` in their manifest and have no Spot files.
+4. **Nothing already recorded is deleted.** Raw Spot files, summaries, pulled days and archives stay. Raw days are still deleted only after their summaries verify.
+   - On the desk, Spot days before the switch draw as before.
+   - Later Spot days are refused with 404 `RECORDER_NOT_RECORDED`.
+5. To go back, run step 6 without the two `-e` settings.
+
 ### 8d. Pull to your PC (_OWNER_ setup, once)
 
 `recorder-pull` copies each new `summaries/<day>/` from the server to `<research root>/recorder/<day>/`, where the research root is `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR` from the environment or `.env` (default `research-data`). That is the folder the stack mounts for the desk API, so with `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR=./research-data/futures` the days land in `research-data/futures/recorder/`. `--dest` overrides it. It works in this order:

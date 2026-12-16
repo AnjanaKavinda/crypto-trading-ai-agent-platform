@@ -2,7 +2,9 @@
 
 The recorder records ``RECORDER_SYMBOLS`` on the USDⓈ-M perpetual market and
 ``RECORDER_SPOT_SYMBOLS`` on Spot (both default ``BTCUSDT,ETHUSDT``, today's
-behaviour). A symbol other than BTCUSDT and ETHUSDT needs an entry in the
+behaviour). ``RECORDER_SPOT_SYMBOLS=none`` records no Spot at all
+(``owner-answer:orderflow-hybrid-r1`` 1d: USD-M only); an empty value keeps
+the default. A symbol other than BTCUSDT and ETHUSDT needs an entry in the
 committed, sourced ``data/recorder-symbol-ticks.json`` (owner decision A on
 #516); without one the recorder, the summaries and the API refuse it.
 
@@ -39,6 +41,7 @@ TICKS_PATH = Path(__file__).with_name("data") / "recorder-symbol-ticks.json"
 SYMBOLS_ENV = "RECORDER_SYMBOLS"
 SPOT_SYMBOLS_ENV = "RECORDER_SPOT_SYMBOLS"
 DEFAULT = ("BTCUSDT", "ETHUSDT")
+NONE = "none"  # RECORDER_SPOT_SYMBOLS: record no Spot (USD-M only)
 SYMBOL = re.compile(r"^[A-Z0-9]{2,15}USDT$")
 ROW_FRACTION = Decimal("0.0002")  # 0.02 % of the reference close
 BOOK_MULTIPLE = 5
@@ -146,9 +149,15 @@ def allowed(path: Path | None = None) -> tuple[str, ...]:
     return tuple(sorted({*DEFAULT, *known_ticks(path)}))
 
 
-def _parse(raw: str | None, name: str, known: Collection[str]) -> tuple[str, ...]:
+def _parse(
+    raw: str | None, name: str, known: Collection[str], *, allow_none: bool = False
+) -> tuple[str, ...]:
     if raw is None or not raw.strip():
         return DEFAULT
+    if raw.strip().lower() == NONE:
+        if not allow_none:
+            raise SymbolError(f"{name} cannot be {NONE}; USD-M must record a symbol")
+        return ()
     chosen = tuple(
         dict.fromkeys(s.strip().upper() for s in raw.split(",") if s.strip())
     )
@@ -172,12 +181,16 @@ def configured(
     spot_symbols: str | None = None,
     path: Path | None = None,
 ) -> dict[str, tuple[str, ...]]:
-    """The recorded symbols per market: arguments, then the environment."""
+    """The recorded symbols per market: arguments, then the environment. Spot
+    is ``()`` when set to ``none``."""
     env = os.environ if environ is None else environ
     known = allowed(path)
     return {
         "spot": _parse(
-            spot_symbols or env.get(SPOT_SYMBOLS_ENV), SPOT_SYMBOLS_ENV, known
+            spot_symbols or env.get(SPOT_SYMBOLS_ENV),
+            SPOT_SYMBOLS_ENV,
+            known,
+            allow_none=True,
         ),
         "usdm": _parse(symbols or env.get(SYMBOLS_ENV), SYMBOLS_ENV, known),
     }
