@@ -21,14 +21,23 @@ owner's actual results.
 ## Work selection
 
 - Take work only from the open issue labelled `claude-queue`, in its listed
-  order within each lane. Two lanes (owner-approved 2026-11-25):
+  order within each lane. Three lanes (E and U owner-approved 2026-11-25;
+  R owner-approved 2026-12-16, `owner-answer:lane-r` on #516):
   - **Lane E (evidence):** backend and docs — `apps/api/**`, `tests/backend/**`, `docs/**`.
   - **Lane U (UI):** `apps/web/**` and `tests/frontend/**` only. Starts only
     after the owner approves the trading-desk design (queue item O3).
+  - **Lane R (research runners, temporary):** new study modules under
+    `apps/api/src/trading_platform_api/research/` and their tests under
+    `tests/backend/`, plus their idea/protocol files and README section.
+    Shared files (`research/__main__.py`, `research/data/trial-ledger.jsonl`,
+    `docs/research/README.md`) only as small additions, rebased on `origin/dev`
+    before review. Never the recorder, the API routes, the signal engine,
+    compose files or the UI.
 - At most one open PR per lane. If a lane's PR is open, do not start another
   item in that lane — check its CI and fix genuine failures instead. A lane-U
   PR must not touch lane-E paths and vice versa; if an item needs both, split
-  it and land the backend part in lane E first.
+  it and land the backend part in lane E first. The trial ledger is changed by
+  at most one open PR across all lanes.
 - Base: current `origin/dev`. Branch: `claude/<lane>-<issue>-<slug>`
   (e.g. `claude/e-157-trade-outcomes`). PR target: `dev`.
 - If an item needs a real owner decision (scope, architecture, money, data on
