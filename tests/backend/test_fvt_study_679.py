@@ -471,7 +471,12 @@ def ledger(
         r
         for r in shipped
         if r.protocol_id
-        not in ("futures-xs-trend", "futures-vt-trend", "futures-short-term-quality-v1")
+        not in (
+            "futures-xs-trend",
+            "futures-vt-trend",
+            "futures-short-term-quality-v1",
+            "futures-orderflow-a-v1",
+        )
     ]
     if drop_to is not None:
         rows = rows[:drop_to]

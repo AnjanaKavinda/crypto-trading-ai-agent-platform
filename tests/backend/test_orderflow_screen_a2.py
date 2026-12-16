@@ -429,6 +429,8 @@ def test_identity_check_refusal_writes_nothing(tmp_path: Path) -> None:
     report.write_text("{}")  # SYNTHETIC, not IF1's recorded report
     out = tmp_path / "out"
     ideas = write_ideas(tmp_path / "ideas.json", [("burst", "base")])
+    pre_study = tmp_path / "pre-study-ledger.jsonl"
+    pre_study.write_text("".join(st_ledger_lines()[:-6]))  # before Track A's rows
     with pytest.raises(StudyError, match="IF1 report is not the recorded one"):
         ofs.run_sandbox(
             tmp_path / "data",
@@ -439,6 +441,7 @@ def test_identity_check_refusal_writes_nothing(tmp_path: Path) -> None:
             tmp_path / "flow",
             repo=tmp_path,
             git=git,
+            ledger_path=pre_study,
             gate=lambda root: {"status": "CONSISTENT"},
         )
     assert not (out / st.SANDBOX_INPUTS).exists() and not (out / st.LOG_NAME).exists()
@@ -484,7 +487,13 @@ def test_ideas_cap_ledger_and_first_idea_file(tmp_path: Path) -> None:
         / "docs/research/data/orderflow-a-ideas-1.json"
     )
     assert [(i.feature, i.exit) for i in first] == [(f, "base") for f in ofs.FEATURES]
-    assert ofs.trials_outside() == 38
+    # The shipped ledger now holds Track A's own six rows (closed,
+    # claude-note:orderflow-a-close), so a new screen on it is refused.
+    with pytest.raises(StudyError, match="38 trials outside this study and 6 of it"):
+        ofs.trials_outside()
+    pre_study = tmp_path / "pre-study-ledger.jsonl"
+    pre_study.write_text("".join(st_ledger_lines()[:-6]))  # before Track A's rows
+    assert ofs.trials_outside(pre_study) == 38
     log = [
         {"name": f"x-{i}", "key": key, "code_commit": COMMIT}
         for i, key in enumerate([f"{f}@{e}" for e in ofs.EXITS for f in ofs.FEATURES])
@@ -499,7 +508,7 @@ def test_ideas_cap_ledger_and_first_idea_file(tmp_path: Path) -> None:
         ofs.load_ideas(write_ideas(tmp_path / "b.json", [("taker_1", "base")]))
     ledger = tmp_path / "ledger.jsonl"
     lines = st_ledger_lines()
-    ledger.write_text("".join(lines[:-1]))  # one trial fewer
+    ledger.write_text("".join(lines[:-7]))  # one trial fewer, no Track A row
     with pytest.raises(StudyError, match="needs 38"):
         ofs.trials_outside(ledger)
 

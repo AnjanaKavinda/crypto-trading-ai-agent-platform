@@ -176,9 +176,9 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_thirty_eight_versions() -> None:
+def test_shipped_ledger_counts_forty_four_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 41 and t.trial_count(rows) == 38
+    assert len(rows) == 47 and t.trial_count(rows) == 44
     assert len(digest) == 64
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
     assert no_count == {"C9", "C2-S5", "R1"}
@@ -234,7 +234,7 @@ def test_shipped_ledger_counts_thirty_eight_versions() -> None:
     assert len({row.version_key for row in fvt}) == 4
     # #711 (claude-note:711-graduation-record on #516): ten sandbox ideas,
     # nothing graduates, sealed set unspent (owner-answer:711-close 2).
-    short_term = rows[31:]
+    short_term = rows[31:41]
     assert [row.candidate for row in short_term] == [
         "taker-1-base",
         "taker-4-base",
@@ -257,9 +257,31 @@ def test_shipped_ledger_counts_thirty_eight_versions() -> None:
     }
     assert len({row.version_key for row in short_term}) == 10
     assert t.trial_count(rows[:31]) == 28
-    assert t.require(t.LEDGER_PATH, 38)["ledger_n"] == 38
-    with pytest.raises(t.LedgerError, match="expects at least 39"):
-        t.require(t.LEDGER_PATH, 39)
+    # Track A (claude-note:orderflow-a-close on #516): six sandbox ideas, all
+    # counted, no verdict; the sealed test was not run (owner decision).
+    orderflow = rows[41:]
+    assert [row.candidate for row in orderflow] == [
+        "delta-level-base",
+        "large-share-base",
+        "absorption-base",
+        "burst-base",
+        "sweeps-base",
+        "trade-size-base",
+    ]
+    assert {row.protocol_id for row in orderflow} == {"futures-orderflow-a-v1"}
+    assert {row.verdict for row in orderflow} == {None}
+    assert all(row.counts_toward_n for row in orderflow)
+    assert {row.report_sha256 for row in orderflow} == {
+        "ae26576ede75be6bf80bfb378010699d3e12e8dc84d65a9730d81b6a4f1e63bc"
+    }
+    assert {row.code_commit for row in orderflow} == {
+        "dc8a3c5a966127b06b6794b57fb43c3da37541c8"
+    }
+    assert len({row.version_key for row in orderflow}) == 6
+    assert t.trial_count(rows[:41]) == 38
+    assert t.require(t.LEDGER_PATH, 44)["ledger_n"] == 44
+    with pytest.raises(t.LedgerError, match="expects at least 45"):
+        t.require(t.LEDGER_PATH, 45)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -270,7 +292,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 38  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 44  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]

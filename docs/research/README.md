@@ -1309,7 +1309,7 @@ Approved in `owner-answer:V2-design` on #516 (1A, 2 OK, 3A, 4A, 5A, target Sharp
 - **Deflated Sharpe (5A):** PSR against `sqrt(1/(T−1)) × E[max of N]`. The normal-distribution steps are rounded to 6 decimals.
 - **Trial ledger** (`research/data/trial-ledger.jsonl`, `research/trial_ledger.py`):
   - one canonical, hash-chained line per candidate per study run, changed only by a pull request;
-  - N counts distinct strategy versions with any result: **15** today. C9, C2 on PAXG and R1 on XAUUSDT are rows that do not count again;
+  - N counts distinct strategy versions with any result: **44** today (Track A's six ideas added after it closed, `claude-note:orderflow-a-close`). C9, C2 on PAXG and R1 on XAUUSDT are rows that do not count again;
   - full digests not on record are `null`, never guessed;
   - a V2 runner calls `trial_ledger.require(path, expected_n)` and fails closed on a broken chain or a lower N;
   - studies after F-XS use the global Bonferroni gate q = 5% / N.
@@ -1609,7 +1609,7 @@ Part 2 screens ideas on 2021-01-01 → 2023-12-31 only (`orderflow_screen.py`). 
 
 **Ideas, the cap and screens:**
 - **An idea** is one feature plus one exit, `base` or `level-1atr` (#711's level stop).
-- **The cap** is 12 distinct ideas in all. N = 38 + ideas screened; no ledger row is added here.
+- **The cap** is 12 distinct ideas in all. N = 38 + ideas screened; no ledger row is added here. Track A is closed and its six screened ideas are now ledger rows (N = 44), so a new sandbox screen on the shipped ledger is refused.
 - **The first idea file**, the six features at `base`, is the default: `docs/research/data/orderflow-a-ideas-1.json`. Each later idea file is posted on #516 for approval first.
 - **Tiers** are terciles per coin, with the cut values fixed on the sandbox trades at that idea's exit.
 - **Each screen** shows, per tier and in all, the trades, hold rate, net per trade at 1× and win rate. It gives them overall, per year, per coin group (BTC+ETH; the other four), per year × group and per coin.
