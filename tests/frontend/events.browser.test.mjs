@@ -56,8 +56,8 @@ test.after(async () => {
 });
 
 // events: (name, url) => [status, body] for /api/research/events/<name>.
-async function openDesk({ events, market = "spot" }) {
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+async function openDesk({ events, market = "spot", width = 1600 }) {
+  const page = await browser.newPage({ viewport: { width, height: 1000 } });
   page.setDefaultTimeout(15_000);
   const requests = [];
   const errors = [];
@@ -105,13 +105,23 @@ test("chip, Events card, markers with the recorded reaction on hover, toggle, re
     assert.equal(await page.locator("#desk-events").getAttribute("data-level"), "NONE");
     const upcoming = page.locator("#events-upcoming li");
     assert.ok(await upcoming.count() > 0);
-    for (const text of await upcoming.allInnerTexts()) assert.match(text, /^in [\s\S]*Colombo|^in [\s\S]*UTC\)[\s\S]*source: /);
-    assert.match(await upcoming.first().innerText(), /in 4h 12m[\s\S]*Tue 15 Dec 19:00 \(13:30 UTC\)[\s\S]*Producer Price Index \(PPI\)[\s\S]*medium[\s\S]*source: www\.bls\.gov/);
+    // Upcoming: six rows, then "Show all".
+    assert.equal(await upcoming.count(), 6);
+    for (const text of await upcoming.allInnerTexts()) assert.match(text, /^in [\s\S]*UTC[\s\S]*source: /);
+    assert.match(await upcoming.first().innerText(), /in 4h 12m[\s\S]*Tue 15 Dec 19:00[\s\S]*13:30 UTC[\s\S]*Producer Price Index \(PPI\)[\s\S]*medium[\s\S]*source: bls\.gov/);
+    assert.equal(await upcoming.first().locator("strong").getAttribute("title"), "Producer Price Index (PPI)");
+    await page.locator("#events-show-all").click();
+    assert.ok(await upcoming.count() > 6, "show all expands");
+    await page.locator("#events-show-all").click();
+    assert.equal(await upcoming.count(), 6);
+    // Binance tab: tagged items first, labels, best-effort, News — not evidence.
+    await page.locator("#events-tab-binance").click();
     const announcements = page.locator("#events-announcements li");
     assert.equal(await announcements.count(), 4);
-    assert.equal(await page.locator("#events-announcements li.highlighted").count(), 3);
-    assert.match(await announcements.nth(1).innerText(), /Margin Tiers of BTCUSDT and ETHUSDT[\s\S]*affects: BTCUSDT, ETHUSDT · open on binance\.com/);
+    assert.deepEqual(await announcements.evaluateAll((rows) => rows.map((row) => row.classList.contains("highlighted"))), [true, true, true, false]);
+    assert.match(await page.locator("#events-announcements").innerText(), /Margin Tiers of BTCUSDT and ETHUSDT[\s\S]*affects: BTCUSDT, ETHUSDT · open on binance\.com/);
     assert.match(await page.locator("#events-body").innerText(), /best-effort[\s\S]*News — not evidence/);
+    await page.locator("#events-tab-upcoming").click();
 
     // Markers: PPI (amber) and the BTCUSDT notice (blue) on this Spot chart.
     const markers = page.locator("#chart-container g.event-markers");
@@ -175,7 +185,9 @@ test("before the API is rebuilt: short 'not available yet' lines, no errors, no 
   try {
     await page.waitForFunction(() => /not available yet/.test(document.querySelector("#desk-events")?.textContent ?? ""));
     assert.equal(await page.locator("#desk-events").innerText(), "Events: not available yet");
-    assert.match(await page.locator("#events-body").innerText(), /Event calendar not available yet[\s\S]*Announcements not available yet/);
+    assert.match(await page.locator("#events-body").innerText(), /Event calendar not available yet/);
+    await page.locator("#events-tab-binance").click();
+    assert.match(await page.locator("#events-body").innerText(), /Announcements not available yet/);
     await page.locator("#of-tab-reactions").click();
     assert.match(await page.locator("#event-reactions").innerText(), /Event reactions not available yet/);
     await page.locator("#of-tab-decision").click();
@@ -192,8 +204,11 @@ test("before the API is rebuilt: short 'not available yet' lines, no errors, no 
   }
   const second = await openDesk({ events: served({ announcements: F.announcementsUnavailable }) });
   try {
+    await second.page.locator("#events-upcoming li").first().waitFor();
+    await second.page.locator("#events-tab-binance").click();
     await second.page.locator("#events-announcements-unavailable").waitFor();
     assert.equal(await second.page.locator("#events-announcements-unavailable").innerText(), "Announcements unavailable — catalog 48: HTTP 403 [ANNOUNCEMENTS_HTTP_ERROR]");
+    await second.page.locator("#events-tab-upcoming").click();
     assert.ok(await second.page.locator("#events-upcoming li").count() > 0, "the calendar is unaffected");
     assert.deepEqual(second.errors, []);
   } finally {
@@ -201,28 +216,46 @@ test("before the API is rebuilt: short 'not available yet' lines, no errors, no 
   }
 });
 
-test("Futures and 3 panels: the same Events card sits under the DOM ladder and Time & Sales; Spot Single keeps it in the details column", async () => {
-  // SYNTHETIC: no Futures research routes are served here, so the Futures chart is blocked; the card still shows.
-  const { page, errors } = await openDesk({ events: served(), market: "futures" });
-  try {
-    await page.waitForFunction(() => document.querySelector("#charts-workspace")?.dataset.view === "futures");
-    const card = page.locator("#events-side > #events-card");
-    await card.waitFor();
-    assert.equal(await page.locator("#events-card").count(), 1, "one card, moved, not copied");
-    await page.locator("#events-upcoming").waitFor();
-    const [ladder, events] = [await page.locator("#ladder-slot").boundingBox(), await card.boundingBox()];
-    assert.ok(events.width > 100 && Math.abs(events.x - ladder.x) < 1 && events.y >= ladder.y + ladder.height, JSON.stringify({ ladder, events }));
-    assert.match(await card.innerText(), /Upcoming[\s\S]*Producer Price Index \(PPI\)[\s\S]*Binance announcements[\s\S]*News — not evidence/);
-    await page.locator("#of-market [data-market=spot]").click();
-    await page.waitForFunction(() => document.querySelector("#chart-drawer")?.firstElementChild?.id === "events-card");
-    assert.ok(await page.locator("#chart-drawer > #events-card").isVisible());
-    await page.locator("#layout-switch [data-layout=panels]").click();
-    await page.locator("#events-side > #events-card").waitFor();
-    assert.ok(await page.locator("#events-card").isVisible(), "3 panels on Spot");
-    await page.locator("#layout-switch [data-layout=single]").click();
-    await page.waitForFunction(() => document.querySelector("#chart-drawer")?.firstElementChild?.id === "events-card");
-    assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
+test("Events panel: its own column beside the research panel (stacked under it below 1800 px) on Spot and Futures, Single and 3 panels; compact rows inside the card; the chip scrolls to it", async () => {
+  const geometry = (page) => page.evaluate(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y + scrollY, w: r.width, h: r.height, right: r.right }; };
+    const card = document.querySelector("#events-card");
+    const research = document.querySelector("#of-research");
+    const titles = [...card.querySelectorAll("#events-upcoming .events-title strong")];
+    const links = [...card.querySelectorAll("#events-upcoming .events-meta a")];
+    return { parent: card.parentElement.id, card: box(card), research: box(research), overflow: card.scrollWidth - card.clientWidth, pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      oneLine: titles.every((t) => t.getClientRects().length === 1 && t.getBoundingClientRect().height < 22), sources: links.map((a) => a.textContent), linksInside: links.every((a) => a.getBoundingClientRect().right <= card.getBoundingClientRect().right - 4 || getComputedStyle(a.parentElement).textOverflow === "ellipsis"),
+      inDrawer: Boolean(document.querySelector("#chart-drawer #events-card")) };
+  });
+  for (const [width, market] of [[1920, "spot"], [1920, "futures"], [1440, "spot"], [1170, "futures"]]) {
+    const { page, errors } = await openDesk({ events: served(), market, width });
+    try {
+      await page.locator("#events-upcoming li").first().waitFor();
+      for (const layout of ["single", "panels"]) {
+        await page.locator(`#layout-switch [data-layout=${layout}]`).click();
+        await page.waitForTimeout(300);
+        const g = await geometry(page);
+        const where = `${width} ${market} ${layout}`;
+        assert.equal(g.parent, "of-lower", where);
+        assert.equal(g.inDrawer, false, where);
+        assert.ok(g.card.w >= 420, `${where}: width ${g.card.w}`);
+        if (width >= 1800) assert.ok(g.card.x >= g.research.right && Math.abs(g.card.y - g.research.y) < 2, `${where}: beside the research panel`);
+        else assert.ok(g.card.y >= g.research.y + g.research.h, `${where}: under the research panel`);
+        assert.ok(g.overflow <= 0 && g.pageOverflow <= 0, `${where}: no horizontal overflow (${g.overflow}, ${g.pageOverflow})`);
+        assert.ok(g.oneLine, `${where}: one-line titles`);
+        assert.ok(g.sources.length && g.sources.every((text) => /^(bls\.gov|federalreserve\.gov)$/.test(text)), `${where}: ${g.sources}`);
+        assert.ok(g.linksInside, `${where}: sources inside the card`);
+      }
+      // The header chip scrolls to the panel; Reactions opens the Event reactions tab.
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.locator("#desk-events").click();
+      await page.waitForFunction(() => { const r = document.querySelector("#events-card").getBoundingClientRect(); return r.top >= -1 && r.top < innerHeight - 40; });
+      await page.locator("#events-tab-reactions").click();
+      await page.locator("#events-open-reactions").click();
+      assert.equal(await page.locator("#of-tab-reactions").getAttribute("aria-selected"), "true");
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
   }
 });
