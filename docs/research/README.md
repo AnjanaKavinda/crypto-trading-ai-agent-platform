@@ -1944,3 +1944,19 @@ The rules are the pre-registration `claude-question:crowded-positioning-prereg` 
 - **Output:** `crowded-positioning-counts.json` and `.md` in the same folder, bound to the universe file's sha256, every funding zip's sha256 and the code commit. Post the Markdown on #516.
 
 Both stages refuse to start from a modified checkout. A network failure is retried 3 times (10 s, 60 s, 300 s); run the same command again to resume from the start.
+
+**Stage 3, the development run (step 2)**, after the step-1 GO in `claude-note:step1-count-checks`. It reads 2021-01-01..2023-12-31 only, runs once, and needs internet (about 6,700 small files; allow 30–60 minutes).
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research crowded-positioning --stage development
+```
+
+- **Inputs:** the universe and counts files from stages 1 and 2 in the same folder (the counts must be a GO for that universe, and this run's fresh signals must equal them, or it refuses). Per coin: funding 2020-01..2023-12, 1d klines 2020-01..2023-12, 1h klines and 1h mark 2021-01..2023-12. **A 2024+ file is never requested and a 2024+ row stops the run.**
+- **Trade:** entry at the 00:00 UTC 1h open. Exit at the 00:00 open 5 days later, or at a stop 2.5 × ATR14 (daily) from the entry, checked on 1h bars; a bar that opens beyond the stop exits at its open. A position still open at the end of 2023 is closed at the last 2023 1h close.
+- **Size:** slot = equity ÷ 20; notional = slot × min(1, 0.60 ÷ 30-day realised volatility); 1× isolated, 1,000 USDT.
+- **Costs and funding:** taker fee 5 bps a side; slippage 3 bps (BTC, ETH) or 5 bps a side; judged at 1× and at 1.5×. Funding is paid or received at each settlement after the entry, up to the exit bar, at the 1h mark open.
+- **Liquidation:** checked each hour on the 1h mark, before the stop. Maintenance rate: the recorded tier-1 rate in `docs/research/data/if1-research-perp-tier1.json` where the coin is listed, otherwise 2.5%.
+- **Development gate** (not a verdict): at least 250 trades; net per trade at 1× above zero in 2022 and in 2023 separately (both as a mean % of notional and in USDT); pooled net above zero at 1.5×; max drawdown at most 25% on daily equity; no liquidation. The report gives PASS or FAIL and the deciding condition. A 1h kline or mark hour missing while a position was held gives UNAVAILABLE.
+- **Report:** every trade; tables by year, then by coin, each for long, short and both, with price move, funding and costs separately; cells under 30 trades are marked ⚠; net by signal week; a line when one side has 80% or more of a year's trades; cash and the volatility-matched buy-and-hold; the random-entry control (1,000 versions, seed 20261216), **for information only**.
+- **Not done here:** no holdout test, no freeze record, no trial-ledger row.
+- **Output**, in `research-output/crowded-positioning/`: `crowded-positioning-development.json` and `.md`, `-trades.csv`, `-equity.csv`. Post the Markdown on #516.

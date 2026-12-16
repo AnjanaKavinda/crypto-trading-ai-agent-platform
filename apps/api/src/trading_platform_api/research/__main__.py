@@ -456,9 +456,23 @@ def _parser() -> argparse.ArgumentParser:
 
     crowded = commands.add_parser(
         "crowded-positioning",
-        help="futures-crowded-positioning-v1 step 1: universe, then counts only.",
+        help="futures-crowded-positioning-v1: universe, counts, development run.",
     )
-    crowded.add_argument("--stage", required=True, choices=("universe", "counts"))
+    crowded.add_argument(
+        "--stage", required=True, choices=("universe", "counts", "development")
+    )
+    crowded.add_argument(
+        "--counts",
+        type=Path,
+        default=None,
+        help="development: the step-1 counts JSON (default: in <out>)",
+    )
+    crowded.add_argument(
+        "--margin-tiers",
+        type=Path,
+        default=Path("docs/research/data/if1-research-perp-tier1.json"),
+        help="development: recorded tier-1 maintenance rates (others use 2.5%%)",
+    )
     crowded.add_argument(
         "--out", type=Path, default=Path("research-output/crowded-positioning")
     )
@@ -1195,26 +1209,39 @@ def run_sweep_command(args: argparse.Namespace) -> int:
 
 
 def run_crowded_positioning_command(args: argparse.Namespace) -> int:
-    """Step 1 only (universe, counts); no return is computed, no holdout read."""
+    """Step 1 (universe, counts) and step 2 (the development run, 2021-2023).
+    No stage reads the holdout."""
     from trading_platform_api.research import crowded_positioning as crowded
-    from trading_platform_api.research import provenance
+    from trading_platform_api.research import provenance, trial_ledger
 
     try:
         commit = provenance.code_commit(
             provenance.run_git(Path(__file__).resolve().parent)
         )
+        source = args.universe or args.out / "crowded-positioning-universe.json"
         if args.stage == "universe":
             report = crowded.run_universe(args.out, commit)
             print(crowded.universe_markdown(report))
-        else:
-            source = args.universe or args.out / "crowded-positioning-universe.json"
+        elif args.stage == "counts":
             report = crowded.run_counts(source, args.out, commit)
             print(crowded.counts_markdown(report))
-    except (crowded.CrowdedError, provenance.ProvenanceError, OSError) as exc:
+        else:
+            counts = args.counts or args.out / "crowded-positioning-counts.json"
+            report = crowded.run_development(
+                source, counts, args.margin_tiers, args.out, commit
+            )
+            print(crowded.development_markdown(report))
+    except (
+        crowded.CrowdedError,
+        provenance.ProvenanceError,
+        trial_ledger.LedgerError,
+        OSError,
+    ) as exc:
         print(f"refused (fail closed): {exc}", file=sys.stderr)
         return 2
-    print(f"wrote {args.out}. {crowded.LABEL}")
-    return 0 if args.stage == "counts" or report["status"] == "OK" else 1
+    label = crowded.DEV_LABEL if args.stage == "development" else crowded.LABEL
+    print(f"wrote {args.out}. {label}")
+    return 0 if report.get("status", "OK") == "OK" else 1
 
 
 def run_orderflow_reduce_command(args: argparse.Namespace) -> int:

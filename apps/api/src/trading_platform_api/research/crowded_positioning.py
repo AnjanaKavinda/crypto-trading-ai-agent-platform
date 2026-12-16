@@ -1,4 +1,5 @@
-"""``futures-crowded-positioning-v1``, step 1 only: the universe and the counts.
+"""``futures-crowded-positioning-v1``: step 1 (universe, counts) and step 2
+(the development run).
 
 Research only; no trading authority. The rules are the owner-approved
 pre-registration on #516 (``claude-question:crowded-positioning-prereg``,
@@ -19,9 +20,17 @@ Step 1 has two parts and nothing else is built until both are posted:
    CP-F signals per year, coin and side, and the independent episodes (distinct
    signal dates and distinct ISO weeks, coins pooled), with the go/no-go.
 
-It computes **no return and no outcome**, reads **no price** beyond the
-December 2020 volumes and file timestamps, and never requests a funding file
-dated 2024-01 or later (the holdout). Public keyless data only.
+Step 1 computes **no return and no outcome** and reads **no price** beyond the
+December 2020 volumes and file timestamps.
+
+Step 2 (``run_development``, further down) is the development run on
+2021-01-01..2023-12-31 that ``claude-note:step1-count-checks``
+(issuecomment-7770140317) lists: every trade, the book at 1x and 1.5x costs,
+the development gate, the tables, both benchmarks and the random-entry
+control for information. It runs no holdout test and writes no freeze record.
+
+No stage requests a file dated 2024-01 or later (the holdout), and a 2024+
+row stops the run. Public keyless data only.
 """
 
 from __future__ import annotations
@@ -30,11 +39,13 @@ import csv
 import hashlib
 import io
 import json
+import random
 import re
 import time
 import zipfile
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -740,4 +751,1241 @@ def run_counts(
         "universe_sha256": hashlib.sha256(raw).hexdigest(),
     }
     _write(out, "crowded-positioning-counts", report, counts_markdown(report))
+    return report
+
+
+# ---- step 2: the development run (2021-01-01..2023-12-31) -------------------
+#
+# What claude-note:step1-count-checks (issuecomment-7770140317) lists for CP-F,
+# under the pre-registration's sections 5, 6 and 9. Development data only: no
+# file dated 2024-01 or later is requested and a 2024+ row stops the run. No
+# holdout test, no freeze record, no ledger row. Readings of the points the
+# pre-registration leaves open (the stricter one where there is a choice):
+#
+# - A position is open at a 00:00 decision unless it left in a bar that opened
+#   before that 00:00 (so a 5-day time exit blocks that day's entry, as in
+#   step 1's lower bound).
+# - Funding: a settlement at time t is paid or received when entry < t <= the
+#   open of the exit bar, at the 1h mark open (settlement times within one
+#   second of an hour are that hour).
+# - A position still open when development ends is closed at the last
+#   development 1h close ("end of development"); 2024 is not read for an exit.
+# - "Net per trade above zero" needs both the mean net return on notional and
+#   the mean net USDT in the book to be above zero.
+# - A 1h kline or mark hour missing while a position is held makes the gate
+#   UNAVAILABLE (section 11.1); the run still reports everything it computed.
+# - The path of a trade (stop, liquidation) is fixed at 1x costs; the 1.5x run
+#   re-prices the same trades and re-sizes them from its own equity.
+
+STAGE_DEVELOPMENT = "step-2-development"
+DEV_LABEL = (
+    "RESEARCH - development run only (2021-2023): not a verdict, not evidence "
+    "of an edge; the holdout is unread"
+)
+STEP1_NOTE = (
+    "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
+    "issues/516#issuecomment-7770140317"
+)
+HOUR_MS = 3_600_000
+DEV_START_MS = int(datetime(2021, 1, 1, tzinfo=UTC).timestamp() * 1000)
+PRICE_FROM_MONTH = "2021-01"  # 1h klines and 1h mark
+CAPITAL = Decimal(1000)
+SLOTS = 20
+VOL_TARGET = Decimal("0.60")
+VOL_DAYS = 30
+ATR_DAYS = 14
+STOP_ATR = Decimal("2.5")
+TAKER_FEE = Decimal("0.0005")
+SLIPPAGE_MAJORS = Decimal("0.0003")  # BTC, ETH (as IF1)
+SLIPPAGE_OTHERS = Decimal("0.0005")
+MAJORS = ("BTCUSDT", "ETHUSDT")
+COST_RUNS = {"x1": Decimal(1), "x1_5": Decimal("1.5")}
+DEFAULT_MAINTENANCE = Decimal("0.025")  # coins without a recorded tier
+FUNDING_SNAP_MS = 1_000
+GATE_MIN_TRADES = 250
+GATE_MAX_DRAWDOWN = Decimal("0.25")
+SMALL_CELL = 30
+DOMINANT_PERCENT = 80  # a side with at least this share of a year's trades
+CONTROL_VERSIONS = 1000
+CONTROL_SEED = 20261216
+
+Bar = tuple[Decimal, Decimal, Decimal, Decimal]  # open, high, low, close
+Bars = dict[int, Bar]
+
+
+def _iso(milliseconds: int) -> str:
+    return datetime.fromtimestamp(milliseconds / 1000, UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def slippage(symbol: str) -> Decimal:
+    return SLIPPAGE_MAJORS if symbol in MAJORS else SLIPPAGE_OTHERS
+
+
+def load_bars(
+    fetch: Fetch, symbol: str, dataset: str, first_month: str
+) -> tuple[Bars, dict[str, str]]:
+    """The coin's bars from ``first_month`` to 2023-12 and each file's sha256.
+    A 2024+ file is never requested; a 2024+ row stops the run."""
+    folder, name = DATASETS[dataset]
+    step = DAY_MS if dataset.endswith("1d") else HOUR_MS
+    keys, _ = list_archive(fetch, folder.format(s=symbol))
+    bars: Bars = {}
+    files: dict[str, str] = {}
+    last = -1
+    for month in _months(keys):
+        if not first_month <= month < HOLDOUT_MONTH:
+            continue
+        path = f"{folder}/{name}".format(s=symbol, m=month)
+        got = archive_rows(fetch, path)
+        if got is None:
+            raise CrowdedError(f"{path}: listed but missing")
+        rows, files[month] = got
+        for row in rows:
+            moment = _moment(row, path)
+            if len(row) < 5 or moment % step:
+                raise CrowdedError(f"{path}: not a {dataset} row")
+            if moment >= HOLDOUT_MS:
+                raise CrowdedError(f"{path}: a holdout row (2024+) is in the file")
+            if moment <= last:
+                raise CrowdedError(f"{path}: bars out of order")
+            last = moment
+            o, h, low, c = (_number(cell, path) for cell in row[1:5])
+            if low <= 0 or h < max(o, c) or low > min(o, c):
+                raise CrowdedError(f"{path}: an impossible bar at {_iso(moment)}")
+            bars[moment] = (o, h, low, c)
+    return bars, files
+
+
+def daily_inputs(daily: Bars) -> dict[int, tuple[Decimal, Decimal]]:
+    """For a decision at 00:00 of day D: (ATR14, 30-day realised volatility)
+    from the daily bars through D-1. ATR is Wilder's; the volatility is the
+    sample stdev of the last 30 daily log returns x sqrt(365). A day is absent
+    when the 31 daily bars before it are not consecutive."""
+    from trading_platform_api.research.indicators import realised_volatility
+
+    times = sorted(daily)
+    if len(times) <= VOL_DAYS:
+        return {}
+    bars = [daily[t] for t in times]
+    volatility = realised_volatility([bar[3] for bar in bars], VOL_DAYS, 365)
+    ranges = [
+        max(
+            bar[1] - bar[2],
+            abs(bar[1] - bars[index - 1][3]),
+            abs(bar[2] - bars[index - 1][3]),
+        )
+        for index, bar in enumerate(bars)
+        if index > 0
+    ]
+    out: dict[int, tuple[Decimal, Decimal]] = {}
+    atr = sum(ranges[:ATR_DAYS], Decimal(0)) / ATR_DAYS
+    for index in range(ATR_DAYS, len(bars)):
+        if index > ATR_DAYS:
+            atr = (atr * (ATR_DAYS - 1) + ranges[index - 1]) / ATR_DAYS
+        vol = volatility[index]
+        if (
+            vol is not None
+            and times[index] - times[index - VOL_DAYS] == VOL_DAYS * DAY_MS
+        ):
+            out[times[index] + DAY_MS] = (atr, vol)
+    return out
+
+
+def snap_settlements(times: Sequence[int]) -> list[int]:
+    """Settlement times, moved to the hour when within one second of it."""
+    snapped: list[int] = []
+    for moment in times:
+        nearest = (moment + HOUR_MS // 2) // HOUR_MS * HOUR_MS
+        snapped.append(nearest if abs(moment - nearest) <= FUNDING_SNAP_MS else moment)
+    return snapped
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One position per unit of quantity (every figure scales with size)."""
+
+    symbol: str
+    side: str
+    entry_ms: int
+    entry: Decimal  # the 00:00 1h open, before slippage
+    atr: Decimal
+    volatility: Decimal
+    factor: Decimal  # min(1, 0.60 / volatility)
+    stop: Decimal
+    exit_bar_ms: int  # the bar the position left in
+    booked_ms: int  # when the exit is in the book
+    exit_price: Decimal  # before slippage
+    exit_type: str
+    funding: tuple[tuple[int, Decimal], ...]  # (time, received per unit; < 0 paid)
+    marks: tuple[tuple[int, Decimal], ...]  # the 00:00 opens while it was open
+    kline_gaps: int
+    mark_gaps: int
+
+    @property
+    def sign(self) -> int:
+        return 1 if self.side == "long" else -1
+
+    def result(self, multiplier: Decimal) -> dict[str, Decimal]:
+        """Per unit of quantity at a cost multiplier: price move, funding,
+        costs (slippage and fees) and net. A liquidation loses the whole
+        margin, funding included."""
+        slip = slippage(self.symbol) * multiplier
+        fee = TAKER_FEE * multiplier
+        fill_in = self.entry * (1 + self.sign * slip)
+        if self.exit_type == "liquidation":
+            net = -fill_in * (1 + fee)
+            return {
+                "price": -self.entry,
+                "funding": Decimal(0),
+                "costs": -net - self.entry,
+                "net": net,
+            }
+        fill_out = self.exit_price * (1 - self.sign * slip)
+        price = self.sign * (self.exit_price - self.entry)
+        costs = slip * (self.entry + self.exit_price) + fee * (fill_in + fill_out)
+        funding = sum((amount for _, amount in self.funding), Decimal(0))
+        return {
+            "price": price,
+            "funding": funding,
+            "costs": costs,
+            "net": price + funding - costs,
+        }
+
+
+def simulate(
+    symbol: str,
+    side: str,
+    day_ms: int,
+    hours: Bars,
+    marks: Bars,
+    settlements: Sequence[int],
+    rates: Sequence[Decimal],
+    atr: Decimal,
+    volatility: Decimal,
+    maintenance: Decimal,
+) -> Unit | None:
+    """One trade from the 00:00 1h open of ``day_ms``; ``None`` without that
+    bar. Each hour, in order: funding settled at the hour; the 5-day time exit
+    at the open; liquidation on the mark (1x isolated: margin = entry
+    notional); a bar opening beyond the stop exits at the open ("gap"); a bar
+    touching the stop exits at the stop. When the bars end the position is
+    closed at the last 1h close."""
+    first = hours.get(day_ms)
+    if first is None:
+        return None
+    sign = 1 if side == "long" else -1
+    entry = first[0]
+    fill = entry * (1 + sign * slippage(symbol))
+    stop = entry - sign * STOP_ATR * atr
+    time_exit = day_ms + HOLD_DAYS * DAY_MS
+    last_bar = max(hours)
+    received: list[tuple[int, Decimal]] = []
+    balance = Decimal(0)
+    daily: list[tuple[int, Decimal]] = []
+    kline_gaps = 0
+    missing_marks: set[int] = set()
+    last_close = entry
+    index = bisect_right(settlements, day_ms)
+    hour = day_ms
+    while True:
+        if hour >= HOLDOUT_MS or hour > last_bar:
+            kind = "end of development" if hour >= HOLDOUT_MS else "delisting close"
+            leave = (hour - HOUR_MS, hour, last_close, kind)
+            break
+        bar, mark = hours.get(hour), marks.get(hour)
+        while index < len(settlements) and settlements[index] <= hour:
+            if mark is None:
+                missing_marks.add(hour)
+            price = mark[0] if mark else bar[0] if bar else last_close
+            amount = -sign * rates[index] * price
+            received.append((settlements[index], amount))
+            balance += amount
+            index += 1
+        if bar is None:
+            kline_gaps += 1
+            if mark is None:
+                missing_marks.add(hour)
+            if hour % DAY_MS == 0:
+                daily.append((hour, last_close))
+            hour += HOUR_MS
+            continue
+        if hour >= time_exit:
+            leave = (hour, hour, bar[0], "time exit")
+            break
+        if hour > day_ms and hour % DAY_MS == 0:
+            daily.append((hour, bar[0]))
+        if mark is None:
+            missing_marks.add(hour)
+        else:
+            worst = mark[2] if sign > 0 else mark[1]
+            if fill + sign * (worst - fill) + balance <= maintenance * worst:
+                leave = (hour, hour + HOUR_MS, worst, "liquidation")
+                break
+        if sign * (bar[0] - stop) <= 0:
+            leave = (hour, hour, bar[0], "gap")
+            break
+        if sign * ((bar[2] if sign > 0 else bar[1]) - stop) <= 0:
+            leave = (hour, hour + HOUR_MS, stop, "stop")
+            break
+        last_close = bar[3]
+        hour += HOUR_MS
+    return Unit(
+        symbol=symbol,
+        side=side,
+        entry_ms=day_ms,
+        entry=entry,
+        atr=atr,
+        volatility=volatility,
+        factor=min(Decimal(1), VOL_TARGET / volatility)
+        if volatility > 0
+        else Decimal(1),
+        stop=stop,
+        exit_bar_ms=leave[0],
+        booked_ms=leave[1],
+        exit_price=leave[2],
+        exit_type=leave[3],
+        funding=tuple(received),
+        marks=tuple(daily),
+        kline_gaps=kline_gaps,
+        mark_gaps=len(missing_marks),
+    )
+
+
+def coin_development(fetch: Fetch, symbol: str, maintenance: Decimal) -> dict[str, Any]:
+    """One coin: its trades, every eligible day's outcome (for the control),
+    its benchmark inputs and its input checksums. Bars are dropped on return."""
+    times, rates, funding_files = load_funding(fetch, symbol)
+    daily, daily_files = load_bars(fetch, symbol, "klines_1d", FUNDING_FROM_MONTH)
+    hours, hour_files = load_bars(fetch, symbol, "klines_1h", PRICE_FROM_MONTH)
+    marks, mark_files = load_bars(fetch, symbol, "mark_1h", PRICE_FROM_MONTH)
+    days = _calendar(date(2020, 1, 1) + timedelta(days=WINDOW_DAYS), DEV_END)
+    values = daily_f7(times, rates, days)
+    states = conditions(values)
+    position = {day: index for index, day in enumerate(days)}
+    inputs = daily_inputs(daily)
+    settled = snap_settlements(times)
+
+    def unit(day_ms: int, side: str) -> Unit | None:
+        if day_ms not in inputs:
+            return None
+        atr, vol = inputs[day_ms]
+        return simulate(
+            symbol, side, day_ms, hours, marks, settled, rates, atr, vol, maintenance
+        )
+
+    trades: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    fresh = {year: {side: 0 for side in SIDES} for year in YEARS}
+    open_to = -1
+    for day, side, _ in coin_signals(days, states):
+        fresh[day.year][side] += 1
+        day_ms = _midnight_ms(day)
+        note = {"symbol": symbol, "side": side, "signal_date": day.isoformat()}
+        if open_to >= day_ms:
+            skipped.append({**note, "reason": "a position in this coin is open"})
+            continue
+        found = unit(day_ms, side)
+        if found is None:
+            why = "no ATR or volatility" if day_ms not in inputs else "no 1h bar"
+            skipped.append({**note, "reason": f"{why} at the entry"})
+            continue
+        open_to = found.exit_bar_ms
+        index = position[day]
+        value = values[index]
+        history = [
+            past
+            for past in values[max(0, index - LOOKBACK_DAYS) : index]
+            if past is not None
+        ]
+        assert value is not None
+        beyond = sum(
+            past < value if side == "short" else past > value for past in history
+        )
+        trades.append(
+            {
+                "unit": found,
+                "f7": value,
+                "extreme_percent": Decimal(100 * beyond) / len(history),
+            }
+        )
+    eligible: dict[tuple[int, str], tuple[Decimal, Decimal, int, int]] = {}
+    bench: dict[int, tuple[Decimal, Decimal, Decimal | None]] = {}
+    price = None
+    for day in _calendar(DEV_START, DEV_END):
+        day_ms = _midnight_ms(day)
+        for side in SIDES:
+            found = unit(day_ms, side)
+            if found is not None:
+                eligible[(day_ms, side)] = (
+                    found.result(COST_RUNS["x1"])["net"] / found.entry,
+                    found.factor,
+                    found.exit_bar_ms,
+                    found.booked_ms,
+                )
+        bar = hours.get(day_ms)
+        price = bar[0] if bar else price
+        if price is None:
+            continue
+        low, high = (
+            bisect_right(settled, day_ms),
+            bisect_right(settled, day_ms + DAY_MS),
+        )
+        flow = Decimal(0)
+        for index in range(low, high):
+            mark = marks.get(settled[index]) or hours.get(settled[index])
+            if mark is not None:
+                flow -= rates[index] * mark[0]
+        factor = None
+        if day_ms in inputs:
+            vol = inputs[day_ms][1]
+            factor = min(Decimal(1), VOL_TARGET / vol) if vol > 0 else Decimal(1)
+        bench[day_ms] = (price, flow, factor)
+    final = hours[max(hours)][3] if hours else None
+    return {
+        "symbol": symbol,
+        "trades": trades,
+        "skipped": skipped,
+        "fresh": fresh,
+        "eligible": eligible,
+        "bench": bench,
+        "final_price": final,
+        "stopped_trading": bool(hours) and max(hours) < HOLDOUT_MS - HOUR_MS,
+        "first_hour": _iso(min(hours)) if hours else None,
+        "last_hour": _iso(max(hours)) if hours else None,
+        "files": {
+            "funding": funding_files,
+            "klines_1d": daily_files,
+            "klines_1h": hour_files,
+            "mark_1h": mark_files,
+        },
+    }
+
+
+def _instants() -> list[int]:
+    """00:00 UTC of every development day, then the end of development."""
+    return [_midnight_ms(day) for day in _calendar(DEV_START, DEV_END)] + [HOLDOUT_MS]
+
+
+def run_book(
+    units: Sequence[Unit], multiplier: Decimal
+) -> tuple[dict[int, dict[str, Decimal]], list[Decimal]]:
+    """The 1,000 USDT book at a cost multiplier. At each 00:00: funding and
+    exits up to then are booked, equity is marked at the 1h opens, then that
+    day's entries are sized: slot = equity / 20, notional = slot x volatility
+    factor, quantity = notional / entry open. Returns each trade's figures (by
+    its place in ``units``) and the daily equity."""
+    fee = TAKER_FEE * multiplier
+    order = sorted(
+        range(len(units)), key=lambda i: (units[i].entry_ms, units[i].symbol)
+    )
+    cash = CAPITAL
+    held: list[dict[str, Any]] = []
+    rows: dict[int, dict[str, Decimal]] = {}
+    equity: list[Decimal] = []
+    cursor = 0
+
+    def fills(unit: Unit) -> tuple[Decimal, Decimal]:
+        slip = slippage(unit.symbol) * multiplier
+        return (
+            unit.entry * (1 + unit.sign * slip),
+            unit.exit_price * (1 - unit.sign * slip),
+        )
+
+    def marked(at: int) -> Decimal:
+        total = cash
+        for item in held:
+            unit: Unit = item["unit"]
+            price = dict(unit.marks).get(at, unit.entry)
+            total += unit.sign * item["qty"] * (price - fills(unit)[0])
+        return total
+
+    for at in _instants():
+        still: list[dict[str, Any]] = []
+        for item in held:
+            unit = item["unit"]
+            while (
+                item["next"] < len(unit.funding) and unit.funding[item["next"]][0] <= at
+            ):
+                amount = item["qty"] * unit.funding[item["next"]][1]
+                cash += amount
+                item["funding"] += amount
+                item["next"] += 1
+            if unit.booked_ms > at:
+                still.append(item)
+                continue
+            qty = item["qty"]
+            fill_in, fill_out = fills(unit)
+            if unit.exit_type == "liquidation":
+                cash -= qty * fill_in + item["funding"]
+            else:
+                cash += unit.sign * qty * (fill_out - fill_in) - fee * qty * fill_out
+            scaled = {
+                key: qty * value for key, value in unit.result(multiplier).items()
+            }
+            rows[item["index"]] = {
+                "slot_usdt": item["slot"],
+                "notional_usdt": qty * unit.entry,
+                "quantity": qty,
+                **{f"{key}_usdt": value for key, value in scaled.items()},
+                "net_return": unit.result(multiplier)["net"] / unit.entry,
+            }
+        held = still
+        before = marked(at)
+        while cursor < len(order) and units[order[cursor]].entry_ms == at:
+            unit = units[order[cursor]]
+            slot = before / SLOTS
+            qty = slot * unit.factor / unit.entry
+            cash -= fee * qty * fills(unit)[0]
+            held.append(
+                {
+                    "unit": unit,
+                    "index": order[cursor],
+                    "qty": qty,
+                    "slot": slot,
+                    "next": 0,
+                    "funding": Decimal(0),
+                }
+            )
+            cursor += 1
+        equity.append(marked(at))
+    if held or cursor != len(order):
+        raise CrowdedError("the book did not close every trade inside development")
+    return rows, equity
+
+
+def max_drawdown(equity: Sequence[Decimal]) -> Decimal:
+    peak = worst = Decimal(0)
+    for value in equity:
+        peak = max(peak, value)
+        if peak > 0:
+            worst = max(worst, (peak - value) / peak)
+    return worst
+
+
+def run_benchmark(coins: Sequence[dict[str, Any]]) -> list[Decimal]:
+    """Volatility-matched buy-and-hold: always long every coin at slot x
+    volatility factor, reset each Monday 00:00, with 1x costs on what is
+    traded and funding as settled. Daily equity, for information."""
+    cash = CAPITAL
+    qty = {coin["symbol"]: Decimal(0) for coin in coins}
+    basis = {coin["symbol"]: Decimal(0) for coin in coins}
+    last = {coin["symbol"]: Decimal(0) for coin in coins}
+    equity: list[Decimal] = []
+    for at in _instants():
+        for coin in coins:
+            symbol = coin["symbol"]
+            earlier = coin["bench"].get(at - DAY_MS)
+            if earlier is not None:
+                cash += qty[symbol] * earlier[1]
+            today = coin["bench"].get(at)
+            if today is not None:
+                last[symbol] = today[0]
+            elif at == HOLDOUT_MS and coin["final_price"] is not None:
+                last[symbol] = coin["final_price"]
+
+        def total() -> Decimal:
+            return cash + sum((qty[s] * (last[s] - basis[s]) for s in qty), Decimal(0))
+
+        monday = at < HOLDOUT_MS and _day(at).weekday() == 0
+        if monday:
+            worth = total()
+            for coin in coins:
+                symbol = coin["symbol"]
+                today = coin["bench"].get(at)
+                if today is None or today[2] is None:
+                    continue
+                price = today[0]
+                target = worth / SLOTS * today[2] / price
+                cash += qty[symbol] * (price - basis[symbol])
+                cash -= (
+                    abs(target - qty[symbol]) * price * (TAKER_FEE + slippage(symbol))
+                )
+                qty[symbol], basis[symbol] = target, price
+        equity.append(total())
+    return equity
+
+
+def _realised_net(entries: Sequence[tuple[int, int, Decimal, Decimal]]) -> Decimal:
+    """Net USDT of (entry, booked, factor, net return on notional) entries
+    sized from realised equity: slot = (1,000 + the net of trades already
+    out) / 20. The control and the rule are compared on this same footing."""
+    pending: list[tuple[int, Decimal]] = []
+    equity = CAPITAL
+    for entry_ms, booked_ms, factor, net_return in sorted(entries):
+        out = [item for item in pending if item[0] <= entry_ms]
+        pending = [item for item in pending if item[0] > entry_ms]
+        equity += sum((item[1] for item in out), Decimal(0))
+        pending.append((booked_ms, equity / SLOTS * factor * net_return))
+    return equity + sum((item[1] for item in pending), Decimal(0)) - CAPITAL
+
+
+def random_control(
+    coins: Sequence[dict[str, Any]], versions: int = CONTROL_VERSIONS
+) -> dict[str, Any]:
+    """The random-entry control, for information on development: each version
+    gives every coin the same number of long and short entries as the rule, on
+    random eligible days in the same calendar quarter that do not overlap the
+    coin's other random positions, with the same exit, stop, sizing and 1x
+    costs. Seed 20261216; the generator is Python's Mersenne Twister."""
+
+    def quarter(day_ms: int) -> tuple[int, int]:
+        day = _day(day_ms)
+        return day.year, (day.month - 1) // 3
+
+    real = [
+        (
+            item["unit"].entry_ms,
+            item["unit"].booked_ms,
+            item["unit"].factor,
+            item["unit"].result(COST_RUNS["x1"])["net"] / item["unit"].entry,
+        )
+        for coin in coins
+        for item in coin["trades"]
+    ]
+    rule = _realised_net(real)
+    pools: list[
+        tuple[dict[str, Any], dict[tuple[tuple[int, int], str], list[int]]]
+    ] = []
+    for coin in sorted(coins, key=lambda c: c["symbol"]):
+        pool: dict[tuple[tuple[int, int], str], list[int]] = {}
+        for day_ms, side in sorted(coin["eligible"]):
+            pool.setdefault((quarter(day_ms), side), []).append(day_ms)
+        pools.append((coin, pool))
+    generator = random.Random(CONTROL_SEED)
+    results: list[Decimal] = []
+    dropped = 0
+    for _ in range(versions):
+        chosen: list[tuple[int, int, Decimal, Decimal]] = []
+        for coin, pool in pools:
+            windows: list[tuple[int, int]] = []
+            for item in coin["trades"]:
+                unit: Unit = item["unit"]
+                free = [
+                    day_ms
+                    for day_ms in pool.get((quarter(unit.entry_ms), unit.side), [])
+                    if all(
+                        coin["eligible"][(day_ms, unit.side)][2] < start or day_ms > end
+                        for start, end in windows
+                    )
+                ]
+                if not free:
+                    dropped += 1
+                    continue
+                day_ms = free[generator.randrange(len(free))]
+                net_return, factor, exit_bar, booked = coin["eligible"][
+                    (day_ms, unit.side)
+                ]
+                windows.append((day_ms, exit_bar))
+                chosen.append((day_ms, booked, factor, net_return))
+        results.append(_realised_net(chosen))
+    ordered = sorted(results)
+
+    def at_percent(percent: int) -> str | None:
+        if not ordered:
+            return None
+        return _money(ordered[min(len(ordered) - 1, percent * len(ordered) // 100)])
+
+    beaten = sum(rule > value for value in results)
+    return {
+        "information_only": True,
+        "decisive_on": "the holdout only",
+        "versions": versions,
+        "seed": CONTROL_SEED,
+        "sizing": "realised equity (the net of trades already out), rule and "
+        "control alike; so the rule's figure here differs slightly from the book's",
+        "rule_net_usdt": _money(rule),
+        "random_net_usdt": {
+            "p5": at_percent(5),
+            "p50": at_percent(50),
+            "p95": at_percent(95),
+        },
+        "rule_beats_percent": _percent(Decimal(beaten) / versions)
+        if versions
+        else None,
+        "entries_not_placed": dropped,
+    }
+
+
+def _money(value: Decimal) -> str:
+    return _plain(value.quantize(Decimal("0.0001")) + Decimal(0))  # no "-0.0000"
+
+
+def _percent(value: Decimal) -> str:
+    return _plain((100 * value).quantize(Decimal("0.0001")) + Decimal(0))
+
+
+def _week(day: str) -> str:
+    year, week, _ = date.fromisoformat(day).isocalendar()
+    return f"{year}-W{week:02d}"
+
+
+def cell(trades: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """One table cell. Net per trade is the mean net return on notional (%)
+    and the mean net USDT in the book, at 1x and 1.5x; profit factor is gross
+    USDT won / lost at 1x. ``small`` flags fewer than 30 trades."""
+    count = len(trades)
+    out: dict[str, Any] = {
+        "trades": count,
+        "small": count < SMALL_CELL,
+        "dates": len({t["signal_date"] for t in trades}),
+        "weeks": len({_week(t["signal_date"]) for t in trades}),
+        "stop_outs": sum(t["exit_type"] in ("stop", "gap") for t in trades),
+        "liquidations": sum(t["exit_type"] == "liquidation" for t in trades),
+    }
+    for run in COST_RUNS:
+        nets = [Decimal(t[run]["net_usdt"]) for t in trades]
+        returns = [Decimal(t[run]["net_return_percent"]) for t in trades]
+        out[run] = {
+            "net_usdt": _money(sum(nets, Decimal(0))),
+            "net_per_trade_usdt": _money(sum(nets, Decimal(0)) / count)
+            if count
+            else None,
+            "net_per_trade_percent": (
+                _plain((sum(returns, Decimal(0)) / count).quantize(Decimal("0.0001")))
+                if count
+                else None
+            ),
+        }
+    wins = [Decimal(t["x1"]["net_usdt"]) for t in trades]
+    won = sum((value for value in wins if value > 0), Decimal(0))
+    lost = -sum((value for value in wins if value < 0), Decimal(0))
+    out["win_rate_percent"] = (
+        _percent(Decimal(sum(value > 0 for value in wins)) / count) if count else None
+    )
+    out["profit_factor"] = (
+        _plain((won / lost).quantize(Decimal("0.01"))) if lost else None
+    )
+    for part in ("price", "funding", "costs"):
+        out[f"{part}_usdt"] = _money(
+            sum((Decimal(t["x1"][f"{part}_usdt"]) for t in trades), Decimal(0))
+        )
+    return out
+
+
+def _by_side(trades: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        side: cell([t for t in trades if side in (t["side"], "both")])
+        for side in (*SIDES, "both")
+    }
+
+
+def _above_zero(block: dict[str, Any]) -> bool:
+    return (
+        block["net_per_trade_percent"] is not None
+        and Decimal(block["net_per_trade_percent"]) > 0
+        and Decimal(block["net_per_trade_usdt"]) > 0
+    )
+
+
+def development_gate(
+    by_year: dict[str, Any],
+    total: dict[str, Any],
+    drawdown: Decimal,
+    gaps: dict[str, int],
+) -> dict[str, Any]:
+    """Section 9, in its order. UNAVAILABLE (section 11.1) comes first when a
+    kline or mark hour was missing while a position was held."""
+    both = total["both"]
+    conditions_met = [
+        (
+            f"at least {GATE_MIN_TRADES} trades",
+            both["trades"] >= GATE_MIN_TRADES,
+            str(both["trades"]),
+        ),
+        *(
+            (
+                f"net per trade at 1x above zero in {year}",
+                _above_zero(by_year[year]["both"]["x1"]),
+                "{net_per_trade_percent} % of notional, {net_per_trade_usdt} USDT".format(
+                    **by_year[year]["both"]["x1"]
+                ),
+            )
+            for year in ("2022", "2023")
+        ),
+        (
+            "pooled net above zero at 1.5x",
+            _above_zero(both["x1_5"]) and Decimal(both["x1_5"]["net_usdt"]) > 0,
+            "{net_per_trade_percent} % of notional a trade, {net_usdt} USDT".format(
+                **both["x1_5"]
+            ),
+        ),
+        (
+            "max drawdown at most 25 % on daily equity (1x)",
+            drawdown <= GATE_MAX_DRAWDOWN,
+            f"{_percent(drawdown)} %",
+        ),
+        ("no liquidation", both["liquidations"] == 0, str(both["liquidations"])),
+    ]
+    listed = [
+        {"condition": name, "met": met, "value": value}
+        for name, met, value in conditions_met
+    ]
+    missed = [item["condition"] for item in listed if not item["met"]]
+    if gaps["kline_hours"] or gaps["mark_hours"]:
+        status, deciding = (
+            "UNAVAILABLE",
+            (
+                f"{gaps['kline_hours']} 1h kline and {gaps['mark_hours']} 1h mark hours "
+                "were missing while a position was held"
+            ),
+        )
+    elif missed:
+        status, deciding = "FAIL", missed[0]
+    else:
+        status, deciding = "PASS", "all six conditions met"
+    return {
+        "status": status,
+        "deciding_condition": deciding,
+        "conditions": listed,
+        "conditions_missed": missed,
+        "note": "2021 is reported but cannot carry the gate; this is the "
+        "development gate only, not a verdict",
+    }
+
+
+def side_statements(by_year: dict[str, Any]) -> list[str]:
+    """Says so when one side has at least 80 % of a year's trades."""
+    out: list[str] = []
+    for year in (str(y) for y in YEARS):
+        cells = by_year[year]
+        total = cells["both"]["trades"]
+        for side, other in (("long", "short"), ("short", "long")):
+            count = cells[side]["trades"]
+            if total and 100 * count >= DOMINANT_PERCENT * total:
+                out.append(
+                    f"{year}: {count} of {total} trades are {side}s, so the year's "
+                    f"result is in effect the {side} side's ({cells[side]['x1']['net_usdt']}"
+                    f" of {cells['both']['x1']['net_usdt']} USDT net at 1x); the "
+                    f"{other} cell ({cells[other]['trades']} trades) is description only."
+                )
+    return out
+
+
+def _year_figures(equity: Sequence[Decimal]) -> dict[str, Any]:
+    """Return and max drawdown of a daily equity series, in total and by year."""
+    stamps = _instants()
+    out: dict[str, Any] = {
+        "final_equity_usdt": _money(equity[-1]),
+        "return_percent": _percent(equity[-1] / CAPITAL - 1),
+        "max_drawdown_percent": _percent(max_drawdown(equity)),
+        "by_year": {},
+    }
+    for year in YEARS:
+        start = stamps.index(_midnight_ms(date(year, 1, 1)))
+        end = stamps.index(_midnight_ms(date(year + 1, 1, 1)))
+        part = equity[start : end + 1]
+        out["by_year"][str(year)] = {
+            "return_percent": _percent(part[-1] / part[0] - 1),
+            "max_drawdown_percent": _percent(max_drawdown(part)),
+        }
+    return out
+
+
+def development_report(
+    coins: Sequence[dict[str, Any]], versions: int = CONTROL_VERSIONS
+) -> dict[str, Any]:
+    """Books, trades, tables, gate, benchmarks and control from the per-coin
+    results. Pure: no data is read here."""
+    found = [(coin, item) for coin in coins for item in coin["trades"]]
+    found.sort(key=lambda pair: (pair[1]["unit"].entry_ms, pair[0]["symbol"]))
+    units = [item["unit"] for _, item in found]
+    books = {run: run_book(units, multiplier) for run, multiplier in COST_RUNS.items()}
+    trades: list[dict[str, Any]] = []
+    for index, (_, item) in enumerate(found):
+        unit: Unit = item["unit"]
+        row: dict[str, Any] = {
+            "symbol": unit.symbol,
+            "side": unit.side,
+            "signal_date": _day(unit.entry_ms).isoformat(),
+            "f7": _plain(item["f7"]),
+            "extreme_percent": _plain(
+                item["extreme_percent"].quantize(Decimal("0.01"))
+            ),
+            "entry_time": _iso(unit.entry_ms),
+            "entry_price": _plain(unit.entry),
+            "atr14": _plain(unit.atr),
+            "volatility_30d": _plain(unit.volatility.quantize(Decimal("0.000001"))),
+            "volatility_factor": _plain(unit.factor.quantize(Decimal("0.000001"))),
+            "stop_price": _plain(unit.stop),
+            "exit_time": _iso(unit.exit_bar_ms),
+            "exit_price": _plain(unit.exit_price),
+            "exit_type": unit.exit_type,
+            "funding_settlements": len(unit.funding),
+            "kline_gap_hours": unit.kline_gaps,
+            "mark_gap_hours": unit.mark_gaps,
+        }
+        for run in COST_RUNS:
+            figures = books[run][0][index]
+            row[run] = {
+                **{
+                    key: _money(figures[key])
+                    for key in ("slot_usdt", "notional_usdt", "price_usdt")
+                },
+                "quantity": _plain(figures["quantity"].quantize(Decimal("0.00000001"))),
+                "funding_usdt": _money(figures["funding_usdt"]),
+                "costs_usdt": _money(figures["costs_usdt"]),
+                "net_usdt": _money(figures["net_usdt"]),
+                "net_return_percent": _percent(figures["net_return"]),
+            }
+        trades.append(row)
+    by_year = {
+        str(year): _by_side([t for t in trades if t["signal_date"][:4] == str(year)])
+        for year in YEARS
+    }
+    total = _by_side(trades)
+    weeks: dict[str, list[dict[str, Any]]] = {}
+    for trade in trades:
+        weeks.setdefault(_week(trade["signal_date"]), []).append(trade)
+    by_week = [
+        {
+            "week": week,
+            "trades": len(items),
+            "longs": sum(t["side"] == "long" for t in items),
+            "shorts": sum(t["side"] == "short" for t in items),
+            "net_usdt_x1": _money(
+                sum((Decimal(t["x1"]["net_usdt"]) for t in items), Decimal(0))
+            ),
+            "net_usdt_x1_5": _money(
+                sum((Decimal(t["x1_5"]["net_usdt"]) for t in items), Decimal(0))
+            ),
+        }
+        for week, items in sorted(weeks.items())
+    ]
+    positive = sum(Decimal(week["net_usdt_x1"]) > 0 for week in by_week)
+    gaps = {
+        "kline_hours": sum(unit.kline_gaps for unit in units),
+        "mark_hours": sum(unit.mark_gaps for unit in units),
+    }
+    equity = {run: books[run][1] for run in COST_RUNS}
+    labels = [_day(at).isoformat() for at in _instants()]
+    labels[-1] = "end of development"
+    benchmark = run_benchmark(coins)
+    exits: dict[str, int] = {}
+    for trade in trades:
+        exits[trade["exit_type"]] = exits.get(trade["exit_type"], 0) + 1
+    return {
+        "study_id": STUDY_ID,
+        "variant": VARIANT,
+        "step": STAGE_DEVELOPMENT,
+        "label": DEV_LABEL,
+        "sources": {
+            "pre_registration": PREREG,
+            "owner_answer": OWNER_ANSWER,
+            "analysis": ANALYSIS,
+            "step_1_note": STEP1_NOTE,
+        },
+        "development": [DEV_START.isoformat(), DEV_END.isoformat()],
+        "holdout_read": False,
+        "holdout_tests_run": False,
+        "rules": {
+            "capital_usdt": _plain(CAPITAL),
+            "slot": f"equity / {SLOTS}",
+            "sizing": f"slot x min(1, {VOL_TARGET} / 30-day realised volatility)",
+            "margin": "1x isolated; no leverage",
+            "exit": f"{HOLD_DAYS}-day time exit at the 00:00 open, or the stop",
+            "stop": f"{STOP_ATR} x ATR{ATR_DAYS} (daily) from the entry open, on 1h bars",
+            "taker_fee_per_side": _plain(TAKER_FEE),
+            "slippage_per_side": {
+                "BTCUSDT, ETHUSDT": _plain(SLIPPAGE_MAJORS),
+                "others": _plain(SLIPPAGE_OTHERS),
+            },
+            "cost_runs": {run: _plain(value) for run, value in COST_RUNS.items()},
+            "funding": "as settled, at the 1h mark open; entry < settlement <= exit bar",
+            "small_cell_below": SMALL_CELL,
+        },
+        "gate": development_gate(by_year, total, max_drawdown(equity["x1"]), gaps),
+        "side_statements": side_statements(by_year),
+        "by_year": by_year,
+        "total": total,
+        "book": {run: _year_figures(equity[run]) for run in COST_RUNS},
+        "exits_by_type": dict(sorted(exits.items())),
+        "by_week": by_week,
+        "weeks": {
+            "count": len(by_week),
+            "positive": positive,
+            "positive_percent": (
+                _percent(Decimal(positive) / len(by_week)) if by_week else None
+            ),
+        },
+        "by_coin": {
+            coin["symbol"]: {
+                "stopped_trading": coin["stopped_trading"],
+                "first_1h_bar": coin["first_hour"],
+                "last_1h_bar": coin["last_hour"],
+                **_by_side([t for t in trades if t["symbol"] == coin["symbol"]]),
+            }
+            for coin in coins
+        },
+        "benchmarks": {
+            "cash": {"return_percent": "0.0000", "final_equity_usdt": _money(CAPITAL)},
+            "volatility_matched_buy_and_hold": {
+                "information_only": True,
+                "rule": "always long the universe at slot x volatility factor, reset "
+                "each Monday 00:00; 1x costs on what is traded; funding as settled",
+                **_year_figures(benchmark),
+            },
+        },
+        "random_entry_control": random_control(coins, versions),
+        "gaps_while_held": gaps,
+        "signals_not_traded": [note for coin in coins for note in coin["skipped"]],
+        "fresh_signals": {
+            coin["symbol"]: {str(year): sides for year, sides in coin["fresh"].items()}
+            for coin in coins
+        },
+        "trades": trades,
+        "daily_equity": [
+            {
+                "day": label,
+                "x1": _money(equity["x1"][index]),
+                "x1_5": _money(equity["x1_5"][index]),
+                "buy_and_hold": _money(benchmark[index]),
+            }
+            for index, label in enumerate(labels)
+        ],
+        "input_zip_sha256": {coin["symbol"]: coin["files"] for coin in coins},
+    }
+
+
+def development_markdown(report: dict[str, Any]) -> str:
+    def show(value: Any) -> str:
+        return "–" if value is None else str(value)
+
+    def flagged(block: dict[str, Any]) -> str:
+        return f"{block['trades']}{' ⚠' if block['small'] else ''}"
+
+    def table(rows: dict[str, Any]) -> list[str]:
+        lines = [
+            "| | Side | Trades | Dates / weeks | Win % | Net/trade 1× (% / USDT) "
+            "| Net/trade 1.5× (% / USDT) | Net USDT 1× | Profit factor | Stop-outs "
+            "| Price | Funding | Costs |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        ]
+        for name, cells in rows.items():
+            for side in (*SIDES, "both"):
+                c = cells[side]
+                lines.append(
+                    f"| {name} | {side} | {flagged(c)} | {c['dates']} / {c['weeks']} "
+                    f"| {show(c['win_rate_percent'])} "
+                    f"| {show(c['x1']['net_per_trade_percent'])} / "
+                    f"{show(c['x1']['net_per_trade_usdt'])} "
+                    f"| {show(c['x1_5']['net_per_trade_percent'])} / "
+                    f"{show(c['x1_5']['net_per_trade_usdt'])} | {c['x1']['net_usdt']} "
+                    f"| {show(c['profit_factor'])} | {c['stop_outs']} | {c['price_usdt']} "
+                    f"| {c['funding_usdt']} | {c['costs_usdt']} |"
+                )
+        return lines
+
+    gate = report["gate"]
+    book, hold = report["book"], report["benchmarks"]["volatility_matched_buy_and_hold"]
+    control = report["random_entry_control"]
+    lines = [
+        f"**`{STUDY_ID}` {VARIANT} step 2, development run "
+        f"{report['development'][0]}..{report['development'][1]}** ({DEV_LABEL})",
+        "",
+        f"Code `{report['code_commit']}` (dirty: false). Universe sha256 "
+        f"`{report['universe_sha256']}`, step-1 counts sha256 `{report['counts_sha256']}`, "
+        f"ledger sha256 `{report['ledger_sha256']}` (N = {report['ledger_n']}; this "
+        "study's row is not in it yet).",
+        "",
+        f"**Development gate: {gate['status']}.** Deciding condition: "
+        f"{gate['deciding_condition']}.",
+        "",
+        "| Condition | Met | Value |",
+        "|---|---|---|",
+        *(
+            f"| {item['condition']} | {'yes' if item['met'] else 'NO'} | {item['value']} |"
+            for item in gate["conditions"]
+        ),
+        "",
+        *(f"- {line}" for line in report["side_statements"]),
+        "",
+        "**By year** (⚠ = fewer than 30 trades: too small to read; price, funding "
+        "and costs in USDT at 1×)",
+        "",
+        *table({**report["by_year"], "total": report["total"]}),
+        "",
+        "**Book** (1,000 USDT, daily equity)",
+        "",
+        "| | Final equity | Return % | Max drawdown % | "
+        + " | ".join(f"{y} return % / drawdown %" for y in YEARS)
+        + " |",
+        "|---|---|---|---|" + "---|" * len(YEARS),
+    ]
+    for name, block in (
+        ("1× costs", book["x1"]),
+        ("1.5× costs", book["x1_5"]),
+        ("Buy-and-hold (information)", hold),
+    ):
+        years = " | ".join(
+            "{return_percent} / {max_drawdown_percent}".format(
+                **block["by_year"][str(y)]
+            )
+            for y in YEARS
+        )
+        lines.append(
+            f"| {name} | {block['final_equity_usdt']} | {block['return_percent']} "
+            f"| {block['max_drawdown_percent']} | {years} |"
+        )
+    lines += [
+        "| Cash | 1000.0000 | 0.0000 | 0.0000 | "
+        + " | ".join("0 / 0" for _ in YEARS)
+        + " |",
+        "",
+        "Exits: "
+        + ", ".join(f"{k} {v}" for k, v in report["exits_by_type"].items())
+        + ".",
+        f"Signal weeks: {report['weeks']['count']}, positive at 1× "
+        f"{report['weeks']['positive']} ({report['weeks']['positive_percent']} %).",
+        f"Signals not traded: {len(report['signals_not_traded'])}.",
+        "",
+        f"**Random-entry control (information only; decisive on the holdout):** "
+        f"{control['versions']} versions, seed {control['seed']}. Rule net "
+        f"{control['rule_net_usdt']} USDT against random 5 % / 50 % / 95 %: "
+        f"{control['random_net_usdt']['p5']} / {control['random_net_usdt']['p50']} / "
+        f"{control['random_net_usdt']['p95']}; the rule beats "
+        f"{control['rule_beats_percent']} % of them. Sizing here: {control['sizing']}.",
+        "",
+        "**By coin** († = stopped trading before the end of development)",
+        "",
+        *table(
+            {
+                f"{symbol}{' †' if block['stopped_trading'] else ''}": block
+                for symbol, block in report["by_coin"].items()
+            }
+        ),
+        "",
+        "**By signal week** (net USDT at 1× / 1.5×)",
+        "",
+        "| Week | Trades (L / S) | Net 1× | Net 1.5× |",
+        "|---|---|---|---|",
+        *(
+            f"| {w['week']} | {w['trades']} ({w['longs']} / {w['shorts']}) "
+            f"| {w['net_usdt_x1']} | {w['net_usdt_x1_5']} |"
+            for w in report["by_week"]
+        ),
+        "",
+        "Every trade is in `crowded-positioning-development-trades.csv`; the daily "
+        "equity is in `crowded-positioning-development-equity.csv`.",
+        "No holdout test was run and no 2024+ data was read. The freeze record is "
+        "a later step.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def load_maintenance(path: Path) -> tuple[dict[str, Decimal], str]:
+    """Recorded tier-1 maintenance rates by symbol, and the file's sha256."""
+    try:
+        raw = path.read_bytes()
+        rows = json.loads(raw)["tier_1"]
+        rates = {
+            str(row["symbol"]): Decimal(str(row["maintenance_rate"])) for row in rows
+        }
+    except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
+        raise CrowdedError(f"the maintenance tier file cannot be read: {exc}") from exc
+    if any(not Decimal(0) < rate < Decimal(1) for rate in rates.values()):
+        raise CrowdedError("the maintenance tier file has an invalid rate")
+    return rates, hashlib.sha256(raw).hexdigest()
+
+
+def _json_file(path: Path, what: str) -> tuple[dict[str, Any], str]:
+    try:
+        raw = path.read_bytes()
+        body = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise CrowdedError(f"the {what} file cannot be read: {exc}") from exc
+    if not isinstance(body, dict):
+        raise CrowdedError(f"the {what} file is not a JSON object")
+    return body, hashlib.sha256(raw).hexdigest()
+
+
+def run_development(
+    universe_path: Path,
+    counts_path: Path,
+    maintenance_path: Path,
+    out: Path,
+    code_commit: str,
+    fetch: Fetch = http_get,
+    versions: int = CONTROL_VERSIONS,
+) -> dict[str, Any]:
+    """Step 2. Bound to the step-1 universe and counts files: the counts must
+    be a GO for that universe, and this run's fresh signals must equal them."""
+    from trading_platform_api.research import trial_ledger
+
+    universe, universe_sha = _json_file(universe_path, "universe")
+    counts, counts_sha = _json_file(counts_path, "step-1 counts")
+    if universe.get("study_id") != STUDY_ID or universe.get("status") != "OK":
+        raise CrowdedError("not this study's universe file, or its status is not OK")
+    if (
+        counts.get("study_id") != STUDY_ID
+        or counts.get("step") != "step-1-counts"
+        or counts.get("universe_sha256") != universe_sha
+    ):
+        raise CrowdedError("the step-1 counts file is not for this universe file")
+    if counts.get("go_no_go", {}).get("status") != "GO":
+        raise CrowdedError("the step-1 counts are not a GO; step 2 does not run")
+    symbols = [coin["symbol"] for coin in universe["universe"] if coin["available"]]
+    if symbols != counts.get("coins") or any(not SYMBOL.fullmatch(s) for s in symbols):
+        raise CrowdedError("the universe and the step-1 counts list different coins")
+    recorded, maintenance_sha = load_maintenance(maintenance_path)
+    rows, ledger_sha = trial_ledger.load()
+    coins: list[dict[str, Any]] = []
+    for symbol in symbols:
+        coin = coin_development(
+            fetch, symbol, recorded.get(symbol, DEFAULT_MAINTENANCE)
+        )
+        for year in YEARS:
+            for side in SIDES:
+                before = counts["per_coin"][symbol]["by_year"][str(year)][side]
+                if before["fresh_signals"] != coin["fresh"][year][side]:
+                    raise CrowdedError(
+                        f"{symbol} {year} {side}: {coin['fresh'][year][side]} fresh "
+                        f"signals, but step 1 counted {before['fresh_signals']}"
+                    )
+        coins.append(coin)
+    report = {
+        **development_report(coins, versions),
+        "code_commit": code_commit,
+        "dirty": False,
+        "universe_sha256": universe_sha,
+        "counts_sha256": counts_sha,
+        "ledger_sha256": ledger_sha,
+        "ledger_n": trial_ledger.trial_count(rows),
+        "maintenance": {
+            "file_sha256": maintenance_sha,
+            "default_rate": _plain(DEFAULT_MAINTENANCE),
+            "rates": {
+                symbol: _plain(recorded.get(symbol, DEFAULT_MAINTENANCE))
+                for symbol in symbols
+            },
+            "recorded": sorted(symbol for symbol in symbols if symbol in recorded),
+        },
+    }
+    stem = "crowded-positioning-development"
+    _write(out, stem, report, development_markdown(report))
+    with (out / f"{stem}-trades.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        plain = (
+            [key for key, value in report["trades"][0].items() if key not in COST_RUNS]
+            if report["trades"]
+            else []
+        )
+        inner = list(report["trades"][0]["x1"]) if report["trades"] else []
+        writer.writerow(
+            [*plain, *(f"{run}_{key}" for run in COST_RUNS for key in inner)]
+        )
+        for trade in report["trades"]:
+            writer.writerow(
+                [
+                    *(trade[key] for key in plain),
+                    *(trade[run][key] for run in COST_RUNS for key in inner),
+                ]
+            )
+    with (out / f"{stem}-equity.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(["day", "x1", "x1_5", "buy_and_hold"])
+        for point in report["daily_equity"]:
+            writer.writerow(
+                [point[key] for key in ("day", "x1", "x1_5", "buy_and_hold")]
+            )
     return report
