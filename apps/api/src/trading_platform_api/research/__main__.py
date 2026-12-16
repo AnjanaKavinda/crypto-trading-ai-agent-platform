@@ -408,6 +408,36 @@ def _parser() -> argparse.ArgumentParser:
     sweep_count.add_argument(
         "--out", type=Path, default=Path("research-output/sweep-reclaim")
     )
+    sweep_develop = commands.add_parser(
+        "sweep-develop",
+        help="futures-sweep-reclaim-v1 step 2: the development run of A, B and C"
+        " (2021-01-01 to 2023-12-31; once; no 2024+ row).",
+    )
+    sweep_develop.add_argument(
+        "--data", type=Path, default=Path("research-data/futures/sweep-1m")
+    )
+    sweep_develop.add_argument(
+        "--footprints", type=Path, default=None, help="Default: $ORDERFLOW_A_DATA_DIR"
+    )
+    sweep_develop.add_argument(
+        "--inputs",
+        type=Path,
+        default=Path("research-output/orderflow-a/sandbox-inputs"),
+        help="Cut copies (no 2024 row) with um-futures/<SYM>_mark_1h.csv and funding",
+    )
+    sweep_develop.add_argument(
+        "--margin-tiers",
+        type=Path,
+        default=Path("research-data/futures/if1-margin-tiers.json"),
+    )
+    sweep_develop.add_argument(
+        "--counts",
+        type=Path,
+        default=Path("research-output/sweep-reclaim/counts-2223fd10a260f1a0.json"),
+    )
+    sweep_develop.add_argument(
+        "--out", type=Path, default=Path("research-output/sweep-reclaim")
+    )
     gate = commands.add_parser(
         "orderflow-gate",
         help="Track A: re-reduce the fixed sample days and require identical sha256.",
@@ -847,6 +877,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_orderflow_screen_command(args)
     if args.command in ("sweep-fetch", "sweep-count"):
         return run_sweep_command(args)
+    if args.command == "sweep-develop":
+        return run_sweep_develop_command(args)
     if args.command == "orderflow-storage":
         from trading_platform_api.research.orderflow_reduce import (
             ReduceError,
@@ -1235,6 +1267,43 @@ def run_sweep_command(args: argparse.Namespace) -> int:
     except (sw.SweepError, ReduceError, provenance.ProvenanceError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
+    print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
+    return 0
+
+
+def run_sweep_develop_command(args: argparse.Namespace) -> int:
+    """futures-sweep-reclaim-v1 step 2: the one development run (clean commit)."""
+    from trading_platform_api.research import provenance
+    from trading_platform_api.research import sweep_reclaim as sw
+    from trading_platform_api.research.intraday_futures import StudyError
+    from trading_platform_api.research.orderflow_reduce import ReduceError, data_dir
+    from trading_platform_api.research.trial_ledger import LedgerError
+
+    try:
+        commit = provenance.code_commit(
+            provenance.run_git(Path(__file__).resolve().parent)
+        )
+        path, digest, document = sw.development_run(
+            args.data,
+            sw.Footprints(data_dir(args.footprints)),
+            args.inputs,
+            args.margin_tiers,
+            args.counts,
+            args.out,
+            code_commit=commit,
+        )
+    except (
+        sw.SweepError,
+        ReduceError,
+        StudyError,
+        LedgerError,
+        provenance.ProvenanceError,
+    ) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    for idea, report in document["ideas"].items():
+        gate = report["gate"]
+        print(f"idea {idea}: {gate['result']} ({gate['deciding_condition']})")
     print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
     return 0
 
