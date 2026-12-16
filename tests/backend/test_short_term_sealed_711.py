@@ -87,22 +87,28 @@ def test_record_must_match_the_posted_sha_and_graduate(tmp_path: Path) -> None:
 
 
 def pre_study_ledger(folder: Path) -> Path:
-    """The shipped ledger without this study's own rows (its last rows, so the
-    chain stays intact): the SYNTHETIC records here screen 3 ideas."""
-    rows = [r for r in trial_ledger.load()[0] if r.protocol_id != st.STUDY_ID]
+    """The shipped ledger without this study's own rows and the later Track A
+    rows (the last rows, so the chain stays intact): the SYNTHETIC records here
+    screen 3 ideas."""
+    rows = [
+        r
+        for r in trial_ledger.load()[0]
+        if r.protocol_id not in (st.STUDY_ID, "futures-orderflow-a-v1")
+    ]
     path = folder / "pre-study-ledger.jsonl"
     path.write_text(trial_ledger.render(rows), encoding="ascii")
     return path
 
 
 def test_trials_are_ledger_plus_screened_ideas(tmp_path: Path) -> None:
-    # The shipped ledger holds this study's 10 screened ideas (#711 close).
+    # The shipped ledger holds this study's 10 screened ideas (#711 close) and,
+    # after them, Track A's 6 (claude-note:orderflow-a-close): N = 44.
     shipped, _ = trial_ledger.load()
-    assert sm.ledger_trials(record(ideas_screened=10)) == 38
+    assert sm.ledger_trials(record(ideas_screened=10)) == 44
     with pytest.raises(StudyError, match="not the record's 3"):
         sm.ledger_trials(record())
     rows, _ = trial_ledger.load(pre_study_ledger(tmp_path))
-    assert len(rows) == len(shipped) - 10
+    assert len(rows) == len(shipped) - 16
     assert (
         sm.ledger_trials(record(), pre_study_ledger(tmp_path))
         == trial_ledger.trial_count(rows) + 3
