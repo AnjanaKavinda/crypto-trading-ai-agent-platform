@@ -454,6 +454,21 @@ def _parser() -> argparse.ArgumentParser:
         help="This repository checkout (its clean commit is recorded; V2 4A).",
     )
 
+    crowded = commands.add_parser(
+        "crowded-positioning",
+        help="futures-crowded-positioning-v1 step 1: universe, then counts only.",
+    )
+    crowded.add_argument("--stage", required=True, choices=("universe", "counts"))
+    crowded.add_argument(
+        "--out", type=Path, default=Path("research-output/crowded-positioning")
+    )
+    crowded.add_argument(
+        "--universe",
+        type=Path,
+        default=None,
+        help="counts: the universe JSON (default: <out>/crowded-positioning-universe.json)",
+    )
+
     puller = commands.add_parser(
         "recorder-pull",
         help="Copy verified OF5 recorder summaries from the server over SSH (#699).",
@@ -766,6 +781,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if all(item.ready for item in results) else 1
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
+    if args.command == "crowded-positioning":
+        return run_crowded_positioning_command(args)
     if args.command == "orderflow-reduce":
         return run_orderflow_reduce_command(args)
     if args.command == "orderflow-gate":
@@ -1175,6 +1192,29 @@ def run_sweep_command(args: argparse.Namespace) -> int:
         return 2
     print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
     return 0
+
+
+def run_crowded_positioning_command(args: argparse.Namespace) -> int:
+    """Step 1 only (universe, counts); no return is computed, no holdout read."""
+    from trading_platform_api.research import crowded_positioning as crowded
+    from trading_platform_api.research import provenance
+
+    try:
+        commit = provenance.code_commit(
+            provenance.run_git(Path(__file__).resolve().parent)
+        )
+        if args.stage == "universe":
+            report = crowded.run_universe(args.out, commit)
+            print(crowded.universe_markdown(report))
+        else:
+            source = args.universe or args.out / "crowded-positioning-universe.json"
+            report = crowded.run_counts(source, args.out, commit)
+            print(crowded.counts_markdown(report))
+    except (crowded.CrowdedError, provenance.ProvenanceError, OSError) as exc:
+        print(f"refused (fail closed): {exc}", file=sys.stderr)
+        return 2
+    print(f"wrote {args.out}. {crowded.LABEL}")
+    return 0 if args.stage == "counts" or report["status"] == "OK" else 1
 
 
 def run_orderflow_reduce_command(args: argparse.Namespace) -> int:

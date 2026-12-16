@@ -1912,3 +1912,35 @@ strategy: no trial-ledger entry, no trading rule, nothing feeds the signal engin
   the minimums: 12 for `cpi`, `nfp`, `ppi` and each Binance category; 8 for
   `fomc_decision` and `fomc_press`. Averages always come with n; there is no
   verdict. A log line that does not validate fails closed (422).
+
+## Crowded positioning, step 1: universe and counts (`futures-crowded-positioning-v1`, Lane R)
+
+The rules are the pre-registration `claude-question:crowded-positioning-prereg` on #516, as fixed by `owner-answer:crowded-positioning-prereg`: one variant, **CP-F** (funding). The readings of the open points are in `claude-analysis:crowded-positioning-step1`. This is research only. **Step 1 computes no return and no outcome, and reads nothing from the holdout (2024 onwards).** Nothing else is built until both outputs are posted on #516.
+
+**Stage 1, the universe.** It needs internet and takes a few minutes (one small file per listed USDT contract).
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research crowded-positioning --stage universe
+```
+
+- **Rule:** the 20 USDT-margined perpetuals with the highest total quote volume in December 2020, from the public archive's daily klines (`data.binance.vision`, each zip checked against its `.CHECKSUM`). A contract counts only if its December 2020 file starts on 2020-12-01. Delisted coins stay in. Index contracts (`DEFIUSDT`, `BTCDOMUSDT`, `FOOTBALLUSDT`, `BLUEBIRDUSDT`) are excluded by name.
+- **Availability per coin:** 1d klines, 1h klines, 1h mark price and funding. First and last month come from the archive's file list. The exact first day is read from the first file's timestamps; the exact last day only when the last file is 2023-12 or earlier. A 2024+ file is never opened, and no funding value is read.
+- **Unavailable:** a coin with no file for any of the four is listed as unavailable and not replaced. More than 3 unavailable prints `STOP_RETURN_TO_OWNER` (exit code 1) and the counts stage refuses to run.
+- **Output:** `research-output/crowded-positioning/crowded-positioning-universe.json` and `.md`. Post the Markdown on #516.
+
+**Stage 2, the counts** (after the universe is posted).
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research crowded-positioning --stage counts
+```
+
+- **Data:** each available coin's funding files from 2020-01 to 2023-12. A 2024+ file is never requested, and a 2024+ row stops the run.
+- **Signal, at 00:00 UTC each day:** `f7` is the sum of the settlements in the 7 days strictly before, divided by 21. It is undefined when those 7 days are not fully covered (a gap of more than 8h between settlements). Short: at least 95% of the previous 365 days' `f7` values are strictly below today's and `f7` > 0. Long: at least 95% strictly above and `f7` < 0. At least 180 earlier values are required.
+- **Two counts**, because an early stop exit needs prices and cannot be known here:
+  - `fresh_signals`: the condition holds today, and yesterday was evaluated without it (upper bound on entries);
+  - `entries_full_hold`: fresh signals with no earlier position in that coin, every position held the full 5 days (lower bound).
+- **Reported for 2021–2023**, per year and in total, for longs, shorts and both, coins pooled: entries, distinct signal dates and distinct ISO weeks. Also per coin, year and side.
+- **Go/no-go** (both sides pooled): a three-year average of at least 100 entries, 40 distinct dates and 30 distinct weeks a year, and no single year below half of any. `GO` or `UNDERPOWERED_BY_DESIGN` when both counts agree; `OWNER_DECISION` when they differ.
+- **Output:** `crowded-positioning-counts.json` and `.md` in the same folder, bound to the universe file's sha256, every funding zip's sha256 and the code commit. Post the Markdown on #516.
+
+Both stages refuse to start from a modified checkout. A network failure is retried 3 times (10 s, 60 s, 300 s); run the same command again to resume from the start.
