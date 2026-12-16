@@ -10,7 +10,8 @@ import {
   announcementRows, chartMarket, chipView, decisionWarning, eventMarkers, MARKERS_NOTE, reactionRows, upcomingRows,
 } from "./events-view.mjs";
 
-const hostOf = (url) => { try { return new URL(url).host; } catch { return String(url); } };
+// The short source domain (bls.gov, federalreserve.gov).
+export const hostOf = (url) => { try { return new URL(url).host.replace(/^www\./, ""); } catch { return String(url); } };
 const REFRESH_MS = 10 * 60 * 1000;
 const TICK_MS = 30 * 1000;
 export const MARKERS_KEY = "spot-research.event-markers.v1";
@@ -30,7 +31,7 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
     a.rel = "noopener noreferrer";
     return a;
   };
-  const state = { upcoming: null, upcomingAt: 0, calendar: null, calendarSha: null, announcements: null, reactions: null, errors: {}, chart: null };
+  const state = { upcoming: null, upcomingAt: 0, calendar: null, calendarSha: null, announcements: null, reactions: null, errors: {}, chart: null, tab: "upcoming", showAll: false };
   let markersOn = (() => { try { return storage?.getItem(MARKERS_KEY) !== "off"; } catch { return true; } })();
   const elapsed = () => (performance.now() - state.upcomingAt) / 1000;
   const data = () => ({ upcoming: state.upcoming, calendar: state.calendar ?? state.upcoming, announcements: state.announcements, reactions: state.reactions });
@@ -51,37 +52,68 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
     chip.title = view.title;
   };
 
-  const renderCard = () => {
-    const body = $("events-body");
-    if (!body) return;
+  const tabsNode = () => {
+    const tabs = node("div", undefined, "events-tabs");
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "Events");
+    for (const [id, label] of [["upcoming", "Upcoming"], ["binance", "Binance"], ["reactions", "Reactions"]]) {
+      const tab = node("button", label);
+      tab.type = "button";
+      tab.id = `events-tab-${id}`;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(state.tab === id));
+      tab.addEventListener("click", () => { state.tab = id; renderCard(); $(`events-tab-${id}`)?.focus({ preventScroll: true }); });
+      tabs.append(tab);
+    }
+    return tabs;
+  };
+  // One event: countdown | local time (+ UTC) | title + impact | source domain.
+  const upcomingPart = () => {
+    const parts = [];
     const head = node("div", undefined, "events-head");
     head.append(node("h3", "Upcoming"));
     if (state.upcoming) head.append(node("span", `${state.upcoming.calendar?.version ?? "calendar"} · official sources · times in Colombo`, "card-note"));
-    const parts = [head];
+    parts.push(head);
     if (!state.upcoming) {
       parts.push(node("p", `Event calendar ${state.errors.upcoming?.text ?? "reading…"}.`, "card-note events-unavailable"));
-    } else {
-      const rows = upcomingRows(state.upcoming, elapsed());
-      const list = node("ul", undefined, "events-list");
-      list.id = "events-upcoming";
-      for (const row of rows) {
-        const item = node("li", undefined, "events-row");
-        item.dataset.level = row.level;
-        const what = node("div", undefined, "events-what");
-        const name = node("strong", row.name);
-        what.append(name, node("span", row.impact, `events-impact events-impact-${row.impact}`));
-        const source = node("small", "source: ");
-        source.append(link(hostOf(row.source), row.source));
-        if (row.basis) source.append(` · ${row.basis}`);
-        what.append(source);
-        item.append(node("span", row.countdown, "events-countdown"), node("span", `${row.local} (${row.utc})`, "events-time"), what);
-        list.append(item);
-      }
-      parts.push(rows.length ? list : node("p", "No upcoming events in the calendar's coverage.", "card-note"));
+      return parts;
     }
-    const announceHead = node("div", undefined, "events-head");
-    announceHead.append(node("h3", "Binance announcements"), node("span", "best-effort · only items that touch your 7 markets are highlighted", "card-note"));
-    parts.push(announceHead);
+    const all = upcomingRows(state.upcoming, elapsed(), 200);
+    const rows = state.showAll ? all : all.slice(0, 6);
+    const list = node("ul", undefined, "events-list");
+    list.id = "events-upcoming";
+    for (const row of rows) {
+      const item = node("li", undefined, "events-row");
+      item.dataset.level = row.level;
+      const title = node("div", undefined, "events-title");
+      const name = node("strong", row.name);
+      name.title = row.name;
+      title.append(name, node("span", row.impact, `events-impact events-impact-${row.impact}`));
+      const meta = node("small", undefined, "events-meta");
+      meta.append("source: ", link(hostOf(row.source), row.source));
+      if (row.basis) meta.append(` · ${row.basis}`);
+      meta.title = `${row.source}${row.basis ? ` · ${row.basis}` : ""}`;
+      const local = node("span", `${row.local}`, "events-local");
+      local.title = `${row.local} Colombo (${row.utc})`;
+      const wideLocal = node("span", ` (${row.utc})`, "events-utc-inline");
+      local.append(wideLocal);
+      item.append(node("span", row.countdown, "events-countdown"), local, node("span", row.utc, "events-utc"), title, meta);
+      list.append(item);
+    }
+    parts.push(rows.length ? list : node("p", "No upcoming events in the calendar's coverage.", "card-note"));
+    if (all.length > 6) {
+      const more = node("button", state.showAll ? "Show the next 6" : `Show all upcoming (${all.length})`, "events-more");
+      more.type = "button";
+      more.id = "events-show-all";
+      more.addEventListener("click", () => { state.showAll = !state.showAll; renderCard(); $("events-show-all")?.focus({ preventScroll: true }); });
+      parts.push(more);
+    }
+    return parts;
+  };
+  const binancePart = () => {
+    const head = node("div", undefined, "events-head");
+    head.append(node("h3", "Binance announcements"), node("span", "best-effort · items that touch your 7 markets first", "card-note"));
+    const parts = [head];
     const announcements = state.announcements;
     if (!announcements) {
       parts.push(node("p", `Announcements ${state.errors.announcements?.text ?? "reading…"}.`, "card-note events-unavailable"));
@@ -91,17 +123,40 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
       if (announcements.reason) text.append(node("small", ` [${announcements.reason}]`));
       parts.push(text);
     } else {
+      const rows = announcementRows(announcements);
+      const ordered = [...rows.filter((row) => row.highlighted), ...rows.filter((row) => !row.highlighted)];
       const list = node("ul", undefined, "events-list");
       list.id = "events-announcements";
-      for (const row of announcementRows(announcements)) {
+      for (const row of ordered) {
         const item = node("li", undefined, `events-announcement${row.highlighted ? " highlighted" : ""}`);
-        const meta = node("small", `affects: ${row.affects} · `);
+        const title = node("div", undefined, "events-title");
+        const name = node("strong", row.title);
+        name.title = row.title;
+        title.append(name);
+        const meta = node("small", `affects: ${row.affects} · `, "events-meta");
+        meta.title = `affects: ${row.affects}`;
         meta.append(link("open on binance.com ↗", row.link));
-        item.append(node("span", `${row.time} (${row.utc})`, "events-time"), node("strong", row.title), meta);
+        const local = node("span", row.time, "events-local");
+        local.title = `${row.time} Colombo (${row.utc})`;
+        local.append(node("span", ` (${row.utc})`, "events-utc-inline"));
+        item.append(local, node("span", row.utc, "events-utc"), title, meta);
         list.append(item);
       }
       parts.push(list.childElementCount ? list : node("p", "No announcements in the latest read.", "card-note"));
     }
+    return parts;
+  };
+  const reactionsPart = () => {
+    const open = node("button", "Open the Event reactions tab", "events-more");
+    open.type = "button";
+    open.id = "events-open-reactions";
+    open.addEventListener("click", () => { $("of-tab-reactions")?.click(); $("of-research")?.scrollIntoView({ block: "start", behavior: "smooth" }); });
+    return [node("p", "Average 1-hour range after each event type, for this chart's market, with n and \"too few to conclude\" as recorded.", "card-note"), open];
+  };
+  const renderCard = () => {
+    const body = $("events-body");
+    if (!body) return;
+    const parts = [tabsNode(), ...(state.tab === "binance" ? binancePart() : state.tab === "reactions" ? reactionsPart() : upcomingPart())];
     parts.push(node("p", "News — not evidence. Shown for awareness only.", "events-news-note"));
     body.replaceChildren(...parts);
   };
@@ -224,23 +279,19 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
     renderToggle();
     onMarkers();
   });
-  // The Events card sits in the details drawer (Spot, Single); where the
-  // drawer is hidden by design (Futures, gold, 3 panels) the same card moves
-  // under the DOM ladder and Time & Sales.
-  const placeCard = () => {
-    const card = $("events-card");
-    const workspace = $("charts-workspace");
-    const drawer = $("chart-drawer");
-    const side = $("events-side");
-    if (!card || !workspace || !drawer || !side) return;
-    const besideLadder = workspace.dataset.view !== "spot" || workspace.dataset.layout === "panels";
-    if (besideLadder && card.parentElement !== side) side.append(card);
-    else if (!besideLadder && card.parentElement !== drawer) drawer.prepend(card);
-    workspace.dataset.eventsSide = String(besideLadder);
-  };
-  placeCard();
-  const workspace = $("charts-workspace");
-  if (workspace && typeof MutationObserver === "function") new MutationObserver(placeCard).observe(workspace, { attributes: true, attributeFilter: ["data-view", "data-layout"] });
+  // The header countdown chip opens Charts and scrolls to the Events panel.
+  const chip = $("desk-events");
+  if (chip) {
+    chip.tabIndex = 0;
+    const go = () => {
+      if ($("panel-charts")?.hidden) $("tab-charts")?.click();
+      state.tab = "upcoming";
+      renderCard();
+      requestAnimationFrame(() => $("events-card")?.scrollIntoView({ block: "start", behavior: "smooth" }));
+    };
+    chip.addEventListener("click", go);
+    chip.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); go(); } });
+  }
   renderAll();
   void load();
   setInterval(() => { void load(); }, REFRESH_MS);
