@@ -408,6 +408,20 @@ def _parser() -> argparse.ArgumentParser:
     sweep_count.add_argument(
         "--out", type=Path, default=Path("research-output/sweep-reclaim")
     )
+    lfa_count = commands.add_parser(
+        "lfa-count",
+        help="futures-level-failed-aggression-v1 step 1: counts only (levels,"
+        " touches, aggression bars, entries, B0 events); no returns, no outcomes.",
+    )
+    lfa_count.add_argument(
+        "--data", type=Path, default=Path("research-data/futures/sweep-1m")
+    )
+    lfa_count.add_argument(
+        "--footprints", type=Path, default=None, help="Default: $ORDERFLOW_A_DATA_DIR"
+    )
+    lfa_count.add_argument(
+        "--out", type=Path, default=Path("research-output/level-failed-aggression")
+    )
     sweep_develop = commands.add_parser(
         "sweep-develop",
         help="futures-sweep-reclaim-v1 step 2: the development run of A, B and C"
@@ -879,6 +893,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_sweep_command(args)
     if args.command == "sweep-develop":
         return run_sweep_develop_command(args)
+    if args.command == "lfa-count":
+        return run_lfa_count_command(args)
     if args.command == "orderflow-storage":
         from trading_platform_api.research.orderflow_reduce import (
             ReduceError,
@@ -1267,6 +1283,45 @@ def run_sweep_command(args: argparse.Namespace) -> int:
     except (sw.SweepError, ReduceError, provenance.ProvenanceError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
+    print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
+    return 0
+
+
+def run_lfa_count_command(args: argparse.Namespace) -> int:
+    """futures-level-failed-aggression-v1 step 1: the counts-only counter on
+    the sweep study's 1m klines and the Track A footprints (clean commit)."""
+    from trading_platform_api.research import level_failed_aggression as lfa
+    from trading_platform_api.research import provenance
+    from trading_platform_api.research import sweep_reclaim as sw
+    from trading_platform_api.research.orderflow_reduce import (
+        ReduceError,
+        data_dir,
+        manifest_path,
+    )
+
+    try:
+        commit = provenance.code_commit(
+            provenance.run_git(Path(__file__).resolve().parent)
+        )
+        root = data_dir(args.footprints)
+        minutes = {s: sw.load_minutes(args.data, s) for s in lfa.COINS}
+        path, digest = lfa.write_counts(
+            args.out,
+            lfa.count(minutes, sw.Footprints(root)),
+            code_commit=commit,
+            klines_manifest_sha256=provenance.file_sha256(args.data / "manifest.jsonl"),
+            footprint_manifest_sha256=provenance.file_sha256(manifest_path(root)),
+        )
+    except (
+        lfa.LfaError,
+        sw.SweepError,
+        ReduceError,
+        provenance.ProvenanceError,
+    ) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    document = json.loads(path.read_text("utf-8"))
+    print(f"go/no-go: {document['go_no_go']['status']}")
     print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
     return 0
 

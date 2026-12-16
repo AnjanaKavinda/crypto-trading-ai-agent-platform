@@ -2049,3 +2049,22 @@ Both stages refuse to start from a modified checkout. A network failure is retri
 - **Report:** every trade; tables by year, then by coin, each for long, short and both, with price move, funding and costs separately; cells under 30 trades are marked ⚠; net by signal week; a line when one side has 80% or more of a year's trades; cash and the volatility-matched buy-and-hold; the random-entry control (1,000 versions, seed 20261216), **for information only**.
 - **Not done here:** no holdout test, no freeze record, no trial-ledger row.
 - **Output**, in `research-output/crowded-positioning/`: `crowded-positioning-development.json` and `.md`, `-trades.csv`, `-equity.csv`. Post the Markdown on #516.
+
+## Level failed aggression, step 1: counts only (`futures-level-failed-aggression-v1`, Lane R)
+
+The rules are the approved text `claude-question:level-failed-aggression-prereg` on #516 with `owner-answer:level-failed-aggression-prereg` (the owner's baseline, with the two marked clarifications: a minute with no trade counts as zero; a weekday is Monday to Friday in UTC, holidays included). This step builds section 10 and the descriptive counts of section 14. **It computes no return, no outcome and no cost, and reads nothing dated 2024-01-01 or later.** Nothing else is built until the counts are posted on #516.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research lfa-count
+```
+
+- **Inputs (already on the PC, nothing is fetched):** the sweep study's validated BTCUSDT and ETHUSDT 1m klines (`research-data/futures/sweep-1m`, from `sweep-fetch`) and the Track A per-minute footprints (`$ORDERFLOW_A_DATA_DIR`). Development is 2022-01-01..2023-12-31; footprints from 2021-12-21 are read for levels and the baseline only.
+- **Levels per coin and UTC day, from the day before and earlier:** the volume profile's POC and 70% value area (VAH, VAL), the naked prior POC from the 2nd to 10th day back, the prior day's high and low; levels within 0.1% merge in the order PDH, PDL, VAH, VAL, POC, naked POC.
+- **Window:** 13:30–16:30 UTC, Monday to Friday. The touch bar and the entry bar must both be inside it.
+- **Trigger:** the first touch of a level; buy (or sell) value at least 3 × the baseline with a delta of at least 30%; then, within 3 bars, a close beyond the big trade's price row with the delta flipped, unless price ran more than 0.05% past the touch bar's extreme. The baseline is the median total value of the 900 window minutes of the previous 5 weekdays. OHLC comes from the 1m klines; value, delta and price rows from the footprints.
+- **Entries:** counted only when a level lies between 1R and 4R beyond the entry (no trade otherwise); at most 2 per coin per day. `entries` is the lower bound (no entry while a position could still be open, every position held 6 hours); `entries_max` applies only the 2-a-day limit.
+- **Two readings of "first touch per day":** the go/no-go is judged on the first touch since 00:00 UTC (a level touched earlier in the day is used up). The counts when only window bars are looked at are shown beside it, and the report says whether the two agree.
+- **Also counted:** B0 events (the same touch, then a close beyond the touch bar's open within 3 bars), levels marked, days skipped, and the imbalance-fill rate (section 14, descriptive only).
+- **Skipped, never guessed:** a day whose previous day's footprint has a GAP minute, or whose baseline has one; a touch whose trigger minute is a GAP is counted as unknown.
+- **Go/no-go:** at least 100 entries and 60 distinct entry dates in each of 2022 and 2023, both coins together. It prints `GO` or `UNDERPOWERED`.
+- **Output:** `research-output/level-failed-aggression/lfa-counts-<hash>.json` and `.md`. Post both on #516.
