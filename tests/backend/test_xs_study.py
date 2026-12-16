@@ -180,6 +180,9 @@ def ledger_with_if1(folder: Path, versions: int = 6) -> Path:
             "futures-vt-trend",
             "futures-short-term-quality-v1",
             "futures-orderflow-a-v1",
+            "futures-sweep-reclaim-v1",
+            "futures-crowded-positioning-v1",
+            "futures-level-failed-aggression-v1",
         )
     ]
     tests = [(r, i) for r in ("I1", "I2", "I3") for i in ("15m", "1h")][:versions]
