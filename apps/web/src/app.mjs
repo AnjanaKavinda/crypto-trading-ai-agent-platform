@@ -25,6 +25,7 @@ import { createAutoRefresh, loadAutoRefresh, saveAutoRefresh } from "./auto-refr
 import { COLLAPSED_PANE, createDeskChart, PANE_HEIGHT, ZOOM_STEP } from "./chart-engine.mjs";
 import { barData, candleVolumeProfile, footprintBars, footprintInitialBars, FOOTPRINT_MIN_SLOT_PX, histogramData, lineData, seconds, TICK_STEPS, volumeData, volumeProfileGeometry, profileCandles, VP_TAG_GAP, vpStripWidth } from "./chart-series.mjs";
 import { drawFootprint, drawLiquidation } from "./panel-layers.mjs";
+import { CVD_RESETS, cvdDivergences, cvdPoints, EXTRAS_NOTE, loadExtras, saveExtras } from "./orderflow-extras.mjs";
 import { createRecorderHistory, mergeRecordedFootprint, recordedStatusText } from "./recorder-history.mjs";
 import { createBookmapView } from "./bookmap-panel.mjs";
 import { createTimeAndSales } from "./time-and-sales.mjs";
@@ -108,6 +109,9 @@ import { movePane, niceTicks, orderedPanes, PANE_DEFINITIONS, paneRange } from "
 import { plainReading } from "./plain-reading.mjs";
 import { boxOnChart, drawSignalBox } from "./signal-box.mjs";
 import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
+
+// #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
+export const ORDERFLOW_EXTRAS = { value: loadExtras(globalThis.localStorage), set(next) { this.value = { ...this.value, ...next }; saveExtras(globalThis.localStorage, this.value); } };
 
 const EDUCATION = Object.freeze({
   "ema-20": {
@@ -233,6 +237,16 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const svgNode = (tag, attributes = {}) => {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+  return node;
+};
+// #516 Item 2: Lightweight Charts joins a line across whitespace; the CVD
+// never bridges a gap, so the segment out of the last point before one is transparent.
+const cvdLine = (rows) => rows.map((row, index) => ("value" in row && rows[index + 1] && !("value" in rows[index + 1]) ? { ...row, color: "rgba(0,0,0,0)" } : row));
+// #516 Item 2: an SVG node with optional text.
+const svgElement = (tag, attributes = {}, text) => {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+  if (text !== undefined) node.textContent = text;
   return node;
 };
 const formatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" });
@@ -1502,7 +1516,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ctx.host = createDeskChart(target, {
       compact: ctx.compact,
       onCrosshair: (event) => ctx.crosshair?.(event),
-      onRange: (range, logical) => { ctx.rangeChanged?.(); ctx.visibleChanged?.(); if (range) ctx.onRange?.(range, logical); },
+      onRange: (range, logical) => { ctx.rangeChanged?.(); ctx.visibleChanged?.(); ctx.cvdRangeChanged?.(); if (range) ctx.onRange?.(range, logical); },
       onScale: () => ctx.scaleChanged?.(),
     });
     target.replaceChildren(ctx.notes, ctx.inspector, ctx.host.stage, ctx.toolbar);
@@ -1539,6 +1553,34 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
   host.stage.setAttribute("aria-label", `${snapshot.symbol} ${snapshot.timeframe} chart (TradingView Lightweight Charts). Left and right arrows inspect candles, plus and minus zoom, double-click resets.`);
+  // #705: recorded (OF5) footprint for the candles on this chart (BTC / ETH), merged with the live cells.
+  const recordedView = footprintLayer ? ctx.recordedFootprint?.(snapshot, { from: Date.parse(allCandles[0].source.open_time), to: Date.parse(lastCandle.source.close_time) }) ?? null : null;
+  const footprintState = footprintLayer ? mergeRecordedFootprint(ctx.footprintState?.(snapshot) ?? null, recordedView) : null;
+  // #516 Item 2: the CVD pane under the footprint (real trades only; gaps never bridged).
+  const extras = ORDERFLOW_EXTRAS.value;
+  let cvd = null;
+  ctx.cvdRangeChanged = null;
+  clearTimeout(ctx.cvdTimer);
+  if (footprintLayer && extras.cvd && !ctx.compact) {
+    const bounds = allCandles.map(({ source }) => ({ open: Date.parse(source.open_time), close: Date.parse(source.close_time) }));
+    const firstVisible = () => { const visible = host.chart?.timeScale().getVisibleLogicalRange?.(); return visible ? Math.max(0, Math.ceil(visible.from)) : 0; };
+    const fromIndex = firstVisible();
+    // "Visible range": the sum restarts at the first visible candle, recomputed (debounced) after a pan or zoom.
+    if (extras.reset === "visible") {
+      ctx.cvdRangeChanged = () => {
+        clearTimeout(ctx.cvdTimer);
+        ctx.cvdTimer = setTimeout(() => { if (ORDERFLOW_EXTRAS.value.cvd && firstVisible() !== fromIndex) renderChart(snapshot, preferences, ctx); }, 200);
+      };
+    }
+    const points = cvdPoints(bounds, footprintState?.footprint, { reset: extras.reset, fromIndex });
+    const marks = cvdDivergences(allCandles.map(({ values }) => ({ high: values.high.numeric, low: values.low.numeric })), points);
+    cvd = { points, marks };
+    const resetText = CVD_RESETS.find((item) => item.id === extras.reset)?.label ?? "";
+    paneModels.push({ id: "of-cvd", title: `CVD · real trades · reset ${resetText}${points.length ? "" : " · Needs data"}`, collapsed: false, series: [
+      { key: "of-cvd", className: "of-cvd-line", label: "CVD", color: "#60a5fa", type: "line", width: 2,
+        references: [0], data: cvdLine(lineData(allCandles, points.map((point) => ({ candleEnd: new Date(point.close).toISOString(), value: point.value, segment: point.segment })), { split: true })) },
+    ] });
+  }
   const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
     // #516: the right strip is not part of the structure: showing or hiding the DOM ladder never rebuilds the chart (it kept resetting the zoom).
@@ -1549,9 +1591,6 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const priceHeight = layoutState.fullscreen && main
     ? Math.max(280, window.innerHeight - 230 - panesHeight)
     : Math.max(ctx.compact ? 160 : 340, ctx.height ? ctx.height - panesHeight : Math.round(window.innerHeight * 0.55));
-  // #705: recorded (OF5) footprint for the candles on this chart (BTC / ETH), merged with the live cells.
-  const recordedView = footprintLayer ? ctx.recordedFootprint?.(snapshot, { from: Date.parse(allCandles[0].source.open_time), to: Date.parse(lastCandle.source.close_time) }) ?? null : null;
-  const footprintState = footprintLayer ? mergeRecordedFootprint(ctx.footprintState?.(snapshot) ?? null, recordedView) : null;
   const recordedText = recordedView ? recordedStatusText(recordedView, ctx.recordedDays?.()) : null;
   const barsFor = footprintLayer ? (rows, candles) => footprintBars(rows, candles, footprintState?.footprint) : ctx.barsFor;
   const bars = barsFor ? barsFor(barData(allCandles, { liveStart, style: "candles" }), allCandles) : barData(allCandles, { liveStart, style });
@@ -1743,8 +1782,20 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       if (footprintLayer) {
         const right = width - ((ladderShown || footprintColumn) && !ctx.compact ? LADDER_STRIP : 0);
         if (ctx.needsCard) Object.assign(ctx.needsCard.root.style, { left: `${Math.round(width - LADDER_STRIP)}px`, width: `${LADDER_STRIP}px` });
-        const drawn = drawFootprint(document, geometry, footprintState, { step: ctx.footprintStep?.() ?? "auto", profile: footprintVp ? { right, width: footprintVpStrip } : null, label: main, recordedText });
+        const drawn = drawFootprint(document, geometry, footprintState, { step: ctx.footprintStep?.() ?? "auto", profile: footprintVp ? { right, width: footprintVpStrip } : null, label: main, recordedText,
+          stacked: extras.stacked ? { minRows: extras.minRows, ratio: extras.ratio } : null });
         ctx.footprintRowStep = drawn.rowStep;
+        // #516 Item 2: price/CVD divergences, information only (never a signal).
+        for (const mark of cvd?.marks ?? []) {
+          const x = geometry.xOf(mark.index - from);
+          const candle = allCandles[mark.index];
+          const y = mark.kind === "bearish" ? g.priceY(candle.values.high.numeric) : g.priceY(candle.values.low.numeric);
+          if (!Number.isFinite(x) || x < 0 || x > width || y === null) continue;
+          const flag = svgElement("text", { x, y: mark.kind === "bearish" ? y - 6 : y + 14, class: `cvd-divergence ${mark.kind}`, "text-anchor": "middle", "data-index": mark.index }, "⚑");
+          const tip = svgElement("title", {}, `Price/CVD divergence (${mark.kind === "bearish" ? "higher high, lower CVD" : "lower low, higher CVD"}) — information only, never a signal`);
+          flag.append(tip);
+          svg.append(flag);
+        }
         // The DOM ladder follows the footprint's row size.
         if (ctx.ladder && ladderState && ctx.ladderStep !== drawn.rowStep) {
           ctx.ladderStep = drawn.rowStep;
@@ -1943,7 +1994,20 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     line.id = "chart-recorded-status";
     legendLine.append(line);
   }
-  legendLine.hidden = !rowsActive.length && !notDrawn && !depth && !footprintHidden.length && !(main && recordedText);
+  // #516 Item 2: what the footprint reading aids are (and are not).
+  // Its own line, short and clipped (never wraps over the recorded line); the full wording is the hover title.
+  const extrasText = main && footprintView && (extras.stacked || extras.cvd)
+    ? `Reading aids — not evidence${extras.stacked ? ` · stacked: diagonal ≥ ${extras.ratio}:1, ≥ ${extras.minRows} rows` : ""}${extras.cvd ? " · CVD: real trades, gaps not bridged" : ""}` : "";
+  if (extrasText) {
+    const line = Object.assign(element("span", extrasText, "legend-label legend-orderflow-extras"), { id: "chart-orderflow-extras" });
+    line.title = [
+      EXTRAS_NOTE,
+      extras.stacked ? `Stacked imbalance zones: diagonal rule — buy row ask ≥ ${extras.ratio}× the bid of the row below (sell: bid ≥ ${extras.ratio}× the ask above), ${extras.minRows}+ rows in a row. The cell colours keep their same-row rule. Hover a zone's edge for details.` : "",
+      extras.cvd ? `CVD pane: running sum of real ask − bid volume per candle, reset ${CVD_RESETS.find((item) => item.id === extras.reset)?.label ?? extras.reset}. Candles without trades are gaps; the line is never bridged or estimated.` : "",
+    ].filter(Boolean).join("\n");
+    legendLine.append(line);
+  }
+  legendLine.hidden = !rowsActive.length && !notDrawn && !depth && !footprintHidden.length && !(main && recordedText) && !extrasText;
 
   // Pane headers: title, values and tools (collapse, move) on each sub-pane.
   host.paneHeaders = [];
@@ -1960,7 +2024,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       header.append(label, valueSpan(series.key, series.color, pane.id === "volume" ? 2 : PRICE_UNIT_INDICATORS.has(pane.id) ? priceDecimals : 2, series.percent));
       valueAt.set(series.key, series.data);
     }
-    if (main && pane.id !== "volume") {
+    // #516 Item 2: the CVD pane is not an indicator pane (no collapse / move tools, which also overprinted its title).
+    if (main && pane.id !== "volume" && pane.id !== "of-cvd") {
       const tools = element("span", undefined, "pane-tools");
       for (const [action, glyph, label] of [
         ["collapse", pane.collapsed ? "▸" : "▾", `${pane.collapsed ? "Expand" : "Collapse"} the ${pane.title} pane`],
@@ -3370,6 +3435,7 @@ export async function mountCharts({ desk }) {
       gold: goldDeskState() }),
     select: (choice) => desk.select(choice),
     redraw: redrawChart,
+    extras: { get: () => ORDERFLOW_EXTRAS.value, set: (next) => { ORDERFLOW_EXTRAS.set(next); redrawChart(); } },
     replay: {
       state: () => ({ active: chartView.replayEnd !== null, index: chartView.replayEnd, count: snapshot?.candles?.length ?? 0 }),
       start: () => {

@@ -745,6 +745,23 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .footprint-cell { fill: #94a3b833; stroke: #0b0f14; stroke-width: .5; }
 .chart-container .footprint-cell.imbalance-buy { fill: #4ade8066; }
 .chart-container .footprint-cell.imbalance-sell { fill: #f8717166; }
+/* #516 Item 2: stacked imbalance zones and divergence marks (reading aids, not evidence). */
+.chart-container .stacked-zone-fill { stroke-width: 1; pointer-events: none; }
+.chart-container .stacked-zone.buy .stacked-zone-fill { fill: #22c55e24; stroke: #22c55e99; }
+.chart-container .stacked-zone.sell .stacked-zone-fill { fill: #ef444424; stroke: #ef444499; }
+.chart-container .stacked-zone.buy .stacked-zone-edge { fill: #22c55e; }
+.chart-container .stacked-zone.sell .stacked-zone-edge { fill: #ef4444; }
+.chart-container .stacked-zone.closed .stacked-zone-fill { opacity: .7; }
+.chart-container .stacked-zone.forming .stacked-zone-fill { stroke-dasharray: 3 2; }
+.chart-container .chart-overlay .stacked-zone-edge { pointer-events: auto; cursor: help; }
+.chart-container .stacked-zone-label { display: none; font: 9.5px ui-monospace, monospace; pointer-events: none; paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; }
+.chart-container .stacked-zone:hover .stacked-zone-label { display: inline; }
+.chart-container .stacked-zone.buy .stacked-zone-label { fill: #4ade80; }
+.chart-container .stacked-zone.sell .stacked-zone-label { fill: #f87171; }
+.chart-container .cvd-divergence { font: 10px ui-monospace, monospace; fill: #f59e0b; }
+.chart-container .cvd-pane-note { font: 10.5px ui-monospace, monospace; fill: #94a3b8; }
+.flow-settings { display: flex; gap: .35rem; margin-top: .3rem; flex-wrap: wrap; }
+.flow-select { font-size: 11px; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 1px 4px; }
 .chart-container .footprint-text { fill: #e6edf3; font: 600 10px var(--mono); }
 /* Bundle 13: 3:1 imbalance numbers bold; POC cell boxed yellow; value area dashed teal; candle border by close vs open. */
 .chart-container .footprint-text.imbalance-buy, .chart-container .footprint-text.imbalance-sell { font-weight: 800; }
@@ -1220,6 +1237,7 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 
 /* #705: the recorded (OF5) state in the Single footprint legend. */
 .chart-container .legend-recorded { color: #c4b5fd; }
+.chart-container .legend-orderflow-extras { color: #facc15; flex: 0 0 100%; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.4; background: #0b0f14d9; border-radius: .25rem; padding: 0 .25rem; box-sizing: border-box; pointer-events: auto; }
 
 /* #516 event calendar + Binance announcements (News — not evidence). */
 .status-chip.chip-events { color: #cbd5e1; }
