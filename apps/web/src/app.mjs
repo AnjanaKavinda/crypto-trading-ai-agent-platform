@@ -1576,7 +1576,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     const marks = cvdDivergences(allCandles.map(({ values }) => ({ high: values.high.numeric, low: values.low.numeric })), points);
     cvd = { points, marks };
     const resetText = CVD_RESETS.find((item) => item.id === extras.reset)?.label ?? "";
-    paneModels.push({ id: "of-cvd", title: `CVD · real trades · reset ${resetText}${points.length ? "" : " · Needs data"}`, collapsed: false, series: [
+    // Directly under Volume (or first when Volume is off), above the owner's indicator panes, which keep their order.
+    paneModels.splice(volumeOn ? 1 : 0, 0, { id: "of-cvd", title: `CVD · real trades · reset ${resetText}${points.length ? "" : " · Needs data"}`, collapsed: false, series: [
       { key: "of-cvd", className: "of-cvd-line", label: "CVD", color: "#60a5fa", type: "line", width: 2,
         references: [0], data: cvdLine(lineData(allCandles, points.map((point) => ({ candleEnd: new Date(point.close).toISOString(), value: point.value, segment: point.segment })), { split: true })) },
     ] });

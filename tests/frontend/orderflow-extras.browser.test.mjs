@@ -102,21 +102,21 @@ function syntheticRecorder() {
   };
 }
 
-async function openDesk({ market = "futures", extras = null, layout = "single", width = 1479 } = {}) {
+async function openDesk({ market = "futures", extras = null, layout = "single", width = 1479, preferences = { mode: "pro", visible: [], volume: false, signals: false, chartStyle: "footprint" } } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const recorder = syntheticRecorder();
-  await page.addInitScript(([chosen, mode, stored]) => {
+  await page.addInitScript(([chosen, mode, stored, prefs]) => {
     if (sessionStorage.getItem("seeded")) return;
     localStorage.setItem("spot-research.desk-market.v1", chosen);
-    localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: [], volume: false, signals: false, chartStyle: "footprint" }));
+    localStorage.setItem("spot-research.desk-preferences.v1", prefs);
     localStorage.setItem("spot-research.desk-selection.v1", JSON.stringify({ instrumentId: "BTC-USDT-SPOT", timeframe: "1h" }));
     localStorage.setItem("spot-research.desk-layout.v1", JSON.stringify({ layout: mode, maximised: null }));
     if (stored) localStorage.setItem("spot-research.orderflow-extras.v1", stored);
     sessionStorage.setItem("seeded", "1");
-  }, [market, layout, extras ? JSON.stringify(extras) : null]);
+  }, [market, layout, extras ? JSON.stringify(extras) : null, JSON.stringify(preferences)]);
   await page.route(`${API}/**`, (route) => {
     const url = new URL(route.request().url());
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
@@ -229,6 +229,31 @@ test("#516 Item 2: no trades → the CVD pane says Needs data (nothing estimated
     const panelPanes = await page.locator("#of-panels .chart-container").evaluateAll((nodes) => nodes.flatMap((node) => (node.chartModel?.panes ?? []).map((pane) => pane.id)));
     assert.ok(!panelPanes.includes("of-cvd"), JSON.stringify(panelPanes));
     await page.locator('[data-layout="single"]').first().click();
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("#516 Item 2 follow-up: the CVD pane sits directly under Volume, above the indicator panes (ATR, RSI keep their order); CVD off leaves the order as before", async (t) => {
+  clockOffset = CLOCK_START - Date.now();
+  t.after(() => { clockOffset = 0; });
+  const { page, errors } = await openDesk({ preferences: { mode: "pro", visible: ["atr-14", "rsi-14"], volume: true, signals: false, chartStyle: "footprint" } });
+  const order = async () => (await chartModel(page)).panes.map((pane) => pane.id);
+  const headers = () => page.locator("#chart-container .indicator-pane").evaluateAll((nodes) => nodes.map((n) => [n.dataset.pane, Math.round(n.getBoundingClientRect().top)]).sort((a, b) => a[1] - b[1]).map(([id]) => id));
+  try {
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container .footprint-cell.recorded").length > 0, null, { timeout: 15000 });
+    await page.waitForFunction(() => (document.querySelector("#chart-container").chartModel?.panes.length ?? 0) >= 3);
+    const off = await order();
+    assert.deepEqual(off, ["volume", "atr-14", "rsi-14"], "CVD off: the order as before");
+    await menuToggle(page, "cvd-pane");
+    await page.waitForFunction(() => document.querySelector("#chart-container").chartModel?.panes.some((pane) => pane.id === "of-cvd"));
+    assert.deepEqual(await order(), ["volume", "of-cvd", "atr-14", "rsi-14"]);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await headers(), ["volume", "of-cvd", "atr-14", "rsi-14"], "drawn top to bottom: price → Volume → CVD → ATR → RSI");
+    await menuToggle(page, "cvd-pane");
+    await page.waitForFunction(() => !document.querySelector("#chart-container").chartModel?.panes.some((pane) => pane.id === "of-cvd"));
+    assert.deepEqual(await order(), off, "CVD off again: exactly as before");
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
