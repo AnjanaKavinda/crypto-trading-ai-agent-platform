@@ -16,6 +16,7 @@ import logging
 import re
 import tarfile
 import traceback
+import zlib
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -470,10 +471,24 @@ def _bad_crc() -> bytes:
     return bytes(raw)
 
 
+def _bad_stream() -> bytes:
+    """Good archive data followed by an invalid compressed block (zlib.error)."""
+    packer = zlib.compressobj(wbits=31)
+    good = packer.compress(gzip.decompress(tar_gz()))
+    return good + packer.flush(zlib.Z_FULL_FLUSH) + b"\xff" * 32
+
+
 @pytest.mark.parametrize(
     "content",
-    [b"not an archive", tar_gz()[:-30], _bad_crc(), gzip.compress(b""), tar_gz(b"")],
-    ids=["not-gzip", "cut-short", "bad-crc", "empty-gzip", "empty-member"],
+    [
+        b"not an archive",
+        tar_gz()[:-30],
+        _bad_crc(),
+        _bad_stream(),
+        gzip.compress(b""),
+        tar_gz(b""),
+    ],
+    ids=["not-gzip", "cut-short", "bad-crc", "bad-stream", "empty", "empty-member"],
 )
 def test_a_bad_file_is_refused_and_deleted(
     content: bytes, env_file: Path, tmp_path: Path

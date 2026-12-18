@@ -31,6 +31,7 @@ import shutil
 import sys
 import tarfile
 import time
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -457,7 +458,7 @@ def inspect_archive(path: Path) -> list[dict[str, Any]]:
                     )
             while raw.read(1 << 20):  # to the end, so gzip checks its CRC
                 pass
-    except (OSError, EOFError, tarfile.TarError, ValueError) as exc:
+    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error) as exc:
         raise TickDataError(
             f"{path.name}: not a readable tar.gz ({type(exc).__name__})"
         ) from None
