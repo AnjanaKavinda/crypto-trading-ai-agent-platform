@@ -197,7 +197,8 @@ test("CE6: a candle close triggers exactly one validated refresh and updates the
     mutate: (fixture) => { fixture.data_quality.status = "STALE"; },
     refresh: (url, json, request) => {
       refreshes.push({ method: request.method(), path: url.pathname });
-      return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: "4h", count: 60, snapshotId: "00000000-0000-4000-8000-0000000000ce" }));
+      // SYNTHETIC: the first refresh (11:59:40) ends at the 08:00 close, the one after the 12:00 close at 12:00.
+      return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: "4h", count: 60, snapshotId: "00000000-0000-4000-8000-0000000000ce", endTime: Date.parse(refreshes.length === 1 ? "2026-12-05T11:59:40Z" : "2026-12-05T12:00:05Z") }));
     },
     beforeLoad: async (target) => {
       await target.clock.install({ time: new Date("2026-12-05T11:59:40Z") });
@@ -206,14 +207,14 @@ test("CE6: a candle close triggers exactly one validated refresh and updates the
   });
   try {
     // #631 R0.3: opening the STALE snapshot runs one refresh at once…
-    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h$/.test(document.querySelector("#desk-freshness").textContent));
+    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h · as of .+$/.test(document.querySelector("#desk-freshness").textContent));
     await page.waitForFunction(() => /^Auto-refresh on · next 12:00:05 UTC$/.test(document.querySelector("#auto-refresh-status").textContent));
     assert.equal(refreshes.length, 1, "one refresh on opening the stale snapshot");
     // …then the close schedule: exactly one refresh for the 12:00 close.
     await page.clock.runFor(30_000);
     await page.waitForFunction(() => /^Auto-refresh on · next 16:00:05 UTC$/.test(document.querySelector("#auto-refresh-status").textContent));
     assert.deepEqual(refreshes, Array(2).fill({ method: "POST", path: "/api/research/spot/BTC-USDT-SPOT/refresh" }), "exactly one refresh for the close");
-    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h$/.test(document.querySelector("#desk-freshness").textContent));
+    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h · as of .+$/.test(document.querySelector("#desk-freshness").textContent));
     await page.clock.runFor(60_000);
     assert.equal(refreshes.length, 2, "no second refresh for the same close");
     // The toggle turns it off (remembered).

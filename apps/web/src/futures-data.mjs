@@ -7,6 +7,7 @@
 // are shown exactly as served; nothing is computed or filled in. On any error
 // the chart draws nothing and keeps no old candles.
 import { API_ORIGIN } from "./runtime-config.mjs";
+import { localTime, researchAge } from "./freshness.mjs";
 
 const BASE = "/api/research/futures";
 const CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
@@ -130,7 +131,9 @@ export function fundingBasis(body, { last = 5 } = {}) {
 export function futuresChip(state, symbolText, interval) {
   if (!state || state.loading) return { text: `Data: loading Futures ${interval}…`, state: "loading", title: "Reading the Futures research data" };
   if (state.error) return { text: `Data: Futures unavailable · ${state.error.code ?? `HTTP ${state.error.status}`}`, state: "error", title: state.error.reason };
-  return { text: `Data: RESEARCH · ${symbolText} PERP ${interval}`, state: "research", title: researchLabel(state.asOf) };
+  // U1: the research file's time (Colombo) on the chip and its age in the tooltip; research data is never current.
+  const asOf = localTime(state.asOf);
+  return { text: `Data: RESEARCH · ${symbolText} PERP ${interval}${asOf ? ` · as of ${asOf}` : ""}`, state: "research", title: `${researchLabel(state.asOf)} ${researchAge(state.asOf)}.` };
 }
 
 // #660 A3: plain words for the funding / basis line and the research banner.

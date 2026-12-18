@@ -5,6 +5,7 @@ import {
   adjacentTab, DESK_MARKETS, DESK_TABS, readMarket, saveMarket, tabFromHash, timeframeLabel,
 } from "./desk-state.mjs";
 import { dataItem } from "./status-bar.mjs";
+import { localTime, stamp, stampView, utcTitle } from "./freshness.mjs";
 import { mountFuturesSizing } from "./futures-view.mjs";
 import { createDesk } from "./desk-data.mjs";
 
@@ -13,6 +14,7 @@ const $ = (selector) => document.querySelector(selector);
 // The query string is a deep link for exactly one tab (an evidence package or
 // an exact record); the other tabs never see it.
 const DEEP_LINK_TABS = new Set(["strategy-lab", "my-results"]);
+const READ_ONCE_TABS = new Set(["strategy-lab", "research-results", "my-results"]);
 
 async function mountTab(id, desk, initialTab, search) {
   const linked = id === initialTab ? search : "";
@@ -93,8 +95,10 @@ async function showFreshness(desk) {
     if (current?.timeframe !== timeframe || current?.instrumentId !== item.instrument_id) return;
     if (!entry.snapshot) throw new Error(entry.error ?? "No stored snapshot.");
     const data = dataItem(entry.snapshot);
-    status.textContent = `Data: ${data.value} · ${item.symbol.replace(/USDT$/, "")} ${timeframeLabel(timeframe)}`;
-    status.title = data.title;
+    // U1: "as of HH:MM" (Colombo) on the chip; the exact UTC time in the tooltip.
+    const asOf = localTime(entry.snapshot.as_of);
+    status.textContent = `Data: ${data.value} · ${item.symbol.replace(/USDT$/, "")} ${timeframeLabel(timeframe)}${asOf ? ` · as of ${asOf}` : ""}`;
+    status.title = `${data.title}${asOf ? ` As of ${asOf} Colombo (${utcTitle(entry.snapshot.as_of)}).` : ""}`;
     status.dataset.state = data.state;
   } catch (error) {
     status.textContent = `Data: unavailable · ${timeframeLabel(timeframe)}`;
@@ -120,6 +124,13 @@ function init() {
     }
     document.body.dataset.tab = id;
     if (!mounted.has(id)) {
+      // U1: tabs read once when first opened say when (their sources serve no single time).
+      if (READ_ONCE_TABS.has(id)) {
+        const panel = $(`#panel-${id}`);
+        const node = stamp(document, panel, stampView({ readAt: Date.now() }));
+        node.textContent += " · read when this tab was first opened; not re-read automatically yet";
+        panel.prepend(node);
+      }
       mounted.set(id, mountTab(id, desk, initialTab, search).catch((error) => {
         mounted.delete(id);
         const panel = $(`#panel-${id}`);
@@ -176,6 +187,9 @@ function init() {
   desk.onChange(() => { void showFreshness(desk); });
   selectTab(initialTab, { updateHash: false });
   void showFreshness(desk);
+  // U1 (fail-closed): re-judge the chip every 30 s (cached snapshot, no request), so
+  // "VALID · fresh" turns STALE at its cutoff even with auto-refresh off or failing.
+  setInterval(() => { void showFreshness(desk); }, 30_000);
 }
 
 if (typeof document !== "undefined") {

@@ -15,6 +15,9 @@ function decimal(value) {
 export function createSnapshot({
   timeframe = "1h", count = candleCount, instrumentId: instrument = instrumentId, symbol: pair = symbol,
   snapshotId: snapshotIdentity = snapshotId, qualityReportId: reportIdentity = qualityReportId,
+  // Optional: the last candle closes at the last timeframe boundary at or before this time
+  // (U1 re-judges freshness against the clock; default: the fixed 2026-10-16 end).
+  endTime = null,
 } = {}) {
   const instrumentId = instrument;
   const symbol = pair;
@@ -22,7 +25,8 @@ export function createSnapshot({
   const qualityReportId = reportIdentity;
   const candleCount = count;
   const intervalMs = TIMEFRAME_SECONDS[timeframe] * 1000;
-  const firstOpen = Date.UTC(2026, 9, 16, 0, 0, 0) - candleCount * intervalMs;
+  const lastClose = endTime === null ? Date.UTC(2026, 9, 16, 0, 0, 0) : Math.floor(endTime / intervalMs) * intervalMs;
+  const firstOpen = lastClose - candleCount * intervalMs;
   const candles = Array.from({ length: candleCount }, (_, index) => {
     const openTime = new Date(firstOpen + index * intervalMs).toISOString();
     const closeTime = new Date(firstOpen + (index + 1) * intervalMs).toISOString();

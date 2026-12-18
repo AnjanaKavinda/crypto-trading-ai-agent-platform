@@ -65,7 +65,7 @@ async function openDesk({ preferences } = {}) {
     }
     if (url.pathname.endsWith("/candles")) {
       const instrumentId = url.pathname.split("/").at(-2);
-      return json(createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count: 60 }));
+      return json(createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count: 60, endTime: Date.now() })); // SYNTHETIC candles up to now (U1 re-judges freshness)
     }
     if (url.pathname.endsWith("/forward/verdicts")) {
       return json({ items: [{ contract_id: "C-109", strategy_id: "synthetic-strategy", strategy_version: "1", verdict_status: "FAIL",
@@ -86,7 +86,7 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
         .map((selector) => [...bar.querySelectorAll("*")].indexOf(bar.querySelector(selector))));
     assert.deepEqual([...order].sort((a, b) => a - b), order, "toolbar left-to-right order");
     // One data status (header); the toolbar repeats RESEARCH / Live trading OFF only in full screen.
-    assert.match(await page.locator("#desk-freshness").innerText(), /^Data: VALID · fresh · BTC 4h$/);
+    assert.match(await page.locator("#desk-freshness").innerText(), /^Data: VALID · fresh · BTC 4h · as of .+$/);
     assert.equal(await page.locator("#of-data-chip").count(), 0);
     assert.equal(await page.locator(".of-chips .chip-live").isVisible(), false);
     assert.equal(await page.locator("#symbol-button").innerText(), "BTC/USDT ▾");
@@ -96,7 +96,7 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
     const dialog = page.getByRole("dialog", { name: "Choose a symbol" });
     await dialog.waitFor();
     await page.locator('#symbol-rows [data-symbol-key="BTC-USDT-SPOT"] .symbol-price').filter({ hasText: /\d/ }).waitFor();
-    assert.equal(await page.locator("#symbol-count").innerText(), "5 pairs");
+    assert.match(await page.locator("#symbol-count").innerText(), /^5 pairs · prices as of \d\d:\d\d \(Colombo\)$/, "U1: how old the Spot prices are");
     assert.match(await page.locator('#symbol-rows [data-symbol-key="BTC-USDT-SPOT"]').innerText(), /BTC\/USDT[\s\S]*BINANCE SPOT[\s\S]*Approved[\s\S]*\d+\.\d{2}[\s\S]*%/);
     await page.locator("#symbol-search").fill("eth");
     assert.deepEqual(await page.locator("#symbol-rows .symbol-pair").allInnerTexts(), ["ETH/USDT"]);

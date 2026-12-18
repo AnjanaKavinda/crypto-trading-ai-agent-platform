@@ -47,7 +47,7 @@ test.after(async () => {
   server?.close();
 });
 
-async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, verdicts = { items: [] }, market = "spot", futures = null } = {}) {
+async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, verdicts = { items: [] }, market = "spot", futures = null, fresh = false } = {}) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15_000);
   const requests = [];
@@ -71,7 +71,8 @@ async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#ch
     }
     if (url.pathname.endsWith("/candles")) {
       const instrumentId = url.pathname.split("/").at(-2);
-      return json(createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count }));
+      // fresh: SYNTHETIC candles up to now (the chip re-judges freshness against the clock, U1).
+      return json(createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count, endTime: fresh ? Date.now() : null }));
     }
     if (url.pathname.endsWith("/strategy-markers") && markers) return json(markers(url));
     if (url.pathname === "/api/research/readiness" && served) return json({ served_intervals: { spot: served, futures: ["1h"] } });
@@ -126,7 +127,7 @@ const problem = (status, code, detail) => (url, json) => json({ code, title: "Fu
 test("F1 + H1: Futures Single chart draws the OF2 perpetual candles, labelled 'RESEARCH DATA, as of <latest fetched_at>, not current market data'; the chip never shows the Spot status", async () => {
   const reads = [];
   const futures = (url, json) => { reads.push(url.pathname + url.search); return json(futuresBody(url.pathname.split("/").at(-1), url.searchParams.get("interval"))); };
-  const { page, requests } = await openDesk({ market: "futures", futures });
+  const { page, requests } = await openDesk({ market: "futures", futures, fresh: true });
   try {
     await page.waitForFunction(() => document.querySelector("#chart-container")?.chartModel?.bars?.length === 30);
     assert.ok(reads.some((path) => /^\/api\/research\/futures\/BTCUSDT\?interval=4h&limit=500$/.test(path)), reads.join(", "));
@@ -138,7 +139,7 @@ test("F1 + H1: Futures Single chart draws the OF2 perpetual candles, labelled 'R
     const exact = await page.locator("#chart-futures-facts").getAttribute("title");
     assert.match(exact, /funding_rate -0\.00002500[\s\S]*premium_index close 0\.00012[\s\S]*funding_interval_ms 28800000[\s\S]*Mark price not served: MARK_FILE_NOT_FETCHED/);
     const chip = await page.locator("#desk-freshness").innerText();
-    assert.match(chip, /^Data: RESEARCH · BTC PERP 4h$/);
+    assert.match(chip, /^Data: RESEARCH · BTC PERP 4h · as of .+$/);
     assert.doesNotMatch(chip, /VALID|fresh/, "never the Spot status");
     assert.equal(await page.locator("#of-pending").isVisible(), false);
     assert.doesNotMatch(await page.locator("body").innerText(), /pending \(OF2\)/, "no stale 'pending (OF2)' text");

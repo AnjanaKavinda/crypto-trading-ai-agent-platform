@@ -47,7 +47,7 @@ test.after(async () => {
   server?.close();
 });
 
-async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, mutate = null, refresh = null, hold = null, research = null, autoRefresh = "off" } = {}) {
+async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#charts", markers = null, layout = "single", served = null, mutate = null, refresh = null, hold = null, research = null, autoRefresh = "off", fresh = false } = {}) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15_000);
   const requests = [];
@@ -71,7 +71,8 @@ async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#ch
     }
     if (url.pathname.endsWith("/candles")) {
       const instrumentId = url.pathname.split("/").at(-2);
-      const fixture = createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count });
+      // fresh: SYNTHETIC candles up to now (the chip re-judges freshness against the clock, U1).
+      const fixture = createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count, endTime: fresh ? Date.now() : null });
       mutate?.(fixture, url);
       if (hold?.(url)) return hold.wait.then(() => json(fixture));
       return json(fixture);
@@ -167,20 +168,21 @@ test("R0.3: opening a STALE timeframe with auto-refresh on runs exactly one vali
   const refreshes = [];
   const { page } = await openDesk({
     autoRefresh: "on",
+    fresh: true,
     // SYNTHETIC: the stored snapshots are STALE; the refresh returns a VALID one.
     mutate: (fixture) => { fixture.data_quality.status = "STALE"; },
     refresh: (url, json, request) => {
       refreshes.push(`${request.method()} ${url.pathname} ${JSON.parse(request.postData()).timeframe}`);
-      return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: JSON.parse(request.postData()).timeframe, count: 60, snapshotId: "00000000-0000-4000-8000-00000000063a" }));
+      return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: JSON.parse(request.postData()).timeframe, count: 60, snapshotId: "00000000-0000-4000-8000-00000000063a", endTime: Date.now() }));
     },
   });
   try {
-    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h$/.test(document.querySelector("#desk-freshness").textContent), null, { timeout: 15000 });
+    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h · as of .+$/.test(document.querySelector("#desk-freshness").textContent), null, { timeout: 15000 });
     await page.waitForTimeout(1500);
     assert.deepEqual(refreshes, ["POST /api/research/spot/BTC-USDT-SPOT/refresh 4h"], "one refresh on open, none repeated");
     // Opening another stale timeframe: one refresh for it as well.
     await page.locator('#timeframe-pills [data-timeframe="1h"]').click();
-    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 1h$/.test(document.querySelector("#desk-freshness").textContent), null, { timeout: 15000 });
+    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 1h · as of .+$/.test(document.querySelector("#desk-freshness").textContent), null, { timeout: 15000 });
     await page.waitForTimeout(1500);
     assert.deepEqual(refreshes.slice(1), ["POST /api/research/spot/BTC-USDT-SPOT/refresh 1h"]);
   } finally {
@@ -192,14 +194,14 @@ test("R0.5: the data chip shows 'loading <tf>…' while a timeframe switch loads
   let release;
   const hold = (url) => url.searchParams.get("timeframe") === "1h";
   hold.wait = new Promise((resolve) => { release = resolve; });
-  const { page } = await openDesk({ hold });
+  const { page } = await openDesk({ hold, fresh: true });
   try {
-    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h$/.test(document.querySelector("#desk-freshness").textContent));
+    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 4h · as of .+$/.test(document.querySelector("#desk-freshness").textContent));
     await page.locator('#timeframe-pills [data-timeframe="1h"]').click();
     await page.waitForFunction(() => document.querySelector("#desk-freshness").textContent === "Data: loading 1h…");
     assert.equal(await page.locator("#desk-freshness").getAttribute("data-state"), "loading");
     release();
-    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 1h$/.test(document.querySelector("#desk-freshness").textContent));
+    await page.waitForFunction(() => /^Data: VALID · fresh · BTC 1h · as of .+$/.test(document.querySelector("#desk-freshness").textContent));
   } finally {
     await page.close();
   }

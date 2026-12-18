@@ -1132,7 +1132,7 @@ test("chart workspace timeframe pills, markets list, volume average and market-t
     const market = page.locator(`#symbol-rows [data-symbol-key="${instrumentId}"]`);
     assert.match(await market.textContent(), /^BTC\/USDT/);
     assert.equal(await market.getAttribute("aria-current"), "true");
-    assert.equal(await page.locator("#symbol-count").textContent(), "1 pair");
+    assert.match(await page.locator("#symbol-count").textContent(), /^1 pair( · prices as of .+)?$/);
     await page.keyboard.press("Escape");
     // Market trades are unavailable, never inferred.
     assert.match(await page.locator("#of-readiness-rows").textContent(), /Tape[\s\S]*#355[\s\S]*Needs trades/);

@@ -8,6 +8,7 @@
 import { positionRows, positionView, chartHint } from "./signal-box.mjs";
 import { readSignal, readSignalPosition, readSignals, SIGNAL_STAGES, SIGNAL_TIMEFRAMES } from "./signals-api.mjs";
 import { evidenceView, signalsView } from "./signals-view.mjs";
+import { stamp, stampView } from "./freshness.mjs";
 
 export function mountSignalsPanel({ document, state, setSignals, fetcher = globalThis.fetch, onPosition = () => {} }) {
   const $ = (id) => document.getElementById(id);
@@ -18,6 +19,7 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
     return el;
   };
   const root = $("of-signals");
+  let readAt = null;
   let page = null;
   let error = null;
   let loadedKey = null;
@@ -51,6 +53,7 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
       const response = await readSignals(fetcher, filter);
       if (mine !== request) return;
       page = response;
+      readAt = Date.now();
     } catch (failure) {
       if (mine !== request) return;
       page = null;
@@ -285,6 +288,8 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
     lists.append(actionable, research);
     layout.append(lists, renderEvidence());
     root.append(layout);
+    // U1: when this list was read (the list serves no single time); re-read by Read again.
+    if (readAt !== null) stamp(document, root, stampView({ readAt }));
   }
 
   return () => {

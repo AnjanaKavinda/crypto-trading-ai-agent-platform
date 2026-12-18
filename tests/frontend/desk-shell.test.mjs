@@ -111,7 +111,11 @@ test("desk shell is read-only: no refresh, polling or trading actions", async ()
     readFile(new URL("../../apps/web/src/desk-shell.mjs", import.meta.url), "utf8"),
     readFile(new URL("../../apps/web/src/desk-data.mjs", import.meta.url), "utf8"),
   ]);
-  for (const source of [shell, data]) {
+  // U1 (owner-answer:desk-live-updates): the one allowed timer re-judges the header chip from the
+  // cached snapshot every 30 s (no request of its own); any other timer is still refused.
+  const recheck = "setInterval(() => { void showFreshness(desk); }, 30_000);";
+  assert.equal(shell.split(recheck).length - 1, 1, "the chip re-check timer is present once");
+  for (const source of [shell.replace(recheck, ""), data]) {
     assert.doesNotMatch(source, /refreshSnapshot|setInterval|WebSocket|method:\s*["']POST/);
     assert.doesNotMatch(source, /https?:\/\//);
   }

@@ -6,6 +6,7 @@
 import { displayDecimals, formatDisplayNumber } from "./chart-interaction.mjs";
 import { badgeFor, STATUS_READINESS } from "./readiness.mjs";
 import { PERP_NOTE } from "./desk-symbols.mjs";
+import { snapshotStale } from "./freshness.mjs";
 
 const pending = (key, label, title = null) => {
   const readiness = STATUS_READINESS[key];
@@ -14,17 +15,23 @@ const pending = (key, label, title = null) => {
 
 // The one data status (header chip and status bar): quality and freshness
 // of the validated snapshot the chart shows.
-export function dataItem(snapshot) {
+export function dataItem(snapshot, nowMs = Date.now()) {
   if (!snapshot) return { key: "data", label: "DATA", value: "no snapshot", state: "error", title: "No snapshot is loaded." };
   const quality = snapshot.data_quality?.status ?? "UNAVAILABLE";
   const current = snapshot.temporal_context === "CURRENT";
+  const title = `Snapshot ${snapshot.snapshot_id} as of ${snapshot.as_of}; freshness cutoff ${snapshot.freshness_cutoff}.`;
+  // U1 (fail-closed): the served VALID holds only while a new candle is not overdue
+  // (the server's freshness rule, re-applied as time passes); after that the chip
+  // says STALE, also when auto-refresh is off or failed.
+  const stale = quality === "VALID" ? snapshotStale(snapshot, nowMs) : null;
+  if (stale) return { key: "data", label: "DATA", value: "STALE · no new candle", state: "warning", stale: true, title: `${title} Stale: ${stale}. Refresh, or wait for auto-refresh.` };
   const word = quality === "VALID" && current ? "fresh" : current ? quality.toLowerCase() : "historical";
   return {
     key: "data",
     label: "DATA",
     value: `${quality} · ${word}`,
     state: quality === "VALID" && current ? "valid" : "warning",
-    title: `Snapshot ${snapshot.snapshot_id} as of ${snapshot.as_of}; freshness cutoff ${snapshot.freshness_cutoff}.`,
+    title,
   };
 }
 

@@ -78,7 +78,7 @@ test("F1 mapping: OF2 perpetual candles in the chart's candle shape (exact strin
   assert.deepEqual(facts.settlements, [{ time: "2026-11-30T16:00:00Z", rate: "0.00010000" }]);
   assert.deepEqual(facts.basis, { time: "2026-12-01T00:00:00Z", close: "0.00011" });
   // H1: the chip per state; never a Spot status.
-  assert.equal(futuresChip({ asOf: "2026-12-07T09:30:00Z" }, "ETH", "1h").text, "Data: RESEARCH · ETH PERP 1h");
+  assert.match(futuresChip({ asOf: "2026-12-07T09:30:00Z" }, "ETH", "1h").text, /^Data: RESEARCH · ETH PERP 1h · as of (7 Dec )?15:00$/);
   assert.equal(futuresChip({ error: { status: 404, code: "FUTURES_DATA_NOT_FOUND", reason: "SYNTHETIC" } }, "ETH", "1h").text, "Data: Futures unavailable · FUTURES_DATA_NOT_FOUND");
   assert.equal(futuresChip({ loading: true }, "ETH", "1h").text, "Data: loading Futures 1h…");
 });
