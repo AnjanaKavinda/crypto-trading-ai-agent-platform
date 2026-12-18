@@ -996,16 +996,30 @@ def test_s4_is_shown_with_its_own_label_and_no_stars() -> None:
 # ---- nothing else changes ----------------------------------------------------------------------------------
 
 
+def without_digests(value: Any) -> Any:
+    """Everything except the record's own checksum of these same fields."""
+    if isinstance(value, dict):
+        return {
+            k: without_digests(v) for k, v in value.items() if k != "content_sha256"
+        }
+    return [without_digests(v) for v in value] if isinstance(value, list) else value
+
+
 def test_existing_signal_endpoints_answer_exactly_as_before() -> None:
-    """The file was made from ``dev`` before this change (SYNTHETIC fixtures)."""
+    """The file was made from ``dev`` before this change (SYNTHETIC fixtures).
+
+    The checksum values are left out of the file: the repository's secrets check
+    reads them as possible keys."""
     path = Path(__file__).with_name("practice_signals_existing_api.json")
     existing = json.loads(path.read_text("utf-8"))
     with client_for(FakeSpot(), allowed_origin=ORIGIN) as client:  # type: ignore[arg-type]
         client.app.state.signal_store = FakeSignalStore(fixtures())  # type: ignore[attr-defined]
         listed = client.get("/api/signals").json()
-        assert listed == existing["list"]
+        assert without_digests(listed) == existing["list"]
+        assert all(len(i["content_sha256"]) == 64 for i in listed["items"])
         first = listed["items"][0]["signal_id"]
-        assert client.get(f"/api/signals/{first}").json() == existing["one"]
+        one = client.get(f"/api/signals/{first}").json()
+        assert without_digests(one) == existing["one"]
         paths = client.app.openapi()["paths"]  # type: ignore[attr-defined]
         now = {f"{m.upper()} {p}" for p, v in paths.items() for m in v}
         assert set(existing["routes"]) <= now

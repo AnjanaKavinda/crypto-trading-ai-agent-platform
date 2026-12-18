@@ -37,7 +37,7 @@ All levels belong to the UTC day and week of the **setup candle's open** (S1: th
 
 ## 4. Setups
 
-Written for a **long**; a short is the exact mirror image (highs for lows, selling for buying). `ATR` is Wilder's 14-candle average true range and `base volume` the mean volume of 20 candles, both ending just before the setup candle. The history read is always the timeframe's last 200 closed candles, so the ATR is reproducible. `L` is the level.
+Written for a **long**; a short is the exact mirror image (highs for lows, selling for buying). `ATR` is Wilder's 14-candle average true range and `base volume` the mean volume of 20 candles, both ending just before the setup candle (for S1, just before the **aggression** candle). The history read is always the timeframe's last 200 closed candles, so the ATR is reproducible. `L` is the level.
 
 **Common to all three:** the candle before the setup candle closed above `L`.
 
@@ -111,6 +111,7 @@ Stars count quality checks. **They are not a win chance.**
 
 - **Tracking starts** at the first full minute after the signal was recorded, so an entry that could not have been taken does not count.
 - **Entry fill:** the entry price, or the minute's open if price opened beyond it.
+- **Time exit:** filled at the open of the first 1m candle at or after the exit time.
 - **Stop:** filled at the stop, or at the minute's open if price opened beyond it. **Target:** filled at the target, never better.
 - **Worse case assumed:** a minute that touches both stop and target is a stop, and in the entry minute only the stop can be hit.
 - **Outcome in R after costs:** `(direction × (exit − fill) − half the round trip × (fill + exit)) ÷ |entry − stop|`. A loss at the stop is therefore about −1.1R at the cost limit, not −1R.
