@@ -422,7 +422,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       const row = el("label", null, "ps-menu-row");
       const box = el("input", null, null, { type: "checkbox", "data-control": `practice-${name}` });
       box.checked = on;
-      box.addEventListener("change", () => { save(apply(box.checked)); renderMenu(); onChange(); if (settings.boxes && !state.body && !state.error) void loadList(); });
+      box.addEventListener("change", () => { save(apply(box.checked)); renderMenu(); onChange(); if (settings.boxes) start(); });
       row.append(box, document.createTextNode(` ${text}`));
       return row;
     };
@@ -457,7 +457,11 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   }
 
   render();
-  void refresh();
+  // Nothing is requested until the panel is used: its tab is opened or the boxes are on (add-only: no new request at rest).
+  let started = false;
+  const inUse = () => settings.boxes || document.getElementById("of-tab-practice")?.getAttribute("aria-selected") === "true";
+  const start = () => { if (started) return; started = true; void refresh(); };
+  if (settings.boxes) start();
   if (typeof ResizeObserver === "function") {
     let lastWidth = 0;
     const resized = new ResizeObserver(() => {
@@ -470,13 +474,14 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   }
   // The chart's coin and timeframe change outside this panel: read them again when it is shown.
   document.getElementById("of-tab-practice")?.addEventListener("click", () => {
+    if (!started) { start(); return; }
     render();
     if (state.detail && !state.context && liveOn() && !isS4(state.detail)) void loadContext(state.detail, state.selected);
   });
   const details = document.getElementById("practice-menu");
   details?.addEventListener("toggle", () => { if (details.open) renderMenu(); });
   document.addEventListener("click", (event) => { if (details?.open && !details.contains(event.target)) details.open = false; });
-  const timer = setInterval(() => { if (document.visibilityState === "visible") void loadList(); }, REFRESH_MS);
+  const timer = setInterval(() => { if (started && inUse() && document.visibilityState === "visible") void loadList(); }, REFRESH_MS);
   return {
     refresh,
     body: () => state.body,

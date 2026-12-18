@@ -139,16 +139,18 @@ const setBoxes = async (page, on) => {
   await page.locator("#practice-menu > summary").click();
 };
 
-test("practice signals: a new last tab, boxes OFF by default; the list, strength parts and API sizing; the account and risk stay in this browser", async () => {
+test("practice signals: a new last tab, boxes OFF by default and nothing requested at rest; the list, strength parts and API sizing; the account and risk stay in this browser", async () => {
   const { page, errors, requests } = await openDesk();
   try {
     const tabs = await page.$$eval("#of-research-tabs [role=tab]", (nodes) => nodes.map((n) => n.textContent));
     assert.deepEqual(tabs, ["Signals", "Evidence & decision state", "Data readiness", "Record my decision", "Event reactions", "Practice signals"]);
     assert.equal(await page.getAttribute("#of-tab-signals", "aria-selected"), "true", "the existing first tab stays selected");
     assert.equal(await page.locator(".chart-head #practice-menu").count(), 1, "the chart menu is in the chart title row");
-    await page.waitForFunction(() => document.querySelector("#practice-signals .ps-card"));
+    await page.waitForTimeout(1500);
+    assert.equal(requests.length, 0, "nothing is requested until the tab is opened or the boxes are on");
     assert.equal(await page.locator("#chart-container .practice-box, #chart-container .practice-badge, #chart-container .practice-under").count(), 0, "no box until turned on");
     await page.click("#of-tab-practice");
+    await page.waitForSelector("#practice-signals .ps-card");
     assert.deepEqual(await page.$$eval(".ps-card", (n) => n.map((c) => c.dataset.signalId)), [S1], "Active shows the active signal only");
     await page.click(`.ps-card[data-signal-id="${S1}"]`);
     await page.waitForSelector(".ps-strength .ps-part");
@@ -194,7 +196,6 @@ test("practice signals: a decision is sent only from an explicit click, with its
 test("practice boxes: zones under the canvas, texts at the left and out of the axis-tag gap, closed badge 'details ›', badge opens the signal, zoom kept, none in 3 panels", async () => {
   const { page, errors } = await openDesk();
   try {
-    await page.waitForFunction(() => document.querySelector("#practice-signals .ps-card"));
     const range = () => page.evaluate(() => document.querySelector(".chart-toolbar")?.innerText.match(/Showing candles \d+–\d+/)?.[0]);
     const before = await range();
     await setBoxes(page, true);
