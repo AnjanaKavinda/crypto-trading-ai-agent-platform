@@ -99,7 +99,11 @@ def test_the_four_are_listed_and_open_like_any_perpetual(root: Path) -> None:
         body = answer.json()
         assert [item["symbol"] for item in body["instruments"]] == FOUR
         assert body["hidden"] == [] and body["research_only"] is True
-        assert body["instruments"][0] == {
+        first = body["instruments"][0]
+        # How current it is (owner-answer:desk-live-updates): added fields.
+        added = ("as_of", "next_update_expected_at", "stale", "stale_reason")
+        assert first["as_of"] == first["last_1h_close"]
+        assert {k: v for k, v in first.items() if k not in added} == {
             "symbol": "DOGEUSDT",
             "shown": True,
             "instrument_id": "DOGE-USDT-PERP",
@@ -205,4 +209,6 @@ def test_existing_list_and_responses_are_unchanged(
         *("interval", "window", "perp_candles", "premium_index", "funding"),
         *("funding_interval_ms", "mark_candles", "mark_unavailable_reason"),
         *("provenance", "order_flow", "data_folder", "authority"),
+        *("as_of", "next_update_expected_at", "stale", "stale_reason"),
+        "served_from",
     }
