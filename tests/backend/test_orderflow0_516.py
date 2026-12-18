@@ -1102,10 +1102,10 @@ def test_a_clean_step_0_passes_both_sources(small: Path) -> None:
 
 def test_the_posted_text_lists_excluded_days_and_source_bs_layout(small: Path) -> None:
     bad = {"valid": False, "reasons": ["MISSING_FILE"]}
-    for day in (3, 4, 5, 9):
+    for day in (15, 16, 21):  # days source B reads under Clarification 2
         stored(small, "B", COIN, date(2025, 7, day), **bad)
     text = step0.to_markdown(step0.build_report(small, COMMIT), "0" * 64)
-    row = "| B BTCUSDT | 4 | 2025-07-03 to 2025-07-05, 2025-07-09 | a) MISSING_FILE |"
+    row = "| B BTCUSDT | 3 | 2025-07-15 to 2025-07-16, 2025-07-21 | a) MISSING_FILE |"
     assert row in text
     assert "price string" in text  # the measured columns and types
 
@@ -1961,3 +1961,427 @@ def test_a_temporary_folder_that_cannot_be_deleted_stops_the_run(
     with pytest.raises(rules.Step0Error, match="TEMP_NOT_DELETED"):
         one(Fake(), tmp_path, "A")
     assert not jobs.result_path(tmp_path, "A", COIN, DAY).exists()  # no result kept
+
+
+# ---- Clarification 2 (2026-12-18): source B's check a) on a dated sample (SYNTHETIC) ----
+
+OLD_TEXT_SHA256 = "b0d76f988682118e873f40da96e08cfc472c17e30eaa16a0d3d6b249057ede5e"  # pragma: allowlist secret
+
+
+def test_the_sample_rule_is_the_approved_one_and_is_pinned(monkeypatch: Any) -> None:
+    assert rules.C2_CONSTANTS == {
+        "b_sample_first_day": "2025-07-01",
+        "b_sample_every_days": "5",
+    }
+    assert (rules.B_SAMPLE_FIRST, rules.B_SAMPLE_EVERY) == (date(2025, 7, 1), 5)
+    picked = [
+        d
+        for d in rules.days(date(2025, 6, 26), date(2025, 7, 16))
+        if rules.in_b_sample(d)
+    ]
+    assert [d.isoformat() for d in picked] == [
+        "2025-07-01", "2025-07-06", "2025-07-11", "2025-07-16",
+    ]  # fmt: skip
+    assert not rules.in_b_sample(date(2025, 6, 26))  # nothing before the first day
+    # The earlier text is byte for byte what was pinned before; only an appendix is new.
+    text = (REPO / rules.PREREG_PATH).read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(text[:30367]).hexdigest() == OLD_TEXT_SHA256
+    assert hashlib.sha256(text).hexdigest() == rules.PREREG_SHA256 != OLD_TEXT_SHA256
+    added = text[30367:]
+    assert b"# Clarification 2, 2026-12-18" in added and b"every 5th" in added
+    assert b"A FAIL is final" in added and b"PASS and LIMITED are provisional" in added
+    for name, value in (
+        ("b_sample_every_days", "7"),
+        ("b_sample_first_day", "2025-07-02"),
+    ):
+        monkeypatch.chdir(REPO)
+        monkeypatch.setitem(rules.C2_CONSTANTS, name, value)
+        with pytest.raises(rules.Step0Error, match="SAMPLE_RULE_CHANGED"):
+            rules.check_rules()
+        monkeypatch.undo()
+    monkeypatch.chdir(REPO)
+    monkeypatch.setattr(rules, "B_SAMPLE_EVERY", 7)  # the code, not the pinned text
+    with pytest.raises(rules.Step0Error, match="SAMPLE_RULE_CHANGED"):
+        rules.check_rules()
+    monkeypatch.undo()
+    monkeypatch.chdir(REPO)
+    rules.check_rules()
+
+
+def test_the_sample_is_104_days_a_coin_and_covers_every_weekday() -> None:
+    sample = rules.b_sample_days(COIN)
+    per_window = [
+        sum(first <= day <= last for day in sample)
+        for first, last in rules.windows("B", COIN).values()
+    ]
+    assert per_window == [19, 36, 49] and len(sample) == 104  # as the text states
+    weekdays = [sum(day.weekday() == n for day in sample) for n in range(7)]
+    # Monday first. Every weekday is covered evenly; the short one is Thursday
+    # (the approved text says "14 Fridays": the rule is what is pinned, not that note).
+    assert weekdays == [15, 15, 15, 14, 15, 15, 15]
+    assert len(rules.window_days("A", COIN)) == 974  # source A: every day, as approved
+    assert all((b - a).days == 5 for a, b in zip(sample, sample[1:], strict=False))
+    assert {
+        rules.b_sample_days(coin)[0] for coin in rules.COINS if coin != "XAUUSDT"
+    } == {date(2025, 7, 1)}
+    # XAUUSDT: the same dates, inside its own later windows.
+    gold = rules.b_sample_days("XAUUSDT")
+    assert gold and set(gold) <= set(rules.window_days("B", "XAUUSDT"))
+    assert all(rules.in_b_sample(day) for day in gold) and gold[0] == date(2026, 1, 7)
+    # Checks b) and c) keep their days, and they are read as well (1c).
+    assert len(rules.sample_days(COIN)) == 34
+    run = rules.b_run_days(COIN)
+    assert set(run) == set(sample) | set(rules.sample_days(COIN)) and run == sorted(run)
+    assert len(run) == 104 + 34 - len(set(sample) & set(rules.sample_days(COIN)))
+
+
+def test_source_a_is_untouched_by_clarification_2(small: Path) -> None:
+    assert rules.THRESHOLDS_SHA256.startswith("0a4bd31b")
+    assert rules.C1_THRESHOLDS_SHA256.startswith("d74ef369")
+    entry = step0.build_report(small, COMMIT)["sources"]["A"][COIN]
+    assert entry["windows"]["calibration"] == {
+        "days": 10, "processed": 10, "valid": 10, "label": "PASS", "excluded_by_rule": 0,
+    }  # fmt: skip
+    assert "provisional" not in entry and entry["outcome"] == "PASS"
+    stored(
+        small, "A", COIN, date(2025, 7, 3), valid=False, reasons=["X"]
+    )  # not a 5th day
+    assert outcome(small, "A")[0] == "LIMITED"  # every source A day still counts
+
+
+def b_results(days: list[date]) -> dict[date, dict[str, Any]]:
+    return {day: {} for day in days}
+
+
+def test_the_window_label_comes_from_the_sample_days(monkeypatch: Any) -> None:
+    windows = {
+        "calibration": (date(2025, 7, 1), date(2025, 8, 19))
+    }  # 50 days, 10 sampled
+    monkeypatch.setattr(rules, "windows", lambda source, coin: windows)
+    sample = rules.b_sample_days(COIN)
+    every = rules.window_days("B", COIN)
+    assert len(sample) == 10 and len(every) == 50
+
+    def row(done: list[date], invalid: list[date]) -> dict[str, Any]:
+        table, _ = step0.window_table(
+            "B", COIN, b_results(done), dict.fromkeys(invalid, "x")
+        )
+        return table["calibration"]
+
+    clean = row(sample, [])
+    assert clean == {
+        "days": 10, "processed": 10, "valid": 10, "label": "PASS", "excluded_by_rule": 0,
+        "window_days": 50, "provisional": True,
+    }  # fmt: skip
+    limited = row(sample, sample[:1])  # 9 of 10
+    assert (limited["label"], limited["provisional"]) == ("LIMITED", True)
+    assert row(sample, sample[:2])["label"] == "LIMITED"  # exactly 80 %
+    failed = row(sample, sample[:3])  # 7 of 10
+    assert (failed["label"], failed["provisional"]) == (
+        "FAIL",
+        False,
+    )  # a FAIL is final
+    short = row(sample[:-1], [])
+    assert (short["label"], short["provisional"]) == ("INCOMPLETE", False)
+    # Days outside the sample change nothing: done or not, valid or not.
+    others = [day for day in every if day not in sample]
+    assert row(every, others) == clean and row(sample + others[:7], others[:7]) == clean
+    assert rules.is_provisional("PASS") and rules.is_provisional("LIMITED")
+    assert not any(
+        rules.is_provisional(x) for x in ("FAIL", "STOP", "INCOMPLETE", "DROPPED")
+    )
+
+
+def test_the_report_marks_source_b_provisional_with_its_sample_size(
+    small: Path,
+) -> None:
+    report, path, _ = step0.write_report(small, COMMIT)
+    entry = report["sources"]["B"][COIN]
+    assert entry["outcome"] == "PASS" and entry["provisional"] is True
+    sizes = {
+        name: (w["days"], w["window_days"]) for name, w in entry["windows"].items()
+    }
+    assert sizes == {"calibration": (2, 10), "development": (2, 10), "sealed": (3, 12)}
+    assert entry["sample_days"] == 7 and all(
+        w["provisional"] for w in entry["windows"].values()
+    )
+    assert report["clarification_2"]["constants"] == rules.C2_CONSTANTS
+    lines = path.with_suffix(".md").read_text("utf-8").splitlines()
+    assert any(
+        line.startswith(
+            "| BTCUSDT | PASS | a:PASS c:PASS | PASS, provisional (sample) |"
+        )
+        for line in lines
+    )
+    assert (
+        "| B BTCUSDT | calibration | 2 sampled of 10 | 2 | 2 | PASS, provisional (sample) |"
+        in lines
+    )
+    assert (
+        "| B BTCUSDT | sealed | 3 sampled of 12 | 3 | 3 | PASS, provisional (sample) |"
+        in lines
+    )
+    assert (
+        "| A BTCUSDT | calibration | 10 | 10 | 10 | PASS |" in lines
+    )  # source A as before
+    assert f"Source B: {rules.C2_NOTE}" in lines
+    assert "## 11. Clarification 2 (2026-12-18)" in lines
+    assert (
+        "| BTCUSDT | 2 / 2 / 2 | 2 / 2 / 2 | 3 / 3 / 3 | 7 | PASS, provisional (sample)"
+        " | PASS, provisional (sample) | 23 (2025-07-02 to 2025-07-30) |"
+    ) in lines
+    # A FAIL is final: one of calibration's two sample days invalid is 50 %.
+    stored(small, "B", COIN, date(2025, 7, 6), valid=False, reasons=["MISSING_FILE"])
+    report, path, _ = step0.write_report(small, COMMIT)
+    entry = report["sources"]["B"][COIN]
+    assert (
+        entry["outcome"] == entry["labels"]["a"] == "FAIL"
+        and entry["provisional"] is False
+    )
+    assert entry["windows"]["calibration"]["provisional"] is False
+    assert entry["windows"]["sealed"]["provisional"] is True
+    lines = path.with_suffix(".md").read_text("utf-8").splitlines()
+    assert any(
+        line.startswith("| BTCUSDT | PASS | a:PASS c:PASS | FAIL | a:FAIL ")
+        for line in lines
+    )
+    assert "| B BTCUSDT | calibration | 2 sampled of 10 | 2 | 1 | FAIL |" in lines
+    assert report["usable_coins"] == {
+        "A": 10,
+        "B": 9,
+    }  # dropped for source B, as approved
+
+
+def test_resume_keeps_finished_days_and_uses_only_sample_days(small: Path) -> None:
+    clean = step0.build_report(small, COMMIT)["sources"]["B"][COIN]
+    assert clean["other_days_done"] == 23  # 32 days done, 9 of them read under the rule
+    # Days finished before the restart that the rule does not read: used for nothing.
+    for n in (2, 3, 4, 5, 7):
+        stored(small, "B", COIN, date(2025, 7, n), valid=False, reasons=["MISSING_FILE"],
+               backward_files=1, missing_files=24)  # fmt: skip
+    entry = step0.build_report(small, COMMIT)["sources"]["B"][COIN]
+    assert entry["outcome"] == "PASS" and entry["labels"] == clean["labels"]
+    assert entry["invalid_days"] == {} and entry["backward_files"] == 0
+    assert entry["hours_missing"] == 0 and entry["windows"] == clean["windows"]
+    assert entry["other_days_done"] == 23
+    assert entry["other_days_done_range"] == ["2025-07-02", "2025-07-30"]
+    # A finished sample day is kept and counted.
+    stored(small, "B", COIN, date(2025, 7, 11), valid=False, reasons=["MISSING_FILE"])
+    entry = step0.build_report(small, COMMIT)["sources"]["B"][COIN]
+    assert entry["labels"]["a"] == "FAIL" and list(entry["invalid_days"]) == [
+        "2025-07-11"
+    ]
+    stored(small, "B", COIN, date(2025, 7, 11))
+    # The 15th is read for b) and c): invalid, it is listed but is no sample day for a).
+    stored(small, "B", COIN, date(2025, 7, 15), valid=False, reasons=["MISSING_FILE"])
+    entry = step0.build_report(small, COMMIT)["sources"]["B"][COIN]
+    assert entry["labels"]["a"] == "PASS" and list(entry["invalid_days"]) == [
+        "2025-07-15"
+    ]
+    stored(small, "B", COIN, date(2025, 7, 15))
+    # Days the rule does not read need not exist at all; a sample day must.
+    for n in (2, 3, 8, 9, 12):
+        jobs.result_path(small, "B", COIN, date(2025, 7, n)).unlink()
+    report = step0.build_report(small, COMMIT)
+    assert report["complete"] and report["sources"]["B"][COIN]["other_days_done"] == 18
+    jobs.result_path(small, "B", COIN, date(2025, 7, 26)).unlink()
+    report = step0.build_report(small, COMMIT)
+    assert report["sources"]["B"][COIN]["labels"]["a"] == "INCOMPLETE"
+    assert report["needs_review"] == ["B BTCUSDT"]
+
+
+def test_the_report_states_the_code_commit_of_each_source(small: Path) -> None:
+    newer = "b" * 40  # source B restarted on a later commit; source A kept running
+    for day in rules.b_run_days(COIN):
+        stored(small, "B", COIN, day, code_commit=newer)
+    report = step0.build_report(small, newer)
+    proof = report["provenance"]
+    assert proof["commits_by_source"] == {
+        "A": [COMMIT], "B": [COMMIT, newer], "D": [COMMIT], "R": [],
+    }  # fmt: skip
+    assert proof["one_commit"] is False
+    text = step0.to_markdown(report, "0" * 64)
+    assert (
+        f"by source: A `{COMMIT}`; B `{COMMIT}`, `{newer}`; D `{COMMIT}`; R none"
+        in text
+    )
+
+
+def test_the_run_stage_reads_only_source_bs_sample_and_check_days(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    data = tmp_path / "data"
+    listing = {"first": "2023-01-01", "last": "2026-11-30", "days": 1}
+    entry = {"bookDepth": listing, "metrics": listing, "b_first_day": "2025-06-28"}
+    sources.write_json(
+        data / "coverage.json", {"coins": {c: entry for c in rules.COINS}}
+    )
+    asked: dict[str, list[date]] = {}
+
+    def fake_run(
+        context: Any, source: str, coin: str, days: list[date], limit: Any = None
+    ) -> Iterator[Any]:
+        asked[source] = list(days)
+        return iter(())
+
+    monkeypatch.setattr(jobs, "run_days", fake_run)
+    env = ["--data", str(data), "--env-file", str(tmp_path / ".env"), "--coins", COIN]
+    for source in ("A", "B"):
+        assert (
+            command(monkeypatch, Fake(), "--stage", "run", "--source", source, *env)
+            == 0
+        )
+    assert asked["B"] == rules.b_run_days(COIN) and len(asked["B"]) == 132
+    assert asked["A"] == rules.window_days("A", COIN) and len(asked["A"]) == 974
+
+
+# ---- worker -> coin assignment: workload only (SYNTHETIC) ----------------------------
+
+CUSTOM_PAIRS = (
+    "XAUUSDT+BTCUSDT,ETHUSDT,SOLUSDT+BNBUSDT+XRPUSDT,DOGEUSDT+ADAUSDT,LINKUSDT+AVAXUSDT"
+)
+
+
+def test_assignments_step_0_keeps_its_pairs_and_later_steps_are_balanced() -> None:
+    old = (("BTCUSDT", "ETHUSDT"), ("SOLUSDT", "BNBUSDT"), ("XRPUSDT", "DOGEUSDT"),
+           ("ADAUSDT", "LINKUSDT"), ("AVAXUSDT", "XAUUSDT"))  # fmt: skip
+    assert tuple(map(tuple, rules.default_pairs(0))) == old  # unchanged: resume-safe
+    assert rules.worker_pairs(None) == rules.worker_pairs("step0") == rules.STEP0_PAIRS
+    balanced = (("BTCUSDT", "AVAXUSDT"), ("ETHUSDT", "XAUUSDT"), ("SOLUSDT", "DOGEUSDT"),
+                ("BNBUSDT", "ADAUSDT"), ("XRPUSDT", "LINKUSDT"))  # fmt: skip
+    for step in (1, 2, 3, 4):
+        assert rules.default_pairs(step) == balanced
+    assert (
+        rules.worker_pairs("balanced") == rules.worker_pairs(None, step=1) == balanced
+    )
+    assert not any({"BTCUSDT", "ETHUSDT"} <= set(pair) for pair in balanced)
+    custom = rules.worker_pairs(CUSTOM_PAIRS.lower())
+    assert custom[0] == ("XAUUSDT", "BTCUSDT") and custom[1] == ("ETHUSDT",)
+    for pairs in (old, balanced, custom):  # every coin exactly once: no shared coin
+        assert sorted(c for pair in pairs for c in pair) == sorted(rules.COINS)
+    for bad in (
+        "BTCUSDT+ETHUSDT",  # not five workers
+        CUSTOM_PAIRS.replace("LINKUSDT+AVAXUSDT", "LINKUSDT"),  # a coin left out
+        CUSTOM_PAIRS.replace("ETHUSDT,", "ETHUSDT+BTCUSDT,"),  # a coin twice
+        CUSTOM_PAIRS.replace("XAUUSDT", "PEPEUSDT"),  # not a study coin
+        CUSTOM_PAIRS + ",",  # an empty worker
+    ):
+        with pytest.raises(rules.Step0Error, match="every study coin exactly once"):
+            rules.worker_pairs(bad)
+
+
+def test_every_assignment_reads_the_same_days_for_every_coin(
+    monkeypatch: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = tmp_path / "data"
+    listing = {"first": "2023-01-01", "last": "2026-11-30", "days": 1}
+    entry = {"bookDepth": listing, "metrics": listing, "b_first_day": "2025-06-28"}
+    sources.write_json(
+        data / "coverage.json", {"coins": {c: entry for c in rules.COINS}}
+    )
+    asked: dict[tuple[str, str], list[date]] = {}
+    by_worker: list[str] = []
+
+    def fake_run(
+        context: Any, source: str, coin: str, days: list[date], limit: Any = None
+    ) -> Iterator[Any]:
+        assert (source, coin) not in asked  # no coin is read by two workers
+        asked[source, coin] = list(days)
+        by_worker.append(coin)
+        return iter(())
+
+    monkeypatch.setattr(jobs, "run_days", fake_run)
+    env = ["--data", str(data), "--env-file", str(tmp_path / ".env")]
+    seen: dict[str, dict[tuple[str, str], list[date]]] = {}
+    for name, extra in (
+        ("default", []),
+        ("balanced", ["--pairs", "balanced"]),
+        ("custom", ["--pairs", CUSTOM_PAIRS]),
+    ):
+        asked.clear()
+        for source in ("A", "B"):
+            for worker in range(1, 6):
+                run = ["--stage", "run", "--source", source, "--worker", str(worker)]
+                assert command(monkeypatch, Fake(), *run, *extra, *env) == 0
+        seen[name] = dict(asked)
+        if name == "balanced":
+            assert by_worker[-10:] == [c for pair in rules.BALANCED_PAIRS for c in pair]
+    assert seen["default"] == seen["balanced"] == seen["custom"]
+    assert len(seen["default"]) == 20  # ten coins, two sources
+    assert seen["default"]["B", COIN] == rules.b_run_days(COIN)
+    assert seen["default"]["A", "XAUUSDT"] == rules.window_days("A", "XAUUSDT")
+    capsys.readouterr()
+    only = [
+        "--stage",
+        "run",
+        "--source",
+        "A",
+        "--coins",
+        COIN,
+        "--pairs",
+        "balanced",
+        *env,
+    ]
+    assert command(monkeypatch, Fake(), *only) == 2
+    assert "only used with --worker" in capsys.readouterr().err
+    bad = [
+        "--stage",
+        "run",
+        "--source",
+        "A",
+        "--worker",
+        "1",
+        "--pairs",
+        "BTCUSDT",
+        *env,
+    ]
+    assert command(monkeypatch, Fake(), *bad) == 2
+
+
+def test_labels_are_identical_whatever_the_assignment(
+    small: Path, monkeypatch: Any
+) -> None:
+    """The report never reads which worker produced a day: with mixed results
+    (a failed coin, a limited one, provisional ones) every label, outcome and
+    invalid day is the same under any assignment; only the workload differs."""
+    stored(
+        small, "B", "ETHUSDT", date(2025, 7, 6), valid=False, reasons=["MISSING_FILE"]
+    )
+    stored(
+        small,
+        "A",
+        "DOGEUSDT",
+        date(2025, 7, 2),
+        valid=False,
+        reasons=["BOOKDEPTH_SANITY"],
+    )
+    not_comparable(small, "BNBUSDT")
+
+    def verdict() -> tuple[Any, ...]:
+        report = step0.build_report(small, COMMIT)
+        return (
+            report["sources"], report["outcomes"], report["usable_coins"],
+            report["needs_review"], report["complete"], report["ground_truth"],
+            report["clarification_1"], report["clarification_2"],
+        )  # fmt: skip
+
+    base = verdict()
+    assert base[1]["B"]["ETHUSDT"] == "FAIL" and base[1]["A"]["DOGEUSDT"] == "LIMITED"
+    assert base[1]["A"]["BNBUSDT"] == "LIMITED" and base[0]["B"][COIN]["provisional"]
+    reversed_pairs = tuple(
+        tuple(reversed(pair)) for pair in reversed(rules.BALANCED_PAIRS)
+    )
+    one_each = rules.worker_pairs(CUSTOM_PAIRS)
+    for step0_pairs, later_pairs in (
+        (rules.BALANCED_PAIRS, rules.STEP0_PAIRS),
+        (reversed_pairs, one_each),
+        (one_each, reversed_pairs),
+    ):
+        monkeypatch.setattr(rules, "STEP0_PAIRS", step0_pairs)
+        monkeypatch.setattr(rules, "BALANCED_PAIRS", later_pairs)
+        assert verdict() == base
+        workers = step0.build_report(small, COMMIT)["projection"]["workers"]
+        assert workers["step_0"] == [list(pair) for pair in step0_pairs]
+    # Nothing stored for a day names a worker, so there is nothing to disagree.
+    result = json.loads(jobs.result_path(small, "B", COIN, DAY).read_text("utf-8"))
+    assert not any("worker" in key or "pair" in key for key in result)

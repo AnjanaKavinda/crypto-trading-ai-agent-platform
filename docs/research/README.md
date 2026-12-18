@@ -1888,6 +1888,32 @@ TRADING_PLATFORM_CRYPTOHFTDATA_API_KEY=
 - **Near-price liquidity (B2):** a second is valid only when source B's latest snapshot reached 0.05% on both sides; step 0 reports the share.
 - **Results from before this clarification** lack the new fields and give `STOP`: delete the `results` folder (or use a new data folder) and run the pass again.
 
+**Clarification 2 (2026-12-18)**, [approved](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7836525574) and appended to the committed text; the sample rule is a pinned constant and the tool refuses to run if it is changed.
+
+- **Source B, check a), on a dated sample:** every 5th UTC day counted from 2025-07-01, every coin (XAUUSDT: the same dates in its later windows). That is 104 days a coin: 19 in calibration, 36 in development, 49 in the sealed window. The 1st and 15th of each month are read as well, for checks b) and c) only. `--source B` now reads these 132 days a coin instead of 518.
+- **Labels from the sample:** the approved thresholds are applied to the sample days of each window. A `FAIL` is final. `PASS` and `LIMITED` are shown as `provisional (sample)`, with the sample size per window; step 1 applies the same check to every calibration and development day and writes the final label before any outcome and before the freeze.
+- **Source A is unchanged:** every day, the same constants. Its running pass need not restart. The report states the code commit of each source's results.
+- **Resume:** a finished source B day is never read again. One that is a sample day (or a 1st / 15th) counts; any other finished day is kept on disk, reported as a count ("other days done") and used for nothing.
+
+**Restarting only the source B workers** (source A keeps running; do not touch its windows):
+
+1. In each source B window press `Ctrl+C` once and wait for the prompt. A day in progress is dropped and read again; finished days stay.
+2. Update the checkout to the merged commit (`git pull`). The running source A workers keep the code they started with.
+3. Start the five source B workers again, one per window:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source B --worker 1 --pairs balanced
+```
+
+Repeat for workers 2 to 5. Then run `--source D`, `--source R` and `--stage report` as before, once source A and source B have finished.
+
+**Which coins a worker reads (`--pairs`)** changes the workload only: results are stored per source, coin and day, and no rule, day list or label reads the assignment.
+
+- **Step 0's default is unchanged** (`step0`): 1 BTC+ETH, 2 SOL+BNB, 3 XRP+DOGE, 4 ADA+LINK, 5 AVAX+XAU. The running source A workers stay on it.
+- **`--pairs balanced`**, the default from step 1 onward: 1 BTC+AVAX, 2 ETH+XAU, 3 SOL+DOGE, 4 BNB+ADA, 5 XRP+LINK, so no worker holds both BTC and ETH. The restarted source B workers can use it, as above: source B and source A never share files, so the two sources may run on different pairs.
+- **Custom:** five `+`-joined groups separated by commas, naming every coin exactly once.
+- **One rule:** never run two workers on the same source and coin at once. Use the same `--pairs` value for all five workers of a source.
+
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
 The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.
