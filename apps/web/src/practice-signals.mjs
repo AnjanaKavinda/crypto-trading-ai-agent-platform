@@ -187,6 +187,8 @@ export function chartCoverage(body, chart) {
   if (!chart) return { evaluated: false, text: "No chart loaded." };
   const coins = Array.isArray(body?.coins) ? body.coins : [];
   if (chart.market !== "usdm") return { evaluated: false, text: "Practice signals are for perpetual futures: switch to Futures to see them on the chart." };
+  // The chart's perpetual or timeframe not resolved yet: nothing is said (never "null is not evaluated").
+  if (!chart.symbol || !chart.timeframe) return { evaluated: false, text: null };
   if (!coins.includes(chart.symbol)) return { evaluated: false, text: `${chart.symbol} is not evaluated (coins: ${coins.join(", ") || "—"}).` };
   if (!PRACTICE_TIMEFRAMES.includes(chart.timeframe)) return { evaluated: false, text: `${chart.timeframe} is not evaluated (timeframes: 15m, 1h, 4h; S4 on 1d).` };
   return { evaluated: true, text: null };
@@ -244,4 +246,26 @@ export async function contextCandles(fetcher, signal, now = Date.now(), limit = 
   } catch {
     return null;
   }
+}
+
+// Item 3 (#516 live check): context for the signal's mini chart from the Futures
+// research data (GET /api/research/futures/{coin}?interval=, #768 refreshes it):
+// up to 50 candles of the signal's timeframe around its candle, ending a few
+// candles after it (or at the newest served candle). Research data, not live;
+// null when it cannot be read (the mini chart then shows the stored candles only).
+export const RESEARCH_CONTEXT_CANDLES = 50;
+export async function researchContext(readFutures, fetcher, signal) {
+  const step = STEP_MS[signal?.timeframe];
+  if (!step || typeof signal.coin !== "string" || !COIN.test(signal.coin)) return null;
+  const read = await readFutures(fetcher, signal.coin, signal.timeframe, 500).catch(() => null);
+  const rows = Array.isArray(read?.body?.perp_candles) ? read.body.perp_candles : null;
+  if (!rows) return null;
+  const candles = rows.filter((c) => Number.isFinite(Date.parse(c?.open_time)) && [c.open, c.high, c.low, c.close].every(decimal))
+    .map((c) => ({ open_time: c.open_time, open: c.open, high: c.high, low: c.low, close: c.close }));
+  const signalOpen = Date.parse(signal.candle_close_time) - step;
+  const at = candles.findIndex((c) => Date.parse(c.open_time) >= signalOpen);
+  if (at === 0 && Date.parse(candles[0]?.open_time) > signalOpen) return null; // older than the served window
+  const endIndex = at < 0 ? candles.length : Math.min(candles.length, at + 1 + 10);
+  const window = candles.slice(Math.max(0, endIndex - RESEARCH_CONTEXT_CANDLES), endIndex);
+  return window.length ? { candles: window, asOf: typeof read.body.as_of === "string" ? read.body.as_of : null } : null;
 }

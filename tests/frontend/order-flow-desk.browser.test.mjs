@@ -96,7 +96,7 @@ test("UF1: toolbar order, symbol picker (search, venues, Esc/✕), Spot and Futu
     const dialog = page.getByRole("dialog", { name: "Choose a symbol" });
     await dialog.waitFor();
     await page.locator('#symbol-rows [data-symbol-key="BTC-USDT-SPOT"] .symbol-price').filter({ hasText: /\d/ }).waitFor();
-    assert.match(await page.locator("#symbol-count").innerText(), /^5 pairs · prices as of \d\d:\d\d \(Colombo\)$/, "U1: how old the Spot prices are");
+    assert.match(await page.locator("#symbol-count").innerText(), /^5 pairs · prices as of (\d{1,2} \w{3} )?\d\d:\d\d \(Colombo\)$/, "U1: how old the Spot prices are");
     assert.match(await page.locator('#symbol-rows [data-symbol-key="BTC-USDT-SPOT"]').innerText(), /BTC\/USDT[\s\S]*BINANCE SPOT[\s\S]*Approved[\s\S]*\d+\.\d{2}[\s\S]*%/);
     await page.locator("#symbol-search").fill("eth");
     assert.deepEqual(await page.locator("#symbol-rows .symbol-pair").allInnerTexts(), ["ETH/USDT"]);

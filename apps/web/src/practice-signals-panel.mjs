@@ -5,9 +5,10 @@
 // only from an explicit Follow / Paper only / Skip click. Never an order.
 import {
   CHOICES, PART_NAMES, PRACTICE_SETUPS, PRACTICE_TIMEFRAMES, ago, chartCoverage, contextCandles, decimal, engineNote, isActive, isS4, labelTone,
-  listItems, loadPractice, notServed, outcomeText, practiceApi, recordRow, savePractice, starsView, statusText,
+  listItems, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
 } from "./practice-signals.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
+import { readFutures } from "./futures-data.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 // U2 (owner-answer:desk-live-updates): everything in the panel is read again a
@@ -107,6 +108,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       // More candles around the signal for its mini chart: Binance public
       // candles, only while the live view is on (display only, not evidence).
       if (!background && liveOn() && !isS4(body.signal)) void loadContext(body.signal, id);
+      if (!background && !isS4(body.signal)) void loadResearchContext(body.signal, id);
     } catch (error) {
       if (state.selected !== id) return;
       // A failed background re-read keeps what is shown (stale, said in the stamp), never blanks it.
@@ -116,6 +118,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     }
     state.detailStaleError = null;
     paint(background);
+  }
+  // Item 3: candles around the signal from the Futures research data (no live view needed).
+  async function loadResearchContext(signal, id) {
+    const context = await researchContext(readFutures, fetcher, signal);
+    if (state.selected !== id || !context) return;
+    state.researchContext = context;
+    for (const holder of root.querySelectorAll(".ps-minichart-holder")) drawMini(holder);
   }
   async function loadContext(signal, id) {
     const candles = await contextCandles(fetcher, signal, now());
@@ -129,6 +138,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function open(id) {
     state.selected = id;
     state.detail = null;
+    state.researchContext = null;
     state.detailError = null;
     state.decisionError = null;
     state.reason = "";
@@ -320,7 +330,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const ok = (c) => decimal(c.high) && decimal(c.low) && decimal(c.open) && decimal(c.close) && Number.isFinite(Date.parse(c.open_time));
     const stored = (signal.inputs?.candles ?? []).filter(ok);
     const storedTimes = new Set(stored.map((c) => Date.parse(c.open_time)));
-    const merged = new Map((state.context ?? []).filter(ok).map((c) => [Date.parse(c.open_time), c]));
+    const merged = new Map((state.context ?? state.researchContext?.candles ?? []).filter(ok).map((c) => [Date.parse(c.open_time), c]));
     for (const c of stored) merged.set(Date.parse(c.open_time), c); // the signal's own candles win
     const all = [...merged.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
     const lines = [["target", plan.target, "ps-mc-target"], ["entry", plan.entry, "ps-mc-entry"], ["stop", plan.stop, "ps-mc-stop"]].filter(([, v]) => decimal(v));
@@ -360,7 +370,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     }
     const note = state.context
       ? "Outlined: the signal's stored candles. The others are Binance public candles (live view on): display only, not evidence."
-      : "The signal's stored candles. Turn on the live view for more candles around it (Binance public candles, display only).";
+      : state.researchContext
+        ? `Outlined: the signal's stored candles. The others are Futures research data${state.researchContext.asOf ? ` as of ${localTime(state.researchContext.asOf, now())} (Colombo)` : ""}, not live: display only, not evidence.`
+        : "The signal's stored candles. Turn on the live view for more candles around it (Binance public candles, display only).";
     holder.replaceChildren(box, el("p", note, "ps-muted ps-mc-note"));
   }
 
@@ -525,7 +537,14 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     for (const node of shown) node.textContent = `(${countdown(Number(node.dataset.at) - now())})`;
   }
 
+  // The chart's coin or timeframe changed (or resolved after the first render): redraw
+  // only if what the panel says about this chart changed (no request).
+  let coverageKey = null;
+  const coverageNow = () => JSON.stringify(chartCoverage(state.body, chart()));
+  const chartChanged = () => { if (state.body && coverageNow() !== coverageKey) paint(true); };
+
   function render() {
+    coverageKey = coverageNow();
     // U2: a redraw keeps the scroll position of the panel's own scrolling boxes.
     const scrolled = new Map();
     for (const box of root.querySelectorAll(".ps-cards, .ps-table-scroll, .ps-col, .ps-record-grid")) {
@@ -632,6 +651,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const timer = setInterval(tick, TICK_MS);
   return {
     refresh,
+    chartChanged,
     body: () => state.body,
     settings: () => settings,
     open: (id) => {
