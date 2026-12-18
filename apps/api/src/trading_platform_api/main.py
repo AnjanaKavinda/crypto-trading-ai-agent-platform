@@ -28,6 +28,7 @@ from trading_platform_api.docker_local import (
 from trading_platform_api.events_api import create_events_router
 from trading_platform_api.forward_api import ForwardService, create_forward_router
 from trading_platform_api.futures_api import create_futures_router
+from trading_platform_api.futures_refresh import attach_futures_refresh
 from trading_platform_api.gold_api import create_gold_router
 from trading_platform_api.health import create_router as create_health_router
 from trading_platform_api.journal_api import JournalService, create_journal_router
@@ -250,6 +251,7 @@ def create_app(
                 notifier,
                 scheduler,
                 getattr(started.state, "practice_loop", None),
+                getattr(started.state, "futures_refresher", None),
             )
             if service is not None
         ]
@@ -312,6 +314,7 @@ def create_app(
         SignalStore(session_factory) if session_factory is not None else None
     )
     attach_practice_signals(app, session_factory)
+    attach_futures_refresh(app)
     app.state.signal_scheduler = None
     if os.environ.get(ENABLE_ENV) != "enabled":
         app.state.signal_scheduler_disabled_reason = "SCHEDULER_NOT_ENABLED"

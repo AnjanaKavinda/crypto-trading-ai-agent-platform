@@ -1170,6 +1170,45 @@ existing response changes.
     --timeframe 4h --start 2019-01-01 --include-mark --data research-data/futures
   ```
 
+### Futures data refresh, freshness and timeframes (`owner-answer:desk-live-updates`)
+
+The API keeps the desk's Futures research data current. 40 seconds after each
+1h, 4h and 1d close it fetches the missing perpetual, premium and mark candles
+and funding settlements for BTC, ETH, BNB, SOL, XRP, DOGE, ADA, LINK, AVAX and
+XAUUSDT, from Binance's public endpoints (no key).
+
+- **Setting:** `TRADING_PLATFORM_FUTURES_REFRESH` in `.env`; on unless it is
+  `disabled`. It runs in local research mode only.
+- **Your research folder is never written.** It stays mounted read-only.
+  Validated copies (the newest 1,500 candles and all funding) live inside the API
+  container, are served when they are newer, and are rebuilt after a container is
+  recreated. Studies, the daily check, the signal engine and the order-flow tools
+  do not read them.
+- **Fails closed:** a new file is read back through the same complete validation
+  before it replaces anything. A failed download or check publishes nothing;
+  retries wait 1 to 15 minutes, and a 418 or 429 answer pauses all of them for at
+  least 10 minutes.
+- **Needs one manual fetch:** a symbol or interval with no file in the research
+  folder stays "not found". XAUUSDT is refreshed at 1h and 1d, the timeframes it is
+  served at.
+
+`GET /api/research/futures/{symbol}` and `.../desk-perps` carry added fields:
+
+| Field | Meaning |
+|---|---|
+| `as_of` | Close of the last candle every candle dataset has (not the download time) |
+| `next_update_expected_at` | When the next refresh is expected; `null` when none is coming |
+| `stale`, `stale_reason` | Older than expected by more than 5 minutes, and why |
+| `served_from` | `api-refresh` or `research-folder` (`{symbol}` only) |
+
+`provenance` describes the file served, so a refreshed copy shows its own first
+candle, row count and SHA-256. A Futures decision is checked against the same
+files: after a refresh, use "Read again" before recording one.
+
+`GET /api/research/futures/timeframes` (optional `?symbol=`) lists, per perpetual,
+the `timeframes` with validated data, each with the fields above, and those whose
+files fail validation under `invalid`. A timeframe without files is in neither.
+
 ### Research perpetuals and Futures intervals (EX5)
 
 The eight research coins' USDⓈ-M perpetuals (`DOGEUSDT`, `ADAUSDT`,

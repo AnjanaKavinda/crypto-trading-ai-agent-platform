@@ -22,6 +22,13 @@ the symbol (the OF5 recorder covers BTCUSDT and ETHUSDT only).
 which of the perpetuals added to the desk's symbol picker (``DESK_PERPS``) have
 data that validates, and why any other one is hidden.
 
+``owner-answer:desk-live-updates`` (#516): ``futures_refresh`` keeps newer,
+equally validated copies in a folder of the API's own
+(``TRADING_PLATFORM_FUTURES_REFRESH_ROOT``); per file the newer of the two is
+served. Every response says how current it is (``as_of``,
+``next_update_expected_at``, ``stale``, ``stale_reason``, ``served_from``), and
+``GET /api/research/futures/timeframes`` lists the timeframes with valid data.
+
 This is RESEARCH DATA as of each file's ``fetched_at``, not current market
 data; symbols are the E11a research symbols only. No order path, no keys, no
 account data.
@@ -32,15 +39,16 @@ from __future__ import annotations
 import os
 import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from trading_platform_api.research.candles import CandleDataError
 from trading_platform_api.research.carry_inputs import _futures_rows
+from trading_platform_api.research.desk_futures import stored_range
 from trading_platform_api.research.futures_data import (
     DATA_SYMBOLS,
     FUTURES_INTERVALS,
@@ -51,7 +59,17 @@ from trading_platform_api.research.futures_data import (
 from trading_platform_api.research.report import StudyError
 from trading_platform_api.strategy_api import StrategySignalApiError
 
+if TYPE_CHECKING:
+    from trading_platform_api.futures_refresh import FuturesRefresher
+
 ROOT_ENV = "TRADING_PLATFORM_FUTURES_RESEARCH_ROOT"
+REFRESH_ENV = "TRADING_PLATFORM_FUTURES_REFRESH"
+REFRESH_ROOT_ENV = "TRADING_PLATFORM_FUTURES_REFRESH_ROOT"
+# The intervals refreshed after each close, how long after it, and how much
+# later than that data may be before it is called stale.
+REFRESH_INTERVALS = ("1h", "4h", "1d")
+REFRESH_DELAY = timedelta(seconds=40)
+STALE_AFTER = timedelta(minutes=5)
 LABEL = "RESEARCH DATA - NOT CURRENT MARKET DATA - NOT AN ORDER"
 DEFAULT_LIMIT = 500
 MAX_LIMIT = 1000
@@ -104,6 +122,73 @@ def xau_forward_root(root: Path, symbol: str) -> Path | None:
     return None
 
 
+@dataclass(frozen=True)
+class Source:
+    """Where one symbol's files are: the research folder, and the API's
+    refreshed copies of it (None when there are none)."""
+
+    research: Path
+    refreshed: Path | None
+    xau_forward: bool
+
+
+def refresh_root() -> Path | None:
+    raw = os.environ.get(REFRESH_ROOT_ENV)
+    if not raw or os.environ.get(REFRESH_ENV, "enabled") != "enabled":
+        return None
+    return Path(raw)
+
+
+def source(root: Path, symbol: str, refreshed: Path | None) -> Source:
+    forward = xau_forward_root(root, symbol)
+    if forward is None:
+        return Source(root, refreshed, False)
+    return Source(forward, refreshed and refreshed / XAU_FOLDER, True)
+
+
+def last_time(path: Path) -> int:
+    """The last row's time (ms), reading only the file's end."""
+    return stored_range(path)[1]
+
+
+def folder_for(found: Source, symbol: str, dataset: str, interval: str) -> Path:
+    """The folder to read: the refreshed copy unless the research file is newer.
+
+    A file the research folder does not have is never served from a copy, so a
+    missing file stays "not found".
+    """
+    if found.refreshed is None:
+        return found.research
+    # The perpetual candles decide for the premium and mark candles with them.
+    leading = "funding" if dataset == "funding" else "klines"
+    try:
+        copy = last_time(_path(found.refreshed, symbol, leading, interval))
+    except (OSError, ValueError, StudyError, CandleDataError):
+        return found.research
+    research = _path(found.research, symbol, leading, interval)
+    if leading == "klines":
+        wanted = _path(found.research, symbol, dataset, interval)
+        if wanted.exists() and not (
+            _path(found.refreshed, symbol, dataset, interval).exists()
+        ):
+            return found.research
+    if not research.exists():
+        return found.research
+    try:
+        return found.refreshed if copy >= last_time(research) else found.research
+    except (OSError, ValueError, CandleDataError):
+        return found.refreshed
+
+
+def load_served(
+    found: Source, symbol: str, dataset: str, interval: str = "1h"
+) -> Dataset:
+    """``load_dataset`` from the folder that is served."""
+    return load_dataset(
+        folder_for(found, symbol, dataset, interval), symbol, dataset, interval
+    )
+
+
 def error(status: int, code: str, detail: str) -> StrategySignalApiError:
     return StrategySignalApiError(
         status=status,
@@ -129,6 +214,8 @@ class Dataset:
     events: tuple[str, ...]
     interval: str
     meta: tuple[tuple[str, str], ...] = ()
+    # Funding: (settlements placed on their boundary, largest move in ms).
+    snapped: tuple[int, int] | None = None
 
 
 # Validated files keyed by (path, size, mtime): a changed file is re-validated.
@@ -207,6 +294,12 @@ def _read_dataset(
             for key in ("listed_at", "first_candle", "funding_interval_source")
             if key in header
         ),
+        snapped=(
+            int(header["grid_snapped_rows"]),
+            int(header["grid_snap_max_offset_ms"]),
+        )
+        if "grid_snapped_rows" in header
+        else None,
     )
 
 
@@ -244,11 +337,13 @@ def futures_view(
     interval: str = "1h",
     *,
     xau_forward: bool = False,
+    refreshed: Path | None = None,
 ) -> dict[str, Any]:
     step = interval_ms(interval)
-    loaded = {name: load_dataset(root, symbol, name, interval) for name in REQUIRED}
+    found = Source(root, refreshed, xau_forward)
+    loaded = {name: load_served(found, symbol, name, interval) for name in REQUIRED}
     try:
-        loaded["mark"] = load_dataset(root, symbol, "mark", interval)
+        loaded["mark"] = load_served(found, symbol, "mark", interval)
         mark_reason = None
     except FileNotFoundError:
         mark_reason = (
@@ -302,6 +397,75 @@ def futures_view(
     return body
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def freshness(
+    symbol: str,
+    interval: str,
+    last: dict[str, int],
+    funding_hours: int,
+    refresher: FuturesRefresher | None,
+    disabled_reason: str | None = None,
+) -> dict[str, Any]:
+    """How current the data is. ``last`` holds each dataset's last row time (ms).
+
+    ``as_of`` is the close of the last candle that every candle dataset has: the
+    data's own time, not when it was downloaded.
+    """
+    now = _now()
+    step = timedelta(milliseconds=interval_ms(interval))
+
+    def at(ms: int) -> datetime:
+        return datetime.fromtimestamp(ms / 1000, UTC)
+
+    as_of = at(min(v for k, v in last.items() if k != "funding")) + step
+    due = as_of + step + REFRESH_DELAY
+    # A settlement is served once the hour it falls in has closed.
+    settled = at(last["funding"])
+    funding_due = settled + timedelta(hours=funding_hours + 1) + REFRESH_DELAY
+    covered = refresher is not None and refresher.covers(symbol, interval)
+    late = []
+    if now > due + STALE_AFTER:
+        late.append((interval, f"the {interval} candles end at {_text(as_of)}"))
+    if now > funding_due + STALE_AFTER:
+        late.append(("funding", f"the last funding settlement is {_text(settled)}"))
+    if not late:
+        reason = None
+    else:
+        reason = "OUT_OF_DATE: " + " and ".join(words for _, words in late) + "."
+        if refresher is not None and covered:
+            for part, _ in late:
+                trouble = refresher.trouble(symbol, part)
+                if trouble is not None:
+                    reason += f" Last refresh failed: {trouble.reason}."
+                    break
+            else:
+                reason += " A refresh is due."
+        elif refresher is not None:
+            reason += " Not refreshed automatically."
+        else:
+            reason += f" Auto-refresh is off ({disabled_reason or 'NOT_RUNNING'})."
+    expected: datetime | None = None
+    if refresher is not None and covered:
+        expected = due if now <= due else refresher.retry_at(symbol, interval, now)
+    return {
+        "as_of": _text(as_of),
+        "next_update_expected_at": None if expected is None else _text(expected),
+        "stale": bool(late),
+        "stale_reason": reason,
+    }
+
+
+def _from_iso(text: str) -> int:
+    return int(datetime.fromisoformat(text).timestamp()) * 1000
+
+
+def _text(moment: datetime) -> str:
+    return moment.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 @dataclass(frozen=True)
 class FileCheck:
     """One file's validation outcome, without its rows."""
@@ -321,6 +485,11 @@ def _check_file(
     root: Path, symbol: str, dataset: str, interval: str = "1h"
 ) -> FileCheck:
     path = _path(root, symbol, dataset, interval)
+    with _CHECKS_LOCK:  # one file at a time, never the same one twice
+        return _checked(path, symbol, dataset, interval)
+
+
+def _checked(path: Path, symbol: str, dataset: str, interval: str) -> FileCheck:
     stat = path.stat()
     key = (stat.st_size, stat.st_mtime_ns)
     known = _CHECKS.get(str(path))
@@ -343,7 +512,13 @@ def _check_file(
     return check
 
 
-def desk_perp(root: Path, symbol: str) -> dict[str, Any]:
+def desk_perp(
+    root: Path,
+    symbol: str,
+    refreshed: Path | None = None,
+    refresher: FuturesRefresher | None = None,
+    disabled_reason: str | None = None,
+) -> dict[str, Any]:
     """``symbol``'s picker entry: shown only when every file validates."""
 
     def hidden(code: str, reason: str) -> dict[str, Any]:
@@ -354,12 +529,16 @@ def desk_perp(root: Path, symbol: str) -> dict[str, Any]:
         for interval in DESK_PERP_INTERVALS
         for name in ("klines", "premium", "mark")
     ]
+    found = source(root, symbol, refreshed)
     fetched: list[str] = []
     last_close = 0
+    last: dict[str, dict[str, int]] = {name: {} for name in DESK_PERP_INTERVALS}
+    funding_last = 0
     for dataset, interval in files:
         label = dataset if dataset == "funding" else f"{dataset} {interval}"
         try:
-            check = _check_file(root, symbol, dataset, interval)
+            folder = folder_for(found, symbol, dataset, interval)
+            check = _check_file(folder, symbol, dataset, interval)
         except FileNotFoundError:
             if dataset == "mark":  # optional for every perpetual (futures_view)
                 continue
@@ -376,6 +555,28 @@ def desk_perp(root: Path, symbol: str) -> dict[str, Any]:
         fetched.append(check.fetched_at)
         if (dataset, interval) == ("klines", "1h"):
             last_close = check.last_ms + HOUR_MS
+        if dataset == "funding":
+            funding_last = check.last_ms
+        else:
+            last[interval][dataset] = check.last_ms
+    hours = funding_hours(found, symbol)
+    times = [
+        freshness(
+            symbol,
+            interval,
+            {**last[interval], "funding": funding_last},
+            hours,
+            refresher,
+            disabled_reason,
+        )
+        for interval in DESK_PERP_INTERVALS
+    ]
+    # The 1h data's own time; stale when any of its timeframes is.
+    current = {**times[0]}
+    for item in times:
+        if item["stale"]:
+            current |= {"stale": True, "stale_reason": item["stale_reason"]}
+            break
     return {
         "symbol": symbol,
         "shown": True,
@@ -386,12 +587,88 @@ def desk_perp(root: Path, symbol: str) -> dict[str, Any]:
         "fetched_at": min(fetched, key=datetime.fromisoformat),
         "last_1h_close": _iso(last_close),
         "order_flow": dict(DESK_PERP_ORDER_FLOW),
+        **current,
     }
 
 
-def desk_perps_view(root: Path) -> dict[str, Any]:
-    with _CHECKS_LOCK:  # one validation pass at a time
-        entries = [desk_perp(root, symbol) for symbol in DESK_PERPS]
+def funding_hours(found: Source, symbol: str) -> int:
+    folder = folder_for(found, symbol, "funding", "1h")
+    stated = _path(folder, symbol, "funding").stem.rsplit("_", 1)[1]
+    return int(stated.removesuffix("h"))
+
+
+def symbol_timeframes(
+    root: Path,
+    symbol: str,
+    refreshed: Path | None = None,
+    refresher: FuturesRefresher | None = None,
+    disabled_reason: str | None = None,
+) -> dict[str, Any]:
+    """The timeframes ``/{symbol}`` serves now, and those whose files do not
+    validate. A timeframe with no file is in neither list."""
+    found = source(root, symbol, refreshed)
+    valid: list[dict[str, Any]] = []
+    invalid: list[dict[str, str]] = []
+    for interval in FUTURES_INTERVALS:
+        if found.xau_forward and interval not in XAU_INTERVALS:
+            continue
+        last: dict[str, int] = {}
+        try:
+            for dataset in (*REQUIRED, "mark"):
+                folder = folder_for(found, symbol, dataset, interval)
+                try:
+                    check = _check_file(
+                        folder,
+                        symbol,
+                        dataset,
+                        "1h" if dataset == "funding" else interval,
+                    )
+                except FileNotFoundError:
+                    if dataset == "mark":  # optional, as for every perpetual
+                        continue
+                    raise
+                if check.problem is not None:
+                    raise StudyError(f"{dataset}: {check.problem}")
+                last[dataset] = check.last_ms
+            current = freshness(
+                symbol,
+                interval,
+                last,
+                funding_hours(found, symbol),
+                refresher,
+                disabled_reason,
+            )
+        except FileNotFoundError:
+            continue
+        except (StudyError, OSError) as exc:
+            invalid.append(
+                {
+                    "timeframe": interval,
+                    "code": "FUTURES_DATA_INVALID",
+                    "reason": str(exc),
+                }
+            )
+            continue
+        valid.append({"timeframe": interval, **current})
+    return {
+        "symbol": symbol,
+        "market": "usdm",
+        "instrument_id": f"{symbol.removesuffix('USDT')}-USDT-PERP",
+        "timeframes": valid,
+        "invalid": invalid,
+    }
+
+
+def desk_perps_view(
+    root: Path,
+    refreshed: Path | None = None,
+    refresher: FuturesRefresher | None = None,
+    disabled_reason: str | None = None,
+) -> dict[str, Any]:
+    entries = [
+        desk_perp(root, symbol, refreshed, refresher, disabled_reason)
+        for symbol in DESK_PERPS
+    ]
     return {
         "label": LABEL,
         "market": "usdm",
@@ -430,7 +707,40 @@ def create_futures_router() -> APIRouter:
                 f"Set {ROOT_ENV} to the research data folder.",
             )
         return JSONResponse(
-            desk_perps_view(Path(raw_root)), headers={"Cache-Control": "no-store"}
+            desk_perps_view(Path(raw_root), refresh_root(), *_refresh_state(request)),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/timeframes")
+    def timeframes(
+        request: Request, symbol: str | None = Query(default=None, max_length=20)
+    ) -> JSONResponse:
+        _local_only(request)
+        if symbol is not None and symbol not in DATA_SYMBOLS:
+            raise error(
+                404,
+                "FUTURES_SYMBOL_NOT_RESEARCH",
+                "Only the E11a research symbols are served.",
+            )
+        raw_root = os.environ.get(ROOT_ENV)
+        if not raw_root:
+            raise error(
+                503,
+                "FUTURES_DATA_NOT_CONFIGURED",
+                f"Set {ROOT_ENV} to the research data folder.",
+            )
+        return JSONResponse(
+            {
+                "label": LABEL,
+                "research_only": True,
+                "instruments": [
+                    symbol_timeframes(
+                        Path(raw_root), name, refresh_root(), *_refresh_state(request)
+                    )
+                    for name in (DATA_SYMBOLS if symbol is None else (symbol,))
+                ],
+            },
+            headers={"Cache-Control": "no-store"},
         )
 
     @router.get("/{symbol}")
@@ -460,8 +770,8 @@ def create_futures_router() -> APIRouter:
                 "FUTURES_DATA_NOT_CONFIGURED",
                 f"Set {ROOT_ENV} to the research data folder.",
             )
-        forward = xau_forward_root(Path(raw_root), symbol)
-        if forward is not None and interval not in XAU_INTERVALS:
+        found = source(Path(raw_root), symbol, refresh_root())
+        if found.xau_forward and interval not in XAU_INTERVALS:
             raise error(
                 422,
                 "FUTURES_INTERVAL_NOT_VALIDATED",
@@ -469,13 +779,28 @@ def create_futures_router() -> APIRouter:
                 "(the files the XAU forward check stores).",
             )
         try:
+            folder = folder_for(found, symbol, "klines", interval)
+            served_from = (
+                "research-folder" if folder == found.research else "api-refresh"
+            )
             content = futures_view(
-                forward or Path(raw_root),
+                found.research,
                 symbol,
                 limit,
                 interval,
-                xau_forward=forward is not None,
+                xau_forward=found.xau_forward,
+                refreshed=found.refreshed,
             )
+            # Judged on exactly the files this response was made from.
+            files = {item["dataset"]: item for item in content["provenance"]}
+            content |= freshness(
+                symbol,
+                interval,
+                {name: _from_iso(item["last"]) for name, item in files.items()},
+                int(files["funding"]["interval"].removesuffix("h")),
+                *_refresh_state(request),
+            )
+            content["served_from"] = served_from
         except FileNotFoundError as exc:
             raise error(
                 404,
@@ -491,6 +816,14 @@ def create_futures_router() -> APIRouter:
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
     return router
+
+
+def _refresh_state(request: Request) -> tuple[FuturesRefresher | None, str | None]:
+    state = request.app.state
+    return (
+        getattr(state, "futures_refresher", None),
+        getattr(state, "futures_refresh_disabled_reason", None),
+    )
 
 
 def _local_only(request: Request) -> None:

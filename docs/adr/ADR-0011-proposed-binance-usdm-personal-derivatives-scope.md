@@ -233,3 +233,13 @@ research data symbols (EX5, #623); this adds them to the desk's list only. The
 same public keyless datasets, validation and fail-closed rules apply: a coin
 whose files are missing or invalid is hidden with its reason. No order path,
 account data, approval rule or existing instrument changes.
+
+## Owner-approved amendment — scheduled refresh of the desk's Futures data (2026-12-18)
+
+The owner asked that all data shown on the desk stays current
+([#516, owner-answer:desk-live-updates](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7844485430)).
+The API may therefore fetch the same public keyless perpetual, premium-index,
+mark-price and funding data after each 1h, 4h and 1d close, for the desk's
+perpetuals and XAUUSDT, under the same validation and fail-closed rules. It keeps
+its copies in its own container and never writes the research folder. No account,
+key, order path, study input or approval rule changes.

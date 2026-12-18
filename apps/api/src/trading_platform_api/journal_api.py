@@ -710,7 +710,13 @@ class JournalService:
     async def save_futures(
         self, request: FuturesJournalRequest
     ) -> FuturesDecisionJournalEntry:
-        from trading_platform_api.futures_api import ROOT_ENV, load_dataset
+        from trading_platform_api.futures_api import (
+            ROOT_ENV,
+            Source,
+            load_served,
+            refresh_root,
+            source,
+        )
         from trading_platform_api.research.candles import CandleDataError
         from trading_platform_api.research.futures_data import (
             DATA_SYMBOLS,
@@ -740,16 +746,22 @@ class JournalService:
                 raw_root = os.environ.get(ROOT_ENV)
                 if not raw_root:
                     raise error(503, "JOURNAL_FUTURES_DATA_UNAVAILABLE")
-                root = Path(raw_root)
+                # The files the Futures API serves. The gold forward folder is not
+                # read here, as before.
+                served = source(Path(raw_root), request.symbol, refresh_root())
+                if served.xau_forward:
+                    served = Source(Path(raw_root), None, False)
                 try:
                     # The same full validation the Futures research API applies.
                     loaded = {
-                        name: load_dataset(root, request.symbol, name, request.interval)
+                        name: load_served(
+                            served, request.symbol, name, request.interval
+                        )
                         for name in ("klines", "premium", "funding")
                     }
                     try:
-                        loaded["mark"] = load_dataset(
-                            root, request.symbol, "mark", request.interval
+                        loaded["mark"] = load_served(
+                            served, request.symbol, "mark", request.interval
                         )
                     except FileNotFoundError:
                         pass

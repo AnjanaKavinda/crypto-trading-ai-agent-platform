@@ -68,6 +68,9 @@ services:
       TELEGRAM_DAILY_SUMMARY_UTC: ${TELEGRAM_DAILY_SUMMARY_UTC:-}
       # OF2: E11a Futures research files, mounted read-only below.
       TRADING_PLATFORM_FUTURES_RESEARCH_ROOT: /futures-research
+      # #516 desk-live-updates: newer validated copies, kept inside this container.
+      TRADING_PLATFORM_FUTURES_REFRESH: ${TRADING_PLATFORM_FUTURES_REFRESH:-enabled}
+      TRADING_PLATFORM_FUTURES_REFRESH_ROOT: /var/lib/trading-platform/futures-refresh
       # #516 signal-boxes-api: study reports (tested expectations), read-only below.
       TRADING_PLATFORM_RESEARCH_REPORTS_DIR: /research-reports
     volumes:
