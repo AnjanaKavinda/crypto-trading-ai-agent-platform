@@ -672,13 +672,14 @@ export async function openLinkDialog({ document, fetcher, entry, onSaved = () =>
 }
 
 // ---------- bootstrap ----------
-export async function bootstrapLearning({ document, fetcher = globalThis.fetch }) {
+// symbols (U3): the desk's shared /symbols read, so the page asks it once.
+export async function bootstrapLearning({ document, fetcher = globalThis.fetch, symbols = null }) {
   const boardBox = document.getElementById("learning-scoreboard");
   const outcomesBox = document.getElementById("learning-outcomes");
   const decisionsBox = document.getElementById("learning-decisions");
   if (!boardBox || !outcomesBox || !decisionsBox) return;
   for (const box of [boardBox, outcomesBox, decisionsBox]) box.replaceChildren(el(document, "p", "Reading from the local research API…", "lr-muted"));
-  const symbolsRead = listSupportedSymbols(fetcher).then((body) => (Array.isArray(body?.instruments) ? body.instruments : [])).catch(() => []);
+  const symbolsRead = (symbols ? symbols() : listSupportedSymbols(fetcher)).then((body) => (Array.isArray(body?.instruments) ? body.instruments : [])).catch(() => []);
   let board = null;
   let outcomes = null;
   // 1. Scoreboard.

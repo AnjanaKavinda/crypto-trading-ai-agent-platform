@@ -206,3 +206,46 @@ test("UR1/UR3/UR5: Today lists the coins and verdicts; coin and timeframe persis
     server.close();
   }
 });
+
+test("U3: a minute after a close, Today reads the other coins' stored snapshots again; the coin on screen and a note being typed are left alone", async () => {
+  const { server, origin } = await startServer();
+  let browser;
+  try {
+    browser = quietAutoRefresh(await chromium.launch({ headless: true }));
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    // A clock 30 s before a 4h close (16:00 UTC); SYNTHETIC snapshots end at the 12:00 close, then at 16:00 once stored.
+    await page.clock.install({ time: Date.parse("2026-12-18T15:59:30Z") });
+    let end = Date.parse("2026-12-18T12:00:00Z");
+    const reads = [];
+    await page.route(`${API}/**`, (route) => {
+      const url = new URL(route.request().url());
+      const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+      if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: COINS.map(([instrument_id, symbol]) => ({ instrument_id, symbol, venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" })) });
+      if (url.pathname.endsWith("/candles")) {
+        const instrumentId = url.pathname.split("/").at(-2);
+        reads.push(instrumentId);
+        return json(createSnapshot({ instrumentId, symbol: COINS.find(([id]) => id === instrumentId)[1], timeframe: url.searchParams.get("timeframe"), count: 60, endTime: end }));
+      }
+      return json({}, 404);
+    });
+    await page.goto(`${origin}/`);
+    await page.locator("#today-rows .coin-row").nth(4).waitFor();
+    await page.locator("#today-status + .as-of-stamp").waitFor();
+    assert.equal(reads.length, 5);
+    const stampBefore = await page.locator("#today-status + .as-of-stamp").innerText();
+    await page.locator('#today-decision-body [data-action="ABSTAIN"]').click();
+    await page.locator("#today-decision-body textarea").fill("Synthetic test note, still typing");
+    end = Date.parse("2026-12-18T16:00:00Z");
+    await page.clock.runFor(95_000); // past 16:00 + 1 minute
+    await page.waitForFunction(() => document.querySelectorAll("#today-rows .coin-row").length === 5);
+    for (let i = 0; i < 20 && reads.length < 9; i += 1) await page.waitForTimeout(100);
+    assert.deepEqual(reads.slice(5).sort(), ["BNB-USDT-SPOT", "ETH-USDT-SPOT", "SOL-USDT-SPOT", "XRP-USDT-SPOT"], "the other four, not the coin on screen");
+    assert.equal(await page.locator("#today-decision-body textarea").inputValue(), "Synthetic test note, still typing", "the note being typed is kept");
+    // Before the close everything was fresh; after it, BTC (on screen, auto-refresh off) has no 16:00 candle: marked stale.
+    assert.doesNotMatch(stampBefore, /stale/);
+    await page.waitForFunction(() => /stale: BTC /.test(document.querySelector("#today-status + .as-of-stamp")?.textContent ?? ""));
+  } finally {
+    await browser?.close();
+    server.close();
+  }
+});

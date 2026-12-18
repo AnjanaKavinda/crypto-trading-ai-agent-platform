@@ -9,6 +9,7 @@ import { positionRows, positionView, chartHint } from "./signal-box.mjs";
 import { readSignal, readSignalPosition, readSignals, SIGNAL_STAGES, SIGNAL_TIMEFRAMES } from "./signals-api.mjs";
 import { evidenceView, signalsView } from "./signals-view.mjs";
 import { stamp, stampView } from "./freshness.mjs";
+import { afterEachClose } from "./close-rereads.mjs";
 
 export function mountSignalsPanel({ document, state, setSignals, fetcher = globalThis.fetch, onPosition = () => {} }) {
   const $ = (id) => document.getElementById(id);
@@ -20,6 +21,7 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
   };
   const root = $("of-signals");
   let readAt = null;
+  let staleReason = null;
   let page = null;
   let error = null;
   let loadedKey = null;
@@ -40,12 +42,29 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
     stage: filters.stage || undefined,
   });
 
-  const load = async (force = false) => {
+  // background (U3 re-read after a close): no loading state in between, and a failure
+  // keeps the list shown, marked stale with the reason (fail-closed, never blanked).
+  const load = async (force = false, background = false) => {
     const filter = query();
     const key = JSON.stringify(filter);
     if (!force && key === loadedKey) return;
     loadedKey = key;
     const mine = ++request;
+    if (background && page) {
+      try {
+        const response = await readSignals(fetcher, filter);
+        if (mine !== request) return;
+        page = response;
+        readAt = Date.now();
+        staleReason = null;
+      } catch (failure) {
+        if (mine !== request) return;
+        staleReason = `the re-read failed (${failure.message}); showing the earlier read`;
+      }
+      render();
+      return;
+    }
+    staleReason = null;
     loading = true;
     error = null;
     render();
@@ -289,8 +308,16 @@ export function mountSignalsPanel({ document, state, setSignals, fetcher = globa
     layout.append(lists, renderEvidence());
     root.append(layout);
     // U1: when this list was read (the list serves no single time); re-read by Read again.
-    if (readAt !== null) stamp(document, root, stampView({ readAt }));
+    if (readAt !== null) stamp(document, root, stampView({ readAt, stale: staleReason }));
   }
+
+  // U3: the signal engine runs at each 4h and 1d close (+30 s), so the list is read
+  // again a minute after each 4h close (1d closes are 4h closes too) while SIGNALS is on:
+  // at once when the Signals tab is shown, otherwise when it is next shown.
+  let behind = false;
+  const shown = () => document.getElementById("of-tab-signals")?.getAttribute("aria-selected") === "true" && !document.getElementById("of-panel-signals")?.hidden;
+  afterEachClose({ seconds: () => 4 * 3600, run: () => { if (!state().preferences.signals) return; if (shown()) void load(true, true); else behind = true; } });
+  document.getElementById("of-tab-signals")?.addEventListener("click", () => { if (behind && state().preferences.signals) { behind = false; void load(true, true); } });
 
   return () => {
     const { preferences } = state();

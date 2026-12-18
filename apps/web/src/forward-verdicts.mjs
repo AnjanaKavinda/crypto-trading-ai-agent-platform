@@ -130,7 +130,8 @@ export function renderImportedVerdict(document, item) {
 
 // The Strategy lab's verdict section: API verdicts first, then any verdict
 // recorded on #516 that is not imported into the API.
-export async function mountStrategyLab({ document, fetcher = globalThis.fetch, renderRecorded }) {
+// verdicts (U3): the desk's shared read of the same endpoint, so the page asks it once.
+export async function mountStrategyLab({ document, fetcher = globalThis.fetch, renderRecorded, verdicts = null }) {
   const target = document.querySelector("#lab-imported");
   const status = document.querySelector("#lab-imported-status");
   const recorded = document.querySelector("#lab-verdicts");
@@ -139,7 +140,7 @@ export async function mountStrategyLab({ document, fetcher = globalThis.fetch, r
   status.dataset.state = "pending";
   let items = [];
   try {
-    items = await readForwardVerdicts(fetcher);
+    items = await (verdicts ? verdicts() : readForwardVerdicts(fetcher));
     const invalid = items.map(verdictError).find(Boolean);
     if (invalid) throw new Error(invalid);
     target.replaceChildren(...items.map((item) => renderImportedVerdict(document, item)));

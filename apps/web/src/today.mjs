@@ -183,11 +183,13 @@ export async function mountToday({ document, desk, fetcher = globalThis.fetch, s
   let view = { timeframe: null, results: [], symbols: [], instrumentId: null };
   let sequence = 0;
 
-  const show = () => {
+  // rowsOnly (U3 re-read of the other coins): the focus card and the decision form
+  // are left as they are (nothing typed there is redrawn).
+  const show = ({ rowsOnly = false } = {}) => {
     const index = Math.max(0, view.symbols.findIndex((item) => item.instrument_id === view.instrumentId));
     list.replaceChildren(...view.results.map((entry, position) => renderCoinRow(document, entry,
       view.symbols[position].instrument_id, position === index, (instrumentId) => desk.select({ instrumentId }))));
-    if (view.results[index]) {
+    if (view.results[index] && !rowsOnly) {
       renderFocus(document, view.results[index], view.symbols, view.timeframe);
       renderDecision(document, view.results[index], fetcher);
     }
@@ -198,16 +200,16 @@ export async function mountToday({ document, desk, fetcher = globalThis.fetch, s
   const showStamp = () => { if (view.results.length) stampAfter(document, status, snapshotsView(view.results)); };
   setInterval(showStamp, 30_000);
 
-  const load = async () => {
+  const load = async ({ rowsOnly = false } = {}) => {
     const current = ++sequence;
     const selection = await desk.selection();
     document.querySelector("#today-timeframe").textContent = timeframeLabel(selection.timeframe);
-    status.textContent = `Reading stored ${timeframeLabel(selection.timeframe)} snapshots…`;
+    if (!rowsOnly) status.textContent = `Reading stored ${timeframeLabel(selection.timeframe)} snapshots…`;
     try {
       const [symbols, results] = await Promise.all([desk.symbols(), desk.watchlist(selection.timeframe)]);
       if (current !== sequence) return;
       view = { timeframe: selection.timeframe, results, symbols, instrumentId: selection.instrumentId };
-      show();
+      show({ rowsOnly });
       renderWatchlistTable(results, selection.timeframe, symbols);
       const failed = results.filter((entry) => !entry.row).length;
       showStamp();
@@ -222,6 +224,7 @@ export async function mountToday({ document, desk, fetcher = globalThis.fetch, s
 
   document.querySelector("#today-chart").addEventListener("click", () => selectTab("charts"));
   desk.onChange((selection, change) => {
+    if (change.reread && selection.timeframe === view.timeframe) { void load({ rowsOnly: true }); return; }
     if (change.invalidated || selection.timeframe !== view.timeframe) { void load(); return; }
     if (selection.instrumentId !== view.instrumentId) {
       view.instrumentId = selection.instrumentId;
