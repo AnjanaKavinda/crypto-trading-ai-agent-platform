@@ -1845,6 +1845,7 @@ TRADING_PLATFORM_CRYPTOHFTDATA_API_KEY=
 .venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source A --worker 1
 .venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source B --worker 1
 .venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source D
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source R
 .venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage report
 ```
 
@@ -1853,6 +1854,17 @@ TRADING_PLATFORM_CRYPTOHFTDATA_API_KEY=
 - **Recorder check (D):** reads `RECORDER_RAW_ARCHIVE_DIR` and the pulled summaries, and never writes to them. It needs 3 days from 2026-12-10 that pass the recorder's own check for BTC, ETH, SOL and BNB.
 - **Labels:** PASS, LIMITED or FAIL per source and coin. `STOP` means a check could not be run or the approved text gives no outcome for the result: post the report for review and change nothing. `INCOMPLETE` means days are still to do.
 - **Report:** `report/step0-<sha>.json` and `.md` in the data folder. Post only the `.md`: it holds aggregate figures. Raw and per-day files stay local.
+
+**Clarification 1 (2026-12-18)**, [approved](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7831800237) and appended to the committed text; its numbers are pinned constants like the others.
+
+- **Source A, excluded by rule:** 2025-04-19 to 2025-05-19 (31 days), all coins. The days are still read, so the report can show what the fault looks like, but they are in no window's day count and are listed as invalid.
+- **Implied price (step 0 a):** on every other source A day, at least 99.5% of `bookDepth` snapshots must have `notional ÷ depth` inside each band, with the minute's low and high allowed for; otherwise the day is invalid (`IMPLIED_PRICE`). The bands checked are ±1% to ±5%; where a 0.2% band is present its pass share is reported for information and changes no label.
+- **Check c), restated:** a band at a `bookDepth` timestamp is compared only when source B's latest snapshot reached that band; otherwise it is skipped and counted. A day counts only if at least 50% of its ±1% timestamps are comparable. Only a comparable day can make a day invalid for source A.
+- **NOT_COMPARABLE:** a coin with fewer than 20% of its sampled days comparable. Check c) can then neither fail nor corroborate source A, and A is at best `LIMITED` ("band depth not cross-checked against a second source") unless the recorder check below runs.
+- **Source B's own label for c):** `LIMITED` ("near-price only; far book not cross-checked") when no band is comparable on any sampled day (owner answer on PR #761's reading 3). Check c) never fails source B.
+- **Recorder as second source (R):** for BTC, ETH, SOL and BNB, `bookDepth`'s ±1% bands against our recorder's book on recorder days that pass their own check, read in date order until 3 count. It uses the same thresholds as check c) and is used only where source B is NOT_COMPARABLE: more than 20% of counted days disagreeing fails source A for that coin; otherwise A is corroborated. It reads `RECORDER_RAW_ARCHIVE_DIR` and never writes to it. **The recorder's days are in December 2026: a pass says nothing about the 2024–2026 files,** and the report says so beside the label.
+- **Near-price liquidity (B2):** a second is valid only when source B's latest snapshot reached 0.05% on both sides; step 0 reports the share.
+- **Results from before this clarification** lack the new fields and give `STOP`: delete the `results` folder (or use a new data folder) and run the pass again.
 
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 

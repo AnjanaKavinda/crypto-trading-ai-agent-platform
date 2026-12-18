@@ -11,6 +11,8 @@ import hashlib
 import io
 import json
 import logging
+import mmap
+import os
 import traceback
 import zipfile
 from collections.abc import Callable, Iterator
@@ -263,14 +265,19 @@ def zipped(text: str) -> bytes:
 
 
 def depth_csv(
-    stamps: list[int], sizes: Callable[[int, int], Any] = lambda s, band: 10 * band
+    stamps: list[int],
+    sizes: Callable[[int, int], Any] = lambda s, band: 10 * band,
+    price: Callable[[int, float], str] = lambda s, band: "100.5",
+    start: int = START,
 ) -> str:
+    """``price``: the implied price (notional / depth) of a band (Clarification 1)."""
     lines = ["timestamp,percentage,depth,notional"]
     for second in stamps:
-        moment = datetime.fromtimestamp(START // 1000 + second, UTC)
+        moment = datetime.fromtimestamp(start // 1000 + second, UTC)
         for band in (-5, -4, -3, -2, -1, -0.2, 0.2, 1, 2, 3, 4, 5):
             size = 1 if abs(band) < 1 else sizes(second, abs(int(band)))
-            lines.append(f"{moment:%Y-%m-%d %H:%M:%S},{band:.2f},{size},1.0")
+            notional = Decimal(str(size)) * Decimal(price(second, band))
+            lines.append(f"{moment:%Y-%m-%d %H:%M:%S},{band:.2f},{size},{notional}")
     return "\n".join(lines) + "\n"
 
 
@@ -968,6 +975,9 @@ def stored(root: Path, source: str, coin: str, day: date, **change: Any) -> None
             "agg_kline": {**minutes, "volume_agrees": 1440, "passes": True}
             if sampled
             else None,
+            "implied_price": {"snapshots": 100, "passed": 100},
+            "implied_price_near": {"snapshots": 100, "passed": 99},
+            "excluded_by_rule": rules.a_excluded(day),
         }
     elif source == "B":
         base |= {
@@ -982,9 +992,12 @@ def stored(root: Path, source: str, coin: str, day: date, **change: Any) -> None
             "layout": {"price": "string"},
             "snapshot_levels": {"checkpoint bid": {"500": 24}},
             "snapshot_reach": {"checkpoint bid": {"12": 24}},
+            "reach_mid": {"bid": {"600": 24}, "ask": {"600": 24}},
+            "b2_valid_seconds": 86_400,
             "sampled": sampled,
             "trades": None,
             "bands": None,
+            "bands_c1": None,
         }
         if sampled:
             base["trades"] = {
@@ -998,6 +1011,7 @@ def stored(root: Path, source: str, coin: str, day: date, **change: Any) -> None
                 "duplicate_rows": 0,
             }
             base["bands"] = bands_result(differences=zero)
+            base["bands_c1"] = c1_result(differences=zero)
     else:
         sizes = ("top10 bid", "top10 ask", "band bid", "band ask")
         base |= {
@@ -1016,6 +1030,25 @@ def bands_result(**change: Any) -> dict[str, Any]:
         "one_percent_missed_b_lower": [],
         "far_missed_b_lower": [],
         "far_missed_other": [],
+        "differences": {},
+        "b_lower": {},
+    } | change
+
+
+def c1_result(**change: Any) -> dict[str, Any]:
+    """A SYNTHETIC comparable day under Clarification 1: every band compared."""
+    every = {str(s * b): 10 for b in jobs.BANDS for s in (-1, 1)}
+    return {
+        "snapshots": 10,
+        "timestamps": 10,
+        "one_percent_comparable": 10,
+        "day_counts": True,
+        "one_percent_agrees": True,
+        "one_percent_missed_b_lower": [],
+        "far_missed_b_lower": [],
+        "far_missed_other": [],
+        "comparable": every,
+        "skipped": {},
         "differences": {},
         "b_lower": {},
     } | change
@@ -1106,24 +1139,35 @@ def test_the_one_percent_band_decides_for_source_a(small: Path) -> None:
     disagrees = bands_result(
         one_percent_agrees=False, one_percent_missed_b_lower=[-1, 1]
     )
-    stored(small, "B", COIN, DAY, bands=disagrees)
+    restated = c1_result(one_percent_agrees=False, one_percent_missed_b_lower=[-1, 1])
+    stored(small, "B", COIN, DAY, bands=disagrees, bands_c1=restated)
     report = step0.build_report(small, COMMIT)["sources"]
     assert report["A"][COIN]["labels"]["c"] == "FAIL"  # 1 of 3 sampled days
     assert list(report["A"][COIN]["invalid_days"]) == ["2025-07-01"]
     assert report["B"][COIN]["invalid_days"] == {}
     assert report["B"][COIN]["cross_source"]["one_percent_disagrees_b_lower"] == 1
-    # When B itself failed a) that day, it is invalid for both and A keeps its label.
-    stored(small, "B", COIN, DAY, bands=disagrees, valid=False, reasons=["X"])
+    # When B itself failed a) that day, the day is invalid for B only
+    # (Clarification 1, 2d) and A keeps its label.
+    stored(
+        small,
+        "B",
+        COIN,
+        DAY,
+        bands=disagrees,
+        bands_c1=restated,
+        valid=False,
+        reasons=["X"],
+    )
     report = step0.build_report(small, COMMIT)["sources"]
     assert report["A"][COIN]["labels"]["c"] == "PASS"
-    assert list(report["A"][COIN]["invalid_days"]) == ["2025-07-01"]
+    assert report["A"][COIN]["invalid_days"] == {}
     assert list(report["B"][COIN]["invalid_days"]) == ["2025-07-01"]
 
 
 def test_far_bands_limit_or_stop_source_b(small: Path) -> None:
-    stored(small, "B", COIN, DAY, bands=bands_result(far_missed_b_lower=[-5]))
+    stored(small, "B", COIN, DAY, bands_c1=c1_result(far_missed_b_lower=[-5]))
     assert outcome(small, "B")[1]["c"] == "LIMITED"
-    stored(small, "B", COIN, DAY, bands=bands_result(far_missed_other=[5]))
+    stored(small, "B", COIN, DAY, bands_c1=c1_result(far_missed_other=[5]))
     assert outcome(small, "B")[1]["c"] == "STOP"
 
 
@@ -1246,3 +1290,674 @@ def test_no_step_0_module_computes_an_outcome() -> None:
         source = Path(module.__file__ or "").read_text("utf-8")
         for name in ("def pnl", "equity", "sharpe", "z_score", "bootstrap(", "/fapi/"):
             assert name not in source.lower(), (module.__name__, name)
+
+
+# ---- Clarification 1 (2026-12-18): every file, book and recorder day SYNTHETIC ----
+
+
+def test_clarification_1_constants_are_the_approved_ones_and_are_pinned(
+    monkeypatch: Any,
+) -> None:
+    assert rules.C1_THRESHOLDS == {
+        "implied_price_snapshots_min": "0.995",
+        "day_comparable_timestamps_min": "0.50",
+        "coin_comparable_days_min": "0.20",
+        "b2_reach_both_sides": "0.0005",
+        "recorder_day_comparable_timestamps_min": "0.50",
+        "recorder_counted_days_min": "3",
+        "recorder_disagree_days_max": "0.20",
+    }
+    assert rules.A_EXCLUDED == (date(2025, 4, 19), date(2025, 5, 19))
+    assert len(rules.days(*rules.A_EXCLUDED)) == 31
+    assert [rules.a_excluded(date(2025, m, d)) for m, d in ((4, 18), (4, 19), (5, 19), (5, 20))] == [
+        False, True, True, False,
+    ]  # fmt: skip
+    assert rules.LIMITATION == "band depth not cross-checked against a second source"
+    assert "December 2026" in rules.RECORDER_NOTE and "2024-2026" in rules.RECORDER_NOTE
+    # The approved text above the clarification is byte for byte the old one.
+    text = (REPO / rules.PREREG_PATH).read_bytes().replace(b"\r\n", b"\n")
+    old = "12465a6a7281463cf10e44a3e1bb9871c2cab9091ed40689615044529ce7d839"  # pragma: allowlist secret
+    assert hashlib.sha256(text[:21542]).hexdigest() == old
+    assert b"# Clarification 1, 2026-12-18" in text[21542:]
+    assert b"2g. The recorder as second source" in text[21542:]
+    monkeypatch.chdir(REPO)
+    monkeypatch.setitem(rules.C1_THRESHOLDS, "coin_comparable_days_min", "0.10")
+    with pytest.raises(rules.Step0Error, match="Clarification 1"):
+        rules.check_rules()
+    monkeypatch.undo()
+    monkeypatch.chdir(REPO)
+    monkeypatch.setitem(rules.C1, "recorder_counted_days_min", Decimal(2))
+    with pytest.raises(rules.Step0Error, match="Clarification 1"):
+        rules.check_rules()
+
+
+def test_implied_price_must_lie_inside_its_band() -> None:
+    def inside(band: int, price: str, size: int = 7) -> bool:
+        notional = int(Decimal(price) * size * S)
+        return rules.implied_price_inside(band, size * S, notional, 100 * S, 101 * S)
+
+    # Bid band -1 %: between low x 0.99 = 99 and the high, 101.
+    assert inside(-1, "99") and not inside(-1, "98.99")
+    assert inside(-1, "101") and not inside(-1, "101.01")
+    assert inside(-5, "95") and not inside(-5, "94.99")
+    # Ask band +1 %: between the low, 100, and high x 1.01 = 102.01.
+    assert inside(1, "100") and not inside(1, "99.99")
+    assert inside(1, "102.01") and not inside(1, "102.02")
+    assert inside(5, "106.05") and not inside(5, "106.06")
+    assert not rules.implied_price_inside(1, 0, 100 * S, 100 * S, 101 * S)
+    # The 0.2 % band (in tenths of a percent): 99.8 to 101, and 100 to 101.202.
+    near = rules.implied_price_inside_tenths
+    assert near(-2, S, int(Decimal("99.8") * S), 100 * S, 101 * S)
+    assert not near(-2, S, int(Decimal("99.79") * S), 100 * S, 101 * S)
+    assert near(2, S, int(Decimal("101.202") * S), 100 * S, 101 * S)
+    assert not near(2, S, int(Decimal("101.203") * S), 100 * S, 101 * S)
+    assert rules.implied_price_passes(995, 1000)
+    assert not rules.implied_price_passes(994, 1000)
+    assert not rules.implied_price_passes(0, 0)
+
+
+def test_a_day_needs_995_in_1000_snapshots_with_every_implied_price_inside(
+    tmp_path: Path,
+) -> None:
+    def day_with(bad: int, root: Path, band: float = -1) -> dict[str, Any]:
+        def price(second: int, at: float) -> str:  # the reported fault: far below
+            return "82" if second < 30 * bad and at == band else "100.5"
+
+        fake = Fake()
+        stamps = list(range(0, 30 * 1000, 30))
+        name = sources.archive_name("bookDepth", COIN, DAY)
+        fake.files[name] = zipped(depth_csv(stamps, price=price))
+        return one(fake, root, "A")
+
+    clean = one(Fake(), tmp_path / "clean", "A")
+    assert clean["implied_price"] == {"snapshots": 24, "passed": 24}
+    assert clean["valid"] and clean["excluded_by_rule"] is False
+    at_limit = day_with(5, tmp_path / "a")
+    assert at_limit["valid"] and at_limit["implied_price"]["passed"] == 995
+    over = day_with(6, tmp_path / "b")
+    assert over["reasons"] == ["IMPLIED_PRICE"] and not over["valid"]
+    assert over["depth"]["sane"] == 1000  # the sizes-only check does not see it
+    assert day_with(6, tmp_path / "c", band=4)["reasons"] == ["IMPLIED_PRICE"]
+    near = day_with(6, tmp_path / "d", band=0.2)
+    # The 0.2 % band is reported and never judged: 6 of 1,000 bad, the day valid.
+    assert near["valid"] and near["reasons"] == []
+    assert near["implied_price"] == {"snapshots": 1000, "passed": 1000}
+    assert near["implied_price_near"] == {"snapshots": 1000, "passed": 994}
+    assert clean["implied_price_near"] == {"snapshots": 24, "passed": 24}
+    assert over["implied_price_near"]["passed"] == 1000  # only the -1 % band was off
+    missing = Fake()
+    missing.files[sources.archive_name("klines", COIN, DAY)] = 404
+    without = one(missing, tmp_path / "e", "A")
+    assert without["implied_price"]["passed"] == 0  # no kline: no snapshot passes
+    assert "IMPLIED_PRICE" in without["reasons"]
+
+
+def test_reach_is_measured_from_the_mid_and_decides_what_is_comparable() -> None:
+    levels = (("bid", 9950 * S, 1), ("bid", 9900 * S, 1), ("bid", 9000 * S, 0),
+              ("ask", 10050 * S, 1), ("ask", 10200 * S, 1))  # fmt: skip
+    reach = jobs.snapshot_reach(levels)
+    assert reach == (9900 * S, 10200 * S, 20000 * S)  # a size of 0 is no level
+    assert jobs.snapshot_reach(levels[:3]) is None
+    # Mid 10,000: the bid side reaches exactly 1 %, the ask side 2 %.
+    assert jobs.band_covered(reach, -1) and not jobs.band_covered(reach, -2)
+    assert jobs.band_covered(reach, 2) and not jobs.band_covered(reach, 3)
+    assert not jobs.band_covered(None, 1)
+    assert rules.reach_steps(9900 * S, 20000 * S) == 100  # 1.00 %
+    assert rules.reach_steps(10200 * S, 20000 * S) == 200
+    short = (9900 * S + 1, 10200 * S, 20000 * S)  # a hair under 1 %
+    assert not jobs.band_covered(short, -1)
+    # B2: the snapshot must reach 0.05 % of the mid on both sides (9,995 / 10,005).
+    assert jobs.b2_valid((9995 * S, 10005 * S, 20000 * S))
+    assert not jobs.b2_valid((9995 * S + 1, 10005 * S, 20000 * S))
+    assert not jobs.b2_valid((9995 * S, 10005 * S - 1, 20000 * S))
+    assert not jobs.b2_valid(None)
+
+
+# A book that reaches 0.74 % below its mid of 101.3525, and 4.02 % above it.
+SHORT_BIDS = {"101.30": "10", "100.60": "10"}
+
+
+def short_reach_day(root: Path, hours: int) -> dict[str, Any]:
+    """Source B's first ``hours`` checkpoints do not reach 1 % on the bid side."""
+    fake = Fake()
+    for hour in range(hours):
+        name = sources.vendor_name("orderbook", COIN, DAY, hour)
+        fake.files[name] = parquet(book_hour(hour, bids=SHORT_BIDS), BOOK_TYPES)
+    return one(fake, root, "B")
+
+
+def test_only_bands_source_b_covers_are_compared(tmp_path: Path) -> None:
+    result = one(Fake(), tmp_path / "full", "B")
+    c1 = result["bands_c1"]
+    # The synthetic book reaches 4.9 % a side: the 5 % bands are skipped.
+    assert c1["timestamps"] == c1["one_percent_comparable"] == c1["snapshots"] == 24
+    assert c1["comparable"] == {str(s * b): 24 for b in (1, 2, 3, 4) for s in (-1, 1)}
+    assert c1["skipped"] == {"-5": 24, "5": 24}
+    assert set(c1["differences"]) == set(c1["comparable"])
+    assert c1["day_counts"] and c1["one_percent_agrees"]
+    assert c1["far_missed_b_lower"] == c1["far_missed_other"] == []
+    assert result["reach_mid"] == {"bid": {"490": 24}, "ask": {"490": 24}}
+    assert result["b2_valid_seconds"] == result["known_seconds"] == 86_400
+    assert result["bands"]["matched"] == 24  # the check as first written is kept
+
+    short = short_reach_day(tmp_path / "short", 24)
+    c1 = short["bands_c1"]
+    assert c1["timestamps"] == 24 and c1["one_percent_comparable"] == 0
+    assert c1["skipped"]["-1"] == 24 and c1["comparable"]["1"] == 24
+    assert "-1" not in c1["comparable"] and "-1" not in c1["differences"]
+    assert not c1["day_counts"] and not c1["one_percent_agrees"]
+    # As first written, the same day would have been made invalid for source A.
+    assert not short["bands"]["one_percent_agrees"]
+    assert short["reach_mid"]["bid"] == {"74": 24}
+
+
+def test_a_day_counts_with_half_of_its_timestamps_comparable(tmp_path: Path) -> None:
+    half = short_reach_day(tmp_path / "half", 12)["bands_c1"]
+    assert half["one_percent_comparable"] == 12 and half["day_counts"]
+    assert half["skipped"]["-1"] == 12 and half["comparable"]["-1"] == 12
+    assert half["one_percent_agrees"]  # judged on the 12 it could compare
+    under = short_reach_day(tmp_path / "under", 13)["bands_c1"]
+    assert under["one_percent_comparable"] == 11 and not under["day_counts"]
+    assert rules.day_counts(1, 2) and not rules.day_counts(0, 0)
+    assert rules.coin_comparable(1, 5) and not rules.coin_comparable(19, 100)
+
+
+def not_comparable(root: Path, coin: str) -> None:
+    for day in rules.sample_days(coin):
+        skipped = c1_result(one_percent_comparable=0, day_counts=False, comparable={},
+                            one_percent_agrees=False, skipped={"-1": 10, "1": 10})  # fmt: skip
+        stored(root, "B", coin, day, bands_c1=skipped)
+
+
+def recorder_result(root: Path, coin: str, n: int, **change: Any) -> None:
+    """A SYNTHETIC counted, agreeing recorder day (job R)."""
+    base = {
+        "missing": False,
+        "snapshots": 100,
+        "recorder_known": 100,
+        "one_percent_comparable": 100,
+        "day_counts": True,
+        "agrees": True,
+        "comparable": {"-1": 100, "1": 100},
+        "skipped": {"-1": 0, "1": 0},
+        "differences": {"-1": {"0": 100}, "1": {"0": 100}},
+        "a_lower": {"-1": 0, "1": 0},
+        "recorder_reach": {"bid": {"150": 100}, "ask": {"140": 100}},
+        "download_seconds": 1.0,
+        "total_seconds": 2.0,
+        "bytes": 10,
+        "code_commit": COMMIT,
+    } | change
+    sources.write_json(jobs.result_path(root, "R", coin, date(2026, 12, n)), base)
+
+
+def c1_of(root: Path, coin: str = COIN) -> tuple[dict[str, Any], dict[str, Any]]:
+    report = step0.build_report(root, COMMIT)
+    return report["sources"]["A"][coin], report["sources"]["B"][coin]["cross_source_c1"]
+
+
+def test_a_not_comparable_coin_leaves_source_a_at_best_limited(small: Path) -> None:
+    for coin in (COIN, "XRPUSDT"):
+        not_comparable(small, coin)
+    for coin in (COIN, "XRPUSDT"):  # a recorder coin without recorder days, and not one
+        entry, c1 = c1_of(small, coin)
+        assert c1["status"] == "NOT_COMPARABLE" and c1["second_source"] == "none"
+        assert c1["comparable_days"] == 0 and c1["one_percent_disagrees"] == []
+        assert entry["labels"]["c"] == entry["outcome"] == "LIMITED"
+        assert entry["limitation"] == rules.LIMITATION
+        assert entry["invalid_days"] == {}  # a not-comparable day is not invalid
+    # Source B's own label: LIMITED (near-price only), never STOP or FAIL
+    # (owner answer "pr761 reading 3: LIMITED").
+    report = step0.build_report(small, COMMIT)
+    for coin in (COIN, "XRPUSDT"):
+        b_entry = report["sources"]["B"][coin]
+        assert b_entry["labels"]["c"] == b_entry["outcome"] == "LIMITED"
+        assert b_entry["cross_source_c1"]["limitation_b"] == rules.B_LIMITATION
+    assert report["sources"]["B"]["SOLUSDT"]["cross_source_c1"]["limitation_b"] is None
+    assert report["complete"] and report["needs_review"] == []
+    assert report["usable_coins"] == {"A": 10, "B": 10}  # LIMITED excludes nothing
+    # One comparable day in three (33 %, at least 20 %): the check runs on it.
+    stored(small, "B", COIN, DAY)
+    entry, c1 = c1_of(small)
+    assert c1["status"] == "COMPARABLE" and c1["comparable_days"] == 1
+    assert entry["labels"]["c"] == "PASS" and entry["limitation"] is None
+    assert c1["label_b"] == "PASS" and c1["limitation_b"] is None
+    # A far band missed on a day that could be compared still limits or stops B.
+    stored(small, "B", COIN, DAY, bands_c1=c1_result(far_missed_other=[5]))
+    assert c1_of(small)[1]["label_b"] == "STOP"
+
+
+def test_the_recorder_corroborates_fails_or_cannot_run(small: Path) -> None:
+    not_comparable(small, COIN)
+    for n in (12, 13):
+        recorder_result(small, COIN, n)
+    entry, c1 = c1_of(small)
+    assert entry["labels"]["c"] == "LIMITED" and c1["second_source"] == "none"  # 2 days
+    recorder_result(small, COIN, 14)
+    entry, c1 = c1_of(small)
+    assert entry["labels"]["c"] == entry["outcome"] == "PASS"
+    assert c1["second_source"] == "recorder" and c1["limitation"] is None
+    assert c1["recorder_note"] == rules.RECORDER_NOTE
+    recorder_result(small, COIN, 14, agrees=False)  # 1 of 3 counted days disagree
+    entry, c1 = c1_of(small)
+    assert entry["labels"]["c"] == entry["outcome"] == "FAIL"
+    assert c1["second_source"] == "recorder"
+    recorder_result(small, COIN, 14, day_counts=False, agrees=False)  # does not count
+    assert c1_of(small)[0]["labels"]["c"] == "LIMITED"
+    recorder_result(small, COIN, 14, missing=True)
+    assert c1_of(small)[0]["labels"]["c"] == "LIMITED"
+    assert rules.recorder_state(5, 1) == "CORROBORATED"  # exactly 20 % is not more
+    assert rules.recorder_state(5, 2) == "FAILS"
+    assert rules.recorder_state(2, 0) == "CANNOT_RUN"
+    # Where source B can compare, the recorder is not used, even if it disagrees.
+    for day in rules.sample_days(COIN):
+        stored(small, "B", COIN, day)
+    for n in (12, 13, 14):
+        recorder_result(small, COIN, n, agrees=False)
+    entry, c1 = c1_of(small)
+    assert entry["labels"]["c"] == "PASS" and c1["second_source"] == "B"
+
+
+def test_the_posted_text_states_the_recorder_days_beside_the_label(small: Path) -> None:
+    not_comparable(small, COIN)
+    not_comparable(small, "ETHUSDT")
+    for n in (12, 13, 14):
+        recorder_result(small, COIN, n)
+    report, path, _ = step0.write_report(small, COMMIT)
+    text = path.with_suffix(".md").read_text("utf-8")
+    lines = text.splitlines()
+    # Under the outcome table, beside source A's label:
+    assert (
+        f"- A BTCUSDT, check c) PASS: second source: the recorder. {rules.RECORDER_NOTE}"
+        in lines
+    )
+    assert f"- A ETHUSDT, check c) LIMITED: {rules.LIMITATION}" in lines
+    assert f"- B ETHUSDT, check c) LIMITED: {rules.B_LIMITATION}" in lines
+    assert f"- B BTCUSDT, check c) LIMITED: {rules.B_LIMITATION}" in lines
+    assert "## 10. Clarification 1 (2026-12-18)" in lines
+    row = next(line for line in lines if line.startswith("| BTCUSDT | 6.00 / 6.00"))
+    assert row.endswith(
+        f"| NOT_COMPARABLE | recorder | PASS; {rules.RECORDER_NOTE}"
+        f" | LIMITED; {rules.B_LIMITATION} |"
+    )
+    eth = next(line for line in lines if line.startswith("| ETHUSDT | 6.00 / 6.00"))
+    assert eth.endswith(
+        f"| NOT_COMPARABLE | none | LIMITED; {rules.LIMITATION}"
+        f" | LIMITED; {rules.B_LIMITATION} |"
+    )
+    sol = next(line for line in lines if line.startswith("| SOLUSDT | 6.00 / 6.00"))
+    assert sol.endswith(
+        "| 3 of 3 | 0.000000 | 1.000000 | COMPARABLE | B | PASS | PASS |"
+    )
+    # The 0.2 % band's pass share stands beside the others, for information.
+    assert "| BTCUSDT | 2025-07 | 31 | 0 | 3100 | 1.000000 | 3100 / 0.990000 |" in lines
+    assert report["outcomes"]["B"]["ETHUSDT"] == "LIMITED"
+    assert f"**{rules.RECORDER_NOTE}**" in text
+    assert (
+        "| BTCUSDT | CORROBORATED | 3 of 3: 2026-12-12, 2026-12-13, 2026-12-14"
+        " (December 2026) | 0 | 1.50 / 1.50 | 1.40 / 1.40 | 1.000000 |"
+    ) in text
+    assert (
+        "| ETHUSDT | CANNOT_RUN | 0 of 0: none (December 2026) | 0 | not measured |"
+        in text
+    )
+    assert rules.C1_ANSWERS in text and "excluded by rule" in text
+    assert report["clarification_1"]["thresholds"] == rules.C1_THRESHOLDS
+    assert report["outcomes"]["A"]["ETHUSDT"] == "LIMITED"
+
+
+def test_results_from_before_clarification_1_stop(small: Path) -> None:
+    path = jobs.result_path(small, "B", COIN, DAY)
+    old = json.loads(path.read_text("utf-8"))
+    del old["bands_c1"]
+    sources.write_json(path, old)
+    entry, c1 = c1_of(small)
+    assert entry["labels"]["c"] == "STOP" and c1["label_b"] == "STOP"
+    assert c1["results_before_clarification_1"] == ["2025-07-01"]
+    assert entry["labels"]["a"] == "PASS"
+    path = jobs.result_path(small, "A", COIN, DAY + timedelta(days=1))
+    old = json.loads(path.read_text("utf-8"))
+    del old["implied_price"]  # the implied-price check was never run on this day
+    sources.write_json(path, old)
+    entry, _ = c1_of(small)
+    assert entry["labels"]["a"] == "STOP"
+    assert entry["results_before_clarification_1"] == ["2025-07-02"]
+
+
+def test_the_excluded_days_are_in_no_window_for_source_a(
+    small: Path, monkeypatch: Any
+) -> None:
+    b_windows = rules.windows("B", COIN)
+    a_windows = {**b_windows, "development": (date(2025, 4, 10), date(2025, 5, 25))}
+    monkeypatch.setattr(
+        rules, "windows", lambda source, coin: a_windows if source == "A" else b_windows
+    )
+    for day in rules.days(date(2025, 4, 10), date(2025, 5, 25)):
+        cluster = rules.a_excluded(day)
+        stored(small, "A", COIN, day,
+               implied_price={"snapshots": 100, "passed": 40 if cluster else 100},
+               valid=not cluster, reasons=["IMPLIED_PRICE"] if cluster else [])  # fmt: skip
+    report = step0.build_report(small, COMMIT)
+    entry = report["sources"]["A"][COIN]
+    assert entry["windows"]["development"] == {
+        "days": 15,  # 46 less the 31 excluded
+        "processed": 15,
+        "valid": 15,
+        "label": "PASS",
+        "excluded_by_rule": 31,
+    }
+    assert entry["outcome"] == "PASS"
+    excluded = {d: why for d, why in entry["invalid_days"].items() if "excluded" in why}
+    assert (
+        len(excluded) == 31
+        and min(excluded) == "2025-04-19"
+        and max(excluded) == "2025-05-19"
+    )
+    assert set(excluded.values()) == {rules.A_EXCLUDED_REASON}
+    table = entry["implied_price"]
+    assert table["excluded 2025-04-19 to 2025-05-19"] == {
+        "days": 31, "days_failed": 31, "snapshots": 3100, "passed": 1240,
+        "pass_share": "0.400000",
+        "near_band_snapshots": 3100, "near_band_pass_share": "0.990000",
+    }  # fmt: skip
+    assert table["2025-04"]["days"] == 9 and table["2025-05"]["days"] == 6
+    assert (
+        table["2025-05"]["days_failed"] == 0
+        and table["2025-05"]["pass_share"] == "1.000000"
+    )
+    assert (
+        report["sources"]["B"][COIN]["windows"]["development"]["excluded_by_rule"] == 0
+    )
+    # Files without a 0.2 % band: nothing to report for it, and no label moves.
+    for n in range(20, 26):
+        none = None if n == 23 else {"snapshots": 0, "passed": 0}
+        stored(small, "A", COIN, date(2025, 5, n), implied_price_near=none)
+    entry = step0.build_report(small, COMMIT)["sources"]["A"][COIN]
+    assert entry["implied_price"]["2025-05"]["near_band_snapshots"] == 0
+    assert entry["implied_price"]["2025-05"]["near_band_pass_share"] is None
+    assert entry["outcome"] == "PASS"
+    assert report["clarification_1"]["a_excluded_days"] == 31
+
+
+def band(
+    sizes: tuple[int, int] = (10, 10), covered: tuple[bool, bool] = (True, True)
+) -> Any:
+    return jobs.RecorderBand((sizes[0] * S, sizes[1] * S), covered, (150, 140))
+
+
+def test_bookdepth_against_the_recorder_where_its_book_reaches() -> None:
+    depth = jobs.Depth()
+    depth.at = {s: {-1: 10 * S, 1: 10 * S} for s in range(100)}
+    agree = jobs.recorder_bands(depth, {s: band() for s in range(100)})
+    assert agree["day_counts"] and agree["agrees"]
+    assert agree["comparable"] == {-1: 100, 1: 100} and agree["skipped"] == {
+        -1: 0,
+        1: 0,
+    }
+    assert agree["recorder_reach"] == {"bid": {150: 100}, "ask": {140: 100}}
+    # Half the timestamps reach on both sides: the day counts; one fewer, not.
+    half = {s: band(covered=(s < 50, True)) for s in range(100)}
+    counted = jobs.recorder_bands(depth, half)
+    assert counted["one_percent_comparable"] == 50 and counted["day_counts"]
+    assert counted["comparable"] == {-1: 50, 1: 100} and counted["skipped"][-1] == 50
+    fewer = jobs.recorder_bands(
+        depth, {s: band(covered=(s < 49, True)) for s in range(100)}
+    )
+    assert not fewer["day_counts"] and not fewer["agrees"]
+    # A second the recorder does not know is skipped on both sides.
+    known = jobs.recorder_bands(depth, {s: band() for s in range(50)})
+    assert known["recorder_known"] == 50 and known["skipped"] == {-1: 50, 1: 50}
+    assert known["day_counts"]
+    # Agreement: median at most 2 %, at least 95 % within 10 % (the recorder is the reference).
+    off = {
+        s: band(sizes=(10, 11 if s < 6 else 10)) for s in range(100)
+    }  # 6 are 9.1 % low
+    assert jobs.recorder_bands(depth, off)["agrees"]
+    far = {
+        s: band(sizes=(10, 12 if s < 6 else 10)) for s in range(100)
+    }  # 6 are 16.7 % low
+    result = jobs.recorder_bands(depth, far)
+    assert result["day_counts"] and not result["agrees"] and result["a_lower"][1] == 6
+    assert not jobs.recorder_bands(jobs.Depth(), {})["day_counts"]
+
+
+def test_job_r_reads_the_recorder_archive_only_and_asks_the_vendor_nothing(
+    tmp_path: Path,
+) -> None:
+    archive = recorder_archive(tmp_path / "rec")
+    before = files_of(archive)
+    fake = Fake()
+    stamps = list(range(30, 86_400, 3600))
+    fake.files[sources.archive_name("bookDepth", COIN, REC_DAY)] = zipped(
+        depth_csv(stamps, start=REC_START)
+    )
+    result = one(fake, tmp_path / "data", "R", REC_DAY, archive=archive)
+    # The synthetic recorder book: mid 100.05, known from 98.9 to 101.2 (1.14 % a
+    # side), ten levels of size 1 within 1 % a side; bookDepth says 10.
+    assert result["snapshots"] == result["recorder_known"] == 24
+    assert result["one_percent_comparable"] == 24 and result["day_counts"]
+    assert result["agrees"] and result["differences"] == {
+        "-1": {"0": 24},
+        "1": {"0": 24},
+    }
+    assert result["recorder_reach"] == {"bid": {"114": 24}, "ask": {"114": 24}}
+    assert files_of(archive) == before  # read-only
+    assert {r.url.host for r in fake.requests} == {"data.binance.vision"}
+    assert raw_left(tmp_path / "data") == []
+    absent = Fake()
+    absent.files[sources.archive_name("bookDepth", COIN, REC_DAY)] = 404
+    none = one(absent, tmp_path / "none", "R", REC_DAY, archive=archive)
+    assert none["missing"] and not none["day_counts"]
+
+
+def test_recorder_days_are_read_in_order_until_three_count(
+    tmp_path: Path, monkeypatch: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = ["2026-12-09", *(f"2026-12-{n}" for n in range(10, 17))]
+    monkeypatch.setattr(jobs, "archived_days", lambda root: names)
+    item = {"market": "usdm", "symbol": COIN, "kind": "book", "snapshots_gap": 0}
+    monkeypatch.setattr(
+        jobs.summaries,
+        "read_verified_manifest",
+        lambda folder, day: (
+            (None, "NO_SUMMARY") if day.endswith("-11") else ({"files": [item]}, None)
+        ),
+    )
+    days, refused = jobs.recorder_days_c1(tmp_path, tmp_path, COIN)
+    assert [d.day for d in days] == [10, 12, 13, 14, 15, 16]  # not capped at 3
+    assert refused == {"2026-12-11": "NO_SUMMARY"}
+    ran: list[int] = []
+
+    def fake_run(
+        context: Any, source: str, coin: str, chosen: list[date]
+    ) -> Iterator[Any]:
+        (day,) = chosen
+        ran.append(day.day)
+        result = {"day_counts": day.day != 12, "bytes": 1, "total_seconds": 0.1}
+        sources.write_json(jobs.result_path(context.root, source, coin, day), result)
+        yield day, result
+
+    monkeypatch.setattr(jobs, "run_days", fake_run)
+    context = jobs.Context(tmp_path / "data", sources.Http(), COMMIT, archive=tmp_path)
+    assert step0.run_recorder_bands(context, tmp_path, COIN) == 3
+    assert ran == [10, 12, 13, 14]  # the 12th does not count; the 15th is not read
+    assert "counts: False" in capsys.readouterr().out
+
+
+def test_source_r_needs_the_recorder_archive(
+    monkeypatch: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = tmp_path / "data"
+    listing = {"first": "2023-01-01", "last": "2026-11-30", "days": 1}
+    entry = {"bookDepth": listing, "metrics": listing, "b_first_day": "2025-06-28"}
+    sources.write_json(
+        data / "coverage.json", {"coins": {c: entry for c in rules.COINS}}
+    )
+    monkeypatch.delenv("RECORDER_RAW_ARCHIVE_DIR", raising=False)
+    env = ["--data", str(data), "--env-file", str(tmp_path / ".env")]
+    run = ["--stage", "run", "--source", "R", "--coins", COIN, *env]
+    assert command(monkeypatch, Fake(), *run) == 2
+    assert "recorder's raw archive" in capsys.readouterr().err
+    inside = [*run, "--recorder-archive", str(data / "recorder")]
+    (data / "recorder").mkdir()
+    assert command(monkeypatch, Fake(), *inside) == 2
+    assert "separate" in capsys.readouterr().err
+
+
+# ---- bug fix: no file is deleted while it is still open (Windows, WinError 32) ----
+#
+# Windows refuses to delete an open file. pyarrow can keep a file it opened by
+# path for a moment after its read returns (an intermittent race, a few in 200),
+# so the tool reads through handles it closes itself. These tests give Linux the
+# Windows rule: deleting a file that this process still holds open, or has
+# mapped, raises. All files are SYNTHETIC.
+
+OPEN_FILE_CHECK = Path("/proc/self/fd").is_dir()
+REPEATS = 500  # the race (a few in 200) must not be able to pass by luck
+
+
+def still_open(path: Path) -> int:
+    """Open descriptors and memory maps this process has on ``path``."""
+    target = str(path.resolve())
+    count = 0
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            count += os.readlink(f"/proc/self/fd/{name}") == target
+        except OSError:
+            continue  # the descriptor used for the listing itself
+    with open("/proc/self/maps", encoding="utf-8") as maps:
+        count += sum(target in line for line in maps)
+    return count
+
+
+@pytest.fixture
+def windows_delete(monkeypatch: Any) -> list[str]:
+    """Deleting a file that is still open raises, as on Windows. Returns the
+    names deleted, so a test can see the rule was exercised."""
+    if not OPEN_FILE_CHECK:
+        pytest.skip("needs /proc to see open files")
+    real, deleted = Path.unlink, []
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.exists():
+            if still_open(self):
+                raise PermissionError(
+                    32, "SYNTHETIC WinError 32: still open", str(self)
+                )
+            deleted.append(self.name)
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    return deleted
+
+
+def test_the_open_file_check_sees_a_handle_and_a_memory_map(
+    tmp_path: Path, windows_delete: list[str]
+) -> None:
+    path = tmp_path / "held.bin"
+    path.write_bytes(b"x" * 4096)
+    with path.open("rb") as handle:
+        assert still_open(path) == 1
+        with pytest.raises(PermissionError, match="still open"):
+            path.unlink()
+        mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+    assert still_open(path) >= 1  # our handle is closed; the map still holds it
+    with pytest.raises(PermissionError):
+        path.unlink()
+    mapped.close()
+    path.unlink()
+    assert windows_delete == ["held.bin"] and not path.exists()
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_no_parquet_file_is_still_open_when_it_is_deleted(
+    wrapped: bool, tmp_path: Path, windows_delete: list[str]
+) -> None:
+    """Both places: the decompressed ``.plain`` copy that ``read_table`` deletes,
+    and the vendor's own file that the caller deletes straight after the read."""
+    raw = parquet(book_hour(0), BOOK_TYPES)
+    data = pa.compress(raw, codec="zstd", asbytes=True) if wrapped else raw
+    assert (data[:4] == b"PAR1") is not wrapped
+    for number in range(REPEATS):
+        path = tmp_path / f"hour-{number}.parquet"
+        path.write_bytes(data)
+        table, layout = book.read_table(path, book.BOOK_COLUMNS)
+        assert still_open(path) == 0
+        path.unlink()  # what run_book and vendor_trades do next
+        assert table.num_rows == len(book_hour(0)) and layout["price"] == "string"
+    expected = REPEATS * (2 if wrapped else 1)  # the .plain copies too
+    assert len(windows_delete) == expected and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_parquet_is_read_only_through_handles_the_tool_closes(
+    wrapped: bool, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Not a matter of timing: pyarrow is never given a path to open itself."""
+    given: list[Any] = []
+    real = pq.ParquetFile
+
+    def spy(source: Any, *args: Any, **kwargs: Any) -> Any:
+        given.append(source)
+        return real(source, *args, **kwargs)
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("pyarrow was asked to open the file by its path")
+
+    monkeypatch.setattr(pq, "ParquetFile", spy)
+    for name in ("read_table", "read_schema"):
+        monkeypatch.setattr(pq, name, refuse)
+    monkeypatch.setattr(pa, "input_stream", refuse)
+    raw = parquet(book_hour(0), BOOK_TYPES)
+    path = tmp_path / "hour.parquet"
+    path.write_bytes(pa.compress(raw, codec="zstd", asbytes=True) if wrapped else raw)
+    table, _ = book.read_table(path, book.BOOK_COLUMNS)
+    assert table.num_rows == len(book_hour(0))
+    assert len(given) == 1 and not isinstance(given[0], str | Path)
+    assert given[0].closed  # our own handle, closed when read_table returned
+    assert [p.name for p in tmp_path.iterdir()] == ["hour.parquet"]
+
+
+def test_a_refused_file_is_closed_before_it_is_deleted(
+    tmp_path: Path, windows_delete: list[str]
+) -> None:
+    for number in range(REPEATS // 10):
+        lacking = tmp_path / f"lacking-{number}.parquet"
+        trades = parquet(trade_hour(0), TRADE_TYPES)
+        lacking.write_bytes(pa.compress(trades, codec="zstd", asbytes=True))
+        with pytest.raises(rules.Step0Error, match="UNEXPECTED_LAYOUT"):
+            book.read_table(lacking, book.BOOK_COLUMNS)  # trade columns, not book
+        lacking.unlink()
+        broken = tmp_path / f"broken-{number}.parquet"
+        broken.write_bytes(b"PAR1 not a parquet file")
+        with pytest.raises(rules.Step0Error, match="unreadable"):
+            book.read_table(broken, book.BOOK_COLUMNS)
+        broken.unlink()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_whole_days_of_both_sources_delete_only_closed_files(
+    tmp_path: Path, windows_delete: list[str]
+) -> None:
+    b_day = one(Fake(), tmp_path / "b", "B")  # 24 book and 24 trade files, 3 zips
+    assert b_day["valid"] and b_day["trades"]["missing_files"] == 0
+    assert one(Fake(), tmp_path / "a", "A")["valid"]
+    assert sum(name.endswith(".parquet") for name in windows_delete) == 48
+    assert sum(name.endswith(".zip") for name in windows_delete) == 6
+    assert raw_left(tmp_path / "a") == raw_left(tmp_path / "b") == []
+    # A zip whose reader stops mid-file is closed before it is deleted too.
+    fake = Fake()
+    name = sources.archive_name("bookDepth", COIN, DAY)
+    fake.files[name] = zipped("timestamp,percentage,depth\n2025-07-01 00:00:30,1,2\n")
+    with pytest.raises(rules.Step0Error, match="expected 4 columns"):
+        one(fake, tmp_path / "bad", "A")
+    assert name in windows_delete and raw_left(tmp_path / "bad") == []
+
+
+def test_a_temporary_folder_that_cannot_be_deleted_stops_the_run(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(jobs.shutil, "rmtree", lambda path, ignore_errors=False: None)
+    with pytest.raises(rules.Step0Error, match="TEMP_NOT_DELETED"):
+        one(Fake(), tmp_path, "A")
+    assert not jobs.result_path(tmp_path, "A", COIN, DAY).exists()  # no result kept
