@@ -1,0 +1,210 @@
+<!-- claude-question:full-orderflow-prereg -->
+## Pre-registration: `futures-orderflow-full-v1` (revision 2, approved by the owner with one change, 2026-12-18)
+
+**Status: APPROVED TEXT. The owner approved revision 2 with one change (source B is information only; sections 3, 10, 12–14); see `owner-answer:full-orderflow-prereg`. This comment was updated in place and is now fixed. Only step 0 may be built now.** Research only; live trading stays off; no order path; **no exchange key of any kind**. V2 framework. **Every number I chose is marked †.** No data was read to choose any of them.
+
+**What changed from revision 1.** Per `owner-answer:full-orderflow-free-sources` (issuecomment-7829810637) the Binance tick-level key data is replaced by two free sources, each with its own cells; a no-outcome validation (step 0) with thresholds fixed here comes first; and a cell counts toward N only if it has a trading test. His decisions 2, 3 and 4 are kept (section 16).
+
+**Read this first.** Track A, sweep-and-reclaim and H1-L1 all went against order flow as a tradable edge on these markets. This study asks whether deeper book data changes that. My expectation is in section 15.
+
+### 1. Sources
+| | Source A: Binance public archive | Source B: CryptoHFTData |
+|---|---|---|
+| What | USD-M `bookDepth` (total resting size within ±1% to ±5% of price, in snapshots), `aggTrades`, `metrics` (open interest, long/short ratios), klines, mark, funding | Binance USD-M full order book: snapshots plus every per-level change |
+| Access | No account, no key | Free account; vendor key in the local `.env` only |
+| History | Long | From about 2025-06-28 |
+| Licence | Public | Personal research; no redistribution of raw data |
+
+**Not verified by me, settled in step 0:** B's exact start date for futures, its coin list and XAUUSDT coverage; B's licence wording (I could open the vendor's front page but not its licence page; the operator reads it once before any download); whether `bookDepth` exists for XAUUSDT; the snapshot spacing of `bookDepth`. XAUUSDT's launch on 2026-01-05 is from news reports.
+
+**Trade flow, prices, mark and funding come from Binance's archive in every cell of both sources.** B's own trade files are used only to validate B.
+
+### 2. Coins
+BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, DOGEUSDT, ADAUSDT, LINKUSDT, AVAXUSDT, XAUUSDT. A coin that fails step 0 for a source is dropped **for that source only**. A source with fewer than 6† usable coins is dropped entirely.
+
+### 3. Families and cells (separate per source)
+| Cell family | Source | Claim | Timeframes |
+|---|---|---|---|
+| **A1** Band imbalance | A | More resting bids than asks within 1†% of price during a bar is followed by a rise | 15m, 1h, 4h, 1d |
+| **A2** Liquidity added or withdrawn in the band | A | Bids being added and asks pulled within 1†% of price is followed by a rise | 15m, 1h, 4h, 1d |
+| **A3** Band imbalance with trade flow | A | When A1 and the aggressive trade flow agree, the move is larger | 15m, 1h, 4h, 1d |
+| **B1** Multi-level order-flow imbalance | B | Net buying pressure across the top 10† levels is followed by a rise | 15m, 1h, 4h |
+| **B2** Per-level liquidity added or withdrawn near price | B | Bids added and asks pulled within 0.05†% of price is followed by a rise | 15m, 1h, 4h |
+| **B3** Full book with trade flow | B | When B1 and the aggressive trade flow agree, the move is larger | 15m, 1h, 4h |
+
+- **21 cells:** 12 on A, 9 on B. No hypothesis is tested on both sources; A and B measure different things on different dates.
+- **1d is excluded on B.** B's sealed window is 244 days. One position per coin held 8 days allows at most about 300 trades across ten coins, which is the sample minimum itself, so every 1d cell on B would be UNDERPOWERED by construction.
+- **Open interest is not a family.** I decided against the optional OI cell: it is positioning, not order flow, it would add four cells, and CP-F already tested a positioning idea. The OI change over the signal bar is reported beside each cell's results, for information only.
+- Each cell has a **predictive part** and, where the cost rule allows, a **trading test**.
+- **Source B is information only (owner's change).** Its nine cells are run and reported in full, with the same rules, but they cannot receive PASS_TO_FORWARD or any other verdict, get no ledger row and do not count toward N. They can show a clear failure or justify a later forward study. **Only source A cells can be judged.**
+
+### 4. Windows
+| Window | Source A, nine crypto coins | Source B, nine crypto coins | XAUUSDT, both sources | Use |
+|---|---|---|---|---|
+| Calibration | 2024-04-01 → 2024-06-30 (91 d) | 2025-07-01 → 2025-09-30 (92 d) | 2026-01-05 → 2026-03-31 (86 d) | Score means, standard deviations, percentiles. **No outcome** |
+| Development | 2024-07-01 → 2025-06-30 (365 d) | 2025-10-01 → 2026-03-31 (182 d) | 2026-04-01 → 2026-07-31 (122 d) | One run; gate only |
+| Sealed | 2025-07-01 → 2026-11-30 (518 d) | 2026-04-01 → 2026-11-30 (244 d) | 2026-08-01 → 2026-11-30 (122 d) | Read **once**, only for cells that pass the gate |
+
+- **Spent or explored data is avoided:** everything starts after 2024-03-30 (H1-L1's spent window), and no 2021–2023 order-flow data is used.
+- **Protected data used:** aggTrades from 2024-04-01 (approved, section 16).
+- **Short-history coin (XAUUSDT):** its own windows, its own calibration; in every pooled figure it takes part only on the dates of its own window of that kind. If a source does not cover it, it is dropped for that source.
+- **A coin whose source-B coverage starts after 2025-07-01** is judged by the step 0 coverage thresholds like any other gap.
+- **A's sealed window overlaps B's windows in time.** That is acceptable because every rule of every cell is frozen before the first result of either source.
+
+### 5. Scores
+**Source A (`bookDepth`).** `Bid1` and `Ask1` are the resting size within 1†% below and above price at a snapshot.
+- **`A1(bar)`** = average over the bar's snapshots of (`Bid1` − `Ask1`) ÷ (`Bid1` + `Ask1`), in quote value.
+- **`A2(bar)`** = (`NetAddBid` − `NetAddAsk`) ÷ (bar average of `Bid1` + bar average of `Ask1`), in coin units, where `NetAddBid` = `Bid1` at the bar's last snapshot − at its first + aggressive **sell** volume in the bar (sells consume bids, so they are added back), and `NetAddAsk` likewise with aggressive **buy** volume.
+- **Valid bar:** at least 80†% of the snapshots expected at the spacing measured in step 0, and every snapshot passes the sanity checks of step 0.
+
+**Source B (full book).** The book is rebuilt from snapshots and changes. `pb_m, qb_m, pa_m, qa_m` are the price and size at level `m` (1 = best).
+- **`B1(bar)`:** between consecutive book updates, per level 1–10†: bid flow is `+qb_m` (new) if the bid price rose, the change in `qb_m` if unchanged, `−qb_m` (old) if it fell; ask flow mirrors (`+qa_m` new if the ask price fell, the change if unchanged, `−qa_m` old if it rose). `e_m` = bid flow − ask flow. `B1` = (sum of `e_m` over the bar and the 10 levels) ÷ the bar's time-average of half the summed size of those 10 levels on both sides.
+- **`B2(bar)`:** as `A2`, with `Bid` and `Ask` being the summed size of every level within 0.05†% of the mid, read at the bar's first and last second.
+- **Valid bar:** at least 95†% of its minutes valid. A minute is valid when the book is known for at least 57† of its 60 seconds (no unrecovered sequence gap), never crossed, and its closing mid is within 0.1†% of the 1m kline close.
+- **Why B2's band is narrow.** As I understand Binance's API, a book snapshot holds at most 1,000 levels a side, which for BTC is about 0.1% of price. The far book in a rebuilt history may therefore be incomplete. B's cells use only the top 10 levels and the nearest 0.05%. Step 0c measures this.
+
+**Both.** `TFI(bar)` = (aggressive buy − sell volume) ÷ total, from aggTrades. Each score becomes a z-score with its own coin's and timeframe's calibration mean and standard deviation; percentiles are nearest-rank on calibration.
+
+### 6. Signals (at the close of each valid bar; shorts mirror)
+| Families | Long signal |
+|---|---|
+| A1, A2, B1, B2 | the score at or above its 90th† percentile (short: at or below the 10th†) |
+| A3, B3 | the book score (`A1` or `B1`) and `TFI` both at or above their 80th† percentiles (short: both at or below the 20th†) |
+
+### 7. Predictive part (all cells; information only)
+`y = a + b0·zR + bS·zScore`, pooled over coins with a coin intercept; `y` is the next bar's return in bps, `zR` the current bar's return, `zScore` the cell's score (for A3 and B3 the average of the book z-score and `zTFI`). Stationary bootstrap over UTC days (mean block 3† days; 10† for 1d), seed 20261218†, one-sided 5% lower bound. **It is reported, receives no verdict, is not counted, and cannot be promoted.** Anything it suggests needs a new pre-registration on other data.
+
+### 8. Trading test
+- **Entry:** market, at the open of the bar after the signal. One position per coin per cell.
+- **Stop:** 2† × ATR14 of the cell's timeframe; that distance is R. **Target:** 2†R. **Time exit:** the open of the 9th† bar after entry.
+- **Worse outcome assumed:** a 1m bar touching both stop and target is a stop; a bar opening beyond the stop exits at the open.
+- **Book:** 1,000 USDT per cell, one tenth† of equity per coin, 1× isolated, Decimal; funding as settled; liquidation on the 1h mark.
+- **Costs:** taker 5 bps a side; slippage 3 bps a side (BTC, ETH) or 5† bps (others, XAUUSDT included). Round trip 0.16% or 0.20%; a 1.5× run is judged too. XAUUSDT's costs are an assumption.
+
+### 9. Cost rule: costs at most 10% of risk, by skipping trades
+- **Per trade:** a signal is traded only if R ≥ 1.6% (BTC, ETH) or R ≥ 2.0% (others). Otherwise it is skipped and counted. Stops are never widened to fit.
+- **Per cell:** a cell has a trading test only if, at the counts step, at least 200† development signals pass that check on at least 60† distinct dates. Otherwise it is `NOT_TRADABLE_BY_COST`: predictive part only.
+- **Expectation:** the 15m cells, and probably the 1h cells, will be `NOT_TRADABLE_BY_COST`. The counts decide.
+
+### 10. Counting toward N, and the statistical bar
+- **Only source A cells with a trading test count.** That is decided at the counts step, before any outcome exists. Predictive-only cells and every source B cell are information and get no ledger row.
+- **N range:** 50 (no A cell tradable) to **62** (all 12 A cells). My guess is 3 to 9. The exact number `k` is written into the freeze record, and every counted test is then judged at **5% / (50 + k)**, fixed whatever order other studies run in.
+- **This differs from H1-L1,** where a predictive-only study was a counted trial. Here predictive parts and source B cells cannot produce any verdict, which is what makes leaving them uncounted acceptable.
+- **The bar for source A, stated in advance** (518 sealed days; annualised Sharpe needed for the edge test, and the smallest Sharpe detected four times in five):
+
+| | Sharpe needed | Detected four times in five |
+|---|---:|---:|
+| k = 1 (N = 51) | 2.60 | 3.31 |
+| k = 12 (N = 62) | 2.65 | 3.35 |
+
+The target is 1.0, so a real but ordinary edge on source A would end as UNDERPOWERED, not as a pass.
+- **Source B, for information.** Its trading figures are reported with a plain one-sided 5% bootstrap bound, labelled information. On 244 sealed days even that plain bound needs a Sharpe of about 2.0.
+
+### 11. Step 0: data validation (no return, no outcome; thresholds fixed here)
+Run per source and coin, over the study windows unless stated. Every threshold below is †.
+
+**a) Integrity**
+| Check | Threshold |
+|---|---|
+| Binance `.CHECKSUM` matches (A, and all Binance files) | every file; one re-download allowed, then the day is missing |
+| Timestamps never go backwards after the stated sort | 100% of files |
+| `bookDepth` sanity: sizes positive; total within 2% at least the total within 1%, and so on outward | at least 99.5% of snapshots in a day, or the day is invalid |
+| B crossed book (best bid ≥ best ask) | at most 0.1% of seconds in a day, or the day is invalid |
+| B exact duplicate rows | removed and counted; more than 1% in a day makes the day invalid |
+| B sequence gaps | each gap ends validity until the next snapshot; counted by cause (vendor-listed outage, re-snapshot, unexplained) |
+| Valid days per window | **PASS** at least 95%; **LIMITED** 80% to 95% (invalid days excluded and listed); **FAIL** below 80% in any window |
+
+**b) Official cross-checks** (B's trades against Binance; on the 1st and 15th† of each month in B's windows, per coin)
+| Check | Threshold |
+|---|---|
+| Per minute, B's buy volume and sell volume against aggTrades | within 0.5% each, in at least 99% of minutes |
+| Per minute, trade count | compared only if B's stream is the aggregated one; same threshold |
+| aggTrades and B trade prices inside the 1m kline's low to high | at least 99.9% of minutes |
+| aggTrades volume and buy volume against the 1m kline's volume and taker-buy volume | within 0.1%, in at least 99.9% of minutes |
+| Result | all met: PASS. B's volume check missed but above 95%: LIMITED. Below: FAIL for that coin on B. An aggTrades-against-kline failure makes that **day** invalid for both sources |
+
+**c) Cross-source** (B's book summed into ±1% to ±5% bands against `bookDepth` at matching timestamps; same sample days, and every day of any 2025 period where `bookDepth` is reported anomalous)
+| Check | Threshold |
+|---|---|
+| Relative difference per band and side | median at most 2%, and at least 95% of snapshots within 10% |
+| If the ±1% band agrees | both sources corroborated on that day |
+| If B is lower in the far bands only | recorded as B LIMITED (near-price only). Not a failure: B's cells use only the nearest 0.05% |
+| If the ±1% band disagrees on a day | that day is **invalid for source A** when B passed (a) on that day; if B also failed (a), the day is invalid for both |
+| A coin with more than 20% of sampled days invalid for A this way | FAIL for A |
+
+**d) Ground truth** (B against our own OF5 recorder: BTC, ETH, SOL, BNB from 2026-12-10; at least 3† overlapping days per coin on which the recorder passes its own quality check, issue #706. These days lie outside every study window and are downloaded for validation only)
+| Check | Threshold |
+|---|---|
+| Best bid and best ask equal at matched whole seconds (same or adjacent second) | PASS at least 99%; LIMITED 95% to 99%; FAIL below 95% |
+| Summed size of the top 10 levels a side | median difference at most 2%; at least 95% of seconds within 10% |
+| Band totals within the recorder's band | same thresholds |
+| Result | a FAIL on best bid and ask for two or more of the four coins drops **source B entirely**. Otherwise the worst label applies to B for all coins, since the other six cannot be checked this way |
+
+**Outcome per source × coin: PASS / LIMITED (usable, with the stated exclusions) / FAIL (dropped).** The worst label across a) to d) applies. The step 0 report is posted before anything else is built on the data. Thresholds are not changed after it; a source or coin that fails stays out.
+
+### 12. Steps and gates
+| Step | What happens | Outcome computed? |
+|---|---|---|
+| 0 | Validation, section 11; projected time and volume | no |
+| 1 | Reduce calibration and development; scores, thresholds, signal counts, cost-rule counts; the list of trading cells and `k` | no |
+| 2 | **Freeze:** code commit, thresholds, usable coins per source, trading cells, `k`, this text's hash; sha256 posted | no |
+| 3 | Development run, per coin pair as each lands; then the pooled gate per cell | yes |
+| 4 | Sealed download and run, per source: only if at least one trading cell of that source passes its gate; only passing cells; once | yes |
+
+- **Development gate, trading cell (both sources):** at least 100† trades, and pooled net per trade above zero at 1× and 1.5×. A source A cell that misses is finished: FAIL on development. A source B cell that misses is reported as "negative on development (information)" and its sealed window is left unread, which keeps it for any later study.
+- **Predictive parts** are computed on development always, and on sealed data only for cells whose trading test goes to sealed.
+- **If step 0 projects more than 30† days of wall time,** the owner chooses before step 1 between going ahead and halving source A's windows (development 2025-01-01 → 2025-06-30; sealed 2025-07-01 → 2026-06-30; calibration 2024-10-01 → 2024-12-31). No other date change is allowed.
+
+### 13. Sealed tests for a source A trading cell (V2)
+- **Sample:** at least 300† trades and at least 200† daily observations.
+- **Result:** mean daily net return and expectancy per trade above zero at 1× and 1.5×; annualised Sharpe at least 0.5.
+- **Risk:** max drawdown at most 25%; no liquidation.
+- **Edge:** stationary block bootstrap on the cell's pooled daily net returns, mean block 10† days, seed 20261218†, lower bound above zero at 5% / (50 + k).
+- **Source B cells** get the same figures computed and reported, with the plain 5% bound of section 10, and no verdict.
+
+### 14. Freeze, parallel running, verdicts, hygiene
+**Freeze and workers**
+- **Frozen before the first result:** every rule here, the code commit, all thresholds. The code refuses step 3 without the posted freeze sha256, and refuses if the code or this text changed.
+- **Five workers, two coins each:** (BTC, ETH), (SOL, BNB), (XRP, DOGE), (ADA, LINK), (AVAX, XAU).
+- **Each pair's tables may be read as they land.** After the first result: no change of rule, threshold, date, coin or cost; no coin dropped or added; no worker stopped because of what another showed.
+- **The pooled gates and verdicts are computed only when all five pairs are in.** A pair's tables are not a verdict.
+
+**Verdict per source A trading cell (one ledger row each), in order**
+1. **UNAVAILABLE:** fewer than 60†% of bars valid for more than half the usable coins, or a mark gap while a position is held.
+2. **UNDERPOWERED:** a sample minimum is missed.
+3. **FAIL:** the development gate is missed; or on sealed data net is at or below zero at 1× or 1.5×, Sharpe is below 0.5, or a risk limit is breached.
+4. **PASS_TO_FORWARD:** every sealed hurdle met.
+5. **UNDERPOWERED:** only the edge test is missed.
+
+**Pooled verdict per family (A1, A2, A3; no per-coin verdicts).** A family passes if any of its trading cells passes; otherwise it is reported as not passed with its cells listed. Judging every counted test at 5% / (50 + k) already pays for choosing among timeframes and families.
+
+**Source B families (B1, B2, B3): no verdict.** Each is reported in full with one of three information labels: "negative" (development gate missed, or sealed net at or below zero), "not negative" (sealed net above zero at 1× and 1.5×), or "not tradable by cost". "Not negative" is not a pass; it can only support a proposal for a new, pre-registered forward study.
+
+**Reported for information only:** every figure by coin, timeframe, side and month; invalid-bar shares; signals skipped by the cost rule; the predictive coefficients; the OI change at signals. None of it can be promoted. Forward confirmation is required after any pass. After a fail there is no second version from sealed results.
+
+**Data hygiene**
+- **No exchange key exists in this study.** The vendor key for source B stays in the local `.env`; it is never printed, logged, committed or posted. Signed or tokenised download links are not logged; logs carry only coin, date, size and sha256.
+- **One raw day (or hour file) at a time per worker:** download, checksum, reduce to feature files, write the manifest line, delete the raw file.
+- **No raw file and no per-day feature file goes to GitHub,** for either source. Only aggregate results are posted. No local path with a user name is posted.
+
+### 15. Honest expectation
+Low. H1-L1 found a level-1 effect of a fraction of a basis point on unseen data. Source A's band depth is a coarse measure, sampled every half minute or so, and the timeframes the cost rule allows are the ones where book data is least likely to add to price itself. Source B is the right data for the question but too short to judge, which is why it is information only. The most likely result is no family passing. What the study can deliver is a clean, validated answer on ten coins, and, from step 0 alone, knowledge of how far two free data sources can be trusted.
+
+**This study produces no trading signal and no strength score.**
+
+### 16. Decisions
+**Already approved by the owner and kept** (his message of 2026-12-18 09:40):
+- Decision 2: use of the protected 2024+ aggTrades, from 2024-04-01.
+- Decision 3: step 0 → counts → freeze → development.
+- Decision 4: XAUUSDT is dropped wherever it is not covered.
+
+**Answered by the owner on 2026-12-18 10:01** (`owner-answer:full-orderflow-prereg`):
+1. Revision 2 approved, with one change: source B cells are information only, cannot pass and do not count toward N.
+2. Confirmed: no OI family (OI change reported per signal for information), and no 1d cells on source B.
+
+---
+_Prepared by Claude (research and statistics review). No code, no data read, no run, no ledger rows. The approval is the owner's, recorded in `owner-answer:full-orderflow-prereg`._
+
+
+---
+_Generated by [Claude Code](https://claude.ai/code)_

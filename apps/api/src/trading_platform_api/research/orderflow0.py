@@ -1,0 +1,965 @@
+"""futures-orderflow-full-v1 step 0: coverage, run and report (#516).
+
+``research orderflow-step0 --stage coverage|run|report``. Data validation only,
+per ``claude-note:full-orderflow-step0-build``: no return, score, signal or
+outcome. Rules in ``orderflow0_rules``, jobs in ``orderflow0_jobs``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from trading_platform_api.recorder.archive import archive_dir
+from trading_platform_api.recorder.pull import default_dest
+from trading_platform_api.research import orderflow0_jobs as jobs
+from trading_platform_api.research import orderflow0_rules as rules
+from trading_platform_api.research.orderflow0_rules import (
+    FAIL,
+    INCOMPLETE,
+    LIMITED,
+    PASS,
+    STOP,
+    Step0Error,
+    T,
+    share,
+)
+from trading_platform_api.research.orderflow0_sources import (
+    Http,
+    Vendor,
+    archive_listing,
+    check_space,
+    data_dir,
+    file_sha256,
+    open_vendor,
+    write_json,
+)
+from trading_platform_api.research.provenance import (
+    ProvenanceError,
+    code_commit,
+    run_git,
+)
+
+DROPPED = "NOT_COVERED"
+Results = dict[date, dict[str, Any]]
+
+
+# ---- coverage ----------------------------------------------------------------------
+
+
+def first_vendor_day(vendor: Vendor, coin: str) -> str | None:
+    """The first day with a noon order-book file, asked day by day."""
+    for day in rules.days(rules.VENDOR_START, rules.windows("B", coin)["sealed"][1]):
+        if vendor.has("orderbook", coin, day, 12):
+            return day.isoformat()
+    return None
+
+
+def run_coverage(
+    root: Path, http: Http, vendor: Vendor, licence: str, now: datetime
+) -> dict[str, Any]:
+    listed = set(vendor.symbols())
+    coins: dict[str, Any] = {}
+    for coin in rules.COINS:
+        coins[coin] = {
+            "bookDepth": archive_listing(http, "bookDepth", coin),
+            "metrics": archive_listing(http, "metrics", coin),
+            "b_listed": coin in listed,
+            "b_first_day": first_vendor_day(vendor, coin) if coin in listed else None,
+        }
+    document = {
+        "study": rules.STUDY_ID,
+        "asked_at": now.isoformat(timespec="seconds"),
+        "source_b_licence": licence,
+        "coins": coins,
+    }
+    write_json(root / "coverage.json", document)
+    return document
+
+
+def read_coverage(root: Path) -> dict[str, Any]:
+    try:
+        document: dict[str, Any] = json.loads(
+            (root / "coverage.json").read_text("utf-8")
+        )
+        covered = {coin: document["coins"][coin] for coin in rules.COINS}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Step0Error("NO_COVERAGE: run --stage coverage first") from None
+    document["coins"] = covered
+    return document
+
+
+def covers(coverage: Mapping[str, Any], source: str, coin: str) -> bool:
+    entry = coverage["coins"][coin]
+    if source == "A":
+        return entry["bookDepth"]["first"] is not None
+    return entry["b_first_day"] is not None
+
+
+# ---- labels -------------------------------------------------------------------------
+
+
+def load_results(root: Path, source: str, coin: str) -> Results:
+    folder = root / "results" / source / coin
+    found: Results = {}
+    for path in sorted(folder.glob("*.json")):
+        found[date.fromisoformat(path.stem)] = json.loads(path.read_text("utf-8"))
+    return found
+
+
+def _total(results: Iterable[Mapping[str, Any]], name: str) -> int:
+    return sum(int(result[name]) for result in results)
+
+
+def _counts(parts: Iterable[Mapping[str, int]]) -> dict[str, int]:
+    total: dict[str, int] = {}
+    for part in parts:
+        for name, count in part.items():
+            total[name] = total.get(name, 0) + count
+    return total
+
+
+def invalid_days(a: Results, b: Results) -> tuple[dict[date, str], dict[date, str]]:
+    """Days invalid for A and for B, with the first reason, over checks a) to c)."""
+    for_a = {d: "a) " + ", ".join(r["reasons"]) for d, r in a.items() if not r["valid"]}
+    for_b = {d: "a) " + ", ".join(r["reasons"]) for d, r in b.items() if not r["valid"]}
+    for day, result in a.items():
+        if result["agg_kline"] is not None and not result["agg_kline"]["passes"]:
+            for_a.setdefault(day, "b) aggTrades against klines")
+            for_b.setdefault(day, "b) aggTrades against klines")
+    for day, result in b.items():
+        bands = result["bands"]
+        if bands and bands["compared"] and not bands["one_percent_agrees"]:
+            # B passed a): invalid for A. B failed a): invalid for both.
+            for_a.setdefault(day, "c) the 1% band disagrees")
+    return for_a, for_b
+
+
+def window_table(
+    source: str, coin: str, results: Results, invalid: Mapping[date, str]
+) -> tuple[dict[str, Any], str]:
+    table, labels = {}, []
+    for name, (first, last) in rules.windows(source, coin).items():
+        days = rules.days(first, last)
+        done = [day for day in days if day in results]
+        valid = sum(day not in invalid for day in done)
+        complete = len(done) == len(days)
+        label = rules.valid_days_label(valid, len(days)) if complete else INCOMPLETE
+        labels.append(label)
+        table[name] = {
+            "days": len(days),
+            "processed": len(done),
+            "valid": valid,
+            "label": label,
+        }
+    return table, rules.worst(labels)
+
+
+def cross_source(coin: str, b: Results) -> dict[str, Any]:
+    """Section 11 c) for one coin: what it means for A and for B."""
+    sampled = rules.sample_days(coin)
+    found = {d: b[d]["bands"] for d in sampled if d in b and b[d]["bands"]}
+    compared = {d: bands for d, bands in found.items() if bands["compared"]}
+    disagree = [d for d, bands in compared.items() if not bands["one_percent_agrees"]]
+    for_a = [d for d in disagree if b[d]["valid"]]
+    incomplete = any(day not in b for day in sampled)
+    if incomplete:
+        label_a = label_b = INCOMPLETE
+    elif not compared:
+        label_a = label_b = STOP
+    else:
+        bad = share(len(for_a), len(compared)) > T["a_invalid_sample_days_max"]
+        label_a = FAIL if bad else PASS
+        label_b = PASS
+        if any(bands["far_missed_b_lower"] for bands in compared.values()):
+            label_b = LIMITED
+        if any(bands["far_missed_other"] for bands in compared.values()):
+            label_b = STOP
+    bands_table = {}
+    for band in (f"{sign}{size}" for size in jobs.BANDS for sign in ("-", "")):
+        merged = rules.merge(
+            bands["differences"].get(band, {}) for bands in compared.values()
+        )
+        bands_table[f"{band}%"] = {
+            **rules.describe(merged),
+            "b_lower": sum(x["b_lower"].get(band, 0) for x in compared.values()),
+        }
+    return {
+        "sampled_days": len(sampled),
+        "compared_days": len(compared),
+        "not_compared": [
+            d.isoformat() for d in sampled if d in b and d not in compared
+        ],
+        "one_percent_disagrees": [d.isoformat() for d in disagree],
+        "one_percent_disagrees_b_lower": sum(
+            bool(compared[d]["one_percent_missed_b_lower"]) for d in disagree
+        ),
+        "invalid_for_a": [d.isoformat() for d in for_a],
+        "bands": bands_table,
+        "label_a": label_a,
+        "label_b": label_b,
+    }
+
+
+def official_trades(coin: str, b: Results) -> dict[str, Any]:
+    """Section 11 b) for source B."""
+    sampled = rules.sample_days(coin)
+    found = [b[d]["trades"] for d in sampled if d in b and b[d]["trades"]]
+    minutes = _total(found, "minutes")
+    both, inside = _total(found, "both_agree"), _total(found, "price_inside")
+    streams = sorted({trades["stream"] for trades in found})
+    counted = [trades for trades in found if trades["count_agrees"] is not None]
+    counts = _total(counted, "count_agrees")
+    reasons = []
+    if any(day not in b for day in sampled):
+        label = INCOMPLETE
+    elif not found:
+        label = STOP
+        reasons.append("no sampled day could be compared")
+    else:
+        label = rules.b_volume_label(both, minutes)
+        if share(inside, minutes) < T["price_inside_kline_minutes_min"]:
+            label = rules.worst([label, STOP])
+            reasons.append("B trade prices outside the kline range")
+        if counted and (
+            share(counts, _total(counted, "minutes")) < T["b_volume_minutes_pass_min"]
+        ):
+            label = rules.worst([label, STOP])
+            reasons.append("trade counts differ")
+        if "unknown" in streams:
+            label = rules.worst([label, STOP])
+            reasons.append("the trade stream's type could not be told")
+    return {
+        "sampled_days": len(sampled),
+        "compared_days": len(found),
+        "minutes": minutes,
+        "buy_agrees": _total(found, "buy_agrees"),
+        "sell_agrees": _total(found, "sell_agrees"),
+        "both_agree": both,
+        "price_inside": inside,
+        "stream": streams,
+        "count_agrees": counts if counted else None,
+        "hours_missing": _total(found, "missing_files"),
+        "duplicate_rows": _total(found, "duplicate_rows"),
+        "label": label,
+        "reasons": reasons,
+    }
+
+
+def ground_truth(root: Path) -> dict[str, Any]:
+    """Section 11 d): per coin, and the label that applies to B for all coins."""
+    coins: dict[str, Any] = {}
+    for coin in rules.RECORDER_COINS:
+        results = load_results(root, "D", coin)
+        matched = _total(results.values(), "matched_seconds")
+        equal = _total(results.values(), "best_equal")
+        names = ("top10 bid", "top10 ask", "band bid", "band ask")
+        sizes = {
+            name: rules.merge(r["differences"].get(name, {}) for r in results.values())
+            for name in names
+        }
+        reasons = []
+        if len(results) < T["recorder_days_min"]:
+            best = label = STOP
+            reasons.append(f"{len(results)} recorder days, 3 needed")
+        else:
+            best = label = rules.bbo_label(equal, matched)
+            missed = [n for n, sizes_ in sizes.items() if not rules.sizes_agree(sizes_)]
+            if missed:
+                label = rules.worst([label, STOP])
+                reasons.append("sizes differ: " + ", ".join(missed))
+        coins[coin] = {
+            "days": [day.isoformat() for day in results],
+            "matched_seconds": matched,
+            "best_equal": equal,
+            "best_label": best,
+            "sizes": {name: rules.describe(sizes_) for name, sizes_ in sizes.items()},
+            "label": label,
+            "reasons": reasons,
+        }
+    failed = sum(entry["best_label"] == FAIL for entry in coins.values())
+    return {
+        "coins": coins,
+        "drops_source_b": failed >= T["bbo_fail_coins_drop_source"],
+        "label": rules.worst(entry["label"] for entry in coins.values()),
+    }
+
+
+# ---- measured facts -------------------------------------------------------------------
+
+
+def _spread(histogram: Mapping[int, int], unit: Decimal = Decimal(1)) -> dict[str, Any]:
+    if not histogram:
+        return {"n": 0}
+    return {
+        "n": sum(histogram.values()),
+        "min": str(min(histogram) * unit),
+        "median": str((rules.quantile(histogram, Decimal("0.5")) or 0) * unit),
+        "p99": str((rules.quantile(histogram, Decimal("0.99")) or 0) * unit),
+        "max": str(max(histogram) * unit),
+    }
+
+
+def depth_facts(a: Results) -> dict[str, Any]:
+    """bookDepth snapshot spacing per year, and whether sizes are cumulative."""
+    years: dict[str, Any] = {}
+    for year in sorted({day.year for day in a}):
+        depths = [r["depth"] for d, r in a.items() if d.year == year and r["depth"]]
+        snapshots = _total(depths, "snapshots")
+        years[str(year)] = {
+            "spacing_seconds": _spread(rules.merge(d["spacing"] for d in depths)),
+            "snapshots": snapshots,
+            "cumulative_share": str(
+                round(share(_total(depths, "cumulative"), snapshots), 6)
+            ),
+        }
+    return years
+
+
+def book_facts(b: Results) -> dict[str, Any]:
+    """How deep B's snapshots go, and its file layout."""
+    kinds = sorted({kind for r in b.values() for kind in r["snapshot_levels"]})
+    layouts = {json.dumps(r["layout"], sort_keys=True) for r in b.values()}
+    percent = Decimal(1) / (rules.STEP // 100)
+    return {
+        "levels": {
+            k: _spread(rules.merge(r["snapshot_levels"].get(k, {}) for r in b.values()))
+            for k in kinds
+        },
+        "reach_percent": {
+            k: _spread(
+                rules.merge(r["snapshot_reach"].get(k, {}) for r in b.values()), percent
+            )
+            for k in kinds
+        },
+        "layouts": [json.loads(text) for text in sorted(layouts)],
+    }
+
+
+def projection(root: Path, coverage: Mapping[str, Any]) -> dict[str, Any]:
+    """Measured time and volume per coin-day, and what they imply."""
+    measured: dict[str, dict[str, Any]] = {}
+    seconds: dict[tuple[str, str], Decimal] = {}
+    for source in ("A", "B"):
+        every: list[dict[str, Any]] = []
+        for coin in rules.COINS:
+            found = list(load_results(root, source, coin).values())
+            every += found
+            if found:
+                mean = sum(Decimal(str(r["total_seconds"])) for r in found) / len(found)
+                seconds[source, coin] = mean
+                measured[f"{source} {coin}"] = {
+                    "coin_days": len(found),
+                    "seconds_per_day": str(round(mean, 1)),
+                    "download_seconds_per_day": str(
+                        round(
+                            sum(Decimal(str(r["download_seconds"])) for r in found)
+                            / len(found),
+                            1,
+                        )
+                    ),
+                    "bytes_per_day": sum(r["bytes"] for r in found) // len(found),
+                }
+        if every:
+            average = sum(Decimal(str(r["total_seconds"])) for r in every) / len(every)
+            for coin in rules.COINS:
+                seconds.setdefault((source, coin), average)
+
+    def wall(remaining_only: bool) -> str | None:
+        """Days for the slowest of the five workers; None when not measured."""
+        slowest = Decimal(0)
+        for pair in rules.PAIRS:
+            total = Decimal(0)
+            for coin in pair:
+                for source in ("A", "B"):
+                    if not covers(coverage, source, coin):
+                        continue
+                    if (source, coin) not in seconds:
+                        return None
+                    days = len(rules.window_days(source, coin))
+                    if remaining_only:
+                        days -= len(load_results(root, source, coin))
+                    total += days * seconds[source, coin]
+            slowest = max(slowest, total)
+        return str(round(slowest / 86_400, 2))
+
+    later = wall(remaining_only=False)
+    return {
+        "per_coin_day": measured,
+        "step0_remaining_days": wall(remaining_only=True),
+        "steps_1_to_4_days": later,
+        "limit_days": str(T["step_days_max"]),
+        "over_limit": None if later is None else Decimal(later) > T["step_days_max"],
+        "note": "Five workers of two coins. Steps 1 to 4 read every window day once,"
+        " so step 0's measured time per coin-day is used; their own computing,"
+        " mark prices and funding are not included. Coins not measured yet use"
+        " their source's average.",
+    }
+
+
+# ---- report ------------------------------------------------------------------------
+
+
+def build_report(root: Path, commit: str) -> dict[str, Any]:
+    coverage = read_coverage(root)
+    truth = ground_truth(root)
+    sources: dict[str, dict[str, Any]] = {"A": {}, "B": {}}
+    commits = set()
+    for coin in rules.COINS:
+        a, b = load_results(root, "A", coin), load_results(root, "B", coin)
+        commits |= {r["code_commit"] for r in (*a.values(), *b.values())}
+        commits |= {r["code_commit"] for r in load_results(root, "D", coin).values()}
+        bad_a, bad_b = invalid_days(a, b)
+        cross = cross_source(coin, b)
+        if covers(coverage, "A", coin):
+            table, label = window_table("A", coin, a, bad_a)
+            backward = _total(a.values(), "backward_files")
+            labels = {"a": rules.worst([label, STOP]) if backward else label}
+            labels["c"] = cross["label_a"] if covers(coverage, "B", coin) else STOP
+            checked = [r["agg_kline"] for r in a.values() if r["agg_kline"]]
+            depths = [r["depth"] for r in a.values() if r["depth"]]
+            sources["A"][coin] = {
+                "outcome": rules.worst(labels.values()),
+                "labels": labels,
+                "windows": table,
+                "first": min(a).isoformat() if a else None,
+                "last": max(a).isoformat() if a else None,
+                "days_missing": sum(r["missing"] for r in a.values()),
+                "checksum_failures": _total(a.values(), "checksum_failures"),
+                "backward_files": backward,
+                "snapshots": _total(depths, "snapshots"),
+                "snapshots_not_sane": _total(depths, "snapshots")
+                - _total(depths, "sane"),
+                "agg_kline": {
+                    "days": len(checked),
+                    "days_failed": sum(not c["passes"] for c in checked),
+                    "minutes": _total(checked, "minutes"),
+                    "volume_agrees": _total(checked, "volume_agrees"),
+                    "price_inside": _total(checked, "price_inside"),
+                },
+                "invalid_days": {
+                    d.isoformat(): why for d, why in sorted(bad_a.items())
+                },
+                "bookdepth_facts": depth_facts(a),
+            }
+        else:
+            sources["A"][coin] = {"outcome": DROPPED}
+        if covers(coverage, "B", coin):
+            table, label = window_table("B", coin, b, bad_b)
+            backward = _total(b.values(), "backward_files")
+            trades = official_trades(coin, b)
+            labels = {
+                "a": rules.worst([label, STOP]) if backward else label,
+                "b": trades["label"],
+                "c": cross["label_b"],
+                "d": FAIL if truth["drops_source_b"] else truth["label"],
+            }
+            known = _total(b.values(), "known_seconds")
+            sources["B"][coin] = {
+                "outcome": rules.worst(labels.values()),
+                "labels": labels,
+                "windows": table,
+                "first": min(b).isoformat() if b else None,
+                "last": max(b).isoformat() if b else None,
+                "days_with_missing_files": sum(
+                    r["missing_files"] > 0 for r in b.values()
+                ),
+                "hours_missing": _total(b.values(), "missing_files"),
+                "backward_files": backward,
+                "rows": _total(b.values(), "rows"),
+                "duplicate_rows": _total(b.values(), "duplicate_rows"),
+                "crossed_seconds": _total(b.values(), "crossed_seconds"),
+                "known_seconds_share": str(
+                    round(share(known, len(b) * jobs.SECONDS), 6)
+                ),
+                "days_starting_without_book": sum(
+                    not r["starts_known"] for r in b.values()
+                ),
+                "gaps": _counts(r["gaps"] for r in b.values()),
+                "trades": trades,
+                "cross_source": cross,
+                "invalid_days": {
+                    d.isoformat(): why for d, why in sorted(bad_b.items())
+                },
+                "book_facts": book_facts(b),
+            }
+        else:
+            sources["B"][coin] = {"outcome": DROPPED}
+    usable = {
+        source: sum(entry["outcome"] in (PASS, LIMITED) for entry in coins.values())
+        for source, coins in sources.items()
+    }
+    open_coins = [
+        f"{source} {coin}"
+        for source, coins in sources.items()
+        for coin, entry in coins.items()
+        if entry["outcome"] in (STOP, INCOMPLETE)
+    ]
+    manifests = {
+        path.stem: file_sha256(path)
+        for path in sorted((root / "manifest").glob("*.jsonl"))
+    }
+    return {
+        "study": rules.STUDY_ID,
+        "step": 0,
+        "label": "data validation only; no return, score, signal or outcome",
+        "complete": not open_coins,
+        "needs_review": open_coins,
+        "outcomes": {
+            source: {coin: entry["outcome"] for coin, entry in coins.items()}
+            for source, coins in sources.items()
+        },
+        "usable_coins": usable,
+        "keeps_six_usable_coins": None
+        if open_coins
+        else {s: n >= T["usable_coins_min"] for s, n in usable.items()},
+        "cannot_run_as_written": list(rules.CANNOT_RUN),
+        "readings": list(rules.READINGS),
+        "coverage": coverage,
+        "sources": sources,
+        "ground_truth": truth,
+        "anomaly_days": {
+            "source": rules.ANOMALY_SOURCE,
+            "days": [day.isoformat() for day in rules.ANOMALY_DAYS],
+            "status": "NOT_COMPARABLE: before source B's first day",
+        },
+        "projection": projection(root, coverage),
+        "provenance": {
+            "code_commit": commit,
+            "result_commits": sorted(commits),
+            "one_commit": commits <= {commit},
+            "prereg_sha256": rules.PREREG_SHA256,
+            "thresholds_sha256": rules.THRESHOLDS_SHA256,
+            "thresholds": rules.THRESHOLDS,
+            "manifest_sha256": hashlib.sha256(
+                json.dumps(manifests, sort_keys=True).encode()
+            ).hexdigest(),
+            "manifests": manifests,
+        },
+    }
+
+
+def _percent(count: int, total: int) -> str:
+    return f"{share(count, total) * 100:.3f}%" if total else "n/a"
+
+
+def _table(head: Sequence[str], rows: Iterable[Sequence[Any]]) -> list[str]:
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    lines += ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
+    return [*lines, ""]
+
+
+def to_markdown(report: Mapping[str, Any], digest: str) -> str:
+    a = {c: e for c, e in report["sources"]["A"].items() if "labels" in e}
+    b = {c: e for c, e in report["sources"]["B"].items() if "labels" in e}
+    lines = [
+        f"# {rules.STUDY_ID}: step 0, data validation",
+        "",
+        f"Data validation only: no return, score, signal or outcome. JSON sha256"
+        f" `{digest}`.",
+        "",
+    ]
+    if report["needs_review"]:
+        lines += [
+            "**Not final.** STOP or INCOMPLETE: " + ", ".join(report["needs_review"])
+        ]
+        lines += [""]
+    lines += ["## Outcome", ""]
+    lines += _table(
+        ["Coin", "A", "A labels", "B", "B labels"],
+        (
+            [
+                coin,
+                report["outcomes"]["A"][coin],
+                " ".join(
+                    f"{k}:{v}" for k, v in a.get(coin, {"labels": {}})["labels"].items()
+                ),
+                report["outcomes"]["B"][coin],
+                " ".join(
+                    f"{k}:{v}" for k, v in b.get(coin, {"labels": {}})["labels"].items()
+                ),
+            ]
+            for coin in rules.COINS
+        ),
+    )
+    lines += [
+        f"Usable coins: {report['usable_coins']} (at least 6 needed a source).",
+        "",
+    ]
+    lines += ["## Cannot run as written", ""]
+    lines += [f"- {text}" for text in report["cannot_run_as_written"]]
+    lines += ["", "## 1. Coverage", ""]
+    lines += _table(
+        ["Coin", "bookDepth first", "last", "metrics first", "B first day"],
+        (
+            [
+                coin,
+                entry["bookDepth"]["first"],
+                entry["bookDepth"]["last"],
+                entry["metrics"]["first"],
+                entry["b_first_day"] or "not covered",
+            ]
+            for coin, entry in report["coverage"]["coins"].items()
+        ),
+    )
+    lines += ["## 2. a) Integrity", ""]
+    lines += _table(
+        ["Source, coin", "Window", "Days", "Processed", "Valid", "Label"],
+        (
+            [
+                f"{source} {coin}",
+                name,
+                w["days"],
+                w["processed"],
+                w["valid"],
+                w["label"],
+            ]
+            for source, entries in (("A", a), ("B", b))
+            for coin, entry in entries.items()
+            for name, w in entry["windows"].items()
+        ),
+    )
+    lines += _table(
+        ["A coin", "Days missing", "Checksum failures", "Backward files", "Not sane"],
+        (
+            [
+                coin,
+                e["days_missing"],
+                e["checksum_failures"],
+                e["backward_files"],
+                f"{e['snapshots_not_sane']} of {e['snapshots']}",
+            ]
+            for coin, e in a.items()
+        ),
+    )
+    lines += _table(
+        [
+            "B coin",
+            "Hours missing",
+            "Backward files",
+            "Duplicate rows",
+            "Crossed s",
+            "Book known",
+            "Gaps by cause",
+        ],
+        (
+            [
+                coin,
+                e["hours_missing"],
+                e["backward_files"],
+                f"{e['duplicate_rows']} of {e['rows']}",
+                e["crossed_seconds"],
+                e["known_seconds_share"],
+                e["gaps"] or "none",
+            ]
+            for coin, e in b.items()
+        ),
+    )
+    lines += ["## 3. b) Official cross-checks", ""]
+    lines += _table(
+        ["Coin", "Buy within 0.5%", "Sell", "Both", "Price inside", "Stream", "Label"],
+        (
+            [
+                coin,
+                _percent(t["buy_agrees"], t["minutes"]),
+                _percent(t["sell_agrees"], t["minutes"]),
+                _percent(t["both_agree"], t["minutes"]),
+                _percent(t["price_inside"], t["minutes"]),
+                ", ".join(t["stream"]),
+                "; ".join([t["label"], *t["reasons"]]),
+            ]
+            for coin, t in ((c, e["trades"]) for c, e in b.items())
+        ),
+    )
+    lines += _table(
+        ["Coin", "aggTrades within 0.1% of klines", "Price inside", "Days invalid"],
+        (
+            [
+                coin,
+                _percent(k["volume_agrees"], k["minutes"]),
+                _percent(k["price_inside"], k["minutes"]),
+                f"{k['days_failed']} of {k['days']}",
+            ]
+            for coin, k in ((c, e["agg_kline"]) for c, e in a.items())
+        ),
+    )
+    lines += ["## 4. c) Source B against bookDepth", ""]
+    lines += _table(
+        ["Coin", "Band", "n", "Median difference", "Within 10%", "B lower", "Agrees"],
+        (
+            [
+                coin,
+                band,
+                v["n"],
+                v["median_difference"],
+                v["share_within_10pct"],
+                v["b_lower"],
+                v["agrees"],
+            ]
+            for coin, e in b.items()
+            for band, v in e["cross_source"]["bands"].items()
+        ),
+    )
+    lines += _table(
+        [
+            "Coin",
+            "Days compared",
+            "1% band disagrees",
+            "of those B lower",
+            "A days invalid",
+        ],
+        (
+            [
+                coin,
+                f"{c['compared_days']} of {c['sampled_days']}",
+                len(c["one_percent_disagrees"]),
+                c["one_percent_disagrees_b_lower"],
+                len(c["invalid_for_a"]),
+            ]
+            for coin, c in ((c, e["cross_source"]) for c, e in b.items())
+        ),
+    )
+    anomaly = report["anomaly_days"]
+    lines += [
+        f"2025 anomaly days ({anomaly['source']}): {len(anomaly['days'])} days,"
+        f" {anomaly['days'][0]} to {anomaly['days'][-1]}. {anomaly['status']}.",
+        "",
+        "## 5. d) Ground truth (our recorder)",
+        "",
+    ]
+    lines += _table(
+        ["Coin", "Days", "Best bid and ask equal", "Top 10 and band sizes", "Label"],
+        (
+            [
+                coin,
+                ", ".join(e["days"]) or "none",
+                _percent(e["best_equal"], e["matched_seconds"]),
+                "; ".join(
+                    f"{n}: median {s['median_difference']}, within 10%"
+                    f" {s['share_within_10pct']}"
+                    for n, s in e["sizes"].items()
+                ),
+                "; ".join([e["label"], *e["reasons"]]),
+            ]
+            for coin, e in report["ground_truth"]["coins"].items()
+        ),
+    )
+    lines += ["## 6. Measured facts", "", "bookDepth spacing and cumulative sizes:", ""]
+    lines += _table(
+        ["Coin", "Year", "Median s", "p99 s", "Sizes cumulative (share)"],
+        (
+            [
+                coin,
+                year,
+                f["spacing_seconds"].get("median"),
+                f["spacing_seconds"].get("p99"),
+                f["cumulative_share"],
+            ]
+            for coin, e in a.items()
+            for year, f in e["bookdepth_facts"].items()
+        ),
+    )
+    lines += ["Source B snapshot depth:", ""]
+    lines += _table(
+        ["Coin", "Snapshot", "Levels min / median / max", "Reach % min / median / max"],
+        (
+            [
+                coin,
+                kind,
+                f"{v.get('min')} / {v.get('median')} / {v.get('max')}",
+                " / ".join(
+                    str(e["book_facts"]["reach_percent"].get(kind, {}).get(k))
+                    for k in ("min", "median", "max")
+                ),
+            ]
+            for coin, e in b.items()
+            for kind, v in e["book_facts"]["levels"].items()
+        ),
+    )
+    plan = report["projection"]
+    lines += ["## 7. Projection", ""]
+    lines += _table(
+        ["Source, coin", "Coin-days", "s a day", "of which download", "Bytes a day"],
+        (
+            [
+                name,
+                m["coin_days"],
+                m["seconds_per_day"],
+                m["download_seconds_per_day"],
+                m["bytes_per_day"],
+            ]
+            for name, m in plan["per_coin_day"].items()
+        ),
+    )
+    lines += [
+        f"Step 0 remaining: {plan['step0_remaining_days']} days. Steps 1 to 4:"
+        f" {plan['steps_1_to_4_days']} days (limit {plan['limit_days']}, over:"
+        f" {plan['over_limit']}). {plan['note']}",
+        "",
+        "## 8. How the text was read",
+        "",
+        *[f"- {text}" for text in report["readings"]],
+        "",
+        "## 9. Provenance",
+        "",
+    ]
+    proof = report["provenance"]
+    lines += [
+        f"- Code commit `{proof['code_commit']}`; every result from it:"
+        f" {proof['one_commit']}",
+        f"- Approved text sha256 `{proof['prereg_sha256']}`; thresholds sha256"
+        f" `{proof['thresholds_sha256']}`",
+        f"- Manifest sha256 `{proof['manifest_sha256']}`",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_report(root: Path, commit: str) -> tuple[dict[str, Any], Path, str]:
+    report = build_report(root, commit)
+    folder = root / "report"
+    digest = write_json(folder / "step0.json", report)
+    path = folder / f"step0-{digest[:16]}.json"
+    (folder / "step0.json").replace(path)
+    path.with_suffix(".md").write_text(
+        to_markdown(report, digest), "utf-8", newline="\n"
+    )
+    return report, path, digest
+
+
+# ---- command line --------------------------------------------------------------------
+
+
+def add_command(commands: Any) -> None:
+    step = commands.add_parser(
+        "orderflow-step0",
+        help="futures-orderflow-full-v1 step 0: validate the two free order-book"
+        " sources (data checks only; no return, signal or outcome).",
+    )
+    step.add_argument("--stage", required=True, choices=("coverage", "run", "report"))
+    step.add_argument(
+        "--data",
+        type=Path,
+        help="Full path of the data folder (default:"
+        " TRADING_PLATFORM_ORDERFLOW_DATA_DIR, environment or .env; no other default)",
+    )
+    step.add_argument("--env-file", type=Path, default=Path(".env"))
+    step.add_argument(
+        "--licence-read",
+        help="coverage: one line saying what source B's terms allow, after reading"
+        " https://www.cryptohftdata.com/terms",
+    )
+    step.add_argument("--source", choices=("A", "B", "D"), help="run: which job")
+    chosen = step.add_mutually_exclusive_group()
+    chosen.add_argument("--worker", type=int, choices=range(1, 6), help="run: a pair")
+    chosen.add_argument("--coins", help="run: comma-separated coins")
+    step.add_argument(
+        "--max-days", type=int, help="run: new days a coin, then stop (to measure)"
+    )
+    step.add_argument(
+        "--recorder-archive",
+        type=Path,
+        help="run D: the raw recorder archive (default: RECORDER_RAW_ARCHIVE_DIR)",
+    )
+    step.add_argument(
+        "--recorder-summaries",
+        type=Path,
+        help="run D: pulled recorder summaries (default: the recorder-pull folder)",
+    )
+
+
+def _separate(root: Path, other: Path) -> None:
+    mine, theirs = root.resolve(), other.resolve()
+    if mine == theirs or mine in theirs.parents or theirs in mine.parents:
+        raise Step0Error("the data folder and the recorder archive must be separate")
+
+
+def run_stage(args: argparse.Namespace, root: Path, commit: str) -> int:
+    coins = rules.PAIRS[args.worker - 1] if args.worker else rules.coins_of(args.coins)
+    if args.source is None:
+        raise Step0Error("--stage run needs --source A, B or D")
+    if args.max_days is not None and args.max_days < 1:
+        raise Step0Error("--max-days must be at least 1")
+    coverage = read_coverage(root)
+    context = jobs.Context(root, Http(), commit)
+    if args.source in ("B", "D"):
+        context.vendor = open_vendor(Http(), args.env_file)
+    summary_root = args.recorder_summaries or default_dest(args.env_file)
+    if args.source == "D":
+        context.archive = archive_dir(args.recorder_archive, args.env_file)
+        if context.archive is None or not context.archive.is_dir():
+            raise Step0Error("the recorder's raw archive is not set or not there")
+        _separate(root, context.archive)
+    for coin in coins:
+        if args.source == "D":
+            if coin not in rules.RECORDER_COINS:
+                continue
+            assert context.archive is not None
+            days, refused = jobs.recorder_days(context.archive, summary_root, coin)
+            for name, reason in refused.items():
+                print(f"D {coin} {name}: recorder day not used ({reason})")
+            if len(days) < T["recorder_days_min"]:
+                print(f"D {coin}: only {len(days)} usable recorder days, 3 needed")
+        elif not covers(coverage, args.source, coin):
+            print(f"{args.source} {coin}: not covered, skipped")
+            continue
+        else:
+            days = rules.window_days(args.source, coin)
+        for day, result in jobs.run_days(
+            context, args.source, coin, days, args.max_days
+        ):
+            state = "" if result.get("valid", True) else f" {result['reasons']}"
+            print(
+                f"{args.source} {coin} {day}: {result['bytes']} bytes,"
+                f" {result['total_seconds']} s{state}",
+                flush=True,
+            )
+    return 0
+
+
+def run_command(args: argparse.Namespace) -> int:
+    try:
+        rules.check_rules()
+        commit = code_commit(run_git(Path(__file__).resolve().parent))
+        root = data_dir(args.data, args.env_file)
+        if args.stage == "coverage":
+            if not (args.licence_read or "").strip():
+                raise Step0Error(
+                    "read https://www.cryptohftdata.com/terms first, then pass"
+                    ' --licence-read "<what it allows, in one line>"'
+                )
+            check_space(root)
+            document = run_coverage(
+                root,
+                Http(),
+                open_vendor(Http(), args.env_file),
+                args.licence_read.strip(),
+                datetime.now(UTC),
+            )
+            for coin, entry in document["coins"].items():
+                print(
+                    f"{coin}: bookDepth {entry['bookDepth']['first']} to"
+                    f" {entry['bookDepth']['last']}, metrics"
+                    f" {entry['metrics']['first']}, source B"
+                    f" {entry['b_first_day'] or 'not covered'}"
+                )
+            print("wrote coverage.json in the data folder: post these lines on #516")
+            return 0
+        if args.stage == "run":
+            return run_stage(args, root, commit)
+        report, path, digest = write_report(root, commit)
+    except (Step0Error, ProvenanceError) as exc:
+        print(f"stopped (fail closed): {exc}", file=sys.stderr)
+        return 2
+    for source, outcomes in report["outcomes"].items():
+        print(f"{source}: " + ", ".join(f"{c} {o}" for c, o in outcomes.items()))
+    print(f"needs review: {', '.join(report['needs_review']) or 'nothing'}")
+    print(f"wrote report/{path.name} and .md in the data folder; sha256 {digest}")
+    return 0
