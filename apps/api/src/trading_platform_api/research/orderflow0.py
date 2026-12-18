@@ -330,11 +330,14 @@ def implied_prices(coin: str, a: Results) -> dict[str, Any]:
             if rules.a_excluded(day)
             else f"{day:%Y-%m}"
         )
-        row = months.setdefault(name, [0, 0, 0, 0])
+        row = months.setdefault(name, [0, 0, 0, 0, 0, 0])
         row[0] += 1
         row[1] += not rules.implied_price_passes(found["passed"], found["snapshots"])
         row[2] += found["snapshots"]
         row[3] += found["passed"]
+        near = result.get("implied_price_near") or {"snapshots": 0, "passed": 0}
+        row[4] += near["snapshots"]
+        row[5] += near["passed"]
     return {
         name: {
             "days": days,
@@ -342,8 +345,13 @@ def implied_prices(coin: str, a: Results) -> dict[str, Any]:
             "snapshots": snapshots,
             "passed": passed,
             "pass_share": str(round(share(passed, snapshots), 6)),
+            # the 0.2 % band where present: information only, no label effect
+            "near_band_snapshots": near_n,
+            "near_band_pass_share": str(round(share(near_ok, near_n), 6))
+            if near_n
+            else None,
         }
-        for name, (days, failed, snapshots, passed) in months.items()
+        for name, (days, failed, snapshots, passed, near_n, near_ok) in months.items()
     }
 
 
@@ -403,12 +411,15 @@ def cross_source_c1(
     for_a = [d for d in disagree if b[d]["valid"]]
     judged = {d: x for d, x in found.items() if any(x["comparable"].values())}
     status, second, limitation = rules.COMPARABLE, "B", None
+    limitation_b: str | None = None
     if len(done) < len(sampled):
         label_a = label_b = INCOMPLETE
     elif old:
         label_a = label_b = STOP  # results from before Clarification 1: run again
     else:
-        label_b = PASS if judged else STOP
+        label_b = PASS
+        if not judged:  # no band comparable on any sampled day: never a failure
+            label_b, limitation_b = LIMITED, rules.B_LIMITATION
         if any(x["far_missed_b_lower"] for x in judged.values()):
             label_b = LIMITED
         if any(x["far_missed_other"] for x in judged.values()):
@@ -433,6 +444,7 @@ def cross_source_c1(
         "status": status,
         "second_source": second,
         "limitation": limitation,
+        "limitation_b": limitation_b,
         "recorder_note": rules.RECORDER_NOTE if second == "recorder" else None,
         "results_before_clarification_1": [d.isoformat() for d in old],
         "sampled_days": len(sampled),
@@ -825,6 +837,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 f"second source: the recorder. {x['recorder_note']}"
             )
             lines += [f"- A {coin}, check c) {a[coin]['labels']['c']}: {why}"]
+        if x["limitation_b"]:
+            lines += [f"- B {coin}, check c) {x['label_b']}: {x['limitation_b']}"]
     lines += ["", "## Cannot run as written", ""]
     lines += [f"- {text}" for text in report["cannot_run_as_written"]]
     lines += ["", report["clarification_1"]["answers"]]
@@ -1091,9 +1105,25 @@ def clarification_markdown(
         "",
     ]
     lines += _table(
-        ["A coin", "Month", "Days", "Days failed", "Snapshots", "Pass share"],
+        [
+            "A coin",
+            "Month",
+            "Days",
+            "Days failed",
+            "Snapshots",
+            "Pass share",
+            "0.2% band: snapshots / pass share (information only)",
+        ],
         (
-            [coin, month, m["days"], m["days_failed"], m["snapshots"], m["pass_share"]]
+            [
+                coin,
+                month,
+                m["days"],
+                m["days_failed"],
+                m["snapshots"],
+                m["pass_share"],
+                f"{m['near_band_snapshots']} / {m['near_band_pass_share'] or 'n/a'}",
+            ]
             for coin, entry in a.items()
             for month, m in entry["implied_price"].items()
         ),
@@ -1111,6 +1141,7 @@ def clarification_markdown(
             "Check c)",
             "Second source",
             "A label c)",
+            "B label c)",
         ],
         (
             [
@@ -1128,6 +1159,7 @@ def clarification_markdown(
                     for text in (x["label_a"], x["limitation"], x["recorder_note"])
                     if text
                 ),
+                "; ".join(text for text in (x["label_b"], x["limitation_b"]) if text),
             ]
             for coin, x in ((c, e["cross_source_c1"]) for c, e in b.items())
         ),

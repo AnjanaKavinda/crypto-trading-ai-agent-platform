@@ -99,6 +99,8 @@ class Depth:
     spacing: dict[int, int] = field(default_factory=dict)
     # Clarification 1b: per snapshot, second and band -> (size, notional)
     prices: list[tuple[int, dict[int, tuple[int, int]]]] = field(default_factory=list)
+    # the 0.2 % band, where present: second and sign -> (size, notional)
+    near: list[tuple[int, dict[int, tuple[int, int]]]] = field(default_factory=list)
 
 
 def read_depth(path: Path, day: date) -> Depth:
@@ -108,6 +110,8 @@ def read_depth(path: Path, day: date) -> Depth:
     stamp, bands = "", {}  # type: tuple[str, dict[int, int]]
     last: int | None = None
     notional: dict[int, int] = {}
+    near: dict[int, tuple[int, int]] = {}
+    near_band = rules.NEAR_BAND_TENTHS * 10**7
 
     def close() -> None:
         nonlocal last
@@ -115,6 +119,8 @@ def read_depth(path: Path, day: date) -> Depth:
         second = int(moment.timestamp()) - start
         result.snapshots += 1
         result.prices.append((second, {b: (bands[b], notional[b]) for b in bands}))
+        if near:
+            result.near.append((second, dict(near)))
         full = all(sign * band in bands for band in BANDS for sign in (-1, 1))
         outward = full and all(
             bands[sign * band] <= bands[sign * (band + 1)]
@@ -142,10 +148,13 @@ def read_depth(path: Path, day: date) -> Depth:
                 close()
             stamp, bands = row[0], {}
             notional.clear()
+            near.clear()
         percentage, size = scaled(row[1]), scaled(row[2])
         if percentage % 10**8 == 0 and abs(percentage // 10**8) in BANDS:
             bands[percentage // 10**8] = size  # other bands (0.2 %) are not used
             notional[percentage // 10**8] = scaled(row[3])
+        elif abs(percentage) == near_band:  # information only
+            near[1 if percentage > 0 else -1] = (size, scaled(row[3]))
     if stamp:
         close()
     return result
@@ -582,6 +591,24 @@ def implied_prices(depth: Depth, klines: Klines | None) -> dict[str, int]:
     return {"snapshots": len(depth.prices), "passed": passed}
 
 
+def near_implied_prices(depth: Depth, klines: Klines | None) -> dict[str, int]:
+    """The same test on the 0.2 % band where a snapshot has it. Information
+    only: it changes no label and makes no day invalid."""
+    passed = 0
+    tenths = rules.NEAR_BAND_TENTHS
+    for second, sides in depth.near:
+        kline = None
+        if klines is not None and 0 <= second < SECONDS:
+            kline = klines.at.get(second // 60)
+        passed += kline is not None and all(
+            rules.implied_price_inside_tenths(
+                sign * tenths, *pair, kline.low, kline.high
+            )
+            for sign, pair in sides.items()
+        )
+    return {"snapshots": len(depth.near), "passed": passed}
+
+
 def vendor_trades(
     vendor: Vendor, tmp: Path, coin: str, day: date
 ) -> tuple[HourFiles, Minutes, dict[str, Any], tuple[int, int] | None]:
@@ -898,6 +925,9 @@ def job_a(context: Context, tmp: Path, coin: str, day: date) -> dict[str, Any]:
         },
         "agg_kline": None,
         "implied_price": implied,
+        "implied_price_near": None  # the 0.2 % band: information only
+        if depth is None
+        else near_implied_prices(depth, klines),
         "excluded_by_rule": rules.a_excluded(day),  # Clarification 1a
     }
     if day in rules.sample_days(coin) and trades is not None and klines is not None:

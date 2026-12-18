@@ -974,6 +974,7 @@ def stored(root: Path, source: str, coin: str, day: date, **change: Any) -> None
             if sampled
             else None,
             "implied_price": {"snapshots": 100, "passed": 100},
+            "implied_price_near": {"snapshots": 100, "passed": 99},
             "excluded_by_rule": rules.a_excluded(day),
         }
     elif source == "B":
@@ -1342,6 +1343,12 @@ def test_implied_price_must_lie_inside_its_band() -> None:
     assert inside(1, "102.01") and not inside(1, "102.02")
     assert inside(5, "106.05") and not inside(5, "106.06")
     assert not rules.implied_price_inside(1, 0, 100 * S, 100 * S, 101 * S)
+    # The 0.2 % band (in tenths of a percent): 99.8 to 101, and 100 to 101.202.
+    near = rules.implied_price_inside_tenths
+    assert near(-2, S, int(Decimal("99.8") * S), 100 * S, 101 * S)
+    assert not near(-2, S, int(Decimal("99.79") * S), 100 * S, 101 * S)
+    assert near(2, S, int(Decimal("101.202") * S), 100 * S, 101 * S)
+    assert not near(2, S, int(Decimal("101.203") * S), 100 * S, 101 * S)
     assert rules.implied_price_passes(995, 1000)
     assert not rules.implied_price_passes(994, 1000)
     assert not rules.implied_price_passes(0, 0)
@@ -1369,7 +1376,13 @@ def test_a_day_needs_995_in_1000_snapshots_with_every_implied_price_inside(
     assert over["reasons"] == ["IMPLIED_PRICE"] and not over["valid"]
     assert over["depth"]["sane"] == 1000  # the sizes-only check does not see it
     assert day_with(6, tmp_path / "c", band=4)["reasons"] == ["IMPLIED_PRICE"]
-    assert day_with(6, tmp_path / "d", band=0.2)["valid"]  # the 0.2 % band is not used
+    near = day_with(6, tmp_path / "d", band=0.2)
+    # The 0.2 % band is reported and never judged: 6 of 1,000 bad, the day valid.
+    assert near["valid"] and near["reasons"] == []
+    assert near["implied_price"] == {"snapshots": 1000, "passed": 1000}
+    assert near["implied_price_near"] == {"snapshots": 1000, "passed": 994}
+    assert clean["implied_price_near"] == {"snapshots": 24, "passed": 24}
+    assert over["implied_price_near"]["passed"] == 1000  # only the -1 % band was off
     missing = Fake()
     missing.files[sources.archive_name("klines", COIN, DAY)] = 404
     without = one(missing, tmp_path / "e", "A")
@@ -1491,14 +1504,25 @@ def test_a_not_comparable_coin_leaves_source_a_at_best_limited(small: Path) -> N
         assert entry["labels"]["c"] == entry["outcome"] == "LIMITED"
         assert entry["limitation"] == rules.LIMITATION
         assert entry["invalid_days"] == {}  # a not-comparable day is not invalid
+    # Source B's own label: LIMITED (near-price only), never STOP or FAIL
+    # (owner answer "pr761 reading 3: LIMITED").
     report = step0.build_report(small, COMMIT)
-    assert report["sources"]["B"][COIN]["labels"]["c"] == "STOP"  # no outcome for B
-    assert report["usable_coins"]["A"] == 10  # LIMITED excludes nothing
+    for coin in (COIN, "XRPUSDT"):
+        b_entry = report["sources"]["B"][coin]
+        assert b_entry["labels"]["c"] == b_entry["outcome"] == "LIMITED"
+        assert b_entry["cross_source_c1"]["limitation_b"] == rules.B_LIMITATION
+    assert report["sources"]["B"]["SOLUSDT"]["cross_source_c1"]["limitation_b"] is None
+    assert report["complete"] and report["needs_review"] == []
+    assert report["usable_coins"] == {"A": 10, "B": 10}  # LIMITED excludes nothing
     # One comparable day in three (33 %, at least 20 %): the check runs on it.
     stored(small, "B", COIN, DAY)
     entry, c1 = c1_of(small)
     assert c1["status"] == "COMPARABLE" and c1["comparable_days"] == 1
     assert entry["labels"]["c"] == "PASS" and entry["limitation"] is None
+    assert c1["label_b"] == "PASS" and c1["limitation_b"] is None
+    # A far band missed on a day that could be compared still limits or stops B.
+    stored(small, "B", COIN, DAY, bands_c1=c1_result(far_missed_other=[5]))
+    assert c1_of(small)[1]["label_b"] == "STOP"
 
 
 def test_the_recorder_corroborates_fails_or_cannot_run(small: Path) -> None:
@@ -1546,13 +1570,26 @@ def test_the_posted_text_states_the_recorder_days_beside_the_label(small: Path) 
         in lines
     )
     assert f"- A ETHUSDT, check c) LIMITED: {rules.LIMITATION}" in lines
+    assert f"- B ETHUSDT, check c) LIMITED: {rules.B_LIMITATION}" in lines
+    assert f"- B BTCUSDT, check c) LIMITED: {rules.B_LIMITATION}" in lines
     assert "## 10. Clarification 1 (2026-12-18)" in lines
     row = next(line for line in lines if line.startswith("| BTCUSDT | 6.00 / 6.00"))
-    assert row.endswith(f"| NOT_COMPARABLE | recorder | PASS; {rules.RECORDER_NOTE} |")
+    assert row.endswith(
+        f"| NOT_COMPARABLE | recorder | PASS; {rules.RECORDER_NOTE}"
+        f" | LIMITED; {rules.B_LIMITATION} |"
+    )
     eth = next(line for line in lines if line.startswith("| ETHUSDT | 6.00 / 6.00"))
-    assert eth.endswith(f"| NOT_COMPARABLE | none | LIMITED; {rules.LIMITATION} |")
+    assert eth.endswith(
+        f"| NOT_COMPARABLE | none | LIMITED; {rules.LIMITATION}"
+        f" | LIMITED; {rules.B_LIMITATION} |"
+    )
     sol = next(line for line in lines if line.startswith("| SOLUSDT | 6.00 / 6.00"))
-    assert sol.endswith("| 3 of 3 | 0.000000 | 1.000000 | COMPARABLE | B | PASS |")
+    assert sol.endswith(
+        "| 3 of 3 | 0.000000 | 1.000000 | COMPARABLE | B | PASS | PASS |"
+    )
+    # The 0.2 % band's pass share stands beside the others, for information.
+    assert "| BTCUSDT | 2025-07 | 31 | 0 | 3100 | 1.000000 | 3100 / 0.990000 |" in lines
+    assert report["outcomes"]["B"]["ETHUSDT"] == "LIMITED"
     assert f"**{rules.RECORDER_NOTE}**" in text
     assert (
         "| BTCUSDT | CORROBORATED | 3 of 3: 2026-12-12, 2026-12-13, 2026-12-14"
@@ -1619,6 +1656,7 @@ def test_the_excluded_days_are_in_no_window_for_source_a(
     assert table["excluded 2025-04-19 to 2025-05-19"] == {
         "days": 31, "days_failed": 31, "snapshots": 3100, "passed": 1240,
         "pass_share": "0.400000",
+        "near_band_snapshots": 3100, "near_band_pass_share": "0.990000",
     }  # fmt: skip
     assert table["2025-04"]["days"] == 9 and table["2025-05"]["days"] == 6
     assert (

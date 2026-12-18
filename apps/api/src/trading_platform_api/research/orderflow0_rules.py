@@ -359,6 +359,10 @@ NOT_COMPARABLE = "NOT_COMPARABLE"  # 2e: check c) can neither fail nor corrobora
 COMPARABLE = "COMPARABLE"
 CORROBORATED, FAILS, CANNOT_RUN_2G = "CORROBORATED", "FAILS", "CANNOT_RUN"  # 2g
 LIMITATION = "band depth not cross-checked against a second source"
+# Source B's own c) label when no band is comparable on any sampled day
+# (owner answer "pr761 reading 3: LIMITED", claude-note:pr761-readings).
+B_LIMITATION = "near-price only; far book not cross-checked"
+NEAR_BAND_TENTHS = 2  # the 0.2 % band: its implied price is reported, never judged
 RECORDER_NOTE = (
     "The recorder's days are in December 2026, after every study window: a pass"
     " shows the archive's band depth is built correctly now, and says nothing"
@@ -377,14 +381,16 @@ C1_READINGS = (
     "1b) Checked on the +-1 % to +-5 % bands (the 0.2 % band is not used by the"
     " study). A snapshot passes when all ten bands are present and inside their"
     " band; the minute is the 1m kline that holds the snapshot's time, and a"
-    " snapshot without that kline does not pass.",
+    " snapshot without that kline does not pass. Where a 0.2 % band is present"
+    " its pass share is reported for information; it changes no label.",
     "2a) A snapshot is a checkpoint or an exchange snapshot; its reach is taken"
     " from its own mid to its farthest level on each side.",
     "2c) A +-1 % timestamp is comparable when both its -1 % and its +1 % band"
     " are. The share is taken over all of the day's bookDepth timestamps, so one"
     " where B's book is not known is not comparable.",
     "2e) Source B's own label for c): with no band comparable on any sampled"
-    " day the text gives no outcome for B: STOP.",
+    " day it is LIMITED (near-price only; far book not cross-checked), by the"
+    " owner's answer on PR #761's reading 3. Check c) never fails source B.",
     "2g) The recorder's reach is the price range of its last exchange snapshot"
     " (every level inside it is known). Days: recorder days that pass their own"
     " check, in date order (check d)'s days first), until 3 count. The recorder"
@@ -407,12 +413,19 @@ def implied_price_inside(
     """1b: ``notional / size`` lies inside band ``band`` (signed, in percent),
     with the minute's range allowed for. Bid band -k: between low x (1 - k %)
     and high. Ask band +k: between low and high x (1 + k %). Scaled integers."""
+    return implied_price_inside_tenths(10 * band, size, notional, low, high)
+
+
+def implied_price_inside_tenths(
+    band: int, size: int, notional: int, low: int, high: int
+) -> bool:
+    """The same test with the band in tenths of a percent (2 is the 0.2 % band)."""
     if size <= 0 or notional <= 0:
         return False
     price = notional * 10**8  # compared as price x size
     if band < 0:
-        return low * (100 + band) * size <= price * 100 and price <= high * size
-    return low * size <= price and price * 100 <= high * (100 + band) * size
+        return low * (1000 + band) * size <= price * 1000 and price <= high * size
+    return low * size <= price and price * 1000 <= high * (1000 + band) * size
 
 
 def implied_price_passes(passed: int, snapshots: int) -> bool:
