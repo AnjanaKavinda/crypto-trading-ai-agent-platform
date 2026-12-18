@@ -146,6 +146,23 @@ test("practice signals: a new last tab, boxes OFF by default and nothing request
     assert.deepEqual(tabs, ["Signals", "Evidence & decision state", "Data readiness", "Record my decision", "Event reactions", "Practice signals"]);
     assert.equal(await page.getAttribute("#of-tab-signals", "aria-selected"), "true", "the existing first tab stays selected");
     assert.equal(await page.locator(".chart-head #practice-menu").count(), 1, "the chart menu is in the chart title row");
+    // The toolbar's own menus still open over everything (the new menu never takes their clicks), at a narrow and a wide window.
+    for (const size of [{ width: 1170, height: 900 }, { width: 1479, height: 900 }, { width: 1280, height: 720 }]) {
+      await page.setViewportSize(size);
+      for (const menu of ["#timeframe-menu", "#order-flow-menu", "#strategy-menu"]) {
+        if (!(await page.locator(`${menu} > summary`).isVisible())) continue;
+        await page.locator(`${menu} > summary`).click();
+        const covered = await page.evaluate((id) => [...document.querySelectorAll(`${id} button, ${id} input`)].filter((n) => n.getClientRects().length).filter((n) => {
+          const r = n.getBoundingClientRect();
+          if (r.bottom > innerHeight || r.width < 2) return false;
+          const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return top && !n.contains(top) && top.closest("#practice-menu");
+        }).map((n) => n.textContent.trim()), menu);
+        assert.deepEqual(covered, [], `${menu} items under the new menu at ${size.width}px`);
+        await page.locator(`${menu} > summary`).click();
+      }
+    }
+    await page.setViewportSize({ width: 1479, height: 900 });
     await page.waitForTimeout(1500);
     assert.equal(requests.length, 0, "nothing is requested until the tab is opened or the boxes are on");
     assert.equal(await page.locator("#chart-container .practice-box, #chart-container .practice-badge, #chart-container .practice-under").count(), 0, "no box until turned on");
