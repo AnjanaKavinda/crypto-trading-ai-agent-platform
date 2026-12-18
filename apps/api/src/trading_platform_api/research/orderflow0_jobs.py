@@ -97,6 +97,8 @@ class Depth:
     backward: bool = False
     rows: int = 0
     spacing: dict[int, int] = field(default_factory=dict)
+    # Clarification 1b: per snapshot, second and band -> (size, notional)
+    prices: list[tuple[int, dict[int, tuple[int, int]]]] = field(default_factory=list)
 
 
 def read_depth(path: Path, day: date) -> Depth:
@@ -105,12 +107,14 @@ def read_depth(path: Path, day: date) -> Depth:
     start = day_start_ms(day) // 1000
     stamp, bands = "", {}  # type: tuple[str, dict[int, int]]
     last: int | None = None
+    notional: dict[int, int] = {}
 
     def close() -> None:
         nonlocal last
         moment = datetime.fromisoformat(stamp).replace(tzinfo=UTC)
         second = int(moment.timestamp()) - start
         result.snapshots += 1
+        result.prices.append((second, {b: (bands[b], notional[b]) for b in bands}))
         full = all(sign * band in bands for band in BANDS for sign in (-1, 1))
         outward = full and all(
             bands[sign * band] <= bands[sign * (band + 1)]
@@ -137,9 +141,11 @@ def read_depth(path: Path, day: date) -> Depth:
             if stamp:
                 close()
             stamp, bands = row[0], {}
+            notional.clear()
         percentage, size = scaled(row[1]), scaled(row[2])
         if percentage % 10**8 == 0 and abs(percentage // 10**8) in BANDS:
             bands[percentage // 10**8] = size  # other bands (0.2 %) are not used
+            notional[percentage // 10**8] = scaled(row[3])
     if stamp:
         close()
     return result
@@ -278,6 +284,8 @@ class HourFiles:
 
 
 Count = dict[int, int]
+# Clarification 1, 2a: a snapshot's farthest bid, farthest ask and twice its mid
+Reach = tuple[int, int, int]
 
 
 def _count(counts: Count, value: int) -> None:
@@ -298,6 +306,10 @@ class BookDay:
     levels: dict[str, Count] = field(default_factory=dict)
     reach: dict[str, Count] = field(default_factory=dict)
     read_seconds: float = 0.0
+    # Clarification 1: the latest snapshot's reach, its spread, and B2's seconds
+    reach_now: Reach | None = None
+    reach_mid: dict[str, Count] = field(default_factory=dict)
+    b2_valid_seconds: int = 0
 
     def summary(self) -> dict[str, Any]:
         gaps: dict[str, int] = {}
@@ -323,6 +335,8 @@ class BookDay:
             "layout": self.layout,
             "snapshot_levels": self.levels,
             "snapshot_reach": self.reach,
+            "reach_mid": self.reach_mid,
+            "b2_valid_seconds": self.b2_valid_seconds,
             "valid": not reasons,
             "reasons": reasons,
         }
@@ -332,7 +346,12 @@ OnSecond = Callable[[int, Levels | None, Levels | None], None]
 
 
 def run_book(
-    vendor: Vendor, tmp: Path, coin: str, day: date, on_second: OnSecond
+    vendor: Vendor,
+    tmp: Path,
+    coin: str,
+    day: date,
+    on_second: OnSecond,
+    on_reach: Callable[[Reach | None], None] | None = None,
 ) -> BookDay:
     """Download, rebuild and delete the day's 24 order-book files, in order."""
     start = day_start_ms(day)
@@ -342,6 +361,7 @@ def run_book(
             state.known_seconds += 1
             state.crossed_seconds += max(bids) >= min(asks)
             state.starts_known |= index <= 1
+            state.b2_valid_seconds += b2_valid(state.reach_now)
         on_second(index, bids, asks)
 
     state = BookDay(HourFiles("orderbook"), Rebuilder(start, second))
@@ -371,6 +391,11 @@ def run_book(
                 backward |= message.time_ms < previous
                 previous = message.time_ms
             state.rebuilder.feed(message)
+            if message.snapshot:  # after the feed: earlier seconds keep the old reach
+                state.reach_now = snapshot_reach(message.levels)
+                _measure_mid(state, state.reach_now)
+                if on_reach is not None:
+                    on_reach(state.reach_now)
         state.backward_files += backward
         state.read_seconds += time.monotonic() - began
     state.rebuilder.finish()
@@ -393,6 +418,41 @@ def _measure(
             )
             reach = abs(best - far) * rules.STEP // best
             _count(state.reach.setdefault(name, {}), reach)
+
+
+def snapshot_reach(levels: tuple[tuple[str, int, int], ...]) -> Reach | None:
+    """Clarification 1, 2a: None when the snapshot lacks a side."""
+    bids = [p for s, p, q in levels if s == "bid" and q]
+    asks = [p for s, p, q in levels if s == "ask" and q]
+    if not bids or not asks:
+        return None
+    return min(bids), max(asks), max(bids) + min(asks)
+
+
+def _measure_mid(state: BookDay, reach: Reach | None) -> None:
+    """The reach from the mid, per side, in 0.01 % steps (2f)."""
+    if reach is not None:
+        for side, far in zip(SIDES, reach[:2], strict=True):
+            steps = rules.reach_steps(far, reach[2])
+            _count(state.reach_mid.setdefault(side, {}), steps)
+
+
+def band_covered(reach: Reach | None, band: int) -> bool:
+    """2b: the latest snapshot reached band ``band`` (signed percent)."""
+    if reach is None:
+        return False
+    sign = -1 if band < 0 else 1
+    far = reach[0] if sign < 0 else reach[1]
+    return rules.reach_covers(far, reach[2], sign, Decimal(abs(band)) / 100)
+
+
+def b2_valid(reach: Reach | None) -> bool:
+    """A second is valid for B2 when the snapshot reached 0.05 % on both sides."""
+    near = rules.C1["b2_reach_both_sides"]
+    return reach is not None and all(
+        rules.reach_covers(far, reach[2], sign, near)
+        for sign, far in ((-1, reach[0]), (1, reach[1]))
+    )
 
 
 def band_sums(bids: Levels, asks: Levels) -> dict[int, int]:
@@ -447,6 +507,79 @@ class BandCheck:
             "differences": self.differences,
             "b_lower": self.lower,
         }
+
+
+@dataclass
+class ComparableBands:
+    """Clarification 1, section 11 c) restated, for one day: a band at a
+    bookDepth timestamp is compared only when the latest source B snapshot
+    reached it; otherwise it is skipped and counted."""
+
+    depth: Depth
+    reach: Reach | None = None
+    timestamps: int = 0  # bookDepth timestamps at which B's book is known
+    one_percent: int = 0  # of those, both the -1 % and +1 % band comparable
+    comparable: dict[int, int] = field(default_factory=dict)
+    skipped: dict[int, int] = field(default_factory=dict)
+    differences: dict[int, Histogram] = field(default_factory=dict)
+    lower: dict[int, int] = field(default_factory=dict)
+
+    def on_reach(self, reach: Reach | None) -> None:
+        self.reach = reach
+
+    def second(self, index: int, bids: Levels | None, asks: Levels | None) -> None:
+        official = self.depth.at.get(index)
+        if official is None or not bids or not asks:
+            return
+        self.timestamps += 1
+        self.one_percent += band_covered(self.reach, -1) and band_covered(self.reach, 1)
+        for band, size in band_sums(bids, asks).items():
+            if not band_covered(self.reach, band):
+                self.skipped[band] = self.skipped.get(band, 0) + 1
+                continue
+            self.comparable[band] = self.comparable.get(band, 0) + 1
+            rules.add(
+                self.differences.setdefault(band, {}), difference(size, official[band])
+            )
+            self.lower[band] = self.lower.get(band, 0) + (size < official[band])
+
+    def summary(self) -> dict[str, Any]:
+        snapshots = len(self.depth.at)
+        counts = rules.day_counts(self.one_percent, snapshots)
+        missed = [b for b, h in self.differences.items() if not rules.sizes_agree(h)]
+        far = [band for band in missed if abs(band) > 1]
+        low = [b for b in missed if 2 * self.lower[b] > self.comparable[b]]
+        return {
+            "snapshots": snapshots,
+            "timestamps": self.timestamps,
+            "one_percent_comparable": self.one_percent,
+            "day_counts": counts,
+            "one_percent_agrees": counts and not any(abs(b) == 1 for b in missed),
+            "one_percent_missed_b_lower": [b for b in low if abs(b) == 1],
+            "far_missed_b_lower": [b for b in far if b in low],
+            "far_missed_other": [b for b in far if b not in low],
+            "comparable": self.comparable,
+            "skipped": self.skipped,
+            "differences": self.differences,
+            "b_lower": self.lower,
+        }
+
+
+def implied_prices(depth: Depth, klines: Klines | None) -> dict[str, int]:
+    """Clarification 1b: snapshots whose every band's ``notional / size`` lies
+    inside its band, the minute's low and high allowed for."""
+    passed = 0
+    needed = [sign * band for band in BANDS for sign in (-1, 1)]
+    for second, bands in depth.prices:
+        kline = None
+        if klines is not None and 0 <= second < SECONDS:
+            kline = klines.at.get(second // 60)
+        passed += kline is not None and all(
+            band in bands
+            and rules.implied_price_inside(band, *bands[band], kline.low, kline.high)
+            for band in needed
+        )
+    return {"snapshots": len(depth.prices), "passed": passed}
 
 
 def vendor_trades(
@@ -742,6 +875,11 @@ def job_a(context: Context, tmp: Path, coin: str, day: date) -> dict[str, Any]:
         share(depth.sane, depth.snapshots) < T["bookdepth_sane_snapshots_min"]
     ):
         reasons.append("BOOKDEPTH_SANITY")
+    implied = None if depth is None else implied_prices(depth, klines)
+    if implied is not None and not rules.implied_price_passes(
+        implied["passed"], implied["snapshots"]
+    ):
+        reasons.append("IMPLIED_PRICE")  # Clarification 1b
     result: dict[str, Any] = {
         "valid": not reasons,
         "reasons": reasons,
@@ -759,6 +897,8 @@ def job_a(context: Context, tmp: Path, coin: str, day: date) -> dict[str, Any]:
             "spacing": depth.spacing,
         },
         "agg_kline": None,
+        "implied_price": implied,
+        "excluded_by_rule": rules.a_excluded(day),  # Clarification 1a
     }
     if day in rules.sample_days(coin) and trades is not None and klines is not None:
         result["agg_kline"] = agg_against_klines(trades, klines)
@@ -772,22 +912,32 @@ def job_b(context: Context, tmp: Path, coin: str, day: date) -> dict[str, Any]:
     assert context.vendor is not None
     binance = _Binance(context, tmp, coin, day)
     bands: BandCheck | None = None
+    restated: ComparableBands | None = None  # Clarification 1
     sampled = day in rules.sample_days(coin)
     if sampled:
         depth = binance.read("bookDepth", read_depth)
         bands = None if depth is None else BandCheck(depth)
+        restated = None if depth is None else ComparableBands(depth)
+
+    def second(index: int, bids: Levels | None, asks: Levels | None) -> None:
+        if bands is not None and restated is not None:
+            bands.second(index, bids, asks)
+            restated.second(index, bids, asks)
+
     book = run_book(
         context.vendor,
         tmp,
         coin,
         day,
-        bands.second if bands else lambda second, bids, asks: None,
+        second,
+        restated.on_reach if restated else None,
     )
     result = book.summary()
     hours = [book.files]
-    result.update(sampled=sampled, trades=None, bands=None)
-    if bands is not None:
+    result.update(sampled=sampled, trades=None, bands=None, bands_c1=None)
+    if bands is not None and restated is not None:
         result["bands"] = bands.summary()
+        result["bands_c1"] = restated.summary()
     if sampled:
         trades: Trades | None = binance.read("aggTrades", read_agg_trades)
         klines: Klines | None = binance.read("klines", read_klines)
@@ -818,6 +968,155 @@ def job_d(context: Context, tmp: Path, coin: str, day: date) -> dict[str, Any]:
         "download_seconds": sum(f.seconds for f in book.files.files),
         "bytes": sum(f.bytes for f in book.files.files),
     }
+
+
+# ---- Clarification 1, 2g: bookDepth against our own recorder (read-only) ----------
+
+
+@dataclass(frozen=True)
+class RecorderBand:
+    """The recorder's book at one bookDepth timestamp."""
+
+    sizes: tuple[int, int]  # summed size within 1 % of the mid: bids, asks
+    covered: tuple[bool, bool]  # its known range reaches 1 %: bid side, ask side
+    reach: tuple[int, int]  # the known range from the mid, in 0.01 % steps
+
+
+class BandBook(SecondBook):
+    """The summaries' own book replay, read at the wanted seconds only."""
+
+    def __init__(
+        self, coin: str, start_ms: int, gap_slots: dict[int, str], wanted: set[int]
+    ) -> None:
+        self.wanted = wanted
+        self.bands: dict[int, RecorderBand] = {}
+        super().__init__(coin, start_ms, gap_slots)
+
+    def _read(self) -> None:
+        book = self.current
+        if self.next_slot not in self.wanted or book is None:
+            return
+        if not book.bids or not book.asks:
+            return
+        bid, ask = max(book.bids), min(book.asks)
+        if bid >= ask:
+            return
+        twice_mid = bid + ask
+        one = Decimal("0.01")
+        size = self._size
+        self.bands[self.next_slot] = RecorderBand(
+            (
+                sum(size(q) for p, q in book.bids.items() if p * 200 >= twice_mid * 99),
+                sum(
+                    size(q) for p, q in book.asks.items() if p * 200 <= twice_mid * 101
+                ),
+            ),
+            (
+                rules.reach_covers(book.lo, twice_mid, -1, one),
+                rules.reach_covers(book.hi, twice_mid, 1, one),
+            ),
+            (
+                rules.reach_steps(book.lo, twice_mid),
+                rules.reach_steps(book.hi, twice_mid),
+            ),
+        )
+
+
+def recorder_days_c1(
+    archive: Path, summary_root: Path, coin: str
+) -> tuple[list[date], dict[str, str]]:
+    """Every recorder day that passes its own check, in date order (check d)'s
+    days are the first of them), and why other days are not used."""
+    chosen: list[date] = []
+    refused: dict[str, str] = {}
+    for name in archived_days(archive):
+        day = date.fromisoformat(name)
+        if day < rules.RECORDER_FROM:
+            continue
+        reason = recorder_quality(summary_root, coin, day)
+        if reason is None:
+            chosen.append(day)
+        else:
+            refused[name] = reason
+    return chosen, refused
+
+
+def replay_recorder_bands(
+    archive: Path, coin: str, day: date, wanted: set[int]
+) -> dict[int, RecorderBand]:
+    """Our raw files, opened for reading only and checked against their manifest."""
+    name, start = day.isoformat(), day_start_ms(day)
+    entries = summaries._market_entries(
+        summaries.manifest_entries(archive, name), "usdm"
+    )
+    try:
+        summaries._verified(archive, entries, required=True)
+    except summaries.SummaryError as exc:
+        raise Step0Error(f"RECORDER_ARCHIVE: {exc}") from None
+    gaps = summaries.recorder_gaps(archive, name)
+    book = BandBook(
+        coin,
+        start,
+        summaries._forced_slots(gaps, "usdm", coin, start, 1000, "depth"),
+        wanted,
+    )
+    for entry in entries:
+        for record in summaries._records(archive / entry["file"]):
+            summaries._dispatch(record, {}, {coin: book})
+    book.finish()
+    return book.bands
+
+
+def recorder_bands(depth: Depth, ours: dict[int, RecorderBand]) -> dict[str, Any]:
+    """2g for one day: source A's +-1 % band sizes against the recorder's book
+    where the recorder's range reaches the band; skipped and counted otherwise."""
+    differences: dict[int, Histogram] = {-1: {}, 1: {}}
+    comparable, skipped, lower = {-1: 0, 1: 0}, {-1: 0, 1: 0}, {-1: 0, 1: 0}
+    reach: dict[str, Count] = {side: {} for side in SIDES}
+    both = 0
+    for second, official in depth.at.items():
+        seen = ours.get(second)
+        if seen is None:
+            skipped[-1] += 1
+            skipped[1] += 1
+            continue
+        both += all(seen.covered)
+        for index, band in enumerate((-1, 1)):
+            _count(reach[SIDES[index]], seen.reach[index])
+            if not seen.covered[index]:
+                skipped[band] += 1
+                continue
+            comparable[band] += 1
+            rules.add(differences[band], difference(official[band], seen.sizes[index]))
+            lower[band] += official[band] < seen.sizes[index]
+    counts = rules.day_counts(both, len(depth.at))
+    return {
+        "snapshots": len(depth.at),
+        "recorder_known": sum(second in ours for second in depth.at),
+        "one_percent_comparable": both,
+        "day_counts": counts,
+        "agrees": counts and all(rules.sizes_agree(h) for h in differences.values()),
+        "comparable": comparable,
+        "skipped": skipped,
+        "differences": differences,
+        "a_lower": lower,
+        "recorder_reach": reach,
+    }
+
+
+def job_r(context: Context, tmp: Path, coin: str, day: date) -> dict[str, Any]:
+    """Clarification 1, 2g. Reads the recorder archive; writes nothing to it."""
+    assert context.archive is not None
+    binance = _Binance(context, tmp, coin, day)
+    depth: Depth | None = binance.read("bookDepth", read_depth)
+    result: dict[str, Any] = {"missing": depth is None, "day_counts": False}
+    if depth is not None:
+        ours = replay_recorder_bands(context.archive, coin, day, set(depth.at))
+        result.update(recorder_bands(depth, ours))
+    _finish(context, "R", coin, day, list(binance.files.items()), [])
+    result["download_seconds"] = sum(f.seconds for f in binance.files.values())
+    result["bytes"] = sum(f.bytes for f in binance.files.values())
+    return result
 
 
 def _finish(
@@ -851,6 +1150,7 @@ JOBS: dict[str, Callable[[Context, Path, str, date], dict[str, Any]]] = {
     "A": job_a,
     "B": job_b,
     "D": job_d,
+    "R": job_r,  # Clarification 1, 2g
 }
 
 

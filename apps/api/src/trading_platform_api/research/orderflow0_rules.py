@@ -25,7 +25,7 @@ from pathlib import Path
 
 STUDY_ID = "futures-orderflow-full-v1"
 PREREG_PATH = Path("docs/research/data/orderflow-full-v1-prereg.md")
-PREREG_SHA256 = "12465a6a7281463cf10e44a3e1bb9871c2cab9091ed40689615044529ce7d839"  # pragma: allowlist secret
+PREREG_SHA256 = "b0d76f988682118e873f40da96e08cfc472c17e30eaa16a0d3d6b249057ede5e"  # pragma: allowlist secret
 THRESHOLDS_SHA256 = "0a4bd31be4851effec7e09680844bc534217ac6f9692d54291f1163596ef2ef2"  # pragma: allowlist secret
 
 THRESHOLDS: dict[str, str] = {
@@ -172,6 +172,10 @@ def check_rules(path: Path = PREREG_PATH) -> None:
         T.get(name) != Decimal(value) for name, value in THRESHOLDS.items()
     ):
         raise Step0Error("THRESHOLDS_CHANGED: not the approved values")
+    if thresholds_sha256(C1_THRESHOLDS) != C1_THRESHOLDS_SHA256 or any(
+        C1.get(name) != Decimal(value) for name, value in C1_THRESHOLDS.items()
+    ):
+        raise Step0Error("THRESHOLDS_CHANGED: not Clarification 1's approved values")
     try:
         text = path.read_bytes().replace(b"\r\n", b"\n")
     except OSError:
@@ -321,3 +325,128 @@ def coins_of(text: str | None) -> Sequence[str]:
     if unknown or not chosen:
         raise Step0Error(f"not a study coin: {', '.join(unknown) or '(none)'}")
     return chosen
+
+
+# ---- Clarification 1 (2026-12-18) ------------------------------------------------
+#
+# ``claude-note:full-orderflow-clarification-1`` (#516, issuecomment-7831800237),
+# approved with part 2g in ``owner-answer:full-orderflow-clarification-1``
+# (issuecomment-7831844262) and appended to the committed text. Constants only;
+# the agreement thresholds of section 11 c) (median difference at most 2 %, at
+# least 95 % within 10 %) and the 20 % rule are the approved ones above.
+
+C1_SOURCE = (
+    "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
+    "issues/516#issuecomment-7831800237"
+)
+C1_THRESHOLDS: dict[str, str] = {
+    "implied_price_snapshots_min": "0.995",  # 1b
+    "day_comparable_timestamps_min": "0.50",  # 2c
+    "coin_comparable_days_min": "0.20",  # 2e
+    "b2_reach_both_sides": "0.0005",  # 0.05 % of the mid, both sides
+    "recorder_day_comparable_timestamps_min": "0.50",  # 2g
+    "recorder_counted_days_min": "3",  # 2g
+    "recorder_disagree_days_max": "0.20",  # 2g
+}
+C1_THRESHOLDS_SHA256 = "d74ef369e4a8edd28617091964159eefb3c205e3d11f70b0969a67dcab5c6eb7"  # pragma: allowlist secret
+C1 = {name: Decimal(value) for name, value in C1_THRESHOLDS.items()}
+
+# 1a. Source A: every bar of these 31 days is invalid, for all coins.
+A_EXCLUDED: Window = (date(2025, 4, 19), date(2025, 5, 19))
+A_EXCLUDED_REASON = "excluded by rule (Clarification 1: 2025-04-19 to 2025-05-19)"
+
+NOT_COMPARABLE = "NOT_COMPARABLE"  # 2e: check c) can neither fail nor corroborate A
+COMPARABLE = "COMPARABLE"
+CORROBORATED, FAILS, CANNOT_RUN_2G = "CORROBORATED", "FAILS", "CANNOT_RUN"  # 2g
+LIMITATION = "band depth not cross-checked against a second source"
+RECORDER_NOTE = (
+    "The recorder's days are in December 2026, after every study window: a pass"
+    " shows the archive's band depth is built correctly now, and says nothing"
+    " about the 2024-2026 files."
+)
+C1_ANSWERS = (
+    "Both points above are answered by Clarification 1 (2026-12-18): the 2025"
+    " days are excluded for source A by rule and the implied price is checked on"
+    " every other day; check c) compares only the bands source B's snapshots"
+    " cover. See the Clarification 1 section."
+)
+C1_READINGS = (
+    "1a) The excluded days are still read, so the cluster's implied-price share"
+    " can be reported; they are in no window's day count for source A and are"
+    " listed as invalid.",
+    "1b) Checked on the +-1 % to +-5 % bands (the 0.2 % band is not used by the"
+    " study). A snapshot passes when all ten bands are present and inside their"
+    " band; the minute is the 1m kline that holds the snapshot's time, and a"
+    " snapshot without that kline does not pass.",
+    "2a) A snapshot is a checkpoint or an exchange snapshot; its reach is taken"
+    " from its own mid to its farthest level on each side.",
+    "2c) A +-1 % timestamp is comparable when both its -1 % and its +1 % band"
+    " are. The share is taken over all of the day's bookDepth timestamps, so one"
+    " where B's book is not known is not comparable.",
+    "2e) Source B's own label for c): with no band comparable on any sampled"
+    " day the text gives no outcome for B: STOP.",
+    "2g) The recorder's reach is the price range of its last exchange snapshot"
+    " (every level inside it is known). Days: recorder days that pass their own"
+    " check, in date order (check d)'s days first), until 3 count. The recorder"
+    " is the reference; a day agrees when both +-1 % sides meet the thresholds"
+    " on their comparable timestamps. It is run for the four recorder coins and"
+    " used only where source B is NOT COMPARABLE.",
+    "B2) Step 0 computes no score; it reports the share of seconds with a known"
+    " book whose latest snapshot reached 0.05 % on both sides.",
+)
+
+
+def a_excluded(day: date) -> bool:
+    """1a: the day is invalid for source A by rule."""
+    return A_EXCLUDED[0] <= day <= A_EXCLUDED[1]
+
+
+def implied_price_inside(
+    band: int, size: int, notional: int, low: int, high: int
+) -> bool:
+    """1b: ``notional / size`` lies inside band ``band`` (signed, in percent),
+    with the minute's range allowed for. Bid band -k: between low x (1 - k %)
+    and high. Ask band +k: between low and high x (1 + k %). Scaled integers."""
+    if size <= 0 or notional <= 0:
+        return False
+    price = notional * 10**8  # compared as price x size
+    if band < 0:
+        return low * (100 + band) * size <= price * 100 and price <= high * size
+    return low * size <= price and price * 100 <= high * (100 + band) * size
+
+
+def implied_price_passes(passed: int, snapshots: int) -> bool:
+    return share(passed, snapshots) >= C1["implied_price_snapshots_min"]
+
+
+def reach_covers(far: int, twice_mid: int, sign: int, fraction: Decimal) -> bool:
+    """2a/2b: the farthest level of a snapshot is at least ``fraction`` of the
+    mid away, on the bid (sign -1) or ask (+1) side."""
+    if sign < 0:
+        return 2 * far <= twice_mid * (1 - fraction)
+    return 2 * far >= twice_mid * (1 + fraction)
+
+
+def reach_steps(far: int, twice_mid: int) -> int:
+    """The reach in 0.01 % of the mid, rounded down."""
+    return abs(2 * far - twice_mid) * STEP // twice_mid if twice_mid > 0 else 0
+
+
+def day_counts(comparable: int, timestamps: int) -> bool:
+    """2c (and 2g): at least 50 % of the day's +-1 % timestamps are comparable."""
+    return timestamps > 0 and (
+        share(comparable, timestamps) >= C1["day_comparable_timestamps_min"]
+    )
+
+
+def coin_comparable(counted_days: int, sampled_days: int) -> bool:
+    """2e: NOT COMPARABLE with fewer than 20 % of the sampled days comparable."""
+    return share(counted_days, sampled_days) >= C1["coin_comparable_days_min"]
+
+
+def recorder_state(counted_days: int, disagreeing: int) -> str:
+    """2g: runs with at least 3 counted days; more than 20 % disagreeing fails."""
+    if counted_days < C1["recorder_counted_days_min"]:
+        return CANNOT_RUN_2G
+    bad = share(disagreeing, counted_days) > C1["recorder_disagree_days_max"]
+    return FAILS if bad else CORROBORATED
