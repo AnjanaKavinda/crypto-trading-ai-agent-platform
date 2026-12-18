@@ -1420,3 +1420,11 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .ps-minichart-holder .ps-minichart { width: 100%; height: 230px; max-height: none; }
 .ps-mc-own { stroke: #facc15; stroke-width: 1; }
 .ps-mc-note { margin: .2rem 0 0; font-size: 11px; }
+
+/* #516 practice signals: the watching list as a table in the centre while no signal is selected. */
+.ps-detail.is-wide { grid-column: 2 / -1; }
+@container (max-width: 700px) { .ps-detail.is-wide { grid-column: auto; } }
+.ps-watching-table { display: flex; flex-direction: column; gap: .35rem; }
+.ps-watching-table p { margin: 0; font-size: 11px; }
+.ps-table-scroll { overflow-x: auto; }
+.ps-table .ps-num { font-family: var(--mono); white-space: nowrap; }

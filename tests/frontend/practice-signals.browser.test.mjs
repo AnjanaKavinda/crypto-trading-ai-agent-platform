@@ -89,7 +89,10 @@ const RECORD = { notice: NOTICE, authority: AUTHORITY, rules_version: "practice-
   by_setup: [{ setup: "S1", setup_name: "Failed selling/buying at a level", label: "Practice — not validated", n: 7, needed: 30, judgement: "too few to judge", win_percent: null, win_percent_range: null, average_r_after_costs: null, signals: 9, cancelled: 1, open: 1 },
     { setup: "S2", setup_name: "Sweep and reclaim", label: "Practice — not validated", n: 31, needed: 30, judgement: "judgeable", win_percent: "45.2", win_percent_range: ["29.1", "62.3"], average_r_after_costs: "0.12", signals: 33, cancelled: 1, open: 1 }],
   by_stars: [], range_meaning: "95% range of the win share (Wilson)", notes: [] };
-const WATCHING = { notice: NOTICE, authority: AUTHORITY, label: "Watching: no trigger yet. Not a signal.", note: "SYNTHETIC note.", as_of: iso(START + 119 * H), stale: false, unavailable: {}, items: [] };
+const WATCHING = { notice: NOTICE, authority: AUTHORITY, label: "Watching: no trigger yet. Not a signal.", note: "SYNTHETIC note.", as_of: iso(START + 119 * H), stale: false, unavailable: {}, items: [
+  { coin: "BTCUSDT", level_name: "prior_day_val", level_text: "the bottom of yesterday's value area (VAL)", level_price: "110.2", price: "110.9", distance_percent: "0.63", distance_atr_1h: "0.8", price_is: "ABOVE", could_set_up: "LONG" },
+  { coin: "ETHUSDT", level_name: "prior_day_poc", level_text: "yesterday's busiest price (POC)", level_price: "1441.5", price: "1432.8", distance_percent: "0.6", distance_atr_1h: "0.7", price_is: "BELOW", could_set_up: "SHORT" },
+] };
 
 async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
@@ -268,5 +271,37 @@ test("practice signals: states — API without the routes, engine off, chart not
     } finally {
       await page.close();
     }
+  }
+});
+
+test("practice signals: with no signal selected the watching list is a table in the centre; selecting a signal restores today's layout", async () => {
+  const { page, errors } = await openDesk({ width: 1479 });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector(".ps-watching-table tbody tr");
+    const table = await page.evaluate(() => ({
+      inCentre: Boolean(document.querySelector(".ps-detail .ps-watching-table")),
+      headers: [...document.querySelectorAll(".ps-watching-table th")].map((n) => n.textContent),
+      rows: [...document.querySelectorAll(".ps-watching-table tbody tr")].map((r) => [...r.cells].map((c) => c.textContent)),
+      left: { collapsed: document.querySelector(".ps-list .ps-watching")?.dataset.collapsed, items: document.querySelectorAll(".ps-list .ps-watching li").length, text: document.querySelector(".ps-list .ps-watching")?.innerText },
+    }));
+    assert.equal(table.inCentre, true);
+    assert.deepEqual(table.headers, ["Coin", "Level", "Level price", "Price now", "Distance", "Could set up", "Updated"]);
+    assert.deepEqual(table.rows, [
+      ["BTCUSDT", "the bottom of yesterday's value area (VAL)", "110.2", "110.9", "0.63% above", "LONG", table.rows[0][6]],
+      ["ETHUSDT", "yesterday's busiest price (POC)", "1441.5", "1432.8", "0.6% below", "SHORT", table.rows[0][6]],
+    ]);
+    assert.match(table.rows[0][6], /^\d\d:\d\d UTC$/, "the list's own time (as_of)");
+    assert.equal(table.left.collapsed, "true");
+    assert.equal(table.left.items, 0, "the left column shows only the count");
+    assert.match(table.left.text, /^Watching, no signal yet \(2\)/);
+    await page.click(`.ps-card[data-signal-id="${S1}"]`);
+    await page.waitForSelector(".ps-strength");
+    assert.equal(await page.locator(".ps-watching-table").count(), 0, "no table while a signal is selected");
+    assert.equal(await page.locator(".ps-list .ps-watching li").count(), 2, "the left list is back as today");
+    assert.equal(await page.locator(".ps-list .ps-watching").getAttribute("data-collapsed"), null);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
   }
 });
