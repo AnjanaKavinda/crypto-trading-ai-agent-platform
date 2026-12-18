@@ -6,6 +6,8 @@ import {
 } from "./desk-state.mjs";
 import { dataItem } from "./status-bar.mjs";
 import { localTime, stamp, stampView, utcTitle } from "./freshness.mjs";
+import { afterEachClose } from "./close-rereads.mjs";
+import { TIMEFRAME_SECONDS } from "./research-api.mjs";
 import { mountFuturesSizing } from "./futures-view.mjs";
 import { createDesk } from "./desk-data.mjs";
 
@@ -31,7 +33,7 @@ async function mountTab(id, desk, initialTab, search) {
     ]);
     renderVerdictCards(document, $("#lab-verdicts"));
     await Promise.all([
-      mountStrategyLab({ document, fetcher: globalThis.fetch, renderRecorded: renderVerdictCards }),
+      mountStrategyLab({ document, fetcher: globalThis.fetch, renderRecorded: renderVerdictCards, verdicts: () => desk.forwardVerdicts() }),
       bootstrapEvidence({ document, search: DEEP_LINK_TABS.has(id) ? linked : "" }),
     ]);
   } else if (id === "research-results") {
@@ -46,7 +48,7 @@ async function mountTab(id, desk, initialTab, search) {
       bootstrapResults({ document }),
       bootstrapBoard({ document, search: DEEP_LINK_TABS.has(id) ? linked : "" }),
       // #672: scoreboard, settled outcomes and decisions vs signals (read only).
-      bootstrapLearning({ document }),
+      bootstrapLearning({ document, symbols: () => desk.symbolsResponse() }),
     ]);
   }
 }
@@ -190,6 +192,11 @@ function init() {
   // U1 (fail-closed): re-judge the chip every 30 s (cached snapshot, no request), so
   // "VALID · fresh" turns STALE at its cutoff even with auto-refresh off or failing.
   setInterval(() => { void showFreshness(desk); }, 30_000);
+  // U3: a minute after each close of the timeframe on screen, the other coins' stored
+  // snapshots are read again (Today, the markets list, the picker prices).
+  const rereads = afterEachClose({ seconds: () => TIMEFRAME_SECONDS[desk.current()?.timeframe] ?? 0, run: () => desk.reread(desk.current()?.timeframe) });
+  desk.onChange((selection, change) => { if (!change.invalidated) rereads.schedule(); });
+  void desk.selection().then(() => rereads.schedule(), () => {});
 }
 
 if (typeof document !== "undefined") {

@@ -60,6 +60,26 @@ export function createDesk({ fetcher = globalThis.fetch, storage = null, search 
       }));
       notify({ invalidated: timeframe });
     },
+    // U3 (#516 owner-answer:desk-live-updates): after a candle close, read the
+    // stored snapshots of the other coins again (the server's scheduler stores
+    // new ones). The coin on screen is left alone: its snapshot changes only
+    // through the chart's validated refresh, so the chip and the chart always
+    // describe the same snapshot. A failed read keeps the earlier entry
+    // (re-judged stale as time passes, fail-closed); listeners are told once.
+    async reread(timeframe, keepInstrumentId = selection?.instrumentId) {
+      const symbols = await desk.symbols().catch(() => []);
+      const targets = symbols.filter((item) => item.instrument_id !== keepInstrumentId && entries.has(entryKey(item.instrument_id, timeframe)));
+      if (!targets.length) return 0;
+      const results = await Promise.all(targets.map(async (item) => [item, await readWatchlistEntry(fetcher, timeframe, item).catch(() => null)]));
+      let changed = 0;
+      for (const [item, entry] of results) {
+        if (!entry?.snapshot) continue;
+        entries.set(entryKey(item.instrument_id, timeframe), Promise.resolve(entry));
+        changed += 1;
+      }
+      if (changed) notify({ invalidated: timeframe, reread: true });
+      return changed;
+    },
     invalidate(timeframe) {
       for (const key of [...entries.keys()]) if (!timeframe || key.endsWith(`|${timeframe}`)) entries.delete(key);
       notify({ invalidated: timeframe ?? "all" });

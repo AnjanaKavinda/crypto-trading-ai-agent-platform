@@ -125,7 +125,10 @@ function futuresBody(symbol = "BTCUSDT", interval = "4h", count = 30) {
 const problem = (status, code, detail) => (url, json) => json({ code, title: "Futures research data unavailable", detail }, status);
 
 // SYNTHETIC Futures API: data for 1h and 4h only; any other interval has no file (404), as on the owner's machine.
-const futuresApi = (url, json) => (["1h", "4h"].includes(url.searchParams.get("interval"))
+// SYNTHETIC GET /api/research/futures/timeframes (#768): 1h and 4h validated, as the reads below.
+const futuresApi = (url, json) => url.pathname.endsWith("/timeframes")
+  ? json({ research_only: true, instruments: [{ symbol: url.searchParams.get("symbol"), market: "usdm", timeframes: [{ timeframe: "1h", stale: false }, { timeframe: "4h", stale: false }], invalid: [] }] })
+  : (["1h", "4h"].includes(url.searchParams.get("interval"))
   ? json(futuresBody(url.pathname.split("/").at(-1), url.searchParams.get("interval"), 120))
   : problem(404, "FUTURES_DATA_NOT_FOUND", "A required E11a research file is missing; nothing is served.")(url, json));
 // SYNTHETIC live book and trades around the fixtures' prices (about 100).
@@ -157,6 +160,9 @@ test("A2 + A4 + C4: Futures draws EMA / Bollinger / RSI on the research candles 
     await page.waitForFunction(() => document.querySelector('#timeframe-pills [data-timeframe="1d"]')?.dataset.futuresData === "none");
     assert.match(await page.locator('#timeframe-pills [data-timeframe="1d"]').innerText(), /1D\s*no data/);
     assert.equal(await page.locator('#timeframe-pills [data-timeframe="1h"]').getAttribute("data-futures-data"), null);
+    // U3: one timeframes read for the symbol, no per-interval probes (no expected 404s).
+    assert.equal(requests.filter((item) => item.path === "/api/research/futures/timeframes").length, 1);
+    assert.deepEqual(requests.filter((item) => /limit=2$/.test(item.search ?? "")), [], "no probe reads");
     // C4: one visible auto-refresh chip with the state for the market on screen.
     const chips = await page.evaluate(() => [...document.querySelectorAll("#auto-refresh-toggle, #auto-refresh-status")].filter((node) => node.offsetParent && !node.classList.contains("sr-only")).map((node) => node.textContent.trim()));
     assert.deepEqual(chips, ["Auto-refresh: not on Futures research data"]);
