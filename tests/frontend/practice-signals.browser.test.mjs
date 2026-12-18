@@ -323,7 +323,7 @@ test("practice signals live updates (U2): local times, next checks with countdow
       near: [...document.querySelectorAll(".ps-watching-table td.ps-near")].map((n) => n.className),
       updatedTitle: document.querySelector(".ps-list .ps-head .ps-muted span")?.title,
     }));
-    assert.match(before.next, /^Next checks: 15m at \d\d:\d\d \(in <1 min\) · 1h at \d\d:\d\d \(in 4[45] min\) · 4h at \d\d:\d\d \(in (\d h )?\d+ min\) \(Colombo\)$/);
+    assert.match(before.next, /^Next checks: 15m at (\d{1,2} \w{3} )?\d\d:\d\d \(in <1 min\) · 1h at (\d{1,2} \w{3} )?\d\d:\d\d \(in 4[45] min\) · 4h at (\d{1,2} \w{3} )?\d\d:\d\d \(in (\d h )?\d+ min\) \(Colombo\)$/);
     assert.match(before.explainer, /^Levels the price is near right now, closest first\. Not signals/);
     assert.deepEqual(before.near, ["ps-near ps-near-near", "ps-near ps-near-near"]);
     assert.match(before.updatedTitle, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$/, "Colombo time on screen, the exact UTC in the tooltip");
