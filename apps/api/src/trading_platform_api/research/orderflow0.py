@@ -551,6 +551,29 @@ def _percent(count: int, total: int) -> str:
     return f"{share(count, total) * 100:.3f}%" if total else "n/a"
 
 
+def _ranges(days: Sequence[str]) -> str:
+    """ "2025-07-03 to 2025-07-05, 2025-07-09" from sorted ISO days."""
+    runs: list[list[date]] = []
+    for day in map(date.fromisoformat, days):
+        if runs and (day - runs[-1][1]).days == 1:
+            runs[-1][1] = day
+        else:
+            runs.append([day, day])
+    return ", ".join(str(a) if a == b else f"{a} to {b}" for a, b in runs)
+
+
+def _excluded(
+    entries: Mapping[str, Mapping[str, Any]], source: str
+) -> Iterable[Sequence[Any]]:
+    """Every invalid day, grouped by its reason."""
+    for coin, entry in entries.items():
+        by_reason: dict[str, list[str]] = {}
+        for day, reason in sorted(entry["invalid_days"].items()):
+            by_reason.setdefault(reason, []).append(day)
+        for reason, days in by_reason.items():
+            yield [f"{source} {coin}", len(days), _ranges(days), reason]
+
+
 def _table(head: Sequence[str], rows: Iterable[Sequence[Any]]) -> list[str]:
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     lines += ["| " + " | ".join(str(cell) for cell in row) + " |" for row in rows]
@@ -662,6 +685,11 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             ]
             for coin, e in b.items()
         ),
+    )
+    lines += ["Days excluded as invalid, over checks a) to c):", ""]
+    lines += _table(
+        ["Source, coin", "Days", "Which", "Reason"],
+        [*_excluded(a, "A"), *_excluded(b, "B")] or [["none", 0, "", ""]],
     )
     lines += ["## 3. b) Official cross-checks", ""]
     lines += _table(
@@ -784,6 +812,13 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             for kind, v in e["book_facts"]["levels"].items()
         ),
     )
+    layouts = {
+        ", ".join(f"{name} {kind}" for name, kind in layout.items())
+        for entry in b.values()
+        for layout in entry["book_facts"]["layouts"]
+    }
+    lines += ["Source B order-book file layout (column and type):", ""]
+    lines += [*(f"- {text}" for text in sorted(layouts) or ["not measured"]), ""]
     plan = report["projection"]
     lines += ["## 7. Projection", ""]
     lines += _table(

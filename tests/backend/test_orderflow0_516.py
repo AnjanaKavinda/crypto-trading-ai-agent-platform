@@ -1067,6 +1067,16 @@ def test_a_clean_step_0_passes_both_sources(small: Path) -> None:
     assert report["provenance"]["one_commit"]
 
 
+def test_the_posted_text_lists_excluded_days_and_source_bs_layout(small: Path) -> None:
+    bad = {"valid": False, "reasons": ["MISSING_FILE"]}
+    for day in (3, 4, 5, 9):
+        stored(small, "B", COIN, date(2025, 7, day), **bad)
+    text = step0.to_markdown(step0.build_report(small, COMMIT), "0" * 64)
+    row = "| B BTCUSDT | 4 | 2025-07-03 to 2025-07-05, 2025-07-09 | a) MISSING_FILE |"
+    assert row in text
+    assert "price string" in text  # the measured columns and types
+
+
 def test_days_still_to_do_leave_the_report_incomplete(small: Path) -> None:
     jobs.result_path(small, "A", COIN, date(2025, 7, 2)).unlink()
     report = step0.build_report(small, COMMIT)
