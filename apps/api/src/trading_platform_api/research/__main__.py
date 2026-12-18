@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from trading_platform_api.research import daily_check
+from trading_platform_api.research import daily_check, tick_depth
 from trading_platform_api.research.candles import (
     APPROVED_SPOT_SYMBOLS,
     CandleDataError,
@@ -556,6 +556,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     ofi_study.add_argument("--freeze-sha256", help="sealed: the sha256 posted on #516")
 
+    tick_depth.add_commands(commands)
+
     puller = commands.add_parser(
         "recorder-pull",
         help="Copy verified OF5 recorder summaries from the server over SSH (#699).",
@@ -866,6 +868,8 @@ def main(argv: list[str] | None = None) -> int:
         for item in results:
             print(f"{'READY' if item.ready else 'PROBLEM'} {item.name}: {item.detail}")
         return 0 if all(item.ready for item in results) else 1
+    if args.command in ("tick-coverage", "tick-reduce"):
+        return tick_depth.run_command(args)
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":

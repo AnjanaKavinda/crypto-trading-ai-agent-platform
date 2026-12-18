@@ -1786,6 +1786,34 @@ It writes `freeze-record.json` (code commit, calibration statistics and threshol
 - **Windows:** grid points belong to the UTC date of *t*. No outcome reaches past the window's end, so development never reads 2024.
 - **Valid sealed day:** a sealed day counts as valid when both its bookTicker and kline files were verified.
 
+## Tick-level order-book history (T_DEPTH): coverage and acquisition
+
+Data acquisition only (`owner-answer:full-orderflow-binance-tickdata` on #516): no study, no feature, no signal. This is the only code that uses an exchange key, under the exception in `AGENTS.md` §4.1.
+
+**1. The key** (owner, once). In Binance, create a separate API key with **Enable Reading only** and restrict it to your PC's IP address. Put it in the local `.env` yourself. Never paste it in a chat or an issue.
+
+```
+TRADING_PLATFORM_BINANCE_DATA_API_KEY=
+TRADING_PLATFORM_BINANCE_DATA_API_SECRET=
+```
+
+**2. Coverage** (no file is downloaded):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research tick-coverage --symbols BTCUSDT,XAUUSDT --from 2026-12-01 --to 2026-12-07
+```
+
+- **The key is checked first.** Both commands ask Binance for the key's permissions and refuse unless reading is on, the key is IP-restricted and every trading, withdrawal and transfer permission is present and false. Only the true/false values are printed.
+- **Result:** each symbol and day is `AVAILABLE` (with its size), `NOT_AVAILABLE` or `UNKNOWN` (with the reason). Binance can return a link whose file does not exist, so each link is tested. The report is `research-output/tick-coverage/tick-coverage-<from>-<to>.json`; it never holds a link.
+
+**3. One day** (skeleton):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research tick-reduce --symbol BTCUSDT --day 2026-12-01
+```
+
+It downloads the day, checks its size and reads the whole archive, adds a row to `research-data/futures/tick-depth/manifest.jsonl` (sha256, files inside, their first line), and deletes the raw file. It stops when the download would leave less than 20 GB free. Binance publishes no checksum for these files. Features come later, with the pre-registered study.
+
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
 The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.
