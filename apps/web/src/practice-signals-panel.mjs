@@ -176,11 +176,58 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     box.append(el("b", `Watching, no signal yet (${items.length})`));
     if (state.watchingError) { box.append(el("p", `Not available: ${state.watchingError.message}`, "ps-muted")); return box; }
     if (!state.watching) { box.append(el("p", "Reading…", "ps-muted")); return box; }
+    // No signal selected: the list is shown as a table in the centre, so here it is only its count.
+    if (!state.selected) {
+      box.dataset.collapsed = "true";
+      box.append(el("p", "Shown as a table in the centre while no signal is selected.", "ps-muted"));
+      return box;
+    }
     if (state.watching.stale) box.append(el("p", "Not up to date: the last look is older than two 15m closes.", "ps-warn"));
     const list = el("ul");
     for (const item of items) list.append(el("li", `${item.coin} · price ${item.distance_percent}% ${item.price_is === "AT" ? "at" : item.price_is === "ABOVE" ? "above" : "below"} ${item.level_text} (${item.level_price})${item.could_set_up ? ` — could set up a ${item.could_set_up}` : ""}`));
     if (!items.length) list.append(el("li", "No level near the price right now.", "ps-muted"));
     box.append(list, el("p", `${state.watching.label} ${state.watching.note}`, "ps-muted"));
+    return box;
+  }
+
+  // The watching list as a readable table (owner, 2026-12-18): centre column, no signal selected.
+  // Display only: levels near the price, not signals, not stored.
+  function watchingTable() {
+    const box = el("section", null, "ps-watching-table", { "aria-label": "Watching, no signal yet" });
+    const items = state.watching?.items ?? [];
+    const head = el("div", null, "ps-head");
+    head.append(el("h3", `Watching, no signal yet (${items.length})`, "ps-title"));
+    box.append(head);
+    if (state.watchingError) { box.append(el("p", `Not available: ${state.watchingError.message}`, "ps-muted")); return box; }
+    if (!state.watching) { box.append(el("p", "Reading…", "ps-muted")); return box; }
+    const asOf = typeof state.watching.as_of === "string" ? `${state.watching.as_of.slice(11, 16)} UTC` : "—";
+    if (state.watching.stale) box.append(el("p", "Not up to date: the last look is older than two 15m closes.", "ps-warn"));
+    if (items.length) {
+      const table = el("table", null, "ps-table");
+      const header = el("tr");
+      for (const name of ["Coin", "Level", "Level price", "Price now", "Distance", "Could set up", "Updated"]) header.append(el("th", name, null, { scope: "col" }));
+      const thead = el("thead");
+      thead.append(header);
+      const tbody = el("tbody");
+      for (const item of items) {
+        const where = item.price_is === "AT" ? "at the level" : item.price_is === "ABOVE" ? "above" : "below";
+        const side = item.could_set_up ? el("span", item.could_set_up, `ps-side ps-side-${String(item.could_set_up).toLowerCase()}`) : el("span", "—", "ps-muted");
+        const row = el("tr", null, null, { "data-coin": item.coin });
+        const cell = (content, className) => { const td = el("td", typeof content === "string" ? content : null, className); if (typeof content !== "string") td.append(content); return td; };
+        row.append(cell(item.coin), cell(item.level_text ?? item.level_name ?? "—"), cell(item.level_price ?? "—", "ps-num"), cell(item.price ?? "—", "ps-num"),
+          cell(`${item.distance_percent ?? "—"}% ${where}`, "ps-num"), cell(side), cell(asOf, "ps-muted"));
+        tbody.append(row);
+      }
+      table.append(thead, tbody);
+      const scroll = el("div", null, "ps-table-scroll");
+      scroll.append(table);
+      box.append(scroll);
+    } else {
+      box.append(el("p", "No level near the price right now.", "ps-muted"));
+    }
+    const missing = Object.entries(state.watching.unavailable ?? {});
+    if (missing.length) box.append(el("p", `Not read: ${missing.map(([coin, reason]) => `${coin} (${typeof reason === "string" ? reason.slice(0, 80) : "no reason given"})`).join(", ")}.`, "ps-muted"));
+    box.append(el("p", `${state.watching.label} ${state.watching.note}`, "ps-muted"));
     return box;
   }
 
@@ -279,7 +326,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const middle = el("section", null, "ps-col ps-detail", { "aria-label": "Selected signal" });
     const side = el("section", null, "ps-col ps-side-col", { "aria-label": "Strength, sizing and decision" });
     if (!state.selected) {
-      middle.append(el("p", "Select a signal to see its plan, the reasons for its stars and a safe size.", "ps-state", { "data-state": "none-selected" }));
+      middle.append(el("p", "Select a signal to see its plan, the reasons for its stars and a safe size.", "ps-state", { "data-state": "none-selected" }), watchingTable());
       return [middle, side];
     }
     if (state.detailError) { middle.append(el("p", `This signal could not be read: ${state.detailError.message}`, "ps-state", { "data-state": "error" })); return [middle, side]; }
@@ -409,7 +456,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function render() {
     const [middle, side] = detailColumns();
     const grid = el("div", null, "ps-grid");
-    grid.append(listColumn(), middle, side);
+    // No signal selected: the right column has nothing to show, so the centre (the watching table) takes its width too.
+    if (state.selected) grid.append(listColumn(), middle, side);
+    else { middle.classList.add("is-wide"); grid.append(listColumn(), middle); }
     root.replaceChildren(grid, recordSection());
     for (const holder of root.querySelectorAll(".ps-minichart-holder")) drawMini(holder);
     renderMenu();
