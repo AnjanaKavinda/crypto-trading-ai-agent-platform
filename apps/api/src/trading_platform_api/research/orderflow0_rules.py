@@ -25,7 +25,7 @@ from pathlib import Path
 
 STUDY_ID = "futures-orderflow-full-v1"
 PREREG_PATH = Path("docs/research/data/orderflow-full-v1-prereg.md")
-PREREG_SHA256 = "b0d76f988682118e873f40da96e08cfc472c17e30eaa16a0d3d6b249057ede5e"  # pragma: allowlist secret
+PREREG_SHA256 = "dd6cc88197290347ba2f0a23175095c5507f582a6930477e5aaadb59a100352e"  # pragma: allowlist secret
 THRESHOLDS_SHA256 = "0a4bd31be4851effec7e09680844bc534217ac6f9692d54291f1163596ef2ef2"  # pragma: allowlist secret
 
 THRESHOLDS: dict[str, str] = {
@@ -176,6 +176,12 @@ def check_rules(path: Path = PREREG_PATH) -> None:
         C1.get(name) != Decimal(value) for name, value in C1_THRESHOLDS.items()
     ):
         raise Step0Error("THRESHOLDS_CHANGED: not Clarification 1's approved values")
+    if (
+        thresholds_sha256(C2_CONSTANTS) != C2_SHA256
+        or B_SAMPLE_FIRST.isoformat() != C2_CONSTANTS["b_sample_first_day"]
+        or str(B_SAMPLE_EVERY) != C2_CONSTANTS["b_sample_every_days"]
+    ):
+        raise Step0Error("SAMPLE_RULE_CHANGED: not Clarification 2's approved rule")
     try:
         text = path.read_bytes().replace(b"\r\n", b"\n")
     except OSError:
@@ -463,3 +469,113 @@ def recorder_state(counted_days: int, disagreeing: int) -> str:
         return CANNOT_RUN_2G
     bad = share(disagreeing, counted_days) > C1["recorder_disagree_days_max"]
     return FAILS if bad else CORROBORATED
+
+
+# ---- Clarification 2 (2026-12-18) ------------------------------------------------
+#
+# ``claude-note:full-orderflow-clarification-2`` (#516, issuecomment-7836525574),
+# approved in ``owner-answer:full-orderflow-clarification-2``
+# (issuecomment-7836809598) and appended to the committed text. Source B only:
+# step 0 runs check a) on a dated sample; step 1 runs it on every day. Source A,
+# every threshold and checks b), c) and d) are unchanged.
+
+C2_SOURCE = (
+    "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
+    "issues/516#issuecomment-7836525574"
+)
+C2_CONSTANTS: dict[str, str] = {
+    "b_sample_first_day": "2025-07-01",  # 1a: counted from this UTC day
+    "b_sample_every_days": "5",  # 1a: every 5th day (each weekday in turn)
+}
+C2_SHA256 = "b8ecb3a4b82d417b91e83b7904aa1d98f0855ad0ce7990ea957dcf5c15e19875"  # pragma: allowlist secret
+B_SAMPLE_FIRST = date(2025, 7, 1)
+B_SAMPLE_EVERY = 5
+PROVISIONAL = "provisional (sample)"  # 1d: how the report marks PASS and LIMITED
+C2_NOTE = (
+    "Source B's check a) ran on every 5th UTC day from 2025-07-01. A FAIL is"
+    " final. PASS and LIMITED are provisional: step 1 applies the same check and"
+    " thresholds to every calibration and development day and writes the final"
+    " label before any outcome exists and before the freeze."
+)
+C2_READINGS = (
+    "1a) The sample is the date grid inside each coin's own source B windows"
+    " (XAUUSDT: the same dates, in its later windows).",
+    "1c) The 1st and 15th of each month are read as well, for checks b) and c)"
+    " only: one that is not a sample day does not count towards the label of a).",
+    "1d) Source B's outcome is marked provisional whenever it is PASS or LIMITED,"
+    " since it rests on the sampled check a). FAIL, STOP and INCOMPLETE are not.",
+    "Resume) A source B day finished before the restart is kept: it counts if it"
+    " is a sample day or a 1st / 15th, and is otherwise reported as a count only"
+    " and used for nothing.",
+)
+
+
+def in_b_sample(day: date) -> bool:
+    """1a: every 5th UTC day counted from 2025-07-01."""
+    return day >= B_SAMPLE_FIRST and (day - B_SAMPLE_FIRST).days % B_SAMPLE_EVERY == 0
+
+
+def b_sample_days(coin: str) -> list[date]:
+    """The days of source B's windows on which step 0 runs check a)."""
+    return [day for day in window_days("B", coin) if in_b_sample(day)]
+
+
+def b_run_days(coin: str) -> list[date]:
+    """Every source B day step 0 reads: the sample for a), and the 1st and
+    15th of each month for b) and c) (1c)."""
+    return sorted({*b_sample_days(coin), *sample_days(coin)})
+
+
+def is_provisional(label: str) -> bool:
+    """1d: PASS and LIMITED from the sample are provisional; FAIL is final."""
+    return label in (PASS, LIMITED)
+
+
+# ---- worker -> coin assignment ----------------------------------------------------
+#
+# Which coins a worker reads. It splits the workload and nothing else: every
+# result is stored per source, coin and day, and no rule, threshold, day list or
+# label reads the assignment. Two workers must never run the same source and
+# coin at once; an assignment that names each coin exactly once prevents that.
+
+STEP0_PAIRS = PAIRS  # step 0 keeps the pairs its running pass started on
+BALANCED_PAIRS: tuple[tuple[str, ...], ...] = (
+    ("BTCUSDT", "AVAXUSDT"),
+    ("ETHUSDT", XAU),
+    ("SOLUSDT", "DOGEUSDT"),
+    ("BNBUSDT", "ADAUSDT"),
+    ("XRPUSDT", "LINKUSDT"),
+)  # no worker holds both BTC and ETH, the two largest
+ASSIGNMENTS = {"step0": STEP0_PAIRS, "balanced": BALANCED_PAIRS}
+WORKERS = 5
+
+
+def default_pairs(step: int) -> tuple[Sequence[str], ...]:
+    """Step 0: the pairs its pass runs on. Step 1 onward: the balanced pairs."""
+    return STEP0_PAIRS if step == 0 else BALANCED_PAIRS
+
+
+def worker_pairs(text: str | None, step: int = 0) -> tuple[Sequence[str], ...]:
+    """The assignment to use: the step's default, a named one (``step0``,
+    ``balanced``) or a custom one such as
+    ``BTCUSDT+AVAXUSDT,ETHUSDT+XAUUSDT,SOLUSDT+DOGEUSDT,BNBUSDT+ADAUSDT,XRPUSDT+LINKUSDT``:
+    five workers, every study coin exactly once."""
+    if not text:
+        return default_pairs(step)
+    if text.strip().lower() in ASSIGNMENTS:
+        return ASSIGNMENTS[text.strip().lower()]
+    groups = tuple(
+        tuple(coin.strip().upper() for coin in group.split("+") if coin.strip())
+        for group in text.split(",")
+    )
+    named = [coin for group in groups for coin in group]
+    if (
+        len(groups) != WORKERS
+        or any(not group for group in groups)
+        or sorted(named) != sorted(COINS)
+    ):
+        raise Step0Error(
+            "--pairs needs five workers that name every study coin exactly once"
+            " (or 'step0' or 'balanced')"
+        )
+    return groups

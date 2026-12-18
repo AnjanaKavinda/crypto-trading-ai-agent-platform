@@ -156,6 +156,9 @@ def window_table(
         excluded = sum(rules.a_excluded(day) for day in days) if source == "A" else 0
         if excluded:  # Clarification 1a
             days = [day for day in days if not rules.a_excluded(day)]
+        window = len(days)
+        if source == "B":  # Clarification 2, 1a and 1d: the sample days only
+            days = [day for day in days if rules.in_b_sample(day)]
         done = [day for day in days if day in results]
         valid = sum(day not in invalid for day in done)
         complete = len(done) == len(days)
@@ -168,6 +171,11 @@ def window_table(
             "label": label,
             "excluded_by_rule": excluded,
         }
+        if source == "B":
+            table[name] |= {
+                "window_days": window,
+                "provisional": rules.is_provisional(label),
+            }
     return table, rules.worst(labels)
 
 
@@ -559,9 +567,10 @@ def projection(root: Path, coverage: Mapping[str, Any]) -> dict[str, Any]:
                 seconds.setdefault((source, coin), average)
 
     def wall(remaining_only: bool) -> str | None:
-        """Days for the slowest of the five workers; None when not measured."""
+        """Days for the slowest of the five workers; None when not measured.
+        Step 0 on its own pairs; steps 1 to 4 on their default, the balanced pairs."""
         slowest = Decimal(0)
-        for pair in rules.PAIRS:
+        for pair in rules.default_pairs(0 if remaining_only else 1):
             total = Decimal(0)
             for coin in pair:
                 for source in ("A", "B"):
@@ -570,7 +579,11 @@ def projection(root: Path, coverage: Mapping[str, Any]) -> dict[str, Any]:
                     if (source, coin) not in seconds:
                         return None
                     days = len(rules.window_days(source, coin))
-                    if remaining_only:
+                    if remaining_only and source == "B":  # Clarification 2
+                        run = set(rules.b_run_days(coin))
+                        done = load_results(root, source, coin)
+                        days = len(run) - sum(day in run for day in done)
+                    elif remaining_only:
                         days -= len(load_results(root, source, coin))
                     total += days * seconds[source, coin]
             slowest = max(slowest, total)
@@ -583,7 +596,14 @@ def projection(root: Path, coverage: Mapping[str, Any]) -> dict[str, Any]:
         "steps_1_to_4_days": later,
         "limit_days": str(T["step_days_max"]),
         "over_limit": None if later is None else Decimal(later) > T["step_days_max"],
-        "note": "Five workers of two coins. Steps 1 to 4 read every window day once,"
+        "workers": {
+            "step_0": [list(pair) for pair in rules.default_pairs(0)],
+            "steps_1_to_4": [list(pair) for pair in rules.default_pairs(1)],
+        },
+        "note": "Five workers of two coins (step 0 on the pairs its pass started on;"
+        " steps 1 to 4 on the balanced pairs, so no worker holds both BTC and"
+        " ETH). The assignment changes workload only, never a rule or a label."
+        " Steps 1 to 4 read every window day once,"
         " so step 0's measured time per coin-day is used; their own computing,"
         " mark prices and funding are not included. Coins not measured yet use"
         " their source's average.",
@@ -599,11 +619,20 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
     recorder = recorder_second_source(root)  # Clarification 1, 2g
     sources: dict[str, dict[str, Any]] = {"A": {}, "B": {}}
     commits = set()
+    by_source: dict[str, set[str]] = {name: set() for name in ("A", "B", "D", "R")}
     for coin in rules.COINS:
-        a, b = load_results(root, "A", coin), load_results(root, "B", coin)
-        commits |= {r["code_commit"] for r in (*a.values(), *b.values())}
-        commits |= {r["code_commit"] for r in load_results(root, "D", coin).values()}
-        commits |= {r["code_commit"] for r in load_results(root, "R", coin).values()}
+        a, every_b = load_results(root, "A", coin), load_results(root, "B", coin)
+        for name, found in (("A", a), ("B", every_b)):
+            by_source[name] |= {r["code_commit"] for r in found.values()}
+        for name in ("D", "R"):
+            found = load_results(root, name, coin)
+            by_source[name] |= {r["code_commit"] for r in found.values()}
+        commits = set().union(*by_source.values())
+        # Clarification 2: a source B day that is neither a sample day nor a
+        # 1st / 15th (finished before the restart) is counted and used for nothing.
+        run = set(rules.b_run_days(coin))
+        b = {day: result for day, result in every_b.items() if day in run}
+        other_b = sorted(day for day in every_b if day not in run)
         bad_a, bad_b = invalid_days(a, b)
         for day in rules.window_days("A", coin):  # Clarification 1a
             if rules.a_excluded(day):
@@ -664,8 +693,15 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
                 "d": FAIL if truth["drops_source_b"] else truth["label"],
             }
             known = _total(b.values(), "known_seconds")
+            outcome = rules.worst(labels.values())
             sources["B"][coin] = {
-                "outcome": rules.worst(labels.values()),
+                "outcome": outcome,
+                "provisional": rules.is_provisional(outcome),  # Clarification 2, 1d
+                "sample_days": len(rules.b_sample_days(coin)),
+                "other_days_done": len(other_b),
+                "other_days_done_range": [
+                    d.isoformat() for d in (other_b[:1] + other_b[-1:])
+                ],
                 "labels": labels,
                 "windows": table,
                 "first": min(b).isoformat() if b else None,
@@ -735,6 +771,14 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
             "recorder": recorder,
             "recorder_note": rules.RECORDER_NOTE,
         },
+        "clarification_2": {
+            "source": rules.C2_SOURCE,
+            "note": rules.C2_NOTE,
+            "constants": rules.C2_CONSTANTS,
+            "constants_sha256": rules.C2_SHA256,
+            "provisional_mark": rules.PROVISIONAL,
+            "readings": list(rules.C2_READINGS),
+        },
         "readings": list(rules.READINGS),
         "coverage": coverage,
         "sources": sources,
@@ -749,6 +793,9 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
             "code_commit": commit,
             "result_commits": sorted(commits),
             "one_commit": commits <= {commit},
+            "commits_by_source": {
+                name: sorted(found) for name, found in by_source.items()
+            },
             "prereg_sha256": rules.PREREG_SHA256,
             "thresholds_sha256": rules.THRESHOLDS_SHA256,
             "thresholds": rules.THRESHOLDS,
@@ -818,7 +865,12 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 " ".join(
                     f"{k}:{v}" for k, v in a.get(coin, {"labels": {}})["labels"].items()
                 ),
-                report["outcomes"]["B"][coin],
+                report["outcomes"]["B"][coin]
+                + (
+                    f", {rules.PROVISIONAL}"
+                    if b.get(coin, {}).get("provisional")
+                    else ""
+                ),
                 " ".join(
                     f"{k}:{v}" for k, v in b.get(coin, {"labels": {}})["labels"].items()
                 ),
@@ -826,6 +878,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             for coin in rules.COINS
         ),
     )
+    lines += [f"Source B: {report['clarification_2']['note']}", ""]
     lines += [
         f"Usable coins: {report['usable_coins']} (at least 6 needed a source).",
         "",
@@ -863,10 +916,14 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             [
                 f"{source} {coin}",
                 name,
-                w["days"],
+                f"{w['days']} sampled of {w['window_days']}"
+                if "window_days" in w
+                else w["days"],
                 w["processed"],
                 w["valid"],
-                w["label"],
+                f"{w['label']}, {rules.PROVISIONAL}"
+                if w.get("provisional")
+                else w["label"],
             ]
             for source, entries in (("A", a), ("B", b))
             for coin, entry in entries.items()
@@ -1077,10 +1134,70 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f" `{proof['thresholds_sha256']}`; Clarification 1 thresholds sha256"
         f" `{report['clarification_1']['thresholds_sha256']}`",
         f"- Manifest sha256 `{proof['manifest_sha256']}`",
+        "- Code commit of the results, by source: "
+        + "; ".join(
+            f"{name} {', '.join(f'`{c}`' for c in found) or 'none'}"
+            for name, found in proof["commits_by_source"].items()
+        ),
         "",
     ]
     lines += clarification_markdown(report, a, b)
+    lines += clarification_2_markdown(report, b)
     return "\n".join(lines)
+
+
+def clarification_2_markdown(
+    report: Mapping[str, Any], b: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """Section 11 of the posted text: source B's sample and what is provisional."""
+    c2 = report["clarification_2"]
+    names = ("calibration", "development", "sealed")
+    lines = [
+        "## 11. Clarification 2 (2026-12-18)",
+        "",
+        f"Approved text: {c2['source']}. {c2['note']}",
+        "",
+        "Source B, check a): sample days valid / read / in the sample, per window:",
+        "",
+    ]
+    lines += _table(
+        [
+            "B coin",
+            *names,
+            "Sample days",
+            "Label a)",
+            "Outcome",
+            "Other days done (not used)",
+        ],
+        (
+            [
+                coin,
+                *(
+                    "{valid} / {processed} / {days}".format(**entry["windows"][name])
+                    for name in names
+                ),
+                entry["sample_days"],
+                entry["labels"]["a"]
+                + (
+                    f", {c2['provisional_mark']}"
+                    if rules.is_provisional(entry["labels"]["a"])
+                    else ""
+                ),
+                entry["outcome"]
+                + (f", {c2['provisional_mark']}" if entry["provisional"] else ""),
+                f"{entry['other_days_done']}"
+                + (
+                    f" ({' to '.join(entry['other_days_done_range'])})"
+                    if entry["other_days_done"]
+                    else ""
+                ),
+            ]
+            for coin, entry in b.items()
+        ),
+    )
+    lines += ["How Clarification 2 was read:", ""]
+    lines += [*(f"- {text}" for text in c2["readings"]), ""]
+    return lines
 
 
 def clarification_markdown(
@@ -1253,6 +1370,12 @@ def add_command(commands: Any) -> None:
     )
     chosen = step.add_mutually_exclusive_group()
     chosen.add_argument("--worker", type=int, choices=range(1, 6), help="run: a pair")
+    step.add_argument(
+        "--pairs",
+        help="run, with --worker: which coins each worker reads. 'step0' (the"
+        " default here), 'balanced', or five '+'-joined groups separated by"
+        " commas. Workload only: it changes no rule, day or label",
+    )
     chosen.add_argument("--coins", help="run: comma-separated coins")
     step.add_argument(
         "--max-days", type=int, help="run: new days a coin, then stop (to measure)"
@@ -1276,7 +1399,10 @@ def _separate(root: Path, other: Path) -> None:
 
 
 def run_stage(args: argparse.Namespace, root: Path, commit: str) -> int:
-    coins = rules.PAIRS[args.worker - 1] if args.worker else rules.coins_of(args.coins)
+    if args.pairs and not args.worker:
+        raise Step0Error("--pairs is only used with --worker")
+    pairs = rules.worker_pairs(args.pairs)  # step 0's default: its running pairs
+    coins = pairs[args.worker - 1] if args.worker else rules.coins_of(args.coins)
     if args.source is None:
         raise Step0Error("--stage run needs --source A, B, D or R")
     if args.max_days is not None and args.max_days < 1:
@@ -1309,6 +1435,8 @@ def run_stage(args: argparse.Namespace, root: Path, commit: str) -> int:
         elif not covers(coverage, args.source, coin):
             print(f"{args.source} {coin}: not covered, skipped")
             continue
+        elif args.source == "B":  # Clarification 2: the sample, and the 1st and 15th
+            days = rules.b_run_days(coin)
         else:
             days = rules.window_days(args.source, coin)
         for day, result in jobs.run_days(
