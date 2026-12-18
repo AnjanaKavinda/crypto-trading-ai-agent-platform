@@ -20,8 +20,9 @@ export const XAU_NOTE = "Binance gold perpetual, 24/7, funding — not broker sp
 
 const base = (symbol) => String(symbol).replace(/USDT$/, "");
 
-// spotSymbols: [{ instrument_id, symbol }] from /symbols; watch: readWatchlist() entries.
-export function symbolRows({ spotSymbols = [], watch = null } = {}) {
+// spotSymbols: [{ instrument_id, symbol }] from /symbols; watch: readWatchlist() entries;
+// deskPerps: deskPerpsView() of GET /api/research/futures/desk-perps (#762), or null.
+export function symbolRows({ spotSymbols = [], watch = null, deskPerps = null } = {}) {
   const spot = spotSymbols.map((item) => {
     const entry = watch?.find((candidate) => candidate.symbol === item.symbol) ?? null;
     const change = entry?.snapshot ? change24h(entry.snapshot) : null;
@@ -53,6 +54,21 @@ export function symbolRows({ spotSymbols = [], watch = null } = {}) {
     price: null, exactPrice: null, change: null, direction: null,
     note: PERP_NOTE,
   }));
+  // #762: the validated added perpetuals, after today's rows, shaped like the XAUUSDT row
+  // (no Spot instrument). Hidden ones are not listed anywhere.
+  const taken = new Set(perps.map((row) => row.key));
+  const added = (deskPerps?.instruments ?? []).map((item) => ({
+    key: `${base(item.symbol)}-USDT-PERP`,
+    venue: "perp",
+    market: "futures",
+    instrumentId: null,
+    symbol: item.symbol,
+    pair: `${base(item.symbol)}-USDT PERP`,
+    venueLabel: "BINANCE USDⓈ-M",
+    status: "Research data",
+    price: null, exactPrice: null, change: null, direction: null,
+    note: PERP_NOTE,
+  })).filter((row) => !taken.has(row.key));
   const gold = [{
     key: "XAU-USDT-PERP",
     venue: "gold",
@@ -76,7 +92,7 @@ export function symbolRows({ spotSymbols = [], watch = null } = {}) {
     price: null, exactPrice: null, change: null, direction: null,
     note: GOLD_NOTE,
   }];
-  return [...spot, ...perps, ...gold];
+  return [...spot, ...perps, ...added, ...gold];
 }
 
 const normalise = (text) => String(text ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");

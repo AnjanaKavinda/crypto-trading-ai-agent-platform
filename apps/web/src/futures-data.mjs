@@ -47,6 +47,32 @@ async function get(fetcher, path) {
 }
 
 export const readFuturesSymbols = (fetcher = globalThis.fetch) => get(fetcher, "/symbols");
+
+// #762 (owner request 2026-12-18): the perpetuals added to the symbol picker.
+// GET /api/research/futures/desk-perps lists those whose files all validate
+// ("instruments") and why the others are hidden ("hidden"), with their own
+// order_flow block (the recorder does not record them; DOGEUSDT included,
+// whatever its older /futures/{symbol} block says). null when it cannot be read:
+// the picker then keeps today's rows and adds nothing.
+export const DESK_PERP_SYMBOLS = Object.freeze(["DOGEUSDT", "ADAUSDT", "LINKUSDT", "AVAXUSDT"]);
+export function deskPerpsView(body) {
+  if (!body || !Array.isArray(body.instruments) || !Array.isArray(body.hidden)) return null;
+  const seen = new Set();
+  const instruments = body.instruments.filter((item) => item?.shown === true && DESK_PERP_SYMBOLS.includes(item.symbol) && !seen.has(item.symbol) && seen.add(item.symbol))
+    .map((item) => ({
+      symbol: item.symbol,
+      orderFlow: item.order_flow && typeof item.order_flow.recorded === "boolean"
+        ? { recorded: item.order_flow.recorded, reason: typeof item.order_flow.reason === "string" ? item.order_flow.reason.slice(0, 200) : null }
+        : { recorded: false, reason: "ORDER_FLOW_NOT_RECORDED" },
+    }));
+  const hidden = body.hidden.filter((item) => DESK_PERP_SYMBOLS.includes(item?.symbol) && !seen.has(item.symbol))
+    .map((item) => ({ symbol: item.symbol, code: FUTURES_CODES.includes(item.code) ? item.code : null, reason: typeof item.reason === "string" ? item.reason.slice(0, 300) : null }));
+  return { instruments, hidden };
+}
+export async function readDeskPerps(fetcher = globalThis.fetch) {
+  const read = await get(fetcher, "/desk-perps");
+  return read.error ? null : deskPerpsView(read.body);
+}
 export function readFutures(fetcher, symbol, interval, limit = FUTURES_LIMIT) {
   return get(fetcher, `/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(interval)}&limit=${limit}`);
 }
