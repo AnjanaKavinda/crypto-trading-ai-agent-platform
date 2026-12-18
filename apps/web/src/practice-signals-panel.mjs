@@ -7,9 +7,28 @@ import {
   CHOICES, PART_NAMES, PRACTICE_SETUPS, PRACTICE_TIMEFRAMES, ago, chartCoverage, contextCandles, decimal, engineNote, isActive, isS4, labelTone,
   listItems, loadPractice, notServed, outcomeText, practiceApi, recordRow, savePractice, starsView, statusText,
 } from "./practice-signals.mjs";
+import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const REFRESH_MS = 60_000;
+// U2 (owner-answer:desk-live-updates): everything in the panel is read again a
+// minute after each 15m close (1h and 4h closes are 15m closes too) and when the
+// tab is shown again, while the panel is in use and the page is visible.
+const AFTER_CLOSE_MS = 60_000;
+const FOCUS_MIN_GAP_MS = 30_000;
+const TICK_MS = 15_000;
+const CHECKS = Object.freeze([["15m", 15], ["1h", 60], ["4h", 240]]);
+// Nearness from the served distance in 1h ATRs (owner, 2026-12-18).
+export function nearness(distanceAtr) {
+  const value = Number(distanceAtr);
+  if (distanceAtr === null || distanceAtr === undefined || distanceAtr === "" || !Number.isFinite(value)) return null;
+  const atr = Math.abs(value);
+  return atr <= 0.25 ? "Very close" : atr <= 0.5 ? "Close" : atr <= 1 ? "Near" : null;
+}
+// Closest first by the served distance in ATRs; items without one last, in served order.
+export function byNearness(items) {
+  const key = (item) => { const v = Math.abs(Number(item.distance_atr_1h)); return item.distance_atr_1h === null || item.distance_atr_1h === undefined || !Number.isFinite(v) ? Infinity : v; };
+  return items.map((item, index) => ({ item, index })).sort((a, b) => key(a.item) - key(b.item) || a.index - b.index).map(({ item }) => item);
+}
 
 export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind(globalThis), storage = globalThis.localStorage, chart = () => null, onChange = () => {}, now = () => Date.now(), liveOn = () => false }) {
   const root = document.getElementById("practice-signals");
@@ -39,29 +58,43 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return box;
   };
   const label = (text) => el("span", text, `ps-label ps-label-${labelTone(text)}`);
+  // A served UTC time shown in Colombo time, the exact UTC in its tooltip.
+  const when = (iso) => el("span", localTime(iso, now()) ?? "—", null, { title: utcTitle(iso) });
   const save = (next) => { settings = next; savePractice(storage, settings); };
 
   // ---- loading ----
-  async function loadList() {
+  // A background re-read never redraws under the owner's cursor (a field in the panel
+  // is focused): it waits until the focus leaves the panel.
+  let pending = false;
+  const typing = () => { const active = document.activeElement; return Boolean(active && root.contains(active) && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)); };
+  const paint = (background) => { if (background && typing()) { pending = true; return; } render(); };
+  root.addEventListener("focusout", () => { setTimeout(() => { if (pending && !typing()) { pending = false; render(); } }, 0); });
+
+  async function loadList(background = false) {
     try {
       state.body = await api.list(settings.filter);
       state.error = null;
+      state.listStaleError = null;
     } catch (error) {
-      state.error = error;
-      state.body = null;
+      // A failed background re-read keeps the list shown, marked not up to date with the reason.
+      if (background && state.body) state.listStaleError = error;
+      else { state.error = error; state.body = null; }
     }
-    render();
+    paint(background);
     onChange();
   }
-  async function loadSide() {
+  async function loadSide(background = false) {
     const [record, watching] = await Promise.allSettled([api.trackRecord(), api.watching()]);
-    state.record = record.status === "fulfilled" ? record.value : null;
-    state.recordError = record.status === "rejected" ? record.reason : null;
-    state.watching = watching.status === "fulfilled" ? watching.value : null;
-    state.watchingError = watching.status === "rejected" ? watching.reason : null;
-    render();
+    // A failed background re-read keeps what is shown, marked not up to date with the reason.
+    const keep = (result, shown) => background && result.status === "rejected" && shown;
+    if (keep(record, state.record)) state.recordStaleError = record.reason;
+    else { state.record = record.status === "fulfilled" ? record.value : null; state.recordError = record.status === "rejected" ? record.reason : null; state.recordStaleError = null; }
+    if (keep(watching, state.watching)) state.watchingStaleError = watching.reason;
+    else { state.watching = watching.status === "fulfilled" ? watching.value : null; state.watchingError = watching.status === "rejected" ? watching.reason : null; state.watchingStaleError = null; }
+    state.sideReadAt = now();
+    paint(background);
   }
-  async function loadDetail() {
+  async function loadDetail(background = false) {
     const id = state.selected;
     if (!id) return;
     try {
@@ -69,16 +102,20 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       if (state.selected !== id) return;
       state.detail = body.signal;
       state.detailError = null;
-      state.context = null;
+      // A background re-read keeps the mini chart's extra candles (same signal).
+      if (!background) state.context = null;
       // More candles around the signal for its mini chart: Binance public
       // candles, only while the live view is on (display only, not evidence).
-      if (liveOn() && !isS4(body.signal)) void loadContext(body.signal, id);
+      if (!background && liveOn() && !isS4(body.signal)) void loadContext(body.signal, id);
     } catch (error) {
       if (state.selected !== id) return;
+      // A failed background re-read keeps what is shown (stale, said in the stamp), never blanks it.
+      if (background && state.detail) { state.detailStaleError = error; paint(background); return; }
       state.detail = null;
       state.detailError = error;
     }
-    render();
+    state.detailStaleError = null;
+    paint(background);
   }
   async function loadContext(signal, id) {
     const candles = await contextCandles(fetcher, signal, now());
@@ -86,7 +123,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     state.context = candles;
     render();
   }
-  const refresh = async () => { await loadList(); void loadSide(); if (state.selected) void loadDetail(); };
+  let lastRead = null;
+  const refresh = async (background = false) => { lastRead = now(); await loadList(background); void loadSide(background); if (state.selected) void loadDetail(background); };
 
   function open(id) {
     state.selected = id;
@@ -200,22 +238,25 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     box.append(head);
     if (state.watchingError) { box.append(el("p", `Not available: ${state.watchingError.message}`, "ps-muted")); return box; }
     if (!state.watching) { box.append(el("p", "Reading…", "ps-muted")); return box; }
-    const asOf = typeof state.watching.as_of === "string" ? `${state.watching.as_of.slice(11, 16)} UTC` : "—";
+    // U2: what this table is, in one line (owner, 2026-12-18).
+    box.append(el("p", "Levels the price is near right now, closest first. Not signals: a signal appears only if a setup's rules pass at a candle close, costs included.", "ps-explainer"));
     if (state.watching.stale) box.append(el("p", "Not up to date: the last look is older than two 15m closes.", "ps-warn"));
+    if (state.watchingStaleError) box.append(el("p", `Not up to date: the last re-read failed (${state.watchingStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
     if (items.length) {
       const table = el("table", null, "ps-table");
       const header = el("tr");
-      for (const name of ["Coin", "Level", "Level price", "Price now", "Distance", "Could set up", "Updated"]) header.append(el("th", name, null, { scope: "col" }));
+      for (const name of ["Coin", "Level", "Level price", "Price now", "Distance", "Nearness", "Could set up", "Updated"]) header.append(el("th", name, null, { scope: "col", ...(name === "Nearness" ? { title: "Distance in 1h ATRs: Very close ≤ 0.25, Close ≤ 0.5, Near ≤ 1.0" } : {}) }));
       const thead = el("thead");
       thead.append(header);
       const tbody = el("tbody");
-      for (const item of items) {
+      for (const item of byNearness(items)) {
         const where = item.price_is === "AT" ? "at the level" : item.price_is === "ABOVE" ? "above" : "below";
         const side = item.could_set_up ? el("span", item.could_set_up, `ps-side ps-side-${String(item.could_set_up).toLowerCase()}`) : el("span", "—", "ps-muted");
         const row = el("tr", null, null, { "data-coin": item.coin });
+        const nearCell = (entry) => { const near = nearness(entry.distance_atr_1h); const td = el("td", near ?? "—", near ? `ps-near ps-near-${near.toLowerCase().replace(" ", "-")}` : "ps-muted", { title: entry.distance_atr_1h === undefined || entry.distance_atr_1h === null ? "distance in ATRs not served" : `${entry.distance_atr_1h} × 1h ATR` }); return td; };
         const cell = (content, className) => { const td = el("td", typeof content === "string" ? content : null, className); if (typeof content !== "string") td.append(content); return td; };
         row.append(cell(item.coin), cell(item.level_text ?? item.level_name ?? "—"), cell(item.level_price ?? "—", "ps-num"), cell(item.price ?? "—", "ps-num"),
-          cell(`${item.distance_percent ?? "—"}% ${where}`, "ps-num"), cell(side), cell(asOf, "ps-muted"));
+          cell(`${item.distance_percent ?? "—"}% ${where}`, "ps-num"), nearCell(item), cell(side), cell(when(state.watching.as_of), "ps-muted"));
         tbody.append(row);
       }
       table.append(thead, tbody);
@@ -234,9 +275,12 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function listColumn() {
     const column = el("section", null, "ps-col ps-list", { "aria-label": "Practice signals list" });
     const head = el("div", null, "ps-head");
-    const updated = state.body?.engine?.updated_at ? ` · updated ${state.body.engine.updated_at.slice(11, 16)} UTC` : "";
-    head.append(el("h3", "Signals", "ps-title"), el("span", `${state.body ? `${state.body.coins?.length ?? 0} coins` : ""}${updated}`, "ps-muted"));
-    column.append(head);
+    const updatedAt = state.body?.engine?.updated_at;
+    const meta = el("span", state.body ? `${state.body.coins?.length ?? 0} coins` : "", "ps-muted");
+    if (updatedAt) meta.append(" · updated ", when(updatedAt), " (Colombo)");
+    head.append(el("h3", "Signals", "ps-title"), meta);
+    column.append(head, nextChecks());
+    if (state.listStaleError) column.append(el("p", `Not up to date: the last re-read failed (${state.listStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
     if (state.error) {
       const text = notServed(state.error)
         ? "Practice signals are not served by the running API yet: it was started before #760. They appear after the API is rebuilt (owner action)."
@@ -334,7 +378,10 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (!s) { middle.append(el("p", "Reading the signal…", "ps-state", { "data-state": "loading" })); return [middle, side]; }
     const head = el("div", null, "ps-head");
     head.append(el("h3", `${s.coin} PERP · ${s.timeframe} · ${s.setup} ${s.setup_name}`, "ps-title"), label(s.label));
-    middle.append(head, el("p", `${s.side} · ${statusText(s.status)}${s.outcome ? ` · ${outcomeText(s)}` : ""} · signal candle closed ${String(s.candle_close_time).replace("T", " ").slice(0, 16)} UTC`, "ps-muted"));
+    const closed = el("p", `${s.side} · ${statusText(s.status)}${s.outcome ? ` · ${outcomeText(s)}` : ""} · signal candle closed `, "ps-muted");
+    closed.append(when(s.candle_close_time), " (Colombo)");
+    middle.append(head, closed);
+    if (state.detailStaleError) middle.append(el("p", `Not up to date: the last re-read failed (${state.detailStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
     if (isS4(s)) {
       middle.append(el("p", s.stars_note ?? "Not scored.", "ps-muted"),
         el("p", `Entry ${s.plan?.entry ?? "—"} · stop ${s.plan?.stop ?? "—"} · ${s.plan?.target_text ?? "exit by rule"} · costs ${s.costs?.round_trip_percent ?? "—"}% round trip (funding included).`),
@@ -404,7 +451,11 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const dHead = el("div", null, "ps-head");
     dHead.append(el("h4", "My decision"), el("span", "· recorded before the outcome is known", "ps-muted"));
     decision.append(dHead);
-    if (s.decision) decision.append(el("p", `Recorded: ${choiceText(s.decision.choice)} at ${String(s.decision.decided_at).replace("T", " ").slice(0, 16)} UTC${s.decision.reason ? ` — "${s.decision.reason}"` : ""}`, "ps-recorded"));
+    if (s.decision) {
+      const recorded = el("p", `Recorded: ${choiceText(s.decision.choice)} at `, "ps-recorded");
+      recorded.append(when(s.decision.decided_at), ` (Colombo)${s.decision.reason ? ` — "${s.decision.reason}"` : ""}`);
+      decision.append(recorded);
+    }
     if (s.decision_allowed) {
       const buttons = el("div", null, "ps-choices");
       for (const [value, text] of CHOICES) {
@@ -432,6 +483,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     box.append(el("h3", "How have these signals done? (real outcomes, after costs)", "ps-title"));
     if (state.recordError) { box.append(el("p", `Not available: ${state.recordError.message}`, "ps-muted")); return box; }
     if (!state.record) { box.append(el("p", "Reading…", "ps-muted")); return box; }
+    // U1: the track record serves no time of its own: when it was read.
+    if (state.sideReadAt) { const read = stampView({ readAt: state.sideReadAt, nowMs: now() }); box.append(el("p", read.text, "as-of-stamp", { title: read.title, "data-state": read.state })); }
+    if (state.recordStaleError) box.append(el("p", `Not up to date: the last re-read failed (${state.recordStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
     const table = (headers, rows) => {
       const t = el("table", null, "ps-table");
       const head = el("tr");
@@ -453,13 +507,41 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return box;
   }
 
+  // U2: when the engine next looks, per timeframe (UTC grid closes, shown in Colombo time) with countdowns.
+  function nextChecks() {
+    const line = el("p", "Next checks: ", "ps-next", { "data-control": "practice-next-checks" });
+    CHECKS.forEach(([name, minutes], index) => {
+      const at = nextClose(now(), minutes);
+      const iso = new Date(at).toISOString();
+      line.append(`${index ? " · " : ""}${name} at `, when(iso), " ", el("span", `(${countdown(at - now())})`, "ps-countdown", { "data-at": String(at) }));
+    });
+    line.append(" (Colombo)");
+    return line;
+  }
+  function tick() {
+    const shown = root.querySelectorAll(".ps-countdown");
+    // A close passed: the line moves on to the next closes (only that line is redrawn).
+    if ([...shown].some((node) => Number(node.dataset.at) <= now())) { root.querySelector(".ps-next")?.replaceWith(nextChecks()); return; }
+    for (const node of shown) node.textContent = `(${countdown(Number(node.dataset.at) - now())})`;
+  }
+
   function render() {
+    // U2: a redraw keeps the scroll position of the panel's own scrolling boxes.
+    const scrolled = new Map();
+    for (const box of root.querySelectorAll(".ps-cards, .ps-table-scroll, .ps-col, .ps-record-grid")) {
+      if (box.scrollTop || box.scrollLeft) scrolled.set(`${box.className}|${[...root.querySelectorAll(`.${box.classList[0]}`)].indexOf(box)}`, [box.scrollTop, box.scrollLeft]);
+    }
     const [middle, side] = detailColumns();
     const grid = el("div", null, "ps-grid");
     // No signal selected: the right column has nothing to show, so the centre (the watching table) takes its width too.
     if (state.selected) grid.append(listColumn(), middle, side);
     else { middle.classList.add("is-wide"); grid.append(listColumn(), middle); }
     root.replaceChildren(grid, recordSection());
+    for (const [key, [top, left]] of scrolled) {
+      const [className, index] = key.split("|");
+      const box = root.querySelectorAll(`.${className.split(" ")[0]}`)[Number(index)];
+      if (box && box.className === className) { box.scrollTop = top; box.scrollLeft = left; }
+    }
     for (const holder of root.querySelectorAll(".ps-minichart-holder")) drawMini(holder);
     renderMenu();
   }
@@ -524,13 +606,30 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // The chart's coin and timeframe change outside this panel: read them again when it is shown.
   document.getElementById("of-tab-practice")?.addEventListener("click", () => {
     if (!started) { start(); return; }
+    // U2: shown again: read again (at most every 30 s); the selection and scroll stay.
+    if (lastRead === null || now() - lastRead >= FOCUS_MIN_GAP_MS) void refresh(true);
     render();
     if (state.detail && !state.context && liveOn() && !isS4(state.detail)) void loadContext(state.detail, state.selected);
   });
   const details = document.getElementById("practice-menu");
   details?.addEventListener("toggle", () => { if (details.open) renderMenu(); });
   document.addEventListener("click", (event) => { if (details?.open && !details.contains(event.target)) details.open = false; });
-  const timer = setInterval(() => { if (started && inUse() && document.visibilityState === "visible") void loadList(); }, REFRESH_MS);
+  // U2: a minute after each 15m close, while the panel is in use and the page visible.
+  // Hidden: nothing is read; on return, one read if a close passed meanwhile.
+  let closeTimer = null;
+  const scheduleClose = () => {
+    clearTimeout(closeTimer);
+    // (+1 s: a timer that fires a moment early never schedules the same close twice)
+    const at = nextClose(now() - AFTER_CLOSE_MS + 1000, 15) + AFTER_CLOSE_MS;
+    closeTimer = setTimeout(() => { if (started && inUse() && document.visibilityState === "visible") void refresh(true); scheduleClose(); }, Math.max(1000, at - now()));
+  };
+  scheduleClose();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !started || !inUse()) return;
+    const lastClose = nextClose(now() - AFTER_CLOSE_MS, 15) - 15 * 60_000 + AFTER_CLOSE_MS;
+    if (lastRead === null || lastRead < lastClose) void refresh(true);
+  });
+  const timer = setInterval(tick, TICK_MS);
   return {
     refresh,
     body: () => state.body,
@@ -543,6 +642,6 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       open(id);
       document.getElementById("of-research")?.scrollIntoView({ block: "start", behavior: "smooth" });
     },
-    stop: () => clearInterval(timer),
+    stop: () => { clearInterval(timer); clearTimeout(closeTimer); },
   };
 }
