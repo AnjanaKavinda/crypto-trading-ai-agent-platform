@@ -167,3 +167,23 @@ export function plainFacts(body) {
   return { text: `${funding} · ${basis}`, title, mark: facts.mark };
 }
 export const plainResearchLabel = (asOf) => `RESEARCH DATA, as of ${asOf ? utcText(asOf) : "an unrecorded time"}, not current market data`;
+
+// U3 (#516, E4 in #768): GET /api/research/futures/timeframes?symbol= lists, per
+// perpetual, the timeframes with validated data (and their freshness) and those
+// whose files fail validation, so the desk asks once instead of probing every
+// timeframe (no expected 404s). null when it cannot be read or is malformed: the
+// menus then grey nothing out and each chart read still fails closed on its own.
+export async function readFuturesTimeframes(fetcher, symbol) {
+  const read = await get(fetcher, `/timeframes?symbol=${encodeURIComponent(symbol)}`);
+  return read.error ? null : futuresTimeframesView(read.body, symbol);
+}
+export function futuresTimeframesView(body, symbol) {
+  const entry = Array.isArray(body?.instruments) ? body.instruments.find((item) => item?.symbol === symbol) : null;
+  if (!entry || !Array.isArray(entry.timeframes) || !Array.isArray(entry.invalid)) return null;
+  const text = (value, max) => (typeof value === "string" ? value.slice(0, max) : null);
+  const timeframes = new Map(entry.timeframes.filter((item) => typeof item?.timeframe === "string")
+    .map((item) => [item.timeframe, { asOf: text(item.as_of, 40), stale: item.stale === true, staleReason: text(item.stale_reason, 300) }]));
+  const invalid = new Map(entry.invalid.filter((item) => typeof item?.timeframe === "string" && !timeframes.has(item.timeframe))
+    .map((item) => [item.timeframe, text(item.reason, 300) ?? "The files for this timeframe do not validate."]));
+  return { timeframes, invalid };
+}

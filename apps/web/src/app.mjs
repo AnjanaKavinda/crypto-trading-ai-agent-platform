@@ -16,7 +16,7 @@ import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { symbolButtonLabel } from "./desk-symbols.mjs";
 import { liveIndicatorExtension, liveLegendNote, RESEARCH_LABEL_TEXT, researchIndicators } from "./research-indicators.mjs";
-import { FUTURES_LIMIT, futuresChip, futuresSource, markPoints, plainFacts, plainResearchLabel, readFutures } from "./futures-data.mjs";
+import { FUTURES_LIMIT, futuresChip, futuresSource, markPoints, plainFacts, plainResearchLabel, readFutures, readFuturesTimeframes } from "./futures-data.mjs";
 import { GOLD_LIMIT, GOLD_SYMBOL, goldDataToText, goldSource, readGold } from "./gold-data.mjs";
 import { XAU_NOTE } from "./desk-symbols.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
@@ -2542,27 +2542,33 @@ export async function mountCharts({ desk }) {
     if (status) known.set(interval, status);
     return status;
   };
-  // Each interval is asked at most once per symbol per session, whatever the
-  // answer (a NOT_CONFIGURED or INVALID answer is not retried in a loop).
-  const probedIntervals = new Map();
-  let probing = null;
+  // U3 (#516): one read of the timeframes the API serves for the symbol (GET
+  // /api/research/futures/timeframes?symbol=, #768) instead of a probe per
+  // timeframe (no expected 404s). Asked once per symbol per session, whatever
+  // the answer. Not served (or unreadable): nothing is greyed out, and the chart
+  // still fails closed on any interval it reads.
+  const askedTimeframes = new Set();
   const probeFuturesIntervals = async () => {
     const symbol = futuresSymbol();
-    if (!futuresView() || !symbol || probing === symbol) return;
-    const asked = probedIntervals.get(symbol) ?? new Set();
-    probedIntervals.set(symbol, asked);
-    const missing = Object.keys(TIMEFRAME_SECONDS).filter((interval) => !asked.has(interval) && !futuresIntervals.get(symbol)?.has(interval));
-    if (!missing.length) return;
-    probing = symbol;
-    let learned = false;
-    for (const interval of missing) {
-      asked.add(interval);
-      if (noteFuturesInterval(symbol, interval, await readFutures(globalThis.fetch, symbol, interval, 2))) learned = true;
-      if (futuresSymbol() !== symbol) break;
+    if (!futuresView() || !symbol || askedTimeframes.has(symbol)) return;
+    askedTimeframes.add(symbol);
+    const view = await readFuturesTimeframes(globalThis.fetch, symbol);
+    if (!view) return;
+    const known = futuresIntervals.get(symbol) ?? new Map();
+    futuresIntervals.set(symbol, known);
+    for (const interval of Object.keys(TIMEFRAME_SECONDS)) {
+      if (known.has(interval)) continue; // the chart's own read of an interval stays authoritative
+      if (view.invalid.has(interval)) {
+        // Files that fail validation: disabled in the menus with the API's reason.
+        const refused = refusedIntervals.get(symbol) ?? new Map();
+        refusedIntervals.set(symbol, refused);
+        refused.set(interval, view.invalid.get(interval));
+        known.set(interval, "refused");
+      } else {
+        known.set(interval, view.timeframes.has(interval) ? "data" : "none");
+      }
     }
-    probing = null;
-    if (!learned) return;
-    // Something new was learned: the menus mark it, and a fail-closed banner lists what is available.
+    // The menus mark what is available, and a fail-closed banner lists it.
     refreshChartMenus();
     if (futuresState.error) redrawChart();
   };

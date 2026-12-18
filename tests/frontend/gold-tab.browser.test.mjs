@@ -133,6 +133,8 @@ const XAU_REASON = "XAUUSDT is validated at 1h, 1d only (the files the XAU forwa
 // SYNTHETIC OF2: XAUUSDT at 1h and 1d; any other interval refused as the API refuses it.
 const futuresApi = (url, json) => {
   const interval = url.searchParams.get("interval");
+  // SYNTHETIC GET /api/research/futures/timeframes (#768): XAUUSDT lists 1h and 1d only (refused intervals are left out, as the API does).
+  if (url.pathname.endsWith("/timeframes")) return json({ research_only: true, instruments: [{ symbol: url.searchParams.get("symbol"), market: "usdm", timeframes: url.searchParams.get("symbol") === "XAUUSDT" ? [{ timeframe: "1h", stale: false }, { timeframe: "1d", stale: false }] : [], invalid: [] }] });
   if (url.pathname.endsWith("/XAUUSDT")) {
     return ["1h", "1d"].includes(interval) ? json(xauBody(interval)) : json({ code: "FUTURES_INTERVAL_NOT_VALIDATED", title: "Futures research data unavailable", detail: XAU_REASON }, 422);
   }
@@ -181,7 +183,10 @@ test("#713: Gold tab XAU-USDT PERP: OF2 research data at 1h and 1d only (others 
     assert.match(await page.locator("#chart-futures-research").innerText(), /^RESEARCH DATA, as of 2026-12-10 06:00 UTC, not current market data · XAUUSDT perpetual/);
     assert.equal(await page.locator("#chart-xau-note").innerText(), "Binance gold perpetual, 24/7, funding — not broker spot XAU/USD.");
     assert.equal(await page.locator("#chart-mark-note").count(), 0, "1h has mark: no 1d note");
-    // Other intervals are disabled with the API's own reason (4h here), 1d stays selectable.
+    // U3: the timeframes list (one read, no probes) marks 4h "no data"; reading it gets the API's refusal,
+    // and from then on 4h is disabled with the API's own reason. 1d stays selectable.
+    await page.waitForFunction(() => document.querySelector('[data-control="interval-menu-4h"]')?.dataset.futuresData === "none", null, { timeout: 15000 });
+    await page.locator('[data-timeframe="4h"], [data-control="interval-shortcut-4h"]').first().click();
     await page.waitForFunction(() => document.querySelector('[data-control="interval-menu-4h"]')?.disabled === true, null, { timeout: 15000 });
     assert.deepEqual(await refusedTitle(page, "4h"), { disabled: true, title: `4 hours: ${XAU_REASON}` });
     assert.equal(await page.locator('[data-control="interval-menu-1d"]').evaluate((node) => node.disabled), false);
