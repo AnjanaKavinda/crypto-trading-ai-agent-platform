@@ -1666,6 +1666,14 @@ def test_the_excluded_days_are_in_no_window_for_source_a(
     assert (
         report["sources"]["B"][COIN]["windows"]["development"]["excluded_by_rule"] == 0
     )
+    # Files without a 0.2 % band: nothing to report for it, and no label moves.
+    for n in range(20, 26):
+        none = None if n == 23 else {"snapshots": 0, "passed": 0}
+        stored(small, "A", COIN, date(2025, 5, n), implied_price_near=none)
+    entry = step0.build_report(small, COMMIT)["sources"]["A"][COIN]
+    assert entry["implied_price"]["2025-05"]["near_band_snapshots"] == 0
+    assert entry["implied_price"]["2025-05"]["near_band_pass_share"] is None
+    assert entry["outcome"] == "PASS"
     assert report["clarification_1"]["a_excluded_days"] == 31
 
 
