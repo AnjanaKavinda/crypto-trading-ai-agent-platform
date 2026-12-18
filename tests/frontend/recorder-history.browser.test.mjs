@@ -217,6 +217,9 @@ test("#705: Single footprint (Futures BTC 1h): recorded cells exactly as served,
   const errors = errorsOf(page);
   try {
     await page.waitForFunction(() => document.querySelectorAll("#chart-container .footprint-cell.recorded").length > 0, null, { timeout: 15000 });
+    // Yesterday's and today's recorder days are separate requests and only today's has the GAP bar:
+    // wait for it too, or the read below can run before today's day is drawn (flaky on CI, noted on #760).
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container .recorded-gap").length > 0, null, { timeout: 15000 });
     const drawn = await page.evaluate(() => ({
       cells: [...document.querySelectorAll("#chart-container .footprint-cell.recorded")].map((n) => [Number(n.dataset.low), Number(n.dataset.bid), Number(n.dataset.ask)]),
       gaps: [...document.querySelectorAll("#chart-container .recorded-gap")].map((n) => ({ minutes: Number(n.dataset.gapMinutes), fill: n.getAttribute("fill"), open: Number(n.dataset.open) })),
