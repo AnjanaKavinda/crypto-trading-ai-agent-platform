@@ -94,6 +94,17 @@ LLM-to-exchange path; `NO_TRADE` stays first-class; fail closed on missing,
 stale or invalid evidence; no fabricated data, results or statistics;
 strategy changes create new versions; the owner manually merges every PR.
 
+**Amendment 2026-12-18 ([`owner-answer:full-orderflow-binance-tickdata`](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7828828502) on #516).**
+The only exception to "no exchange credentials" is one Binance API key that the
+owner creates himself. It is read-only (Enable Reading only; no spot, margin or
+futures trading, no withdrawals, no transfers) and IP-restricted. It is stored
+only in the local `.env` as `TRADING_PLATFORM_BINANCE_DATA_API_KEY` and
+`TRADING_PLATFORM_BINANCE_DATA_API_SECRET`, and used only to request tick-level
+order-book history download links. The code checks the key's permissions before
+any data request and refuses an unsafe key. Live trading stays disabled; there
+is no order path and no LLM-to-exchange path. `AGENTS.md` §4.1 states the same
+exception.
+
 ### 5. Development automation
 
 Claude may publish under the existing `DIRECT_OWNER` route with the owner's

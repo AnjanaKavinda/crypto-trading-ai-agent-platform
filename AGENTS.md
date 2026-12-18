@@ -5,7 +5,7 @@
 > and a right-sized process: short design notes instead of a contract plus ADR
 > per feature, focused tests with hosted CI for the broad suite, short issue/PR
 > updates, and no new development-governance automation. All safety rules in
-> this file are unchanged. See
+> this file are unchanged, apart from the single exception in §4.1. See
 > `docs/adr/ADR-0032-phase-1-evidence-first-reprioritisation.md` and `CLAUDE.md`.
 
 This repository uses a controlled, supervised four-agent software-development model for the Enterprise-Grade Supervised Autonomous Crypto Trading Platform.
@@ -146,6 +146,27 @@ Every agent MUST NOT:
 - automatically promote experimental strategies
 - automatically promote experimental models
 - allow learning systems to directly alter production risk or execution behavior
+
+### 4.1 The only exception to "no exchange credentials" (owner-approved 2026-12-18)
+
+Recorded on #516 as [`owner-answer:full-orderflow-binance-tickdata`](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7828828502).
+One Binance API key may exist for this platform, and only under all of these
+conditions:
+
+- the owner creates it himself; no agent creates, requests, receives or views it
+- it is read-only: "Enable Reading" only, with no spot, margin or futures
+  trading, no withdrawals and no transfers
+- it is IP-restricted
+- it is stored only in the owner's local, git-ignored `.env`, as
+  `TRADING_PLATFORM_BINANCE_DATA_API_KEY` and
+  `TRADING_PLATFORM_BINANCE_DATA_API_SECRET`; it is never printed, logged,
+  committed or posted
+- it is used only to request tick-level order-book history download links; the
+  code checks the key's permissions first and refuses an unsafe key
+
+Every other exchange credential stays prohibited. Live trading stays disabled.
+There is no order path and no LLM-to-exchange path. Any wider use needs a new
+owner decision.
 
 ---
 
