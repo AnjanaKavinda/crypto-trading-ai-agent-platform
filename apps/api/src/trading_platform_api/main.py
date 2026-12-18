@@ -43,6 +43,10 @@ from trading_platform_api.persistence import (
     create_async_session_factory,
     load_database_settings,
 )
+from trading_platform_api.practice_signals_api import (
+    attach_practice_signals,
+    create_practice_signals_router,
+)
 from trading_platform_api.problems import (
     ProblemDetail,
     internal_server_problem,
@@ -242,7 +246,11 @@ def create_app(
         notifier = getattr(started.state, "notifier", None)
         tasks = [
             asyncio.create_task(service.run_forever())
-            for service in (notifier, scheduler)
+            for service in (
+                notifier,
+                scheduler,
+                getattr(started.state, "practice_loop", None),
+            )
             if service is not None
         ]
         yield
@@ -303,6 +311,7 @@ def create_app(
     app.state.signal_store = (
         SignalStore(session_factory) if session_factory is not None else None
     )
+    attach_practice_signals(app, session_factory)
     app.state.signal_scheduler = None
     if os.environ.get(ENABLE_ENV) != "enabled":
         app.state.signal_scheduler_disabled_reason = "SCHEDULER_NOT_ENABLED"
@@ -371,6 +380,7 @@ def create_app(
     app.include_router(create_gold_router())
     app.include_router(create_recorder_router())
     app.include_router(create_events_router())
+    app.include_router(create_practice_signals_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(

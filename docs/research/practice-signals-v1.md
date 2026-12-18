@@ -37,7 +37,7 @@ All levels belong to the UTC day and week of the **setup candle's open** (S1: th
 
 ## 4. Setups
 
-Written for a **long**; a short is the exact mirror image (highs for lows, selling for buying). `ATR` is Wilder's 14-candle average true range and `base volume` the mean volume of 20 candles, both ending just before the setup candle. `L` is the level.
+Written for a **long**; a short is the exact mirror image (highs for lows, selling for buying). `ATR` is Wilder's 14-candle average true range and `base volume` the mean volume of 20 candles, both ending just before the setup candle. The history read is always the timeframe's last 200 closed candles, so the ATR is reproducible. `L` is the level.
 
 **Common to all three:** the candle before the setup candle closed above `L`.
 
@@ -99,7 +99,7 @@ These are the costs used in the recent futures studies (taker both sides). For X
 | S2 | volume ≥ 1.5 × base | delta share ≥ +0.05 |
 | S3 | volume ≥ 3.0 × base | delta share ≤ −0.20 |
 
-**Trend:** on closed candles, up when the close is above EMA50 and EMA20 is above EMA50; down when both are below; otherwise flat. A timeframe with too little history gives no point.
+**Trend:** on the last 500 closed candles (all of them for a newer coin), up when the close is above EMA50 and EMA20 is above EMA50; down when both are below; otherwise flat. A timeframe with too little history gives no point.
 
 **Points to stars:** 7 → ★5, 6 → ★4, 5 → ★3, 4 → ★2, 3 or fewer → ★1. The design shows 6 of 7 points as ★4.
 
@@ -149,6 +149,8 @@ For each setup and each star level: signals closed after entry (`n`), win share 
 | late_minutes | 10 |
 | atr_candles | 14 |
 | volume_candles | 20 |
+| history_candles | 200 |
+| trend_candles | 500 |
 | row_fraction | 0.0002 |
 | value_area | 0.70 |
 | hours48_candles | 192 |

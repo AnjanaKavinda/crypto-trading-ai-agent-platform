@@ -38,6 +38,8 @@ ORIGINLESS_GET_PATHS = frozenset(
         "/api/research/events/upcoming",
         "/api/research/events/announcements",
         "/api/research/events/reactions",
+        "/api/research/practice-signals",
+        "/api/research/practice-signals/track-record",
     }
 )
 _UUID = r"[0-9A-Fa-f-]{32,36}"
@@ -57,6 +59,7 @@ ORIGINLESS_GET_PATTERNS = tuple(
         r"/api/research/gold/PAXGUSDT",
         rf"/api/research/recorder/(spot|usdm)/({_RECORDED})/(footprint|book)",
         rf"/api/research/recorder/usdm/({_RECORDED})/liquidations",
+        rf"/api/research/practice-signals/{_UUID}",
     )
 )
 
