@@ -472,9 +472,9 @@ def _bad_crc() -> bytes:
 
 
 def _bad_stream() -> bytes:
-    """Good archive data followed by an invalid compressed block (zlib.error)."""
+    """A whole archive and padding, then an invalid block (raises zlib.error)."""
     packer = zlib.compressobj(wbits=31)
-    good = packer.compress(gzip.decompress(tar_gz()))
+    good = packer.compress(gzip.decompress(tar_gz()) + bytes(1 << 20))
     return good + packer.flush(zlib.Z_FULL_FLUSH) + b"\xff" * 32
 
 
