@@ -232,7 +232,10 @@ def test_secrets_never_reach_output_logs_or_the_report(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Another test's logging set-up may have disabled it; start from enabled.
+    monkeypatch.setattr(logging.getLogger("httpx"), "disabled", False)
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.DEBUG, logger="httpx")
     assert run(coverage_args(env_file, tmp_path / "out"), Fake()) == 0
