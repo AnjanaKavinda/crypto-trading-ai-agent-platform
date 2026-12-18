@@ -56,7 +56,7 @@ ORIGINLESS_GET_PATTERNS = tuple(
         r"/api/research/forward/(trend-daily-regime|range-reversion-4h|ema-cross-1d)",
         rf"/api/signals/{_UUID}(/position)?",
         rf"/api/research/signal-outcomes(/{_UUID}|/scoreboard)?",
-        r"/api/research/futures/(symbols|[A-Z0-9]{2,20})",
+        r"/api/research/futures/(symbols|desk-perps|[A-Z0-9]{2,20})",
         r"/api/research/gold/PAXGUSDT",
         rf"/api/research/recorder/(spot|usdm)/({_RECORDED})/(footprint|book)",
         rf"/api/research/recorder/usdm/({_RECORDED})/liquidations",
