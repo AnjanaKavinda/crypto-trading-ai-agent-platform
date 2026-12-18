@@ -11,6 +11,8 @@ import hashlib
 import io
 import json
 import logging
+import mmap
+import os
 import traceback
 import zipfile
 from collections.abc import Callable, Iterator
@@ -1800,3 +1802,162 @@ def test_source_r_needs_the_recorder_archive(
     (data / "recorder").mkdir()
     assert command(monkeypatch, Fake(), *inside) == 2
     assert "separate" in capsys.readouterr().err
+
+
+# ---- bug fix: no file is deleted while it is still open (Windows, WinError 32) ----
+#
+# Windows refuses to delete an open file. pyarrow can keep a file it opened by
+# path for a moment after its read returns (an intermittent race, a few in 200),
+# so the tool reads through handles it closes itself. These tests give Linux the
+# Windows rule: deleting a file that this process still holds open, or has
+# mapped, raises. All files are SYNTHETIC.
+
+OPEN_FILE_CHECK = Path("/proc/self/fd").is_dir()
+REPEATS = 500  # the race (a few in 200) must not be able to pass by luck
+
+
+def still_open(path: Path) -> int:
+    """Open descriptors and memory maps this process has on ``path``."""
+    target = str(path.resolve())
+    count = 0
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            count += os.readlink(f"/proc/self/fd/{name}") == target
+        except OSError:
+            continue  # the descriptor used for the listing itself
+    with open("/proc/self/maps", encoding="utf-8") as maps:
+        count += sum(target in line for line in maps)
+    return count
+
+
+@pytest.fixture
+def windows_delete(monkeypatch: Any) -> list[str]:
+    """Deleting a file that is still open raises, as on Windows. Returns the
+    names deleted, so a test can see the rule was exercised."""
+    if not OPEN_FILE_CHECK:
+        pytest.skip("needs /proc to see open files")
+    real, deleted = Path.unlink, []
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.exists():
+            if still_open(self):
+                raise PermissionError(
+                    32, "SYNTHETIC WinError 32: still open", str(self)
+                )
+            deleted.append(self.name)
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    return deleted
+
+
+def test_the_open_file_check_sees_a_handle_and_a_memory_map(
+    tmp_path: Path, windows_delete: list[str]
+) -> None:
+    path = tmp_path / "held.bin"
+    path.write_bytes(b"x" * 4096)
+    with path.open("rb") as handle:
+        assert still_open(path) == 1
+        with pytest.raises(PermissionError, match="still open"):
+            path.unlink()
+        mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+    assert still_open(path) >= 1  # our handle is closed; the map still holds it
+    with pytest.raises(PermissionError):
+        path.unlink()
+    mapped.close()
+    path.unlink()
+    assert windows_delete == ["held.bin"] and not path.exists()
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_no_parquet_file_is_still_open_when_it_is_deleted(
+    wrapped: bool, tmp_path: Path, windows_delete: list[str]
+) -> None:
+    """Both places: the decompressed ``.plain`` copy that ``read_table`` deletes,
+    and the vendor's own file that the caller deletes straight after the read."""
+    raw = parquet(book_hour(0), BOOK_TYPES)
+    data = pa.compress(raw, codec="zstd", asbytes=True) if wrapped else raw
+    assert (data[:4] == b"PAR1") is not wrapped
+    for number in range(REPEATS):
+        path = tmp_path / f"hour-{number}.parquet"
+        path.write_bytes(data)
+        table, layout = book.read_table(path, book.BOOK_COLUMNS)
+        assert still_open(path) == 0
+        path.unlink()  # what run_book and vendor_trades do next
+        assert table.num_rows == len(book_hour(0)) and layout["price"] == "string"
+    expected = REPEATS * (2 if wrapped else 1)  # the .plain copies too
+    assert len(windows_delete) == expected and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_parquet_is_read_only_through_handles_the_tool_closes(
+    wrapped: bool, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Not a matter of timing: pyarrow is never given a path to open itself."""
+    given: list[Any] = []
+    real = pq.ParquetFile
+
+    def spy(source: Any, *args: Any, **kwargs: Any) -> Any:
+        given.append(source)
+        return real(source, *args, **kwargs)
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("pyarrow was asked to open the file by its path")
+
+    monkeypatch.setattr(pq, "ParquetFile", spy)
+    for name in ("read_table", "read_schema"):
+        monkeypatch.setattr(pq, name, refuse)
+    monkeypatch.setattr(pa, "input_stream", refuse)
+    raw = parquet(book_hour(0), BOOK_TYPES)
+    path = tmp_path / "hour.parquet"
+    path.write_bytes(pa.compress(raw, codec="zstd", asbytes=True) if wrapped else raw)
+    table, _ = book.read_table(path, book.BOOK_COLUMNS)
+    assert table.num_rows == len(book_hour(0))
+    assert len(given) == 1 and not isinstance(given[0], str | Path)
+    assert given[0].closed  # our own handle, closed when read_table returned
+    assert [p.name for p in tmp_path.iterdir()] == ["hour.parquet"]
+
+
+def test_a_refused_file_is_closed_before_it_is_deleted(
+    tmp_path: Path, windows_delete: list[str]
+) -> None:
+    for number in range(REPEATS // 10):
+        lacking = tmp_path / f"lacking-{number}.parquet"
+        trades = parquet(trade_hour(0), TRADE_TYPES)
+        lacking.write_bytes(pa.compress(trades, codec="zstd", asbytes=True))
+        with pytest.raises(rules.Step0Error, match="UNEXPECTED_LAYOUT"):
+            book.read_table(lacking, book.BOOK_COLUMNS)  # trade columns, not book
+        lacking.unlink()
+        broken = tmp_path / f"broken-{number}.parquet"
+        broken.write_bytes(b"PAR1 not a parquet file")
+        with pytest.raises(rules.Step0Error, match="unreadable"):
+            book.read_table(broken, book.BOOK_COLUMNS)
+        broken.unlink()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_whole_days_of_both_sources_delete_only_closed_files(
+    tmp_path: Path, windows_delete: list[str]
+) -> None:
+    b_day = one(Fake(), tmp_path / "b", "B")  # 24 book and 24 trade files, 3 zips
+    assert b_day["valid"] and b_day["trades"]["missing_files"] == 0
+    assert one(Fake(), tmp_path / "a", "A")["valid"]
+    assert sum(name.endswith(".parquet") for name in windows_delete) == 48
+    assert sum(name.endswith(".zip") for name in windows_delete) == 6
+    assert raw_left(tmp_path / "a") == raw_left(tmp_path / "b") == []
+    # A zip whose reader stops mid-file is closed before it is deleted too.
+    fake = Fake()
+    name = sources.archive_name("bookDepth", COIN, DAY)
+    fake.files[name] = zipped("timestamp,percentage,depth\n2025-07-01 00:00:30,1,2\n")
+    with pytest.raises(rules.Step0Error, match="expected 4 columns"):
+        one(fake, tmp_path / "bad", "A")
+    assert name in windows_delete and raw_left(tmp_path / "bad") == []
+
+
+def test_a_temporary_folder_that_cannot_be_deleted_stops_the_run(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(jobs.shutil, "rmtree", lambda path, ignore_errors=False: None)
+    with pytest.raises(rules.Step0Error, match="TEMP_NOT_DELETED"):
+        one(Fake(), tmp_path, "A")
+    assert not jobs.result_path(tmp_path, "A", COIN, DAY).exists()  # no result kept

@@ -1184,6 +1184,13 @@ JOBS: dict[str, Callable[[Context, Path, str, date], dict[str, Any]]] = {
 }
 
 
+def _gone(tmp: Path) -> None:
+    """Stop when the day's temporary folder could not be deleted (on Windows,
+    a file that is still open): ``rmtree(ignore_errors=True)`` would hide it."""
+    if tmp.exists():
+        raise Step0Error(f"TEMP_NOT_DELETED: {tmp.name} still holds a raw file")
+
+
 def run_days(
     context: Context, source: str, coin: str, days: list[date], limit: int | None = None
 ) -> Iterator[tuple[date, dict[str, Any]]]:
@@ -1198,6 +1205,7 @@ def run_days(
             return
         check_space(context.root, context.floor)
         shutil.rmtree(tmp, ignore_errors=True)  # only our own unfinished files
+        _gone(tmp)
         tmp.mkdir(parents=True)
         began = time.monotonic()
         try:
@@ -1208,6 +1216,7 @@ def run_days(
             ) from exc
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+        _gone(tmp)  # a raw file must never stay behind unnoticed
         result["total_seconds"] = round(time.monotonic() - began, 3)
         result["download_seconds"] = round(result["download_seconds"], 3)
         result.update(source=source, coin=coin, day=day.isoformat())

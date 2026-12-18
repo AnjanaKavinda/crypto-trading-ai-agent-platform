@@ -205,29 +205,42 @@ def _arrow() -> Any:
 
 
 def read_table(path: Path, columns: Sequence[str]) -> tuple[Any, dict[str, str]]:
-    """The hour file and its column types; also accepts zstd-wrapped Parquet."""
+    """The hour file and its column types; also accepts zstd-wrapped Parquet.
+
+    Every byte is read through a handle this function opens and closes itself,
+    so no file is still open when it is deleted (here or by the caller).
+    pyarrow can keep a file it opened by path for a moment after its read
+    returns, and Windows refuses to delete an open file (WinError 32).
+    """
     pa = _arrow()
     plain = path
     try:
         with path.open("rb") as handle:
-            if handle.read(4) == b"\x28\xb5\x2f\xfd":
+            wrapped = handle.read(4) == b"\x28\xb5\x2f\xfd"
+            if wrapped:
+                handle.seek(0)
                 plain = path.with_suffix(".plain")
                 with (
-                    pa.input_stream(str(path), compression="zstd") as packed,
+                    pa.CompressedInputStream(handle, "zstd") as packed,
                     plain.open("wb") as out,
                 ):
                     while block := packed.read(1 << 20):
                         out.write(block)
-        schema = pa.parquet.read_schema(plain)
-        layout = {name: str(schema.field(name).type) for name in schema.names}
-        absent = [name for name in columns if name not in layout]
-        if absent:
-            raise Step0Error(f"UNEXPECTED_LAYOUT: {path.name} lacks {absent}")
-        return pa.parquet.read_table(plain, columns=list(columns)), layout
+        with plain.open("rb") as handle:
+            parquet = pa.parquet.ParquetFile(handle)
+            try:
+                schema = parquet.schema_arrow
+                layout = {name: str(schema.field(name).type) for name in schema.names}
+                absent = [name for name in columns if name not in layout]
+                if absent:
+                    raise Step0Error(f"UNEXPECTED_LAYOUT: {path.name} lacks {absent}")
+                return parquet.read(columns=list(columns)), layout
+            finally:
+                parquet.close()
     except (pa.ArrowException, OSError) as exc:
         raise Step0Error(f"{path.name}: unreadable ({type(exc).__name__})") from None
     finally:
-        if plain != path:
+        if plain != path:  # after both handles above are closed
             plain.unlink(missing_ok=True)
 
 
