@@ -1,0 +1,1248 @@
+"""futures-orderflow-full-v1 step 0: validation rules, sources, book, report (#516).
+
+Every file, book, trade, key and recorder day here is SYNTHETIC and every HTTP
+call is mocked: nothing reaches Binance or the vendor, and no figure is real.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+import logging
+import traceback
+import zipfile
+from collections.abc import Callable, Iterator
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from trading_platform_api.research import orderflow0 as step0
+from trading_platform_api.research import orderflow0_book as book
+from trading_platform_api.research import orderflow0_jobs as jobs
+from trading_platform_api.research import orderflow0_rules as rules
+from trading_platform_api.research import orderflow0_sources as sources
+
+KEY = "synthetic-vendor-key-0123456789"
+REPO = Path(__file__).resolve().parents[2]
+COIN = "BTCUSDT"
+DAY = date(2025, 7, 1)  # a sample day in source B's calibration window
+START = jobs.day_start_ms(DAY)
+S = 10**8
+COMMIT = "0" * 40
+
+
+# ---- rules ---------------------------------------------------------------------------
+
+
+def test_the_committed_rules_are_the_approved_ones(monkeypatch: Any) -> None:
+    monkeypatch.chdir(REPO)
+    rules.check_rules()
+
+
+def test_a_changed_threshold_or_text_is_refused(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    path = REPO / rules.PREREG_PATH
+    changed = tmp_path / "text.md"
+    changed.write_bytes(path.read_bytes().replace(b"99.5%", b"99.0%"))
+    with pytest.raises(rules.Step0Error, match="PREREG_CHANGED"):
+        rules.check_rules(changed)
+    crlf = tmp_path / "crlf.md"
+    crlf.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    rules.check_rules(crlf)  # a Windows checkout is the same text
+    monkeypatch.setitem(rules.T, "valid_days_pass_min", Decimal("0.9"))
+    with pytest.raises(rules.Step0Error, match="THRESHOLDS_CHANGED"):
+        rules.check_rules(path)
+    monkeypatch.undo()
+    monkeypatch.setitem(rules.THRESHOLDS, "valid_days_pass_min", "0.90")
+    with pytest.raises(rules.Step0Error, match="THRESHOLDS_CHANGED"):
+        rules.check_rules(path)
+
+
+@pytest.mark.parametrize(
+    ("label", "count", "total", "expected"),
+    [
+        (rules.valid_days_label, 95, 100, "PASS"),
+        (rules.valid_days_label, 949, 1000, "LIMITED"),
+        (rules.valid_days_label, 80, 100, "LIMITED"),
+        (rules.valid_days_label, 799, 1000, "FAIL"),
+        (rules.b_volume_label, 99, 100, "PASS"),
+        (rules.b_volume_label, 989, 1000, "LIMITED"),
+        (rules.b_volume_label, 951, 1000, "LIMITED"),
+        (rules.b_volume_label, 95, 100, "FAIL"),  # "above 95%"
+        (rules.bbo_label, 99, 100, "PASS"),
+        (rules.bbo_label, 989, 1000, "LIMITED"),
+        (rules.bbo_label, 95, 100, "LIMITED"),
+        (rules.bbo_label, 949, 1000, "FAIL"),
+        (rules.bbo_label, 0, 0, "FAIL"),
+    ],
+)
+def test_labels_at_their_boundaries(
+    label: Callable[[int, int], str], count: int, total: int, expected: str
+) -> None:
+    assert label(count, total) == expected
+
+
+def test_size_agreement_at_its_boundaries() -> None:
+    assert rules.difference(102, 100) == 200 and rules.difference(98, 100) == 200
+    assert rules.difference(102 * S + 1, 100 * S) == 201  # rounded up: not within
+    assert rules.difference(0, 0) == 0 and rules.difference(1, 0) == rules.CAP
+    assert rules.sizes_agree({200: 95, 1001: 5})  # median 2%, exactly 95% within 10%
+    assert not rules.sizes_agree({201: 95, 1001: 5})
+    assert not rules.sizes_agree({200: 94, 1001: 6})
+    assert rules.sizes_agree({200: 60, 1000: 40})
+    assert not rules.sizes_agree({})
+
+
+def test_windows_and_sample_days() -> None:
+    assert [len(rules.window_days(s, COIN)) for s in "AB"] == [974, 518]
+    assert len(rules.window_days("A", "XAUUSDT")) == 330
+    samples = rules.sample_days(COIN)
+    assert len(samples) == 34 and {d.day for d in samples} == {1, 15}
+    assert set(samples) <= set(rules.window_days("A", COIN))
+    assert rules.ANOMALY_DAYS[-1] == date(2025, 5, 19)
+    assert len(rules.ANOMALY_DAYS) == 30
+    # Why section 11 c) cannot be run on them: before source B begins.
+    assert max(rules.ANOMALY_DAYS) < rules.VENDOR_START
+
+
+def test_exact_numbers() -> None:
+    assert rules.scaled("0.1") == S // 10 and rules.scaled("-5.00000000") == -5 * S
+    assert rules.scaled("1e-05") == 1000
+    for bad in ("", "abc", "1.123456789", "NaN"):
+        with pytest.raises(rules.Step0Error):
+            rules.scaled(bad)
+
+
+# ---- the book rebuilder -----------------------------------------------------------------
+
+
+def msg(
+    at: int,
+    levels: str = "",
+    ids: tuple[int, int, int] | None = None,
+    snapshot: int | None = None,
+    checkpoint: bool = False,
+) -> book.Message:
+    """``levels``: "b100:1 a101:2"; ``ids``: (first, final, previous)."""
+    parsed = []
+    for part in levels.split():
+        price, size = part[1:].split(":")
+        side = "bid" if part[0] == "b" else "ask"
+        parsed.append((side, int(price), int(size)))
+    first, final, previous = ids or (None, None, None)
+    received = at * 10**6 + (0 if checkpoint else 7)
+    return book.Message(
+        snapshot is not None,
+        at,
+        received,
+        not checkpoint,
+        first,
+        final,
+        previous,
+        snapshot,
+        tuple(parsed),
+    )
+
+
+def rebuild(
+    *feed: book.Message, start: int = 0
+) -> tuple[book.Rebuilder, dict[int, tuple[dict[int, int], dict[int, int]] | None]]:
+    seen: dict[int, tuple[dict[int, int], dict[int, int]] | None] = {}
+
+    def second(index: int, bids: Any, asks: Any) -> None:
+        assert index not in seen
+        seen[index] = None if bids is None else (dict(bids), dict(asks))
+
+    builder = book.Rebuilder(start, second)
+    for message in feed:
+        builder.feed(message)
+    builder.finish()
+    assert len(seen) == book.SECONDS
+    return builder, seen
+
+
+def test_a_sequence_gap_ends_validity_and_the_next_snapshot_restores_it() -> None:
+    builder, seen = rebuild(
+        msg(500, "b100:1 a101:1", snapshot=10),
+        msg(1500, "b100:2", ids=(9, 12, 8)),  # the first update may straddle it
+        msg(2500, "a101:0 a102:3", ids=(13, 14, 12)),
+        msg(5500, "b100:9", ids=(17, 18, 16)),  # 14 -> 16: an update was missed
+        msg(6500, "b100:9", ids=(19, 20, 18)),
+        msg(8500, "b90:5 a95:5", snapshot=30),
+        msg(9500, "", ids=(31, 31, 30)),  # no level changed
+        msg(10500, "b91:1", ids=(32, 32, 31)),
+    )
+    assert seen[0] is None  # nothing before the first snapshot
+    assert seen[1] == ({100: 1}, {101: 1})
+    assert seen[2] == ({100: 2}, {101: 1})
+    # Seconds 3-5 follow the last good message but the next one shows a miss.
+    assert [seen[s] for s in (3, 4, 5, 6, 7, 8)] == [None] * 6
+    assert seen[9] == ({90: 5}, {95: 5}) and seen[10] == ({90: 5}, {95: 5})
+    assert seen[11] is None  # no later message proves it
+    (gap,) = builder.gaps
+    assert (gap.start_ms, gap.end_ms, gap.cause) == (2500, 8500, "re_snapshot")
+
+
+def test_a_checkpoint_continues_the_book_and_stale_updates_change_nothing() -> None:
+    hour = book.HOUR_MS
+    builder, seen = rebuild(
+        msg(500, "b100:1 a101:1", snapshot=10),
+        msg(hour - 900, "b100:2", ids=(11, 12, 10)),
+        msg(hour, "b100:2 b50:7 a101:1", snapshot=12, checkpoint=True),
+        msg(hour + 100, "b100:9", ids=(11, 12, 10)),  # already in the book
+        msg(hour + 1500, "b100:3", ids=(13, 13, 12)),
+        msg(hour + 2500, "", ids=(14, 14, 13)),
+    )
+    assert builder.gaps == [] and builder.stale == 1
+    assert seen[3600] == ({100: 2, 50: 7}, {101: 1})
+    assert seen[3602] == ({100: 3, 50: 7}, {101: 1})
+
+
+def test_gap_causes_and_an_empty_snapshot() -> None:
+    builder, seen = rebuild(
+        msg(500, "b100:1 a101:1", snapshot=10),
+        msg(1500, "", ids=(99, 99, 98)),
+        msg(book.HOUR_MS, "", snapshot=100, checkpoint=True),
+    )
+    assert [gap.cause for gap in builder.gaps] == ["unexplained"]
+    assert seen[3601] is None  # an empty snapshot clears the book
+    listed = datetime(2026, 4, 3, tzinfo=UTC)
+    moment = int(listed.timestamp()) * 1000
+    assert book.cause(moment, moment + 1, True) == "vendor_listed"
+    outage_end = book.OUTAGES[0][1]  # 2026-04-01 hour 09 is the last listed hour
+    assert outage_end == int(datetime(2026, 4, 1, 10, tzinfo=UTC).timestamp()) * 1000
+    assert book.cause(outage_end, outage_end + 1, True) == "re_snapshot"
+
+
+def test_a_missing_hour_loses_the_book() -> None:
+    seen = {}
+    builder = book.Rebuilder(0, lambda s, b, a: seen.__setitem__(s, b))
+    builder.feed(msg(500, "b100:1 a101:1", snapshot=10))
+    builder.feed(msg(1500, "", ids=(11, 11, 10)))
+    builder.lose("MISSING_HOUR", book.HOUR_MS)
+    builder.feed(msg(2 * book.HOUR_MS + 500, "b1:1", ids=(12, 12, 11)))
+    builder.finish()
+    assert seen[1] and not seen[2] and not seen[7201]
+    assert [gap.reason for gap in builder.gaps] == ["MISSING_HOUR"]
+
+
+def test_band_sums_on_a_hand_built_book() -> None:
+    # Mid 100.00: the 1% band is 99..101, the 2% band 98..102, and so on.
+    bids = {9990: 1, 9900: 2, 9899: 4, 9800: 8, 9500: 16, 9499: 32}
+    asks = {10010: 1, 10100: 3, 10101: 5, 10500: 7, 10501: 9}
+    assert jobs.band_sums(bids, asks) == {
+        -1: 3,
+        -2: 15,
+        -3: 15,
+        -4: 15,
+        -5: 31,
+        1: 4,
+        2: 9,
+        3: 9,
+        4: 9,
+        5: 16,
+    }
+
+
+# ---- files ---------------------------------------------------------------------------
+
+
+def zipped(text: str) -> bytes:
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        archive.writestr("synthetic.csv", text)
+    return raw.getvalue()
+
+
+def depth_csv(
+    stamps: list[int], sizes: Callable[[int, int], Any] = lambda s, band: 10 * band
+) -> str:
+    lines = ["timestamp,percentage,depth,notional"]
+    for second in stamps:
+        moment = datetime.fromtimestamp(START // 1000 + second, UTC)
+        for band in (-5, -4, -3, -2, -1, -0.2, 0.2, 1, 2, 3, 4, 5):
+            size = 1 if abs(band) < 1 else sizes(second, abs(int(band)))
+            lines.append(f"{moment:%Y-%m-%d %H:%M:%S},{band:.2f},{size},1.0")
+    return "\n".join(lines) + "\n"
+
+
+def agg_csv(skip: tuple[int, ...] = (), price: str = "100.5") -> str:
+    """Two trades a minute: 2 bought, 1 sold."""
+    lines = [
+        "agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,"
+        "is_buyer_maker"
+    ]
+    for minute in range(1440):
+        at = START + minute * 60_000
+        size = "1.9" if minute in skip else "2"
+        n = 2 * minute
+        lines.append(f"{n + 1},{price},{size},{n + 9001},{n + 9001},{at},false")
+        lines.append(f"{n + 2},{price},1,{n + 9002},{n + 9002},{at + 5},true")
+    return "\n".join(lines) + "\n"
+
+
+def kline_csv() -> str:
+    lines = [
+        "open_time,open,high,low,close,volume,close_time,quote_volume,count,"
+        "taker_buy_volume,taker_buy_quote_volume,ignore"
+    ]
+    for minute in range(1440):
+        at = START + minute * 60_000
+        lines.append(f"{at},100,101,100,100,3,{at + 59_999},300,2,2,200,0")
+    return "\n".join(lines) + "\n"
+
+
+BOOK_TYPES = {
+    "received_time": pa.int64(),
+    "event_time": pa.int64(),
+    "transaction_time": pa.int64(),
+    "symbol": pa.string(),
+    "event_type": pa.string(),
+    "first_update_id": pa.int64(),
+    "final_update_id": pa.int64(),
+    "prev_final_update_id": pa.int64(),
+    "last_update_id": pa.int64(),
+    "side": pa.string(),
+    "price": pa.string(),
+    "quantity": pa.string(),
+    "order_count": pa.int64(),
+}
+
+
+def parquet(rows: list[tuple[Any, ...]], types: dict[str, Any]) -> bytes:
+    columns = list(zip(*rows, strict=True)) if rows else [[] for _ in types]
+    table = pa.table(
+        {n: pa.array(list(c), t) for (n, t), c in zip(types.items(), columns)}
+    )
+    raw = io.BytesIO()
+    pq.write_table(table, raw, compression="zstd")
+    return raw.getvalue()
+
+
+# Summed outward from a mid of 100.5 (in units of the synthetic bookDepth file):
+# 10 a band a side, so the bands hold 10, 20, 30, 40, 50.
+BIDS = {f"{100.5 * (1 - b / 100) + 0.1:.2f}": "10" for b in range(1, 6)}
+ASKS = {f"{100.5 * (1 + b / 100) - 0.1:.2f}": "10" for b in range(1, 6)}
+
+
+def book_hour(
+    hour: int, start: int = START, coin: str = COIN, **change: Any
+) -> list[tuple[Any, ...]]:
+    """A checkpoint, then an update every 10 minutes and one at the hour's end."""
+    at, base = start + hour * book.HOUR_MS, hour * 100 + 1000
+    bids, asks = change.get("bids", BIDS), change.get("asks", ASKS)
+    rows: list[tuple[Any, ...]] = []
+    for side, levels in (("bid", bids), ("ask", asks)):
+        for price, size in levels.items():
+            rows.append(
+                (at * 10**6, at, None, coin, "snapshot", None, base, None, base)
+                + (side, price, size, None)
+            )
+    moments = [at + 600_000 * i + 1 for i in range(6)] + [at + book.HOUR_MS - 1]
+    previous = base
+    for number, moment in enumerate(moments):
+        final = base + 100 if number == 6 else base + number + 1
+        rows.append(
+            (moment * 10**6 + 3, moment, moment, coin, "update", previous + 1, final)
+            + (previous, None, "bid", "1", "1", None)
+        )
+        previous = final
+    return rows
+
+
+TRADE_TYPES = {
+    "received_time": pa.int64(),
+    "event_time": pa.int64(),
+    "symbol": pa.string(),
+    "trade_id": pa.int64(),
+    "price": pa.string(),
+    "quantity": pa.string(),
+    "trade_time": pa.int64(),
+    "is_buyer_maker": pa.bool_(),
+    "order_type": pa.string(),
+}
+
+
+def trade_hour(hour: int, start: int = START) -> list[tuple[Any, ...]]:
+    rows: list[tuple[Any, ...]] = []
+    for minute in range(hour * 60, hour * 60 + 60):
+        at = start + minute * 60_000
+        for n, (size, maker) in enumerate((("2", False), ("1", True))):
+            rows.append(
+                (at * 10**6, at, COIN, 9001 + 2 * minute + n, "100.5", size, at + n)
+                + (maker, "MARKET")
+            )
+        rows.append((at * 10**6, at, COIN, 1, "0", "0", at, False, "NA"))
+    return rows
+
+
+class OneShot(httpx.SyncByteStream):
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield self.data
+
+
+class Fake:
+    """Mocked Binance archive and vendor. ``files`` overrides any file by name."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.files: dict[str, bytes | int | list[bytes | int]] = {}
+        self.make: dict[str, bytes] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.host == "api.cryptohftdata.com":
+            if request.url.path.endswith("/symbols"):
+                return httpx.Response(200, json={"symbols": [COIN]})
+            return self.answer(request.url.params["file"])
+        if request.url.host == "data.binance.vision":
+            return self.answer(request.url.path.rsplit("/", 1)[-1])
+        kind = request.url.params["prefix"].split("/")[4]
+        keys = "".join(
+            f"<Contents><Key>x/{COIN}-{kind}-{d}.zip{end}</Key></Contents>"
+            for d in ("2023-01-01", "2026-11-30")
+            for end in ("", ".CHECKSUM")
+        )
+        body = f"<ListBucketResult><IsTruncated>false</IsTruncated>{keys}"
+        return httpx.Response(200, text=body + "</ListBucketResult>")
+
+    def answer(self, name: str) -> httpx.Response:
+        content = self.files.get(name)
+        if isinstance(content, list):
+            content = content.pop(0) if len(content) > 1 else content[0]
+        if content is None:
+            content = self.default(name)
+        if isinstance(content, int):
+            return httpx.Response(content, headers={"retry-after": "7"})
+        return httpx.Response(200, stream=OneShot(content))
+
+    def default(self, name: str) -> bytes | int:
+        if name.endswith(".CHECKSUM"):
+            data = self.files.get(name[: -len(".CHECKSUM")])
+            if isinstance(data, list):
+                data = data[-1]
+            data = self.default(name[: -len(".CHECKSUM")]) if data is None else data
+            if isinstance(data, int):
+                return data
+            return f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+        if name not in self.make:
+            if "bookDepth" in name:
+                made = zipped(depth_csv(list(range(30, 86_400, 3600))))
+            elif "aggTrades" in name:
+                made = zipped(agg_csv())
+            elif "-1m-" in name:
+                made = zipped(kline_csv())
+            elif name.endswith("_orderbook.parquet"):
+                made = parquet(book_hour(int(name.split("/")[2])), BOOK_TYPES)
+            else:
+                made = parquet(trade_hour(int(name.split("/")[2])), TRADE_TYPES)
+            self.make[name] = made
+        return self.make[name]
+
+
+def context(fake: Fake, root: Path, key: str = KEY, **extra: Any) -> jobs.Context:
+    http = sources.Http(httpx.MockTransport(fake), lambda _: None)
+    vendor = sources.Vendor(http, key)
+    return jobs.Context(root, http, COMMIT, vendor, floor=0, **extra)
+
+
+def one(
+    fake: Fake, root: Path, source: str, day: date = DAY, **extra: Any
+) -> dict[str, Any]:
+    root.mkdir(parents=True, exist_ok=True)
+    ((_, _result),) = list(
+        jobs.run_days(context(fake, root, **extra), source, COIN, [day])
+    )
+    return json.loads(jobs.result_path(root, source, COIN, day).read_text("utf-8"))
+
+
+def raw_left(root: Path) -> list[Path]:
+    names = {p.suffix for p in root.rglob("*") if p.is_file()}
+    assert names <= {".json", ".jsonl", ".md"}
+    return [p for p in (root / "tmp").rglob("*") if p.is_file()]
+
+
+def manifest(root: Path) -> list[dict[str, Any]]:
+    path = root / "manifest" / f"{COIN}.jsonl"
+    return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+
+# ---- source A --------------------------------------------------------------------------
+
+
+def test_a_clean_day_of_source_a(tmp_path: Path) -> None:
+    result = one(Fake(), tmp_path, "A")
+    assert result["valid"] and result["backward_files"] == 0
+    assert result["depth"]["snapshots"] == result["depth"]["sane"] == 24
+    assert result["depth"]["cumulative"] == 24
+    assert result["depth"]["spacing"] == {"3600": 23}
+    assert result["agg_kline"] == {
+        "minutes": 1440,
+        "volume_agrees": 1440,
+        "price_inside": 1440,
+        "passes": True,
+    }
+    lines = manifest(tmp_path)
+    assert [line["type"] for line in lines] == ["bookDepth", "aggTrades", "klines"]
+    assert all(line["status"] == "OK" and line["sha256"] for line in lines)
+    assert [line["rows"] for line in lines] == [24 * 12, 2880, 1440]
+    assert raw_left(tmp_path) == []
+
+
+def test_checksum_mismatch_then_redownload_then_missing(tmp_path: Path) -> None:
+    name = sources.archive_name("bookDepth", COIN, DAY)
+    good = zipped(depth_csv([30]))
+    fake = Fake()
+    fake.files[name] = [b"damaged", good]
+    result = one(fake, tmp_path / "once", "A")
+    assert result["valid"] and result["checksum_failures"] == 1
+    fake = Fake()
+    fake.files[name] = [b"damaged", b"damaged again"]
+    fake.files[f"{name}.CHECKSUM"] = f"{'0' * 64}  {name}".encode()
+    result = one(fake, tmp_path / "twice", "A")
+    assert result["checksum_failures"] == 2 and not result["valid"]
+    assert result["reasons"] == ["CHECKSUM_FAILED bookDepth"] and result["missing"]
+    asked = [r for r in fake.requests if r.url.path.endswith(name)]
+    assert len(asked) == 2  # one re-download, no more
+    fake = Fake()
+    fake.files[name] = 404
+    result = one(fake, tmp_path / "absent", "A")
+    assert result["reasons"] == ["NOT_AVAILABLE bookDepth"]
+
+
+def test_bookdepth_sanity_at_its_boundary(tmp_path: Path) -> None:
+    def day_with(bad: int, root: Path) -> dict[str, Any]:
+        def sizes(second: int, band: int) -> int:
+            return 10 - band if second < 30 * bad else 10 * band  # shrinks outward
+
+        fake = Fake()
+        stamps = list(range(0, 30 * 1000, 30))
+        fake.files[sources.archive_name("bookDepth", COIN, DAY)] = zipped(
+            depth_csv(stamps, sizes)
+        )
+        return one(fake, root, "A")
+
+    at_limit = day_with(5, tmp_path / "a")  # 995 of 1,000 sane
+    assert at_limit["valid"] and at_limit["depth"]["sane"] == 995
+    over = day_with(6, tmp_path / "b")
+    assert over["reasons"] == ["BOOKDEPTH_SANITY"]
+
+
+def test_a_size_of_zero_is_not_sane_and_a_backward_file_is_counted(
+    tmp_path: Path,
+) -> None:
+    fake = Fake()
+    name = sources.archive_name("bookDepth", COIN, DAY)
+    fake.files[name] = zipped(depth_csv([60, 30], lambda s, band: 0))
+    result = one(fake, tmp_path, "A")
+    assert result["depth"]["sane"] == 0 and result["depth"]["cumulative"] == 2
+    assert result["backward_files"] == 1
+
+
+def test_aggtrades_against_klines_at_the_boundary(tmp_path: Path) -> None:
+    name = sources.archive_name("aggTrades", COIN, DAY)
+    for skip, passes in (((5,), True), ((5, 6), False)):  # 1 of 1,440 is allowed
+        fake = Fake()
+        fake.files[name] = zipped(agg_csv(skip))
+        result = one(fake, tmp_path / str(len(skip)), "A")
+        assert result["agg_kline"]["volume_agrees"] == 1440 - len(skip)
+        assert result["agg_kline"]["passes"] is passes
+    fake = Fake()
+    fake.files[name] = zipped(agg_csv(price="101.5"))  # above every high
+    assert not one(fake, tmp_path / "price", "A")["agg_kline"]["passes"]
+
+
+# ---- source B --------------------------------------------------------------------------
+
+
+def test_a_clean_sample_day_of_source_b(tmp_path: Path) -> None:
+    result = one(Fake(), tmp_path, "B")
+    assert result["valid"] and result["gaps"] == {} and result["starts_known"]
+    assert result["known_seconds"] == 86_400 and result["crossed_seconds"] == 0
+    trades = result["trades"]
+    assert trades["both_agree"] == trades["price_inside"] == 1440
+    assert trades["stream"] == "single" and trades["count_agrees"] is None
+    assert trades["not_market"] == 1440  # the vendor's "NA" rows carry no volume
+    bands = result["bands"]
+    assert bands["matched"] == 24 and bands["one_percent_agrees"]
+    assert bands["far_missed_b_lower"] == bands["far_missed_other"] == []
+    assert bands["differences"]["-5"] == {"0": 24}
+    assert result["snapshot_levels"]["checkpoint bid"]["5"] == 24
+    assert result["layout"]["price"] == "string"
+    assert [line["type"] for line in manifest(tmp_path)][-2:] == ["orderbook", "trades"]
+    assert len(manifest(tmp_path)[-2]["files"]) == 24
+    assert raw_left(tmp_path) == []
+
+
+def hour_name(hour: int, kind: str = "orderbook") -> str:
+    return sources.vendor_name(kind, COIN, DAY, hour)
+
+
+def test_crossed_seconds_and_duplicate_rows_are_counted(tmp_path: Path) -> None:
+    fake = Fake()
+    crossed = {"99": "10"}  # an ask below the best bid for one hour
+    rows = book_hour(3, asks=crossed)
+    fake.files[hour_name(3)] = parquet([*rows, rows[-1], rows[-1]], BOOK_TYPES)
+    result = one(fake, tmp_path, "B")
+    assert result["duplicate_rows"] == 2 and result["stale_updates"] == 0
+    assert 3595 <= result["crossed_seconds"] <= 3600
+    # 3,600 of 86,400 seconds and 2 rows of about 340: one limit missed, one not.
+    assert result["reasons"] == ["CROSSED_BOOK"]
+
+
+def test_crossed_and_duplicate_limits(tmp_path: Path) -> None:
+    def day_of(**counts: int) -> list[str]:
+        rebuilder = book.Rebuilder(0, lambda *_: None)
+        state = jobs.BookDay(jobs.HourFiles("orderbook"), rebuilder, **counts)
+        return state.summary()["reasons"]
+
+    assert day_of(crossed_seconds=86) == []
+    assert day_of(crossed_seconds=87) == ["CROSSED_BOOK"]
+    assert day_of(rows=1000, duplicates=10) == []
+    assert day_of(rows=1000, duplicates=11) == ["DUPLICATE_ROWS"]
+
+
+def test_a_missing_hour_makes_the_day_missing(tmp_path: Path) -> None:
+    fake = Fake()
+    fake.files[hour_name(7)] = 404
+    result = one(fake, tmp_path, "B")
+    assert result["reasons"] == ["MISSING_FILE"] and result["missing_files"] == 1
+    assert result["gaps"] == {"unexplained": 1}  # a checkpoint resumes at hour 8
+    assert result["known_seconds"] == 86_400 - 3600
+    assert manifest(tmp_path)[-2]["status"] == "1_HOURS_MISSING"
+
+
+def test_bands_tell_a_near_miss_from_a_far_one(tmp_path: Path) -> None:
+    def bands(root: str, sizes: Callable[[int, int], int]) -> dict[str, Any]:
+        fake = Fake()
+        stamps = list(range(30, 86_400, 3600))
+        fake.files[sources.archive_name("bookDepth", COIN, DAY)] = zipped(
+            depth_csv(stamps, sizes)
+        )
+        return one(fake, tmp_path / root, "B")["bands"]
+
+    far = bands("far", lambda s, band: 10 * band if band < 4 else 100)
+    assert far["one_percent_agrees"] and far["far_missed_b_lower"] == [-4, 4, -5, 5]
+    near = bands("near", lambda s, band: 20 + band)
+    assert not near["one_percent_agrees"]
+    assert near["one_percent_missed_b_lower"] == [-1, 1]
+    high = bands("high", lambda s, band: 10 if band < 5 else 10)
+    assert set(high["far_missed_other"]) == {-5, -4, -3, -2, 2, 3, 4, 5}
+
+
+def test_the_trade_streams_type_is_read_from_its_ids() -> None:
+    official = jobs.Trades(agg_ids=(1, 100), raw_ids=(9001, 9300))
+    assert jobs.stream_kind((9005, 9400), official) == "single"
+    assert jobs.stream_kind((5, 50), official) == "aggregated"
+    assert jobs.stream_kind((500, 600), official) == "unknown"
+    assert jobs.stream_kind(None, official) == "unknown"
+
+
+def test_an_unexpected_layout_stops_the_run(tmp_path: Path) -> None:
+    types = {k: v for k, v in BOOK_TYPES.items() if k != "prev_final_update_id"}
+    rows = [row[:7] + row[8:] for row in book_hour(0)]
+    for content in (
+        parquet(rows, types),
+        parquet(book_hour(0, coin="ETHUSDT"), BOOK_TYPES),
+        parquet([(r[0], r[1] * 1000, *r[2:]) for r in book_hour(0)], BOOK_TYPES),
+        b"not parquet",
+    ):
+        fake = Fake()
+        fake.files[hour_name(0)] = content
+        with pytest.raises(rules.Step0Error):
+            one(fake, tmp_path, "B")
+        assert not jobs.result_path(tmp_path, "B", COIN, DAY).exists()
+        assert raw_left(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "content"),
+    [
+        (
+            "A",
+            sources.archive_name("bookDepth", COIN, DAY),
+            zipped("timestamp,percentage,depth,notional\nnot a time,1,1,1\n"),
+        ),
+        (
+            "A",
+            sources.archive_name("aggTrades", COIN, DAY),
+            zipped("x,100,1,1,1,1,true\n"),
+        ),
+        (
+            "B",
+            sources.vendor_name("trades", COIN, DAY, 0),
+            parquet([(1, 1, COIN, None, "1", "1", 1, False, "X")], TRADE_TYPES),
+        ),
+    ],
+)
+def test_malformed_values_stop_the_run_cleanly(
+    source: str, name: str, content: bytes, tmp_path: Path
+) -> None:
+    fake = Fake()
+    fake.files[name] = content
+    with pytest.raises(rules.Step0Error, match="UNEXPECTED_LAYOUT"):
+        one(fake, tmp_path, source)
+    assert not jobs.result_path(tmp_path, source, COIN, DAY).exists()
+    assert raw_left(tmp_path) == []
+
+
+def test_zstd_wrapped_parquet_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "x.parquet"
+    with pa.CompressedOutputStream(str(path), "zstd") as out:
+        out.write(parquet(book_hour(0), BOOK_TYPES))
+    assert path.read_bytes()[:4] != b"PAR1"
+    table, layout = book.read_table(path, book.BOOK_COLUMNS)
+    assert table.num_rows == len(book_hour(0)) and layout["side"] == "string"
+    assert [p.name for p in tmp_path.iterdir()] == ["x.parquet"]
+
+
+# ---- secrets, retries, the data folder ---------------------------------------------------
+
+
+def assert_no_secret(text: str) -> None:
+    for secret in (KEY, "api_key", "cryptohftdata.com/v1"):
+        assert secret not in text
+
+
+def test_the_vendor_key_and_url_are_never_shown(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(logging.getLogger("httpx"), "disabled", False)
+    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger="httpx")
+    fake = Fake()
+    one(fake, tmp_path, "B")
+    vendor = [r for r in fake.requests if r.url.host == "api.cryptohftdata.com"]
+    assert vendor and all(r.url.params["api_key"] == KEY for r in vendor)
+    others = [r for r in fake.requests if r not in vendor]
+    assert others and all(KEY not in str(r.url) for r in others)
+    written = "".join(p.read_text("utf-8") for p in tmp_path.rglob("*") if p.is_file())
+    assert_no_secret(caplog.text + written)
+    assert not logging.getLogger("httpx").disabled
+
+
+@pytest.mark.parametrize("failure", ["network", 403, 500])
+def test_errors_hold_no_key_url_or_request(failure: Any, tmp_path: Path) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if failure == "network":
+            raise httpx.ConnectError(f"failed {request.url}", request=request)
+        return httpx.Response(failure, text=f"bad {KEY}")
+
+    http = sources.Http(httpx.MockTransport(handler), lambda _: None)
+    vendor = sources.Vendor(http, KEY)
+    assert KEY not in repr(vendor)
+    with pytest.raises(rules.Step0Error, match="DOWNLOAD_STOPPED") as caught:
+        vendor.fetch(tmp_path, "orderbook", COIN, DAY, 0)
+    assert_no_secret("".join(traceback.format_exception(caught.value)))
+    assert caught.value.__context__ is None and caught.value.__cause__ is None
+    assert len(calls) == (1 if failure == 403 else 4)
+    with pytest.raises(rules.Step0Error, match="PROBE_STOPPED") as caught:
+        vendor.has("orderbook", COIN, DAY, 0)
+    assert_no_secret("".join(traceback.format_exception(caught.value)))
+
+
+def test_a_throttled_request_waits_as_told(tmp_path: Path) -> None:
+    waits: list[float] = []
+    fake = Fake()
+    fake.files[hour_name(0)] = [429, parquet(book_hour(0), BOOK_TYPES)]
+    http = sources.Http(httpx.MockTransport(fake), waits.append)
+    file = sources.Vendor(http).fetch(tmp_path, "orderbook", COIN, DAY, 0)
+    assert file.status == "OK" and waits == [7.0]
+    assert "api_key" not in str(fake.requests[0].url)  # keyless works
+
+
+def test_keyless_requests_are_paced(tmp_path: Path) -> None:
+    now, waits = [0.0], []
+    http = sources.Http(httpx.MockTransport(Fake()), waits.append, clock=lambda: now[0])
+    vendor = sources.open_vendor(http, tmp_path / ".env", {})
+    vendor.symbols()
+    vendor.symbols()
+    assert waits == [sources.KEYLESS_PAUSE]
+    keyed = sources.open_vendor(
+        sources.Http(), tmp_path / ".env", {sources.KEY_ENV: KEY}
+    )
+    assert keyed.http.pause == 0 and keyed.key == KEY
+
+
+def test_the_data_folder_must_be_set_and_is_the_only_place_written(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    env = tmp_path / ".env"
+    with pytest.raises(rules.Step0Error, match="DATA_DIR_NOT_SET"):
+        sources.data_dir(None, env, {})
+    with pytest.raises(rules.Step0Error, match="DATA_DIR_NOT_ABSOLUTE"):
+        sources.data_dir(Path("research-data"), env, {})
+    chosen = tmp_path / "drive" / "orderflow"
+    env.write_text(f"{sources.DATA_ENV}={chosen}\n", "utf-8")
+    assert sources.data_dir(None, env, {}) == chosen
+    other = tmp_path / "other"
+    assert sources.data_dir(other, env, {}) == other
+    elsewhere = tmp_path / "cwd"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    one(Fake(), chosen, "A")
+    assert list(elsewhere.iterdir()) == [] and list(other.iterdir()) == []
+
+
+def test_free_space_is_checked_before_each_day(tmp_path: Path) -> None:
+    fake = Fake()
+    blocked = context(fake, tmp_path)
+    blocked.floor = 10**18
+    with pytest.raises(rules.Step0Error, match="FREE_SPACE_FLOOR"):
+        list(jobs.run_days(blocked, "A", COIN, [DAY]))
+    assert fake.requests == []
+
+
+def test_finished_days_are_not_downloaded_again(tmp_path: Path) -> None:
+    fake = Fake()
+    one(fake, tmp_path, "A")
+    asked = len(fake.requests)
+    later = DAY + timedelta(days=1)
+    assert list(jobs.run_days(context(fake, tmp_path), "A", COIN, [DAY])) == []
+    assert len(fake.requests) == asked
+    with pytest.raises(rules.Step0Error):  # SYNTHETIC klines are for DAY only
+        list(jobs.run_days(context(fake, tmp_path), "A", COIN, [DAY, later], 1))
+
+
+# ---- our recorder ------------------------------------------------------------------------
+
+REC_DAY = date(2026, 12, 10)
+REC_START = jobs.day_start_ms(REC_DAY)
+
+
+def recorder_archive(root: Path, bid: str = "100") -> Path:
+    """One SYNTHETIC recorder day: a snapshot, then one update every 10 minutes."""
+
+    def line(conn: str, stream: str, data: dict[str, Any]) -> str:
+        return json.dumps({"conn": conn, "msg": {"stream": stream, "data": data}})
+
+    bids = [[str(Decimal(bid) - i * Decimal("0.1")), "1"] for i in range(12)]
+    asks = [[str(Decimal("100.1") + i * Decimal("0.1")), "1"] for i in range(12)]
+    snapshot = {"lastUpdateId": 10, "bids": bids, "asks": asks}
+    lines = [line("rest-snapshot", "btcusdt@depth", snapshot)]
+    previous = 10
+    moments = [REC_START + 600_000 * i for i in range(144)]
+    for number, moment in enumerate([*moments, REC_START + book.DAY_MS + 5]):
+        data = {
+            "e": "depthUpdate",
+            "s": COIN,
+            "E": moment,
+            "U": previous if number == 0 else previous + 1,
+            "u": previous + 1,
+            "pu": previous,
+            "b": [],
+            "a": [],
+        }
+        lines.append(line("usdm-public", "btcusdt@depth", data))
+        previous += 1
+    name = f"data/usdm/{REC_DAY}/usdm-20261210T00-0.jsonl.gz"
+    path = root / name
+    path.parent.mkdir(parents=True)
+    path.write_bytes(gzip.compress("\n".join(lines).encode()))
+    entry = {
+        "file": name,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "bytes": path.stat().st_size,
+    }
+    (root / "manifests").mkdir()
+    (root / "manifests" / f"{REC_DAY}.jsonl").write_text(json.dumps(entry) + "\n")
+    return root
+
+
+def files_of(root: Path) -> dict[str, tuple[str, int]]:
+    return {
+        str(p.relative_to(root)): (
+            hashlib.sha256(p.read_bytes()).hexdigest(),
+            p.stat().st_mtime_ns,
+        )
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+
+
+def test_ground_truth_against_our_recorder_reads_only(tmp_path: Path) -> None:
+    archive = recorder_archive(tmp_path / "rec")
+    before = files_of(archive)
+    bids = {str(Decimal("100") - i * Decimal("0.1")): "1" for i in range(12)}
+    asks = {str(Decimal("100.1") + i * Decimal("0.1")): "1" for i in range(12)}
+    fake = Fake()
+    for hour in range(24):
+        name = sources.vendor_name("orderbook", COIN, REC_DAY, hour)
+        fake.files[name] = parquet(
+            book_hour(hour, REC_START, bids=bids, asks=asks), BOOK_TYPES
+        )
+    result = one(fake, tmp_path / "data", "D", REC_DAY, archive=archive)
+    assert result["recorder_seconds"] >= 86_399
+    assert result["best_equal"] == result["matched_seconds"] >= 86_399
+    assert set(result["differences"]) == {
+        "top10 bid",
+        "top10 ask",
+        "band bid",
+        "band ask",
+    }
+    assert all(set(h) == {"0"} for h in result["differences"].values())
+    assert files_of(archive) == before
+
+
+def test_best_prices_may_match_in_the_adjacent_second() -> None:
+    def ours(bid: int) -> jobs.RecorderSecond:
+        return jobs.RecorderSecond(bid, 200, None, 0, 1000, (1, 1))
+
+    truth = jobs.GroundTruth({s: ours(100 + s) for s in range(10, 15)})
+    for second in range(10, 15):  # one second late, and two seconds late at the end
+        lag = 1 if second < 14 else 2
+        truth.second(second, {100 + second - lag: 1}, {200: 1})
+    summary = truth.summary()
+    assert summary["matched_seconds"] == 5
+    assert summary["best_equal"] == 3  # 13 and 14 have no equal neighbour
+
+
+def test_only_recorder_days_that_pass_their_own_check_are_used(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    names = ["2026-12-09", *(f"2026-12-{n}" for n in range(10, 16))]
+    monkeypatch.setattr(jobs, "archived_days", lambda root: names)
+
+    def fake_manifest(folder: Path, day: str) -> tuple[Any, str | None]:
+        if day == "2026-12-10":
+            return None, "NO_SUMMARY"
+        gaps = 3 if day == "2026-12-11" else 0
+        item = {
+            "market": "usdm",
+            "symbol": COIN,
+            "kind": "book",
+            "snapshots_gap": gaps,
+        }
+        return {"files": [item]}, None
+
+    monkeypatch.setattr(jobs.summaries, "read_verified_manifest", fake_manifest)
+    days, refused = jobs.recorder_days(tmp_path, tmp_path, COIN)
+    assert [d.day for d in days] == [12, 13, 14]
+    assert refused == {"2026-12-10": "NO_SUMMARY", "2026-12-11": "SNAPSHOTS_GAP 3"}
+    assert jobs.recorder_quality(tmp_path, "SOLUSDT", REC_DAY + timedelta(2)) == (
+        "COIN_NOT_RECORDED"
+    )
+
+
+# ---- the report ----------------------------------------------------------------------------
+
+
+def stored(root: Path, source: str, coin: str, day: date, **change: Any) -> None:
+    """A SYNTHETIC clean result, with ``change`` applied."""
+    sampled = day in rules.sample_days(coin)
+    minutes = {"minutes": 1440, "price_inside": 1440}
+    zero = {str(s * b): {"0": 10} for b in jobs.BANDS for s in (-1, 1)}
+    base: dict[str, Any] = {
+        "valid": True,
+        "reasons": [],
+        "backward_files": 0,
+        "download_seconds": 1.0,
+        "total_seconds": 2.0,
+        "bytes": 1000,
+        "code_commit": COMMIT,
+    }
+    if source == "A":
+        base |= {
+            "missing": False,
+            "checksum_failures": 0,
+            "depth": {
+                "snapshots": 100,
+                "sane": 100,
+                "cumulative": 100,
+                "spacing": {"30": 98, "60": 1},
+            },
+            "agg_kline": {**minutes, "volume_agrees": 1440, "passes": True}
+            if sampled
+            else None,
+        }
+    elif source == "B":
+        base |= {
+            "missing_files": 0,
+            "rows": 100,
+            "duplicate_rows": 0,
+            "known_seconds": 86_400,
+            "crossed_seconds": 0,
+            "starts_known": True,
+            "gaps": {},
+            "stale_updates": 0,
+            "layout": {"price": "string"},
+            "snapshot_levels": {"checkpoint bid": {"500": 24}},
+            "snapshot_reach": {"checkpoint bid": {"12": 24}},
+            "sampled": sampled,
+            "trades": None,
+            "bands": None,
+        }
+        if sampled:
+            base["trades"] = {
+                **minutes,
+                "buy_agrees": 1440,
+                "sell_agrees": 1440,
+                "both_agree": 1440,
+                "stream": "single",
+                "count_agrees": None,
+                "missing_files": 0,
+                "duplicate_rows": 0,
+            }
+            base["bands"] = bands_result(differences=zero)
+    else:
+        sizes = ("top10 bid", "top10 ask", "band bid", "band ask")
+        base |= {
+            "matched_seconds": 1000,
+            "best_equal": 1000,
+            "differences": {name: {"0": 1000} for name in sizes},
+        }
+    base |= change
+    sources.write_json(jobs.result_path(root, source, coin, day), base)
+
+
+def bands_result(**change: Any) -> dict[str, Any]:
+    return {
+        "compared": True,
+        "one_percent_agrees": True,
+        "one_percent_missed_b_lower": [],
+        "far_missed_b_lower": [],
+        "far_missed_other": [],
+        "differences": {},
+        "b_lower": {},
+    } | change
+
+
+@pytest.fixture
+def small(monkeypatch: Any, tmp_path: Path) -> Path:
+    """Ten-day windows, every coin covered, every result clean."""
+    windows = {
+        "calibration": (date(2025, 7, 1), date(2025, 7, 10)),
+        "development": (date(2025, 7, 11), date(2025, 7, 20)),
+        "sealed": (date(2025, 7, 21), date(2025, 8, 1)),
+    }
+    monkeypatch.setattr(rules, "windows", lambda source, coin: windows)
+    listing = {"first": "2023-01-01", "last": "2026-11-30", "days": 1}
+    entry = {"bookDepth": listing, "metrics": listing, "b_first_day": "2025-06-28"}
+    sources.write_json(
+        tmp_path / "coverage.json", {"coins": {coin: entry for coin in rules.COINS}}
+    )
+    for coin in rules.COINS:
+        for source in ("A", "B"):
+            for day in rules.window_days(source, coin):
+                stored(tmp_path, source, coin, day)
+    for coin in rules.RECORDER_COINS:
+        for n in (12, 13, 14):
+            stored(tmp_path, "D", coin, date(2026, 12, n))
+    return tmp_path
+
+
+def outcome(root: Path, source: str, coin: str = COIN) -> tuple[str, dict[str, str]]:
+    entry = step0.build_report(root, COMMIT)["sources"][source][coin]
+    return entry["outcome"], entry["labels"]
+
+
+def test_a_clean_step_0_passes_both_sources(small: Path) -> None:
+    report, path, digest = step0.write_report(small, COMMIT)
+    assert report["complete"] and report["needs_review"] == []
+    assert set(report["outcomes"]["A"].values()) == {"PASS"}
+    assert set(report["outcomes"]["B"].values()) == {"PASS"}
+    assert report["keeps_six_usable_coins"] == {"A": True, "B": True}
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    text = path.with_suffix(".md").read_text("utf-8")
+    assert digest in text and "Cannot run as written" in text
+    assert str(small) not in text + path.read_text("utf-8")
+    facts = report["sources"]["A"][COIN]["bookdepth_facts"]["2025"]
+    assert facts["spacing_seconds"]["median"] == "30"
+    plan = report["projection"]  # 2 coins x 2 sources x 32 days x 2 s
+    assert plan["steps_1_to_4_days"] == "0.00" and plan["over_limit"] is False
+    assert report["provenance"]["one_commit"]
+
+
+def test_the_posted_text_lists_excluded_days_and_source_bs_layout(small: Path) -> None:
+    bad = {"valid": False, "reasons": ["MISSING_FILE"]}
+    for day in (3, 4, 5, 9):
+        stored(small, "B", COIN, date(2025, 7, day), **bad)
+    text = step0.to_markdown(step0.build_report(small, COMMIT), "0" * 64)
+    row = "| B BTCUSDT | 4 | 2025-07-03 to 2025-07-05, 2025-07-09 | a) MISSING_FILE |"
+    assert row in text
+    assert "price string" in text  # the measured columns and types
+
+
+def test_days_still_to_do_leave_the_report_incomplete(small: Path) -> None:
+    jobs.result_path(small, "A", COIN, date(2025, 7, 2)).unlink()
+    report = step0.build_report(small, COMMIT)
+    assert report["outcomes"]["A"][COIN] == "INCOMPLETE" and not report["complete"]
+    assert report["keeps_six_usable_coins"] is None
+
+
+def test_invalid_days_move_the_window_label(small: Path) -> None:
+    bad = {"valid": False, "reasons": ["BOOKDEPTH_SANITY"]}
+    stored(small, "A", COIN, date(2025, 7, 2), **bad)
+    assert outcome(small, "A")[0] == "LIMITED"  # 9 of 10 in one window
+    stored(small, "A", COIN, date(2025, 7, 3), **bad)
+    assert outcome(small, "A")[0] == "LIMITED"  # exactly 80%
+    stored(small, "A", COIN, date(2025, 7, 4), **bad)
+    assert outcome(small, "A")[0] == "FAIL"
+
+
+def test_a_kline_failure_makes_the_day_invalid_for_both(small: Path) -> None:
+    check = {"minutes": 1440, "volume_agrees": 1, "price_inside": 1440, "passes": False}
+    stored(small, "A", COIN, DAY, agg_kline=check)
+    report = step0.build_report(small, COMMIT)["sources"]
+    assert list(report["A"][COIN]["invalid_days"]) == ["2025-07-01"]
+    assert list(report["B"][COIN]["invalid_days"]) == ["2025-07-01"]
+
+
+def test_the_one_percent_band_decides_for_source_a(small: Path) -> None:
+    disagrees = bands_result(
+        one_percent_agrees=False, one_percent_missed_b_lower=[-1, 1]
+    )
+    stored(small, "B", COIN, DAY, bands=disagrees)
+    report = step0.build_report(small, COMMIT)["sources"]
+    assert report["A"][COIN]["labels"]["c"] == "FAIL"  # 1 of 3 sampled days
+    assert list(report["A"][COIN]["invalid_days"]) == ["2025-07-01"]
+    assert report["B"][COIN]["invalid_days"] == {}
+    assert report["B"][COIN]["cross_source"]["one_percent_disagrees_b_lower"] == 1
+    # When B itself failed a) that day, it is invalid for both and A keeps its label.
+    stored(small, "B", COIN, DAY, bands=disagrees, valid=False, reasons=["X"])
+    report = step0.build_report(small, COMMIT)["sources"]
+    assert report["A"][COIN]["labels"]["c"] == "PASS"
+    assert list(report["A"][COIN]["invalid_days"]) == ["2025-07-01"]
+    assert list(report["B"][COIN]["invalid_days"]) == ["2025-07-01"]
+
+
+def test_far_bands_limit_or_stop_source_b(small: Path) -> None:
+    stored(small, "B", COIN, DAY, bands=bands_result(far_missed_b_lower=[-5]))
+    assert outcome(small, "B")[1]["c"] == "LIMITED"
+    stored(small, "B", COIN, DAY, bands=bands_result(far_missed_other=[5]))
+    assert outcome(small, "B")[1]["c"] == "STOP"
+
+
+def test_source_b_trades_label_and_undefined_results_stop(small: Path) -> None:
+    base = json.loads(jobs.result_path(small, "B", COIN, DAY).read_text("utf-8"))
+    for change, expected in (
+        ({"both_agree": 1440 - 43}, "PASS"),  # 4,277 of 4,320: 99.005%
+        ({"both_agree": 1440 - 44}, "LIMITED"),  # 98.98%
+        ({"both_agree": 1440 - 216}, "FAIL"),  # exactly 95%
+        ({"price_inside": 1440 - 4}, "PASS"),  # 99.907%
+        ({"price_inside": 1440 - 5}, "STOP"),
+        ({"stream": "unknown"}, "STOP"),
+        ({"stream": "aggregated", "count_agrees": 1000}, "STOP"),
+    ):
+        stored(small, "B", COIN, DAY, trades={**base["trades"], **change})
+        assert outcome(small, "B")[1]["b"] == expected, change
+
+
+def test_ground_truth_labels_apply_to_every_coin(small: Path) -> None:
+    def set_best(coin: str, equal: int) -> None:
+        for n in (12, 13, 14):
+            stored(small, "D", coin, date(2026, 12, n), best_equal=equal)
+
+    set_best("ETHUSDT", 980)
+    assert outcome(small, "B", "XAUUSDT")[1]["d"] == "LIMITED"
+    set_best("ETHUSDT", 900)
+    report = step0.build_report(small, COMMIT)
+    assert not report["ground_truth"]["drops_source_b"]
+    set_best("SOLUSDT", 900)
+    report = step0.build_report(small, COMMIT)
+    assert report["ground_truth"]["drops_source_b"]
+    assert set(report["outcomes"]["B"].values()) == {"FAIL"}
+    assert set(report["outcomes"]["A"].values()) == {"PASS"}
+
+
+def test_too_few_recorder_days_or_a_size_miss_stop(small: Path) -> None:
+    wide = {"top10 bid": {"500": 1000}, "top10 ask": {"0": 1000}}
+    wide |= {"band bid": {"0": 1000}, "band ask": {"0": 1000}}
+    for n in (12, 13, 14):
+        stored(small, "D", COIN, date(2026, 12, n), differences=wide)
+    assert outcome(small, "B")[1]["d"] == "STOP"
+    for n in (12, 13, 14):
+        stored(small, "D", COIN, date(2026, 12, n))
+    assert outcome(small, "B")[1]["d"] == "PASS"
+    jobs.result_path(small, "D", COIN, date(2026, 12, 14)).unlink()
+    assert outcome(small, "B")[1]["d"] == "STOP"
+
+
+def test_backward_files_stop_and_uncovered_coins_are_dropped(small: Path) -> None:
+    stored(small, "A", COIN, DAY, backward_files=1)
+    assert outcome(small, "A")[0] == "STOP"
+    coverage = json.loads((small / "coverage.json").read_text("utf-8"))
+    coverage["coins"]["XAUUSDT"]["b_first_day"] = None
+    sources.write_json(small / "coverage.json", coverage)
+    report = step0.build_report(small, COMMIT)
+    assert report["outcomes"]["B"]["XAUUSDT"] == "NOT_COVERED"
+    # Section 11 c) cannot be run for A without B.
+    assert report["outcomes"]["A"]["XAUUSDT"] == "STOP"
+    step0.to_markdown(report, "0" * 64)
+
+
+# ---- command line -----------------------------------------------------------------------------
+
+
+def command(monkeypatch: Any, fake: Fake, *argv: str) -> int:
+    from trading_platform_api.research import __main__ as cli
+
+    monkeypatch.chdir(REPO)
+    monkeypatch.setattr(step0, "code_commit", lambda git: COMMIT)
+    monkeypatch.setattr(sources.Http, "__init__", _http_init(fake))
+    return step0.run_command(cli._parser().parse_args(["orderflow-step0", *argv]))
+
+
+def _http_init(fake: Fake) -> Callable[..., None]:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        self.transport = httpx.MockTransport(fake)
+        self.sleep, self.clock = (lambda _: None), (lambda: 0.0)
+        self.pause, self._last = 0.0, None
+
+    return init
+
+
+def test_licence_and_coverage_come_first(
+    monkeypatch: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake, data = Fake(), str(tmp_path / "data")
+    env = ["--data", data, "--env-file", str(tmp_path / ".env")]
+    assert command(monkeypatch, fake, "--stage", "coverage", *env) == 2
+    assert "terms" in capsys.readouterr().err and fake.requests == []
+    run = ["--stage", "run", "--source", "A", "--coins", COIN, *env]
+    assert command(monkeypatch, fake, *run) == 2
+    assert "NO_COVERAGE" in capsys.readouterr().err and fake.requests == []
+    noon = "binance_futures/2025-06-{}/12/BTCUSDT_orderbook.parquet"
+    fake.files = {noon.format(28): 404, noon.format(29): 404}
+    licence = ["--licence-read", "SYNTHETIC: personal use, no redistribution"]
+    assert command(monkeypatch, fake, "--stage", "coverage", *licence, *env) == 0
+    document = json.loads((tmp_path / "data" / "coverage.json").read_text("utf-8"))
+    assert document["coins"][COIN]["b_first_day"] == "2025-06-30"
+    assert document["coins"][COIN]["bookDepth"]["first"] is not None
+    assert document["coins"]["XAUUSDT"]["b_first_day"] is None
+    assert document["source_b_licence"].startswith("SYNTHETIC")
+    skipped = ["--stage", "run", "--source", "B", "--coins", "XAUUSDT", *env]
+    assert command(monkeypatch, fake, *skipped) == 0
+    assert "not covered, skipped" in capsys.readouterr().out
+    assert command(monkeypatch, fake, *run[:-4], "--coins", "PEPEUSDT", *env) == 2
+
+
+def test_the_recorder_archive_must_be_separate_from_the_data_folder(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(rules.Step0Error, match="separate"):
+        step0._separate(tmp_path, tmp_path / "recorder")
+    with pytest.raises(rules.Step0Error, match="separate"):
+        step0._separate(tmp_path / "recorder" / "x", tmp_path / "recorder")
+    step0._separate(tmp_path / "a", tmp_path / "b")
+
+
+def test_no_step_0_module_computes_an_outcome() -> None:
+    for module in (step0, jobs, rules, book, sources):
+        source = Path(module.__file__ or "").read_text("utf-8")
+        for name in ("def pnl", "equity", "sharpe", "z_score", "bootstrap(", "/fapi/"):
+            assert name not in source.lower(), (module.__name__, name)
