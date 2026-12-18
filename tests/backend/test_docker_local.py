@@ -122,6 +122,7 @@ def test_signal_position_read_passes_without_origin(docker_environment):
         "/api/research/signal-engine/registry",
         "/api/research/readiness",
         "/api/research/futures/symbols",
+        "/api/research/futures/desk-perps",
         "/api/research/futures/BTCUSDT",
         "/api/research/futures/XAUUSDT",
         "/api/research/gold/PAXGUSDT",

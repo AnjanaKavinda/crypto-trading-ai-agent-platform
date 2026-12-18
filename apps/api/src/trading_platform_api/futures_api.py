@@ -18,6 +18,10 @@ XAU forward daily check validates and stores) when that folder holds them, at
 ``<root>/um-futures`` like the other perpetuals. Every response says whether order flow is recorded for
 the symbol (the OF5 recorder covers BTCUSDT and ETHUSDT only).
 
+``GET /api/research/futures/desk-perps`` (owner request 2026-12-18, #516) says
+which of the perpetuals added to the desk's symbol picker (``DESK_PERPS``) have
+data that validates, and why any other one is hidden.
+
 This is RESEARCH DATA as of each file's ``fetched_at``, not current market
 data; symbols are the E11a research symbols only. No order path, no keys, no
 account data.
@@ -26,6 +30,7 @@ account data.
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +62,15 @@ REQUIRED = ("klines", "premium", "funding")
 XAU_SYMBOL = "XAUUSDT"
 XAU_FOLDER = "xau-forward"
 XAU_INTERVALS = ("1h", "1d")
+# Owner request 2026-12-18 (#516): perpetuals the desk lists besides the five
+# approved pairs' and XAUUSDT. All are DATA_SYMBOLS already; a coin is listed
+# only while every file the daily refresh keeps for it validates.
+DESK_PERPS = ("DOGEUSDT", "ADAUSDT", "LINKUSDT", "AVAXUSDT")
+DESK_PERP_INTERVALS = ("1h", "4h", "1d")
+DESK_PERP_ORDER_FLOW = {
+    "recorded": False,
+    "reason": "ORDER_FLOW_NOT_RECORDED (the recorder does not record this symbol)",
+}
 
 
 def order_flow(symbol: str) -> dict[str, Any]:
@@ -153,6 +167,17 @@ def load_dataset(
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
+    loaded = _read_dataset(path, symbol, dataset, interval, kline_interval)
+    for old in [k for k in _CACHE if k[0] == key[0]]:
+        del _CACHE[old]
+    _CACHE[key] = loaded
+    return loaded
+
+
+def _read_dataset(
+    path: Path, symbol: str, dataset: str, interval: str, kline_interval: str
+) -> Dataset:
+    """Read and completely validate one file (not cached)."""
     funding = interval if dataset == "funding" else "8h"
     rows, digest = _futures_rows(
         path, symbol, dataset, funding_interval=funding, kline_interval=kline_interval
@@ -171,7 +196,7 @@ def load_dataset(
         interval=kline_interval,
     )
     header = _header(path)
-    loaded = Dataset(
+    return Dataset(
         rows=tuple(tuple(row) for row in rows),
         sha256=digest,
         fetched_at=header["fetched_at"],
@@ -183,10 +208,6 @@ def load_dataset(
             if key in header
         ),
     )
-    for old in [k for k in _CACHE if k[0] == key[0]]:
-        del _CACHE[old]
-    _CACHE[key] = loaded
-    return loaded
 
 
 def _candle(row: tuple[str, ...], step_ms: int = HOUR_MS) -> dict[str, str]:
@@ -281,6 +302,105 @@ def futures_view(
     return body
 
 
+@dataclass(frozen=True)
+class FileCheck:
+    """One file's validation outcome, without its rows."""
+
+    problem: str | None
+    fetched_at: str = ""
+    last_ms: int = 0
+
+
+# Outcomes keyed like _CACHE. The rows are dropped: keeping every desk file of
+# every listed coin in memory would take hundreds of megabytes.
+_CHECKS: dict[str, tuple[tuple[int, int], FileCheck]] = {}
+_CHECKS_LOCK = threading.Lock()
+
+
+def _check_file(
+    root: Path, symbol: str, dataset: str, interval: str = "1h"
+) -> FileCheck:
+    path = _path(root, symbol, dataset, interval)
+    stat = path.stat()
+    key = (stat.st_size, stat.st_mtime_ns)
+    known = _CHECKS.get(str(path))
+    if known is not None and known[0] == key:
+        return known[1]
+    stated = path.stem.rsplit("_", 1)[1]
+    try:
+        loaded = _read_dataset(path, symbol, dataset, stated, interval)
+        check = FileCheck(None, loaded.fetched_at, int(loaded.rows[-1][0]))
+    except (
+        StudyError,
+        CandleDataError,
+        ValueError,
+        KeyError,
+        IndexError,
+        ArithmeticError,
+    ) as exc:
+        check = FileCheck(str(exc) or type(exc).__name__)
+    _CHECKS[str(path)] = (key, check)
+    return check
+
+
+def desk_perp(root: Path, symbol: str) -> dict[str, Any]:
+    """``symbol``'s picker entry: shown only when every file validates."""
+
+    def hidden(code: str, reason: str) -> dict[str, Any]:
+        return {"symbol": symbol, "shown": False, "code": code, "reason": reason}
+
+    files = [("funding", "1h")] + [
+        (name, interval)
+        for interval in DESK_PERP_INTERVALS
+        for name in ("klines", "premium", "mark")
+    ]
+    fetched: list[str] = []
+    last_close = 0
+    for dataset, interval in files:
+        label = dataset if dataset == "funding" else f"{dataset} {interval}"
+        try:
+            check = _check_file(root, symbol, dataset, interval)
+        except FileNotFoundError:
+            if dataset == "mark":  # optional for every perpetual (futures_view)
+                continue
+            return hidden(
+                "FUTURES_DATA_NOT_FOUND", f"{symbol} {label}: no file fetched yet"
+            )
+        except (StudyError, OSError) as exc:
+            return hidden("FUTURES_DATA_INVALID", f"{symbol} {label}: {exc}")
+        if check.problem is not None:
+            return hidden(
+                "FUTURES_DATA_INVALID",
+                f"{symbol} {label} failed validation: {check.problem}",
+            )
+        fetched.append(check.fetched_at)
+        if (dataset, interval) == ("klines", "1h"):
+            last_close = check.last_ms + HOUR_MS
+    return {
+        "symbol": symbol,
+        "shown": True,
+        "instrument_id": f"{symbol.removesuffix('USDT')}-USDT-PERP",
+        "venue": "BINANCE-USDM",
+        "intervals": list(DESK_PERP_INTERVALS),
+        # The oldest of its files: "as of" never overstates freshness.
+        "fetched_at": min(fetched, key=datetime.fromisoformat),
+        "last_1h_close": _iso(last_close),
+        "order_flow": dict(DESK_PERP_ORDER_FLOW),
+    }
+
+
+def desk_perps_view(root: Path) -> dict[str, Any]:
+    with _CHECKS_LOCK:  # one validation pass at a time
+        entries = [desk_perp(root, symbol) for symbol in DESK_PERPS]
+    return {
+        "label": LABEL,
+        "market": "usdm",
+        "research_only": True,
+        "instruments": [item for item in entries if item["shown"]],
+        "hidden": [item for item in entries if not item["shown"]],
+    }
+
+
 def create_futures_router() -> APIRouter:
     router = APIRouter(prefix="/api/research/futures", tags=["futures"])
 
@@ -296,6 +416,21 @@ def create_futures_router() -> APIRouter:
                 "research_only": True,
             },
             headers={"Cache-Control": "no-store"},
+        )
+
+    # A sync handler: validating the files runs in a worker thread.
+    @router.get("/desk-perps")
+    def desk_perps(request: Request) -> JSONResponse:
+        _local_only(request)
+        raw_root = os.environ.get(ROOT_ENV)
+        if not raw_root:
+            raise error(
+                503,
+                "FUTURES_DATA_NOT_CONFIGURED",
+                f"Set {ROOT_ENV} to the research data folder.",
+            )
+        return JSONResponse(
+            desk_perps_view(Path(raw_root)), headers={"Cache-Control": "no-store"}
         )
 
     @router.get("/{symbol}")

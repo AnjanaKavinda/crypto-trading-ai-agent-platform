@@ -224,3 +224,12 @@ research `--include-mark` option; no account or authenticated bracket endpoint
 is introduced. Missing mark prices, tier coverage or other required inputs
 produce `UNAVAILABLE`, never guessed values or a substituted last-price model.
 This clarification adds no paper/testnet/live execution authority.
+
+## Owner-approved amendment — four more desk perpetuals (2026-12-18)
+
+The owner asked for DOGEUSDT, ADAUSDT, LINKUSDT and AVAXUSDT USD-M perpetuals
+in the desk's symbol picker (request of 2026-12-18, #516). They are already
+research data symbols (EX5, #623); this adds them to the desk's list only. The
+same public keyless datasets, validation and fail-closed rules apply: a coin
+whose files are missing or invalid is hidden with its reason. No order path,
+account data, approval rule or existing instrument changes.

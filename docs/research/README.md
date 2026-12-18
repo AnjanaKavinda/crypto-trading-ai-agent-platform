@@ -1148,6 +1148,28 @@ Futures fetch and the OF2 API. It is **not** a `funding-carry-8h` symbol.
 - `GET /api/research/futures/XAUUSDT` serves it with the recorded interval
   (`funding_interval_ms`) and the listing fields in `provenance`.
 
+### Desk perpetuals: DOGE, ADA, LINK and AVAX (owner request 2026-12-18)
+
+`GET /api/research/futures/desk-perps` tells the desk's symbol picker which of
+`DOGEUSDT`, `ADAUSDT`, `LINKUSDT` and `AVAXUSDT` to list under Binance USDⓈ-M
+Perp, besides the five approved pairs' perpetuals. Public keyless data only; no
+existing response changes.
+
+- **Listed (`instruments`):** every stored 1h, 4h and 1d perpetual and premium
+  file, the funding file, and any mark file pass the same validation as the
+  existing perpetuals. `fetched_at` is the oldest file's.
+- **Hidden (`hidden`):** a file is missing (`FUTURES_DATA_NOT_FOUND`) or fails
+  validation (`FUTURES_DATA_INVALID`). `reason` names the dataset and interval.
+- **Order flow:** the recorder does not record these four; each entry says so.
+- **Data:** the daily check already refreshes them once each interval has been
+  fetched by hand. Fetch only the intervals reported missing:
+
+  ```powershell
+  .venv\Scripts\python -m trading_platform_api.research fetch --market um-futures --perp-only `
+    --symbols DOGEUSDT,ADAUSDT,LINKUSDT,AVAXUSDT `
+    --timeframe 4h --start 2019-01-01 --include-mark --data research-data/futures
+  ```
+
 ### Research perpetuals and Futures intervals (EX5)
 
 The eight research coins' USDⓈ-M perpetuals (`DOGEUSDT`, `ADAUSDT`,
