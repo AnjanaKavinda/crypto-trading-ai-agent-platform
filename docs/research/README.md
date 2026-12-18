@@ -1786,6 +1786,50 @@ It writes `freeze-record.json` (code commit, calibration statistics and threshol
 - **Windows:** grid points belong to the UTC date of *t*. No outcome reaches past the window's end, so development never reads 2024.
 - **Valid sealed day:** a sealed day counts as valid when both its bookTicker and kline files were verified.
 
+## Full order flow, step 0: data validation (`futures-orderflow-full-v1`)
+
+Implements section 11 of the [approved pre-registration](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7828959113), committed as `docs/research/data/orderflow-full-v1-prereg.md`, and its [build list](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7830246637). It checks two free sources: A, Binance's public archive, and B, CryptoHFTData. **Data checks only: no return, score, signal or outcome.** The run refuses if a threshold or the approved text has changed.
+
+**1. Set-up** (once). In the local `.env`, set the data folder to a full path on a drive with space. There is no default, and raw files, results and reports go only there. The vendor key is optional; without it the vendor allows 60 requests a minute.
+
+```
+TRADING_PLATFORM_ORDERFLOW_DATA_DIR=D:\orderflow
+TRADING_PLATFORM_CRYPTOHFTDATA_API_KEY=
+```
+
+```powershell
+.venv\Scripts\python -m pip install "pyarrow>=18,<27"
+```
+
+**2. Licence, then coverage.** Read <https://www.cryptohftdata.com/terms> first and state in one line what it allows. If it does not allow personal research, stop.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage coverage --licence-read "<one line>"
+```
+
+**3. Measure first:** two days a coin, then the report's projection.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source A --max-days 2
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source B --max-days 2
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage report
+```
+
+**4. The full pass,** one window per worker (`--worker 1` to `5`, two coins each), then the recorder check and the report:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source A --worker 1
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source B --worker 1
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source D
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage report
+```
+
+- **Resumable:** a finished day is never downloaded again. A network failure stops the worker; run the same command again. Do not run two workers on the same coin and source.
+- **Storage:** one raw file at a time, deleted once read. A day is not started with less than 20 GB free.
+- **Recorder check (D):** reads `RECORDER_RAW_ARCHIVE_DIR` and the pulled summaries, and never writes to them. It needs 3 days from 2026-12-10 that pass the recorder's own check for BTC, ETH, SOL and BNB.
+- **Labels:** PASS, LIMITED or FAIL per source and coin. `STOP` means a check could not be run or the approved text gives no outcome for the result: post the report for review and change nothing. `INCOMPLETE` means days are still to do.
+- **Report:** `report/step0-<sha>.json` and `.md` in the data folder. Post only the `.md`: it holds aggregate figures. Raw and per-day files stay local.
+
 ## Short-term Futures signal quality: `futures-short-term-quality-v1` (#711, simulation only)
 
 The study was pre-registered in `claude-question:short-term-prereg` on #516 and approved in `owner-answer:short-term-prereg`. The working rule is `owner-answer:exploration-sandbox`, and the build details are in `owner-answer:711-ambiguities` on #711. It is research only: no verdict here is actionable, and a pass would still need forward confirmation in the signal lab. It is built in two parts. Part 1 (this section) covers the base replay, the features, the sandbox screens and the graduation record. Part 2 covers the sealed test.

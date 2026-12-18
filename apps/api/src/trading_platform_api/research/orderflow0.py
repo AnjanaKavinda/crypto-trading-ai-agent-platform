@@ -343,6 +343,11 @@ def book_facts(b: Results) -> dict[str, Any]:
     }
 
 
+def _mean(results: Sequence[Mapping[str, Any]], name: str) -> Decimal:
+    total = sum((Decimal(str(result[name])) for result in results), Decimal(0))
+    return total / len(results)
+
+
 def projection(root: Path, coverage: Mapping[str, Any]) -> dict[str, Any]:
     """Measured time and volume per coin-day, and what they imply."""
     measured: dict[str, dict[str, Any]] = {}
@@ -353,22 +358,18 @@ def projection(root: Path, coverage: Mapping[str, Any]) -> dict[str, Any]:
             found = list(load_results(root, source, coin).values())
             every += found
             if found:
-                mean = sum(Decimal(str(r["total_seconds"])) for r in found) / len(found)
+                mean = _mean(found, "total_seconds")
                 seconds[source, coin] = mean
                 measured[f"{source} {coin}"] = {
                     "coin_days": len(found),
                     "seconds_per_day": str(round(mean, 1)),
                     "download_seconds_per_day": str(
-                        round(
-                            sum(Decimal(str(r["download_seconds"])) for r in found)
-                            / len(found),
-                            1,
-                        )
+                        round(_mean(found, "download_seconds"), 1)
                     ),
                     "bytes_per_day": sum(r["bytes"] for r in found) // len(found),
                 }
         if every:
-            average = sum(Decimal(str(r["total_seconds"])) for r in every) / len(every)
+            average = _mean(every, "total_seconds")
             for coin in rules.COINS:
                 seconds.setdefault((source, coin), average)
 
