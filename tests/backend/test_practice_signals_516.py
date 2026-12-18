@@ -91,7 +91,7 @@ B_BAR = bar(101, 103, 100, "102.5", 100, "0.01")
 
 def test_the_rules_document_and_the_code_hold_the_same_numbers() -> None:
     text = (REPO / "docs/research/practice-signals-v1.md").read_text("utf-8")
-    table = text.split("## 13.")[1]
+    table = text.split("## 14.")[1]
     written = dict(re.findall(r"^\| ([a-z0-9_]+) \| (.+?) \|$", table, re.M))
     assert written == rules.RULES
     assert D(rules.RULES["row_fraction"]) == ROW_FRACTION
@@ -291,6 +291,30 @@ def test_stop_and_cancel_price_use_the_buffer_and_the_tick() -> None:
     assert plan.cancel_price == D("99.8")
 
 
+def test_card_numbers_come_from_the_study_costs() -> None:
+    """A 1.6% stop costs 10% of the risk here, not the design example's 4.4%."""
+    levels = {"prior_day_high": 105}
+    for coin, low, trip in (("BTCUSDT", "98.40", "0.16"), ("XRPUSDT", "98", "0.2")):
+        plan = plan_for(coin, low, **levels)
+        parts = dict.fromkeys(rules.MAX_POINTS, {"points": 0, "max": 1, "reason": "x"})
+        item = document.build(
+            coin=coin,
+            timeframe="1h",
+            closed_at=NOON,
+            created_at=NOON,
+            found=found_with(low),
+            plan=plan,
+            parts=parts,
+            bars=[A_BAR, B_BAR],
+            levels=LEVELS,
+            trends={},
+            tick=D("0.01"),
+            sources={},
+        )
+        assert item["costs"]["round_trip_percent"] == trip
+        assert item["costs"]["share_of_risk_percent"] == "10"
+
+
 # ---- strength ----------------------------------------------------------------------------
 
 
@@ -333,6 +357,22 @@ def test_the_trend_part() -> None:
     assert rules.trend([bar(5, 5, 5, 5)] * 60) == "FLAT"
 
 
+@pytest.mark.parametrize(
+    "coin, low, points",
+    [
+        ("BTCUSDT", "96.80", 1),  # 0.16% on a 3.2% stop: exactly 5% of the risk
+        ("BTCUSDT", "96.81", 0),
+        ("BTCUSDT", "98.40", 0),  # exactly 10%: still a signal, no point
+        ("SOLUSDT", "96.00", 1),  # 0.20% on a 4.0% stop
+        ("SOLUSDT", "96.01", 0),
+    ],
+)
+def test_the_costs_part_is_graded(coin: str, low: str, points: int) -> None:
+    plan = plan_for(coin, low, prior_day_high=100 + 2 * (100 - D(low)))
+    assert isinstance(plan, Plan)
+    assert rules.cost_part(plan)["points"] == points
+
+
 def test_the_event_part() -> None:
     calendar = load_calendar()
     release = datetime(2027, 1, 13, 13, 30, tzinfo=UTC)  # CPI in the calendar
@@ -345,7 +385,7 @@ def test_the_event_part() -> None:
 
 
 def test_points_become_stars() -> None:
-    assert [rules.stars(p) for p in range(2, 8)] == [1, 1, 2, 3, 4, 5]
+    assert [rules.stars(p) for p in range(1, 8)] == [1, 1, 1, 2, 3, 4, 5]
     parts = {
         name: {"points": most, "max": most, "reason": "x"}
         for name, most in rules.MAX_POINTS.items()
@@ -584,17 +624,19 @@ class FakeStore:
     def __init__(self) -> None:
         self.items: dict[str, store.Stored] = {}
 
-    async def add_signal(self, item: dict[str, Any]) -> bool:
-        names = ("rules_version", "coin", "timeframe", "setup", "side")
+    async def add_signal(self, item: dict[str, Any]) -> str:
+        names = ("rules_version", "coin", "timeframe", "side")
         same = [
             s
             for s in self.items.values()
             if s.ended is None and all(s.document[n] == item[n] for n in names)
         ]
-        if same or item["signal_id"] in self.items:
-            return False
+        if item["signal_id"] in self.items:
+            return store.ALREADY_STORED
+        if same:
+            return store.ALREADY_OPEN
         self.items[item["signal_id"]] = store.Stored(item)
-        return True
+        return store.STORED
 
     async def add_events(
         self, signal_id: str, found: Sequence[Event], now: datetime
@@ -676,18 +718,59 @@ def test_the_engine_records_a_signal_with_its_inputs() -> None:
     assert item.document["strength"]["parts"]["order_flow"]["points"] == 2
     assert len(item.document["inputs"]["prior_day_sha256"]) == 64
     # Evaluated again: the same signal is not stored twice.
-    assert asyncio.run(worker.evaluate("BTCUSDT", "1h", NOON)) == {
-        "ALREADY_OPEN_OR_STORED": 1
-    }
+    assert asyncio.run(worker.evaluate("BTCUSDT", "1h", NOON)) == {"ALREADY_STORED": 1}
 
 
-def test_incomplete_data_or_a_late_close_gives_no_signal() -> None:
-    for timeframe, cut in (("1m", 5), ("15m", 7), ("1h", 3)):
-        data = market()
-        del data[timeframe][-cut]
-        worker, _ = practice(FakeSource(data), NOON + timedelta(seconds=25))
-        with pytest.raises(rules.PracticeDataError):
-            asyncio.run(worker.evaluate("BTCUSDT", "1h", NOON))
+def test_a_second_setup_on_the_same_event_is_not_a_second_signal() -> None:
+    kept = FakeStore()
+    earlier = made(-1, setup="S3")  # still open: same coin, timeframe, direction
+    asyncio.run(kept.add_signal(earlier))
+    worker, _ = practice(FakeSource(market()), NOON + timedelta(seconds=25), kept)
+    assert asyncio.run(worker.evaluate("BTCUSDT", "1h", NOON)) == {"ALREADY_OPEN": 1}
+    assert list(kept.items) == [earlier["signal_id"]]
+    close(kept, earlier, "-1", NOON)
+    assert asyncio.run(worker.evaluate("BTCUSDT", "1h", NOON)) == {"STORED": 1}
+
+
+def test_a_level_that_cannot_be_computed_is_left_out_and_named() -> None:
+    data = market()
+    del data["1m"][-5]  # the prior day is one minute short
+    kept = FakeStore()
+    worker, _ = practice(FakeSource(data), NOON + timedelta(seconds=25), kept)
+    # The 48-hour low still triggers, but yesterday's value area was the target.
+    counts = asyncio.run(worker.evaluate("BTCUSDT", "1h", NOON))
+    assert counts == {"STORED": 1}
+    (item,) = kept.items.values()
+    missing = item.document["levels_not_available"]
+    assert sorted(missing) == sorted(rules.DAY_LEVELS)
+    assert not item.document["plan"]["target_level"].startswith("prior_day")
+    assert not set(missing) & set(item.document["inputs"]["levels"])
+    said = item.document["words"]["levels_not_available"]
+    assert len(said) == 5 and "could not be computed" in said[0]
+    assert item.document["inputs"]["prior_day_sha256"] == ""
+    assert api.summary(item)["levels_not_available"] == missing
+    none = rules.levels_from(None, None, None)
+    assert none == {} and rules.find("S1", series(A_BAR, B_BAR), none) is None
+
+
+def test_a_failed_download_is_not_a_missing_level() -> None:
+    class NoDay(FakeSource):
+        async def bars(self, coin: str, timeframe: str, *rest: Any) -> list[Bar]:
+            if timeframe == "1m":
+                raise engine.SourceError("HTTP 503")
+            return await super().bars(coin, timeframe, *rest)
+
+    worker, _ = practice(NoDay(market()), NOON + timedelta(seconds=25))
+    with pytest.raises(engine.SourceError):
+        asyncio.run(worker.evaluate("BTCUSDT", "1h", NOON))
+
+
+def test_incomplete_history_or_a_late_close_gives_no_signal() -> None:
+    data = market()
+    del data["1h"][-3]
+    worker, _ = practice(FakeSource(data), NOON + timedelta(seconds=25))
+    with pytest.raises(rules.PracticeDataError):
+        asyncio.run(worker.evaluate("BTCUSDT", "1h", NOON))
     data = market()
     data["1h"].pop()  # the closing candle is not published yet
     worker, clock = practice(FakeSource(data), NOON + timedelta(seconds=25))
@@ -917,11 +1000,15 @@ def test_the_track_record_needs_thirty() -> None:
         "needed": 30,
         "judgement": "too few to judge",
         "win_percent": None,
+        "win_percent_range": None,
         "average_r_after_costs": None,
     }
     enough = row([D(2)] * 12 + [D("-1.1")] * 17 + [D(0)])
     assert enough["judgement"] == "judgeable"
     assert (enough["win_percent"], enough["average_r_after_costs"]) == ("40", "0.18")
+    assert enough["win_percent_range"] == ["24.6", "57.7"]
+    assert row([D(1)] * 30)["win_percent_range"] == ["88.6", "100"]
+    assert row([D(-1)] * 30)["win_percent_range"] == ["0", "11.4"]
 
 
 def test_the_track_record_groups_by_setup_and_stars() -> None:
@@ -937,12 +1024,93 @@ def test_the_track_record_groups_by_setup_and_stars() -> None:
     assert s1["win_percent"] == "100" and s1["label"] == rules.LABEL
     assert [r["stars"] for r in record["by_stars"]] == [5, 4, 3, 2, 1]
     assert record["by_stars"][1]["judgement"] == "too few to judge"  # 29 of them
+    assert s1["win_percent_range"] == ["88.6", "100"]
+    assert any("not its evidence" in note for note in record["notes"])
+    assert record["by_setup"][2]["setup_name"] == "Absorption (from candle volume)"
     client, _ = serve(kept)
     with client:
         body = client.get(f"{URL}/track-record").json()
         assert [r["setup"] for r in body["by_setup"]] == ["S1", "S2", "S3", "S4"]
         none = client.get(f"{URL}/track-record?coin=XAUUSDT").json()
         assert none["by_setup"][0]["n"] == 0
+
+
+# ---- the watching list ---------------------------------------------------------------------------------
+
+
+def test_watched_levels_at_the_distance_limit() -> None:
+    levels = {
+        "prior_day_high": D(102),  # exactly 1.0 ATR away
+        "prior_day_vah": D("102.01"),
+        "prior_day_low": D(99),
+        "hours48_low": D("98.5"),
+        "prior_week_poc": D(100),  # never watched
+    }
+    near = rules.near_levels(D(100), D(2), levels)
+    assert [w.level_name for w in near] == [
+        "prior_day_low",
+        "hours48_low",
+        "prior_day_high",
+    ]
+    assert len(rules.WATCHED_LEVELS) == 7
+    assert not any(name.startswith("prior_week") for name in rules.WATCHED_LEVELS)
+
+
+def test_the_watching_list_is_display_only() -> None:
+    data = market()
+    # Yesterday's levels are 100 to 111; the last 15m close is put at 101.
+    data["15m"][-1] = bar(101, 112, 99, 101, 10, at=NOON - 15 * M)
+    kept = FakeStore()
+    source = FakeSource(data)
+    client, clock = serve(kept, source, NOON + timedelta(seconds=25))
+    worker = client.app.state.practice_engine
+    with client:
+        empty = client.get(f"{URL}/watching").json()
+        assert (empty["items"], empty["as_of"], empty["stale"]) == ([], None, True)
+        asyncio.run(worker.watch(NOON))
+        body = client.get(f"{URL}/watching").json()
+        assert body["label"] == "Watching: no trigger yet. Not a signal."
+        assert "because of the cost rule" in body["note"] and body["stale"] is False
+        assert len(body["items"]) == 2  # the nearest two of those in reach
+        first = body["items"][0]
+        assert set(first) == {
+            "coin",
+            "level_name",
+            "level_text",
+            "level_price",
+            "price",
+            "distance_percent",
+            "distance_atr_1h",
+            "price_is",
+            "could_set_up",
+        }  # no stars, no plan, no id to decide on
+        assert (first["price"], first["price_is"]) == ("101", "ABOVE")
+        assert first["could_set_up"] == "LONG"
+        distances = [D(item["distance_atr_1h"]) for item in body["items"]]
+        assert distances == sorted(distances) and distances[-1] <= 1
+        # Nothing was stored, listed or counted.
+        assert kept.items == {} and client.get(URL).json()["items"] == []
+        record = client.get(f"{URL}/track-record").json()
+        assert all(r["signals"] == 0 for r in record["by_setup"])
+        # A level that already has an open signal is left out.
+        item = made()
+        item["level"]["price"] = first["level_price"]
+        kept.items[item["signal_id"]] = store.Stored(item)
+        left = client.get(f"{URL}/watching").json()["items"]
+        assert first["level_price"] not in {i["level_price"] for i in left}
+        clock[0] = NOON + timedelta(minutes=31)
+        assert client.get(f"{URL}/watching").json()["stale"] is True
+
+
+def test_the_watching_list_follows_each_15m_close() -> None:
+    worker, _ = practice(FakeSource(market()), NOON + timedelta(seconds=25))
+    asyncio.run(worker.run(NOON - M))
+    assert worker.watching is not None and worker.watching["as_of"] == NOON
+    broken = market()
+    broken["1h"].pop()
+    worker, _ = practice(FakeSource(broken), NOON + timedelta(seconds=25))
+    asyncio.run(worker.watch(NOON))
+    assert worker.watching["near"] == {} and "BTCUSDT" in worker.watching["failed"]
 
 
 # ---- S4: shown alongside, never changed ---------------------------------------------------------------
@@ -1024,7 +1192,7 @@ def test_existing_signal_endpoints_answer_exactly_as_before() -> None:
         now = {f"{m.upper()} {p}" for p, v in paths.items() for m in v}
         assert set(existing["routes"]) <= now
         new = {r for r in now if URL in r}
-        assert len(new) == 4 and not new & set(existing["routes"])
+        assert len(new) == 5 and not new & set(existing["routes"])
 
 
 def test_without_storage_or_the_setting_nothing_runs(monkeypatch: Any) -> None:
@@ -1048,7 +1216,8 @@ def test_without_storage_or_the_setting_nothing_runs(monkeypatch: Any) -> None:
 
 def test_the_web_app_may_read_but_not_post_without_an_origin() -> None:
     item = f"{URL}/{made()['signal_id']}"
-    assert {URL, f"{URL}/track-record"} <= ORIGINLESS_GET_PATHS
+    reads = {URL, f"{URL}/track-record", f"{URL}/watching"}
+    assert reads <= ORIGINLESS_GET_PATHS
     assert any(p.fullmatch(item) for p in ORIGINLESS_GET_PATTERNS)
     assert not any(p.fullmatch(f"{item}/decisions") for p in ORIGINLESS_GET_PATTERNS)
 
@@ -1078,11 +1247,12 @@ def test_postgresql_store_is_append_only_and_keeps_the_rules(database_url) -> No
         kept = store.PracticeStore(async_sessionmaker(db, expire_on_commit=False))
         # Its own days, so a reused test database does not matter.
         offset = int(datetime.now(UTC).timestamp()) // 60 % 10_000_000
-        first, second = made(offset), made(offset + 1)
+        first, second = made(offset), made(offset + 1, setup="S2")
         try:
-            assert await kept.add_signal(first)
-            assert not await kept.add_signal(first)
-            assert not await kept.add_signal(second)  # one open at a time
+            assert await kept.add_signal(first) == store.STORED
+            assert await kept.add_signal(first) == store.ALREADY_STORED
+            # One open at a time across the setups.
+            assert await kept.add_signal(second) == store.ALREADY_OPEN
             at = document.parse(first["created_at"])
             entered = Event("TRIGGERED", at + M, "ENTRY_REACHED", D(100))
             assert await kept.add_events(first["signal_id"], [entered], at + 2 * M) == 1
@@ -1105,8 +1275,8 @@ def test_postgresql_store_is_append_only_and_keeps_the_rules(database_url) -> No
             assert found.status == "CLOSED" and found.ended is not None
             assert found.ended["net_r"] == "1.9184"
             assert [d["choice"] for d in found.decisions] == ["FOLLOW"]
-            assert await kept.add_signal(second)  # the first has ended
-            listed = await kept.newest(2, coin="BTCUSDT", setup="S1", min_stars=1)
+            assert await kept.add_signal(second) == store.STORED  # the first ended
+            listed = await kept.newest(2, coin="BTCUSDT", min_stars=1)
             assert [i.document["signal_id"] for i in listed] == [
                 second["signal_id"],
                 first["signal_id"],

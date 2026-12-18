@@ -6,7 +6,9 @@
   parts, plain words, plan, cancel condition and sizing;
 - ``POST /api/research/practice-signals/{id}/decisions``: Follow, Paper only or
   Skip, accepted only before the outcome is known;
-- ``GET  /api/research/practice-signals/track-record``: per setup and star level.
+- ``GET  /api/research/practice-signals/track-record``: per setup and star level;
+- ``GET  /api/research/practice-signals/watching``: levels near the price. Display
+  only: not signals, not stored, never in the track record.
 
 S1 to S3 are "Practice — not validated". S4 is the existing ``ema-cross-1d``
 XAUUSDT research signal, read from its own store and never changed here. These
@@ -18,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from uuid import UUID
@@ -166,6 +168,7 @@ def summary(stored: Stored) -> dict[str, Any]:
         "level",
         "plan",
         "costs",
+        "levels_not_available",
     )
     return {
         **{name: document[name] for name in names},
@@ -297,6 +300,51 @@ def s4_record(status: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         "signals": len(items),
         "cancelled": 0,
         "open": len(items) - len(closed),
+    }
+
+
+# ---- watching list: display only --------------------------------------------------------
+
+WATCH_LABEL = "Watching: no trigger yet. Not a signal."
+WATCH_NOTE = "Most watched levels never become a signal, because of the cost rule."
+WATCH_STALE = timedelta(minutes=30)  # two 15m closes
+
+
+async def watching_view(engine: PracticeEngine) -> dict[str, Any]:
+    """The nearest levels per coin, without those that already have a signal."""
+    found = engine.watching
+    base = {"label": WATCH_LABEL, "note": WATCH_NOTE}
+    if found is None:
+        return {**base, "as_of": None, "stale": True, "items": [], "unavailable": {}}
+    taken = {
+        (item.document["coin"], Decimal(item.document["level"]["price"]))
+        for item in await engine.store.unfinished()
+    }
+    items = []
+    for coin, near in found["near"].items():
+        free = [level for level in near if (coin, level.level) not in taken]
+        for level in free[: int(rules.T["watch_per_coin"])]:
+            above = level.price > level.level
+            at = level.price == level.level
+            items.append(
+                {
+                    "coin": coin,
+                    "level_name": level.level_name,
+                    "level_text": rules.LEVEL_NAMES[level.level_name],
+                    "level_price": number(level.level),
+                    "price": number(level.price),
+                    "distance_percent": rounded(level.distance * 100 / level.price),
+                    "distance_atr_1h": rounded(level.distance / level.atr, 2),
+                    "price_is": "AT" if at else "ABOVE" if above else "BELOW",
+                    "could_set_up": None if at else "LONG" if above else "SHORT",
+                }
+            )
+    return {
+        **base,
+        "as_of": iso(found["as_of"]),
+        "stale": engine.clock() - found["as_of"] > WATCH_STALE,
+        "items": items,
+        "unavailable": found["failed"],
     }
 
 
@@ -458,6 +506,11 @@ def create_practice_signals_router() -> APIRouter:
             return {"rules_version": rules.RULES_VERSION, **record}
 
         return await respond(run())
+
+    @router.get("/watching")
+    async def read_watching(request: Request) -> JSONResponse:
+        found = engine(request)
+        return await respond(watching_view(found))
 
     @router.get("/{signal_id}")
     async def read_signal(

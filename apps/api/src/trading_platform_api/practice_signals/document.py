@@ -94,7 +94,11 @@ def _happened(found: Found, long: bool, level: str) -> str:
 
 
 def words(
-    found: Found, plan: Plan, timeframe: str, parts: Mapping[str, Mapping[str, Any]]
+    found: Found,
+    plan: Plan,
+    timeframe: str,
+    parts: Mapping[str, Mapping[str, Any]],
+    unavailable: Sequence[str] = (),
 ) -> dict[str, Any]:
     long = plan.side == "LONG"
     level = LEVEL_NAMES[real_name(found.level_name, plan.side)]
@@ -114,6 +118,10 @@ def words(
         f" {number(plan.cancel_price)} before entry, price touches the stop first,"
         f" or {wait} pass without entry",
         "time_exit": f"closed after {hold} if neither stop nor target is reached",
+        "levels_not_available": [
+            f"{LEVEL_NAMES[name]} could not be computed, so it was not considered"
+            for name in unavailable
+        ],
         "not_full_marks": [
             part["reason"] for part in parts.values() if part["points"] < part["max"]
         ],
@@ -194,7 +202,8 @@ def build(
             "funding_included": False,
         },
         "strength": rules.strength(parts),
-        "words": words(found, plan, timeframe, parts),
+        "levels_not_available": rules.absent(levels),
+        "words": words(found, plan, timeframe, parts, rules.absent(levels)),
         "inputs": {
             "candles": [_bar(bar) for bar in bars],
             "atr": number(found.atr),

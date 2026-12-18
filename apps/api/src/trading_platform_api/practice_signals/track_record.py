@@ -1,13 +1,13 @@
 """Practice signals v1: real outcomes per setup and per star level.
 
-Win share and average R are withheld below 30 closed signals ("too few to
+Every win share comes with its 95% range. Both, and average R, are withheld below 30 closed signals ("too few to
 judge"). Only signals of the current rules version count.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 from trading_platform_api.practice_signals.document import rounded
@@ -15,6 +15,26 @@ from trading_platform_api.practice_signals.rules import LABEL, SETUPS, T
 from trading_platform_api.practice_signals.store import Stored
 
 JUDGE_FROM = int(T["judge_from"])
+Z = Decimal("1.96")
+NOTES = (
+    "Thirty signals is the least needed to show a number, not enough to trust it.",
+    "With several rows, one or two will look good by chance.",
+    "A row that looks good is a reason to pre-register a forward test of that one"
+    " row from that day on. The signals before that day are the reason for the test,"
+    " not its evidence.",
+)
+
+
+def win_range(wins: int, n: int) -> tuple[Decimal, Decimal]:
+    """The 95% Wilson range of a win share, as percentages."""
+    with localcontext() as context:
+        context.prec = 34
+        share, square = Decimal(wins) / n, Z * Z
+        centre = share + square / (2 * n)
+        half = Z * (share * (1 - share) / n + square / (4 * n * n)).sqrt()
+        whole = 1 + square / n
+        low, high = (centre - half) / whole, (centre + half) / whole
+        return max(low, Decimal(0)) * 100, min(high, Decimal(1)) * 100
 
 
 def row(results: Sequence[Decimal]) -> dict[str, Any]:
@@ -26,6 +46,9 @@ def row(results: Sequence[Decimal]) -> dict[str, Any]:
         "needed": JUDGE_FROM,
         "judgement": "judgeable" if enough else "too few to judge",
         "win_percent": rounded(Decimal(wins) * 100 / n, 1) if enough else None,
+        "win_percent_range": [rounded(v, 1) for v in win_range(wins, n)]
+        if enough
+        else None,
         "average_r_after_costs": rounded(sum(results, Decimal(0)) / n, 2)
         if enough
         else None,
@@ -69,4 +92,6 @@ def track_record(items: Iterable[Stored]) -> dict[str, Any]:
             }
             for level in range(5, 0, -1)
         ],
+        "range_meaning": "95% range of the win share (Wilson)",
+        "notes": list(NOTES),
     }

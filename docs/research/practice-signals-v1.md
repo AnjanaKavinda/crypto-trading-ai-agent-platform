@@ -1,17 +1,17 @@
 # Practice signals: `practice-signals-v1`
 
-**Status: for review before merge.** Basis: [`owner-answer:beginner-signals-design`](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7831896876).
+**Status: reviewed; changes applied.** Basis: [`owner-answer:beginner-signals-design`](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7831896876), the [review](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7832830856) and the owner's answers to it (2026-12-18).
 
 Practice signals are rule-defined setups tracked live. **They are not validated and not evidence of an edge.** Every payload for S1 to S3 is labelled "Practice — not validated". They are kept apart from the research-signal engine, its gate and the trial ledger. There is no order path, no exchange key and no account access; live trading stays disabled.
 
-**The rules are fixed for this version.** Any change to a number or rule below is a new version with its own signals and its own track record. No number here was fitted to data: they are my starting choices, for the reviewer to accept or change.
+**The rules are fixed for this version.** Any change to a number or rule below is a new version with its own signals and its own track record. No number here was fitted to data: they are starting choices.
 
 ## 1. Data
 
 - **Coins (USD-M perpetuals):** BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, DOGEUSDT, ADAUSDT, LINKUSDT, AVAXUSDT, XAUUSDT.
 - **Source:** Binance's public, keyless `GET /fapi/v1/klines` (1m, 15m, 1h, 4h, 1d) and `GET /fapi/v1/exchangeInfo` (price tick size). Nothing else is read.
 - **Order flow:** every kline carries the volume bought by takers. `delta = 2 × taker-buy volume − volume`, and `delta share = delta ÷ volume` (−1 to +1).
-- **No trade-level or order-book data is used, for any coin.** Stacked imbalances need trade-level data, which is not available live for all ten coins, so **S3 is absorption only**. The design text also mentions a stacked zone; that part is not in v1.
+- **No trade-level or order-book data is used, for any coin.** Stacked imbalances need trade-level data, which is not available live for all ten coins, so **S3 is absorption (from candle volume)**, read from each candle's taker-buy volume and not from trades at each price. The design text also mentions a stacked zone; that part is not in v1.
 - **Closed candles only.** Candles must be complete, in order and without a gap, or that coin and timeframe is not evaluated.
 
 ## 2. When it runs
@@ -35,6 +35,8 @@ All levels belong to the UTC day and week of the **setup candle's open** (S1: th
 - **POC:** the middle of the row with the most volume (a tie takes the lower row).
 - **Value area:** starts at the POC row and adds the larger of the two neighbouring rows, one at a time (a tie takes the upper), until it holds at least 70% of the volume. **VAH** is its top edge, **VAL** its bottom edge.
 
+**A level that cannot be computed** (for example a prior day with fewer than 1,440 minute candles) is not used as a trigger, a second level or a target for that candle. The signal's card names every level left out this way. A failed download is different: that coin and timeframe is then not evaluated at all.
+
 ## 4. Setups
 
 Written for a **long**; a short is the exact mirror image (highs for lows, selling for buying). `ATR` is Wilder's 14-candle average true range and `base volume` the mean volume of 20 candles, both ending just before the setup candle (for S1, just before the **aggression** candle). The history read is always the timeframe's last 200 closed candles, so the ATR is reproducible. `L` is the level.
@@ -48,10 +50,10 @@ Written for a **long**; a short is the exact mirror image (highs for lows, selli
 ### S2 Sweep and reclaim (one candle; prior-day low or 48-hour low)
 Its low is below `L`, by at most 1.0 ATR, and it closes back above `L`.
 
-### S3 Absorption at a level (one candle; the five prior-day levels)
+### S3 Absorption (from candle volume), at a level (one candle; the five prior-day levels)
 Its low is at most 0.10 ATR above `L` and at most 0.5 ATR below it; volume ≥ 2.0 × base volume; delta share ≤ −0.10; its whole range is at most 0.75 ATR; it closes at or above `L`.
 
-**Several levels fit:** the one closest to the candle's low is used (S1: the aggression candle's low). **One at a time:** while a signal is open, no second one is created for the same coin, timeframe, setup and direction.
+**Several levels fit:** the one closest to the candle's low is used (S1: the aggression candle's low). **One at a time, across S1 to S3:** while a signal is open, no second one is created for the same coin, timeframe and direction, whatever its setup. The first stands; the other is counted as "already open". On the same candle the order is S1, S2, S3. A 1h and a 4h signal can be open in the same direction at once: following both carries twice the risk.
 
 ### S4 EMA cross on gold
 The existing `ema-cross-1d` v1 signal on the XAUUSDT perpetual, read from the research-signal store and shown alongside, unchanged, while it is at FORWARD_TESTING. Label: "Forward testing". Nothing here computes, scores or alters it.
@@ -79,7 +81,7 @@ The existing `ema-cross-1d` v1 signal on the XAUUSDT perpetual, read from the re
 | BTCUSDT, ETHUSDT | 0.05% | 0.03% | 0.16% | 1.6% |
 | the other eight | 0.05% | 0.05% | 0.20% | 2.0% |
 
-These are the costs used in the recent futures studies (taker both sides). For XAUUSDT they are an assumption. Stops are never widened to pass.
+These are the costs used in the recent futures studies (taker both sides). **Every cost, size and R shown on a card is computed from them.** For XAUUSDT they are an assumption. Stops are never widened to pass.
 
 ## 7. Strength: points, then stars
 
@@ -88,7 +90,7 @@ These are the costs used in the recent futures studies (taker both sides). For X
 | Level | 2 | 1 for the setup's level. 1 more when a prior-week level lies within 0.25 ATR of it (a level at exactly the same price does not count: it is the same extreme) |
 | Order flow | 2 | see below |
 | Trend (4h / 1D) | 1 | the 4h trend points in the signal's direction and the 1D trend does not point against it |
-| Costs | 1 | cost is at most 10% of risk |
+| Costs | 1 | cost is at most 5% of risk. Above 5% and up to 10%: no point. Above 10% there is no signal |
 | Event risk | 1 | the event calendar lists no high-impact event in the next 12 hours. If the calendar does not cover those hours, no point |
 
 **Order flow, one point each:**
@@ -101,7 +103,7 @@ These are the costs used in the recent futures studies (taker both sides). For X
 
 **Trend:** on the last 500 closed candles (all of them for a newer coin), up when the close is above EMA50 and EMA20 is above EMA50; down when both are below; otherwise flat. A timeframe with too little history gives no point.
 
-**Points to stars:** 7 → ★5, 6 → ★4, 5 → ★3, 4 → ★2, 3 or fewer → ★1. The design shows 6 of 7 points as ★4.
+**Points to stars:** 7 → ★5, 6 → ★4, 5 → ★3, 4 → ★2, 3 or fewer → ★1. The design shows 6 of 7 points as ★4. The costs point needs a stop at least 3.2% away (BTC, ETH) or 4.0% (the others), so ★5 will be rare.
 
 Stars count quality checks. **They are not a win chance.**
 
@@ -132,17 +134,32 @@ Follow, Paper only or Skip, with an optional reason, stamped with the server's t
 
 ## 11. Track record
 
-For each setup and each star level: signals closed after entry (`n`), win share (R after costs above zero) and average R after costs. **Below 30 the two figures are withheld and the row reads "too few to judge".** Cancelled signals are counted separately. Only signals of this rules version are counted.
+For each setup and each star level: signals closed after entry (`n`), win share (R after costs above zero) and average R after costs. **Below 30 the figures are withheld and the row reads "too few to judge".** Cancelled signals are counted separately. Only signals of this rules version are counted.
 
-## 12. Points for the reviewer
+- **Every win share is shown with its 95% range** (Wilson), for example 53% (36% to 70%) for 16 wins in 30.
+- **Thirty is the least needed to show a number, not enough to trust it.** A row is never coloured as good or bad.
+- With several rows, one or two will look good by chance. **A row that looks good is a reason to pre-register a forward test of that one row from that day on. The signals before that day are the reason for the test, not its evidence.**
 
-1. **The cost rule will remove almost every 15m signal.** It needs a stop at least 1.6% away (2.0% for most coins), while the stop here is the size of one or two candles. Most signals will be 4h, some 1h. S3 is hit hardest: its stop is at most about 0.85 ATR away, so it needs an ATR of about 1.9% or more.
-2. **The design's example numbers use a lower cost.** Its BTC card shows a 1.6% stop costing 4.4% of risk, a round trip of about 0.07%. With the study costs above it is 10%.
-3. **The costs point is always earned**, because a signal over 10% is never created. The design shows it this way; it means the lowest possible score is 2 of 7.
-4. **S4 without stars** differs from the design, which shows ★3.
-5. **All thresholds are mine** and untested.
+## 12. Watching list (display only)
 
-## 13. Thresholds (checked against the code)
+Levels near the price that have not triggered anything. **Not signals:** no stars, no plan, no decision, not stored, never in the track record.
+
+- **Levels:** the seven that can trigger a setup: prior-day high, low, POC, VAH, VAL, and the 48-hour high and low. Prior-week levels are not watched.
+- **Distance:** the last closed 15m candle's close is within 1.0 × ATR14 of the 1h timeframe (Wilder, closed 1h candles) of the level, above or below.
+- **When:** recomputed at each 15m close and when the engine starts, from closed candles, with the levels of the current UTC day.
+- **Left out:** a level whose price already has an ACTIVE or TRIGGERED signal on that coin.
+- **Shown:** coin, level and price, distance in percent and in ATR, and the side price is on (above: a long could set up; below: a short). At most the 2 nearest per coin.
+- **Label:** "Watching: no trigger yet. Not a signal." Below the list: "Most watched levels never become a signal, because of the cost rule."
+
+## 13. What earlier research says
+
+- A close relative of S2 (`futures-sweep-reclaim-v1`, 1m rules on BTC and ETH, 2021 to 2023) **failed its development gate**: negative after costs in every year, coin and side.
+- A close relative of S1 (`futures-level-failed-aggression-v1`) **stopped for too few events** and was never tested for profit.
+- Level-1 order flow as a predictor (`futures-ofi-l1-v1`) was **not confirmed** on unseen data.
+
+So the prior expectation for S1 to S3 is **not positive**. They are for practice in reading a plan, sizing and recording decisions. Stars are untested too: nothing shows yet that more stars means a better result.
+
+## 14. Thresholds (checked against the code)
 
 | Name | Value |
 |---|---|
@@ -170,6 +187,7 @@ For each setup and each star level: signals closed after entry (`n`), win share 
 | entry_candles | 4 |
 | hold_candles | 24 |
 | cost_share_max | 0.10 |
+| cost_share_point | 0.05 |
 | fee_side | 0.0005 |
 | slippage_side_major | 0.0003 |
 | slippage_side_other | 0.0005 |
@@ -186,6 +204,8 @@ For each setup and each star level: signals closed after entry (`n`), win share 
 | event_hours | 12 |
 | stars_by_points | 7:5, 6:4, 5:3, 4:2 |
 | judge_from | 30 |
+| watch_atr_1h | 1.0 |
+| watch_per_coin | 2 |
 
 ---
 _Prepared by Claude under owner direction (ADR-0032). Research only: no order path, nothing here is validated._

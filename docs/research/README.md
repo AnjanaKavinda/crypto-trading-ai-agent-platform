@@ -827,8 +827,9 @@ TRADING_PLATFORM_PRACTICE_SIGNALS=enabled
 - **API:** `GET /api/research/practice-signals` (filters `coin`, `timeframe`,
   `setup`, `status`, `min_stars`), `GET .../{signal_id}` (sizing with
   `account_size` and `risk_percent`), `POST .../{signal_id}/decisions`
-  (`FOLLOW`, `PAPER_ONLY` or `SKIP`, refused once the outcome is known) and
-  `GET .../track-record`.
+  (`FOLLOW`, `PAPER_ONLY` or `SKIP`, refused once the outcome is known),
+  `GET .../track-record` and `GET .../watching` (levels near the price; display
+  only, not signals).
 
 ### Phone notifications (Telegram, #690)
 

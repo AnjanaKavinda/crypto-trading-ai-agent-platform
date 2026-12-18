@@ -68,6 +68,8 @@ decisions = Table(
     Column("decided_at", DateTime(timezone=True), nullable=False),
 )
 ENDED = ("CANCELLED", "CLOSED")
+# What ``add_signal`` did.
+STORED, ALREADY_OPEN, ALREADY_STORED = "STORED", "ALREADY_OPEN", "ALREADY_STORED"
 CHOICES = ("FOLLOW", "PAPER_ONLY", "SKIP")
 
 
@@ -114,7 +116,7 @@ def event_detail(event: Event) -> dict[str, Any]:
 
 
 class Store(Protocol):
-    async def add_signal(self, document: dict[str, Any]) -> bool: ...
+    async def add_signal(self, document: dict[str, Any]) -> str: ...
     async def add_events(
         self, signal_id: str, found: Sequence[Event], now: datetime
     ) -> int: ...
@@ -191,14 +193,22 @@ class PracticeStore:
             )
         return list(found.values())
 
-    async def add_signal(self, document: dict[str, Any]) -> bool:
-        """False when it is already stored, or one like it is still open."""
+    async def add_signal(self, document: dict[str, Any]) -> str:
+        """One open signal per coin, timeframe and direction, across S1 to S3:
+        the first stands and a later one is not created."""
         same = {
             name: document[name]
-            for name in ("rules_version", "coin", "timeframe", "setup", "side")
+            for name in ("rules_version", "coin", "timeframe", "side")
         }
         async with self.sessions() as session, session.begin():
             await self._lock(session, "|".join(same.values()))
+            known = await session.execute(
+                select(signals.c.signal_id).where(
+                    signals.c.signal_id == document["signal_id"]
+                )
+            )
+            if known.first() is not None:
+                return ALREADY_STORED
             open_one = await session.execute(
                 select(signals.c.signal_id)
                 .where(
@@ -213,12 +223,13 @@ class PracticeStore:
                 .limit(1)
             )
             if open_one.first() is not None:
-                return False
+                return ALREADY_OPEN
             added = await session.execute(
                 pg_insert(signals)
                 .values(
                     signal_id=document["signal_id"],
                     **same,
+                    setup=document["setup"],
                     candle_close_time=parse(document["candle_close_time"]),
                     created_at=parse(document["created_at"]),
                     stars=document["strength"]["stars"],
@@ -228,7 +239,7 @@ class PracticeStore:
                 .on_conflict_do_nothing()
                 .returning(signals.c.signal_id)
             )
-            return added.first() is not None
+            return STORED if added.first() is not None else ALREADY_STORED
 
     async def add_events(
         self, signal_id: str, found: Sequence[Event], now: datetime

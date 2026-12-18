@@ -46,6 +46,7 @@ RULES: dict[str, str] = {
     "entry_candles": "4",
     "hold_candles": "24",
     "cost_share_max": "0.10",
+    "cost_share_point": "0.05",
     "fee_side": "0.0005",
     "slippage_side_major": "0.0003",
     "slippage_side_other": "0.0005",
@@ -62,6 +63,8 @@ RULES: dict[str, str] = {
     "event_hours": "12",
     "stars_by_points": "7:5, 6:4, 5:3, 4:2",
     "judge_from": "30",
+    "watch_atr_1h": "1.0",
+    "watch_per_coin": "2",
 }
 RULES_SHA256 = hashlib.sha256(
     json.dumps(RULES, sort_keys=True, separators=(",", ":")).encode()
@@ -90,7 +93,7 @@ COINS = (
 SETUPS = {
     "S1": "Failed selling/buying at a level",
     "S2": "Sweep and reclaim",
-    "S3": "Absorption at a level",
+    "S3": "Absorption (from candle volume)",
 }
 LABEL = "Practice — not validated"
 
@@ -109,6 +112,8 @@ DAY_LEVELS = (
     "prior_day_low",
     "prior_day_high",
 )
+# The levels that can trigger a setup, and so the ones the watching list shows.
+WATCHED_LEVELS = (*DAY_LEVELS, "hours48_high", "hours48_low")
 LEVEL_NAMES = {
     "prior_day_high": "yesterday's high",
     "prior_day_low": "yesterday's low",
@@ -225,17 +230,25 @@ def volume_profile(bars: Sequence[Bar]) -> Profile:
 
 
 def levels_from(
-    day: Profile, week: Profile, hours48: Sequence[Bar]
+    day: Profile | None, week: Profile | None, hours48: Sequence[Bar] | None
 ) -> dict[str, Decimal]:
-    if len(hours48) != T["hours48_candles"]:
-        raise PracticeDataError("the 48-hour window is not complete")
+    """Every level that can be computed. One that cannot is simply absent: it is
+    then no trigger, no second level and no target."""
     named = {}
     for prefix, profile in (("prior_day", day), ("prior_week", week)):
         for part in ("high", "low", "poc", "vah", "val"):
-            named[f"{prefix}_{part}"] = getattr(profile, part)
-    named["hours48_high"] = max(bar.high for bar in hours48)
-    named["hours48_low"] = min(bar.low for bar in hours48)
+            if profile is not None:
+                named[f"{prefix}_{part}"] = getattr(profile, part)
+    if hours48 is not None:
+        if len(hours48) != T["hours48_candles"]:
+            raise PracticeDataError("the 48-hour window is not complete")
+        named["hours48_high"] = max(bar.high for bar in hours48)
+        named["hours48_low"] = min(bar.low for bar in hours48)
     return named
+
+
+def absent(levels: Mapping[str, Decimal]) -> list[str]:
+    return [name for name in LEVEL_NAMES if name not in levels]
 
 
 def prior_day(moment: datetime) -> datetime:
@@ -316,7 +329,9 @@ def find(
     fitting = [
         name
         for name in names
-        if before.close > levels[name] and _fits(setup, bars, at, levels[name], atr)
+        if name in levels
+        and before.close > levels[name]
+        and _fits(setup, bars, at, levels[name], atr)
     ]
     if not fitting or not _volume_and_delta(setup, bar, base):
         return None
@@ -510,6 +525,37 @@ def real_name(name: str, side: str) -> str:
     return next(iter(mirror_levels({name: Decimal(1)})))
 
 
+# ---- watching list (display only) --------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Watched:
+    """A level near the price that has not triggered anything. Not a signal."""
+
+    level_name: str
+    level: Decimal
+    price: Decimal
+    atr: Decimal
+
+    @property
+    def distance(self) -> Decimal:
+        return abs(self.price - self.level)
+
+
+def near_levels(
+    price: Decimal, atr: Decimal, levels: Mapping[str, Decimal]
+) -> list[Watched]:
+    """Trigger levels within 1.0 x the 1h ATR of ``price``, nearest first."""
+    if atr <= 0:
+        raise PracticeDataError("no range in the 1h history")
+    found = [
+        Watched(name, levels[name], price, atr)
+        for name in WATCHED_LEVELS
+        if name in levels and abs(price - levels[name]) <= T["watch_atr_1h"] * atr
+    ]
+    return sorted(found, key=lambda w: (w.distance, WATCHED_LEVELS.index(w.level_name)))
+
+
 # ---- strength ------------------------------------------------------------------------
 
 
@@ -566,10 +612,10 @@ def trend_part(side: str, four_hour: str, daily: str) -> dict[str, Any]:
 
 def cost_part(plan: Plan) -> dict[str, Any]:
     return _part(
-        1,
+        int(plan.cost_share <= T["cost_share_point"]),
         "costs",
         f"Stop {plan.stop_share * 100:.1f}% away: costs {plan.cost_share * 100:.1f}%"
-        " of the risk (rule: at most 10%)",
+        " of the risk (point: at most 5%; no signal above 10%)",
     )
 
 

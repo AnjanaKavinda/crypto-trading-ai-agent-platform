@@ -206,6 +206,7 @@ class PracticeEngine:
         self.updated_at: datetime | None = None
         self.gaps: deque[dict[str, Any]] = deque(maxlen=LOG_SIZE)
         self.last_run: dict[str, Any] | None = None
+        self.watching: dict[str, Any] | None = None
 
     def status(self) -> dict[str, Any]:
         return {
@@ -273,16 +274,30 @@ class PracticeEngine:
     async def _levels(
         self, coin: str, opened: datetime
     ) -> tuple[dict[str, Decimal], dict[str, str]]:
-        day = await self._profile(coin, "day", rules.prior_day(opened))
-        week = await self._profile(coin, "week", rules.prior_week(opened))
-        window = await self.source.bars(
+        """The levels known when a candle opens. A period that is not complete
+        leaves its levels out; a failed read is not that, and stops the coin."""
+        found: dict[str, tuple[rules.Profile, str] | None] = {}
+        for kind, start in (
+            ("day", rules.prior_day(opened)),
+            ("week", rules.prior_week(opened)),
+        ):
+            try:
+                found[kind] = await self._profile(coin, kind, start)
+            except PracticeDataError:
+                found[kind] = None
+        window: list[Bar] | None = await self.source.bars(
             coin, "15m", opened - timedelta(hours=48), opened
         )
-        rules.check_bars(window, "15m")
-        return rules.levels_from(day[0], week[0], window), {
-            "prior_day_sha256": day[1],
-            "prior_week_sha256": week[1],
-            "hours48_sha256": bars_digest(window),
+        try:
+            rules.check_bars(window or [], "15m")
+            rules.levels_from(None, None, window)
+        except PracticeDataError:
+            window = None
+        day, week = found["day"], found["week"]
+        return rules.levels_from(day and day[0], week and week[0], window), {
+            "prior_day_sha256": day[1] if day else "",
+            "prior_week_sha256": week[1] if week else "",
+            "hours48_sha256": bars_digest(window) if window else "",
         }
 
     # evaluation ----------------------------------------------------------------
@@ -344,8 +359,7 @@ class PracticeEngine:
                         **context["digests"],
                     },
                 )
-                stored = await self.store.add_signal(made)
-                name = "STORED" if stored else "ALREADY_OPEN_OR_STORED"
+                name = await self.store.add_signal(made)
                 counts[name] = counts.get(name, 0) + 1
         return counts
 
@@ -364,6 +378,28 @@ class PracticeEngine:
             calendar = None
         digests["event_calendar_sha256"] = calendar.sha256 if calendar else ""
         return {"trends": trends, "digests": digests, "calendar": calendar}
+
+    # watching list ---------------------------------------------------------------
+
+    async def watch(self, closed_at: datetime) -> None:
+        """Trigger levels near the last closed 15m close: shown, never stored."""
+        near: dict[str, list[rules.Watched]] = {}
+        failed: dict[str, str] = {}
+        for coin in self.coins:
+            try:
+                quarter = await self._closed(coin, "15m", 1, closed_at)
+                hourly = await self._closed(
+                    coin, "1h", int(T["history_candles"]), closed_at
+                )
+                levels, _ = await self._levels(coin, closed_at)
+                near[coin] = rules.near_levels(
+                    quarter[-1].close, rules.atr_before(hourly, len(hourly)), levels
+                )
+            except Throttled:
+                raise
+            except (SourceError, PracticeDataError) as exc:
+                failed[coin] = str(exc)
+        self.watching = {"as_of": closed_at, "near": near, "failed": failed}
 
     # tracking --------------------------------------------------------------------
 
@@ -440,6 +476,9 @@ class PracticeEngine:
                             **await self._evaluate_all(timeframe, closed_at),
                         }
                     )
+                for closed_at, timeframe in due:
+                    if timeframe == "15m":
+                        await self.watch(closed_at)
             except Throttled as exc:
                 run["stopped"] = f"the exchange asked for fewer requests ({exc})"
                 for closed_at, timeframe in due:
@@ -493,6 +532,7 @@ class PracticeEngine:
     async def _track_now(self) -> None:
         async with self.lock:
             await self.track_all()
+            await self.watch(floor_close("15m", self.clock() - CLOSE_DELAY))
         self.updated_at = self.clock()
 
     async def _safely(self, work: Callable[[], Awaitable[None]]) -> None:
