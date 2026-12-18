@@ -807,6 +807,30 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
   last 200 gaps, newest first. The log is in memory and resets when the API
   restarts (`log_scope: IN_MEMORY_SINCE_API_START`).
 
+### Practice signals v1 (#516)
+
+Rule-defined setups on ten USD-M perpetuals, tracked live. **Not validated, and
+separate from the signal engine above.** The exact rules are in
+`docs/research/practice-signals-v1.md`. Off by default. To run them, set this in
+`.env` and restart the API:
+
+```
+TRADING_PLATFORM_PRACTICE_SIGNALS=enabled
+```
+
+- **Data:** Binance's public klines only. No key, no account, no orders.
+- **When:** after each 15m, 1h and 4h close. A close missed by more than 10
+  minutes is recorded and never evaluated late. Open signals are tracked every
+  5 minutes and catch up after downtime.
+- **Storage:** migration `0024_practice_signals` adds three append-only tables
+  and changes no existing one. Take the usual verified backup first.
+- **API:** `GET /api/research/practice-signals` (filters `coin`, `timeframe`,
+  `setup`, `status`, `min_stars`), `GET .../{signal_id}` (sizing with
+  `account_size` and `risk_percent`), `POST .../{signal_id}/decisions`
+  (`FOLLOW`, `PAPER_ONLY` or `SKIP`, refused once the outcome is known),
+  `GET .../track-record` and `GET .../watching` (levels near the price; display
+  only, not signals).
+
 ### Phone notifications (Telegram, #690)
 
 One-way messages from the API to your phone, so you don't miss earned signals
