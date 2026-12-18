@@ -135,10 +135,15 @@ def invalid_days(a: Results, b: Results) -> tuple[dict[date, str], dict[date, st
             for_a.setdefault(day, "b) aggTrades against klines")
             for_b.setdefault(day, "b) aggTrades against klines")
     for day, result in b.items():
-        bands = result["bands"]
-        if bands and bands["compared"] and not bands["one_percent_agrees"]:
-            # B passed a): invalid for A. B failed a): invalid for both.
-            for_a.setdefault(day, "c) the 1% band disagrees")
+        # Clarification 1, 2d: only on a comparable day, and only when B passed a).
+        bands = result.get("bands_c1")
+        if (
+            bands
+            and bands["day_counts"]
+            and not bands["one_percent_agrees"]
+            and result["valid"]
+        ):
+            for_a.setdefault(day, "c) the 1% band disagrees on a comparable day")
     return for_a, for_b
 
 
@@ -148,6 +153,9 @@ def window_table(
     table, labels = {}, []
     for name, (first, last) in rules.windows(source, coin).items():
         days = rules.days(first, last)
+        excluded = sum(rules.a_excluded(day) for day in days) if source == "A" else 0
+        if excluded:  # Clarification 1a
+            days = [day for day in days if not rules.a_excluded(day)]
         done = [day for day in days if day in results]
         valid = sum(day not in invalid for day in done)
         complete = len(done) == len(days)
@@ -158,6 +166,7 @@ def window_table(
             "processed": len(done),
             "valid": valid,
             "label": label,
+            "excluded_by_rule": excluded,
         }
     return table, rules.worst(labels)
 
@@ -292,6 +301,182 @@ def ground_truth(root: Path) -> dict[str, Any]:
     }
 
 
+# ---- Clarification 1 (2026-12-18) -----------------------------------------------------
+
+
+def _reach(histogram: Mapping[int, int]) -> dict[str, Any]:
+    """The reach in percent of the mid: 5th percentile and median (2f)."""
+    if not histogram:
+        return {"n": 0, "p5_percent": None, "median_percent": None}
+    percent = Decimal(1) / (rules.STEP // 100)
+    return {
+        "n": sum(histogram.values()),
+        "p5_percent": str((rules.quantile(histogram, Decimal("0.05")) or 0) * percent),
+        "median_percent": str(
+            (rules.quantile(histogram, Decimal("0.5")) or 0) * percent
+        ),
+    }
+
+
+def implied_prices(coin: str, a: Results) -> dict[str, Any]:
+    """1b: the pass share per month, and separately for the excluded cluster."""
+    months: dict[str, list[int]] = {}
+    for day, result in sorted(a.items()):
+        found = result.get("implied_price")
+        if found is None:
+            continue
+        name = (
+            "excluded 2025-04-19 to 2025-05-19"
+            if rules.a_excluded(day)
+            else f"{day:%Y-%m}"
+        )
+        row = months.setdefault(name, [0, 0, 0, 0, 0, 0])
+        row[0] += 1
+        row[1] += not rules.implied_price_passes(found["passed"], found["snapshots"])
+        row[2] += found["snapshots"]
+        row[3] += found["passed"]
+        near = result.get("implied_price_near") or {"snapshots": 0, "passed": 0}
+        row[4] += near["snapshots"]
+        row[5] += near["passed"]
+    return {
+        name: {
+            "days": days,
+            "days_failed": failed,
+            "snapshots": snapshots,
+            "passed": passed,
+            "pass_share": str(round(share(passed, snapshots), 6)),
+            # the 0.2 % band where present: information only, no label effect
+            "near_band_snapshots": near_n,
+            "near_band_pass_share": str(round(share(near_ok, near_n), 6))
+            if near_n
+            else None,
+        }
+        for name, (days, failed, snapshots, passed, near_n, near_ok) in months.items()
+    }
+
+
+def recorder_second_source(root: Path) -> dict[str, Any]:
+    """2g, per recorder coin: can the recorder corroborate or fail source A?"""
+    coins: dict[str, Any] = {}
+    for coin in rules.RECORDER_COINS:
+        results = load_results(root, "R", coin)
+        found = {d: r for d, r in results.items() if not r["missing"]}
+        counted = {d: r for d, r in found.items() if r["day_counts"]}
+        disagree = [d for d, r in counted.items() if not r["agrees"]]
+        snapshots = _total(found.values(), "snapshots")
+        merged = {
+            band: rules.merge(r["differences"].get(band, {}) for r in counted.values())
+            for band in ("-1", "1")
+        }
+        coins[coin] = {
+            "state": rules.recorder_state(len(counted), len(disagree)),
+            "days_read": [day.isoformat() for day in results],
+            "days_counted": [day.isoformat() for day in counted],
+            "days_disagree": [day.isoformat() for day in disagree],
+            "timestamps": snapshots,
+            "timestamps_comparable_share": str(
+                round(
+                    share(_total(found.values(), "one_percent_comparable"), snapshots),
+                    6,
+                )
+            ),
+            "reach": {
+                side: _reach(
+                    rules.merge(
+                        r["recorder_reach"].get(side, {}) for r in found.values()
+                    )
+                )
+                for side in jobs.SIDES
+            },
+            "bands": {f"{band}%": rules.describe(h) for band, h in merged.items()},
+            "a_lower": {
+                f"{band}%": sum(r["a_lower"].get(band, 0) for r in counted.values())
+                for band in ("-1", "1")
+            },
+            "note": rules.RECORDER_NOTE,
+        }
+    return coins
+
+
+def cross_source_c1(
+    coin: str, b: Results, recorder: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Section 11 c) as restated by Clarification 1 (2a to 2g), for one coin."""
+    sampled = rules.sample_days(coin)
+    done = [d for d in sampled if d in b]
+    old = [d for d in done if "bands_c1" not in b[d]]
+    found = {d: b[d]["bands_c1"] for d in done if b[d].get("bands_c1")}
+    counted = {d: bands for d, bands in found.items() if bands["day_counts"]}
+    disagree = [d for d, bands in counted.items() if not bands["one_percent_agrees"]]
+    for_a = [d for d in disagree if b[d]["valid"]]
+    judged = {d: x for d, x in found.items() if any(x["comparable"].values())}
+    status, second, limitation = rules.COMPARABLE, "B", None
+    limitation_b: str | None = None
+    if len(done) < len(sampled):
+        label_a = label_b = INCOMPLETE
+    elif old:
+        label_a = label_b = STOP  # results from before Clarification 1: run again
+    else:
+        label_b = PASS
+        if not judged:  # no band comparable on any sampled day: never a failure
+            label_b, limitation_b = LIMITED, rules.B_LIMITATION
+        if any(x["far_missed_b_lower"] for x in judged.values()):
+            label_b = LIMITED
+        if any(x["far_missed_other"] for x in judged.values()):
+            label_b = STOP
+        if rules.coin_comparable(len(counted), len(sampled)):
+            bad = share(len(for_a), len(counted)) > T["a_invalid_sample_days_max"]
+            label_a = FAIL if bad else PASS
+        else:
+            status = rules.NOT_COMPARABLE
+            state = recorder.get(coin, {}).get("state", rules.CANNOT_RUN_2G)
+            if state == rules.FAILS:
+                label_a, second = FAIL, "recorder"
+            elif state == rules.CORROBORATED:
+                label_a, second = PASS, "recorder"
+            else:
+                label_a, second, limitation = LIMITED, "none", rules.LIMITATION
+    snapshots = _total(found.values(), "snapshots")
+    one = ("-1", "1")
+    compared = sum(x["comparable"].get(band, 0) for x in found.values() for band in one)
+    lower = sum(x["b_lower"].get(band, 0) for x in found.values() for band in one)
+    return {
+        "status": status,
+        "second_source": second,
+        "limitation": limitation,
+        "limitation_b": limitation_b,
+        "recorder_note": rules.RECORDER_NOTE if second == "recorder" else None,
+        "results_before_clarification_1": [d.isoformat() for d in old],
+        "sampled_days": len(sampled),
+        "comparable_days": len(counted),
+        "comparable_days_share": str(round(share(len(counted), len(sampled)), 6)),
+        "timestamps": snapshots,
+        "timestamps_comparable_share": str(
+            round(share(_total(found.values(), "one_percent_comparable"), snapshots), 6)
+        ),
+        "one_percent_b_lower_share": str(round(share(lower, compared), 6)),
+        "one_percent_disagrees": [d.isoformat() for d in disagree],
+        "invalid_for_a": [d.isoformat() for d in for_a],
+        "reach": {
+            side: _reach(
+                rules.merge(r.get("reach_mid", {}).get(side, {}) for r in b.values())
+            )
+            for side in jobs.SIDES
+        },
+        "b2_valid_seconds_share": str(
+            round(
+                share(
+                    sum(r.get("b2_valid_seconds", 0) for r in b.values()),
+                    _total(b.values(), "known_seconds"),
+                ),
+                6,
+            )
+        ),
+        "label_a": label_a,
+        "label_b": label_b,
+    }
+
+
 # ---- measured facts -------------------------------------------------------------------
 
 
@@ -411,19 +596,30 @@ def projection(root: Path, coverage: Mapping[str, Any]) -> dict[str, Any]:
 def build_report(root: Path, commit: str) -> dict[str, Any]:
     coverage = read_coverage(root)
     truth = ground_truth(root)
+    recorder = recorder_second_source(root)  # Clarification 1, 2g
     sources: dict[str, dict[str, Any]] = {"A": {}, "B": {}}
     commits = set()
     for coin in rules.COINS:
         a, b = load_results(root, "A", coin), load_results(root, "B", coin)
         commits |= {r["code_commit"] for r in (*a.values(), *b.values())}
         commits |= {r["code_commit"] for r in load_results(root, "D", coin).values()}
+        commits |= {r["code_commit"] for r in load_results(root, "R", coin).values()}
         bad_a, bad_b = invalid_days(a, b)
+        for day in rules.window_days("A", coin):  # Clarification 1a
+            if rules.a_excluded(day):
+                bad_a[day] = rules.A_EXCLUDED_REASON
         cross = cross_source(coin, b)
+        restated = cross_source_c1(coin, b, recorder)
         if covers(coverage, "A", coin):
             table, label = window_table("A", coin, a, bad_a)
             backward = _total(a.values(), "backward_files")
             labels = {"a": rules.worst([label, STOP]) if backward else label}
-            labels["c"] = cross["label_a"] if covers(coverage, "B", coin) else STOP
+            before_c1 = [
+                d.isoformat() for d, r in a.items() if "implied_price" not in r
+            ]
+            if before_c1:  # no implied-price check was run on these days: run again
+                labels["a"] = rules.worst([labels["a"], STOP])
+            labels["c"] = restated["label_a"] if covers(coverage, "B", coin) else STOP
             checked = [r["agg_kline"] for r in a.values() if r["agg_kline"]]
             depths = [r["depth"] for r in a.values() if r["depth"]]
             sources["A"][coin] = {
@@ -449,6 +645,11 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
                     d.isoformat(): why for d, why in sorted(bad_a.items())
                 },
                 "bookdepth_facts": depth_facts(a),
+                "implied_price": implied_prices(coin, a),
+                "results_before_clarification_1": before_c1,
+                "limitation": restated["limitation"]
+                if covers(coverage, "B", coin)
+                else None,
             }
         else:
             sources["A"][coin] = {"outcome": DROPPED}
@@ -459,7 +660,7 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
             labels = {
                 "a": rules.worst([label, STOP]) if backward else label,
                 "b": trades["label"],
-                "c": cross["label_b"],
+                "c": restated["label_b"],
                 "d": FAIL if truth["drops_source_b"] else truth["label"],
             }
             known = _total(b.values(), "known_seconds")
@@ -486,6 +687,7 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
                 "gaps": _counts(r["gaps"] for r in b.values()),
                 "trades": trades,
                 "cross_source": cross,
+                "cross_source_c1": restated,
                 "invalid_days": {
                     d.isoformat(): why for d, why in sorted(bad_b.items())
                 },
@@ -522,6 +724,17 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
         if open_coins
         else {s: n >= T["usable_coins_min"] for s, n in usable.items()},
         "cannot_run_as_written": list(rules.CANNOT_RUN),
+        "clarification_1": {
+            "source": rules.C1_SOURCE,
+            "answers": rules.C1_ANSWERS,
+            "a_excluded": [day.isoformat() for day in rules.A_EXCLUDED],
+            "a_excluded_days": len(rules.days(*rules.A_EXCLUDED)),
+            "thresholds": rules.C1_THRESHOLDS,
+            "thresholds_sha256": rules.C1_THRESHOLDS_SHA256,
+            "readings": list(rules.C1_READINGS),
+            "recorder": recorder,
+            "recorder_note": rules.RECORDER_NOTE,
+        },
         "readings": list(rules.READINGS),
         "coverage": coverage,
         "sources": sources,
@@ -617,8 +830,18 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f"Usable coins: {report['usable_coins']} (at least 6 needed a source).",
         "",
     ]
-    lines += ["## Cannot run as written", ""]
+    for coin, entry in b.items():  # Clarification 1: what stands beside A's label
+        x = entry["cross_source_c1"]
+        if x["status"] == rules.NOT_COMPARABLE and coin in a:
+            why = x["limitation"] or (
+                f"second source: the recorder. {x['recorder_note']}"
+            )
+            lines += [f"- A {coin}, check c) {a[coin]['labels']['c']}: {why}"]
+        if x["limitation_b"]:
+            lines += [f"- B {coin}, check c) {x['label_b']}: {x['limitation_b']}"]
+    lines += ["", "## Cannot run as written", ""]
     lines += [f"- {text}" for text in report["cannot_run_as_written"]]
+    lines += ["", report["clarification_1"]["answers"]]
     lines += ["", "## 1. Coverage", ""]
     lines += _table(
         ["Coin", "bookDepth first", "last", "metrics first", "B first day"],
@@ -851,11 +1074,142 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f"- Code commit `{proof['code_commit']}`; every result from it:"
         f" {proof['one_commit']}",
         f"- Approved text sha256 `{proof['prereg_sha256']}`; thresholds sha256"
-        f" `{proof['thresholds_sha256']}`",
+        f" `{proof['thresholds_sha256']}`; Clarification 1 thresholds sha256"
+        f" `{report['clarification_1']['thresholds_sha256']}`",
         f"- Manifest sha256 `{proof['manifest_sha256']}`",
         "",
     ]
+    lines += clarification_markdown(report, a, b)
     return "\n".join(lines)
+
+
+def clarification_markdown(
+    report: Mapping[str, Any],
+    a: Mapping[str, Mapping[str, Any]],
+    b: Mapping[str, Mapping[str, Any]],
+) -> list[str]:
+    """Section 10 of the posted text: what Clarification 1 added."""
+    c1 = report["clarification_1"]
+    first, last = c1["a_excluded"]
+    lines = [
+        "## 10. Clarification 1 (2026-12-18)",
+        "",
+        f"Approved text: {c1['source']}. Labels c) above follow it.",
+        "",
+        f"**Source A, excluded by rule:** {first} to {last} ({c1['a_excluded_days']}"
+        " days), all coins. These days are in no window's day count and are"
+        " listed as invalid.",
+        "",
+        "Implied price (`notional / depth` inside its band), share of snapshots"
+        " passing; a day needs at least 99.5%:",
+        "",
+    ]
+    lines += _table(
+        [
+            "A coin",
+            "Month",
+            "Days",
+            "Days failed",
+            "Snapshots",
+            "Pass share",
+            "0.2% band: snapshots / pass share (information only)",
+        ],
+        (
+            [
+                coin,
+                month,
+                m["days"],
+                m["days_failed"],
+                m["snapshots"],
+                m["pass_share"],
+                f"{m['near_band_snapshots']} / {m['near_band_pass_share'] or 'n/a'}",
+            ]
+            for coin, entry in a.items()
+            for month, m in entry["implied_price"].items()
+        ),
+    )
+    lines += ["Source B's reach and what could be compared with bookDepth:", ""]
+    lines += _table(
+        [
+            "Coin",
+            "Bid reach % (p5 / median)",
+            "Ask reach % (p5 / median)",
+            "Timestamps comparable",
+            "Days comparable",
+            "B lower at 1%",
+            "B2 valid seconds",
+            "Check c)",
+            "Second source",
+            "A label c)",
+            "B label c)",
+        ],
+        (
+            [
+                coin,
+                f"{x['reach']['bid']['p5_percent']} / {x['reach']['bid']['median_percent']}",
+                f"{x['reach']['ask']['p5_percent']} / {x['reach']['ask']['median_percent']}",
+                x["timestamps_comparable_share"],
+                f"{x['comparable_days']} of {x['sampled_days']}",
+                x["one_percent_b_lower_share"],
+                x["b2_valid_seconds_share"],
+                x["status"],
+                x["second_source"],
+                "; ".join(
+                    text
+                    for text in (x["label_a"], x["limitation"], x["recorder_note"])
+                    if text
+                ),
+                "; ".join(text for text in (x["label_b"], x["limitation_b"]) if text),
+            ]
+            for coin, x in ((c, e["cross_source_c1"]) for c, e in b.items())
+        ),
+    )
+    lines += [
+        "The recorder as second source (2g), used only where check c) is"
+        f" NOT_COMPARABLE. **{c1['recorder_note']}**",
+        "",
+    ]
+    lines += _table(
+        [
+            "Coin",
+            "State",
+            "Days counted (of read)",
+            "Days disagree",
+            "Recorder reach % bid (p5 / median)",
+            "ask (p5 / median)",
+            "Timestamps comparable",
+            "-1% median diff / within 10%",
+            "+1% median diff / within 10%",
+        ],
+        (
+            [
+                coin,
+                r["state"],
+                f"{len(r['days_counted'])} of {len(r['days_read'])}:"
+                f" {', '.join(r['days_counted']) or 'none'} (December 2026)",
+                len(r["days_disagree"]),
+                f"{r['reach']['bid']['p5_percent']} / {r['reach']['bid']['median_percent']}"
+                if r["days_read"]
+                else "not measured",
+                f"{r['reach']['ask']['p5_percent']} / {r['reach']['ask']['median_percent']}"
+                if r["days_read"]
+                else "not measured",
+                r["timestamps_comparable_share"] if r["days_read"] else "n/a",
+                f"{r['bands']['-1%']['median_difference']} /"
+                f" {r['bands']['-1%']['share_within_10pct']}"
+                if r["days_counted"]
+                else "n/a",
+                f"{r['bands']['1%']['median_difference']} /"
+                f" {r['bands']['1%']['share_within_10pct']}"
+                if r["days_counted"]
+                else "n/a",
+            ]
+            for coin, r in c1["recorder"].items()
+        ),
+    )
+    lines += ["How Clarification 1 was read:", ""]
+    lines += [*(f"- {text}" for text in c1["readings"]), ""]
+    return lines
 
 
 def write_report(root: Path, commit: str) -> tuple[dict[str, Any], Path, str]:
@@ -892,7 +1246,11 @@ def add_command(commands: Any) -> None:
         help="coverage: one line saying what source B's terms allow, after reading"
         " https://www.cryptohftdata.com/terms",
     )
-    step.add_argument("--source", choices=("A", "B", "D"), help="run: which job")
+    step.add_argument(
+        "--source",
+        choices=("A", "B", "D", "R"),
+        help="run: which job (R: bookDepth against the recorder, Clarification 1)",
+    )
     chosen = step.add_mutually_exclusive_group()
     chosen.add_argument("--worker", type=int, choices=range(1, 6), help="run: a pair")
     chosen.add_argument("--coins", help="run: comma-separated coins")
@@ -920,7 +1278,7 @@ def _separate(root: Path, other: Path) -> None:
 def run_stage(args: argparse.Namespace, root: Path, commit: str) -> int:
     coins = rules.PAIRS[args.worker - 1] if args.worker else rules.coins_of(args.coins)
     if args.source is None:
-        raise Step0Error("--stage run needs --source A, B or D")
+        raise Step0Error("--stage run needs --source A, B, D or R")
     if args.max_days is not None and args.max_days < 1:
         raise Step0Error("--max-days must be at least 1")
     coverage = read_coverage(root)
@@ -928,12 +1286,17 @@ def run_stage(args: argparse.Namespace, root: Path, commit: str) -> int:
     if args.source in ("B", "D"):
         context.vendor = open_vendor(Http(), args.env_file)
     summary_root = args.recorder_summaries or default_dest(args.env_file)
-    if args.source == "D":
+    if args.source in ("D", "R"):
         context.archive = archive_dir(args.recorder_archive, args.env_file)
         if context.archive is None or not context.archive.is_dir():
             raise Step0Error("the recorder's raw archive is not set or not there")
         _separate(root, context.archive)
     for coin in coins:
+        if args.source == "R":  # Clarification 1, 2g
+            if coin in rules.RECORDER_COINS:
+                assert context.archive is not None
+                run_recorder_bands(context, summary_root, coin)
+            continue
         if args.source == "D":
             if coin not in rules.RECORDER_COINS:
                 continue
@@ -958,6 +1321,30 @@ def run_stage(args: argparse.Namespace, root: Path, commit: str) -> int:
                 flush=True,
             )
     return 0
+
+
+def run_recorder_bands(context: jobs.Context, summary_root: Path, coin: str) -> int:
+    """2g: recorder days that pass their own check, in date order, until 3
+    count. Returns the days counted. The archive is only read."""
+    assert context.archive is not None
+    days, refused = jobs.recorder_days_c1(context.archive, summary_root, coin)
+    for name, reason in refused.items():
+        print(f"R {coin} {name}: recorder day not used ({reason})")
+    counted = 0
+    for day in days:
+        if counted >= rules.C1["recorder_counted_days_min"]:
+            break
+        for _, result in jobs.run_days(context, "R", coin, [day]):
+            print(
+                f"R {coin} {day}: {result['bytes']} bytes, {result['total_seconds']} s,"
+                f" counts: {result['day_counts']}",
+                flush=True,
+            )
+        path = jobs.result_path(context.root, "R", coin, day)
+        counted += bool(json.loads(path.read_text("utf-8"))["day_counts"])
+    if counted < rules.C1["recorder_counted_days_min"]:
+        print(f"R {coin}: {counted} recorder days count, 3 needed")
+    return counted
 
 
 def run_command(args: argparse.Namespace) -> int:
