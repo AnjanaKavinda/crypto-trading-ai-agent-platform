@@ -872,6 +872,10 @@ def run_days(
         began = time.monotonic()
         try:
             result = JOBS[source](context, tmp, coin, day)
+        except (ValueError, TypeError, IndexError, ArithmeticError) as exc:
+            raise Step0Error(
+                f"UNEXPECTED_LAYOUT on {source} {coin} {day}: {type(exc).__name__}"
+            ) from exc
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         result["total_seconds"] = round(time.monotonic() - began, 3)

@@ -666,6 +666,37 @@ def test_an_unexpected_layout_stops_the_run(tmp_path: Path) -> None:
         assert raw_left(tmp_path) == []
 
 
+@pytest.mark.parametrize(
+    ("source", "name", "content"),
+    [
+        (
+            "A",
+            sources.archive_name("bookDepth", COIN, DAY),
+            zipped("timestamp,percentage,depth,notional\nnot a time,1,1,1\n"),
+        ),
+        (
+            "A",
+            sources.archive_name("aggTrades", COIN, DAY),
+            zipped("x,100,1,1,1,1,true\n"),
+        ),
+        (
+            "B",
+            sources.vendor_name("trades", COIN, DAY, 0),
+            parquet([(1, 1, COIN, None, "1", "1", 1, False, "X")], TRADE_TYPES),
+        ),
+    ],
+)
+def test_malformed_values_stop_the_run_cleanly(
+    source: str, name: str, content: bytes, tmp_path: Path
+) -> None:
+    fake = Fake()
+    fake.files[name] = content
+    with pytest.raises(rules.Step0Error, match="UNEXPECTED_LAYOUT"):
+        one(fake, tmp_path, source)
+    assert not jobs.result_path(tmp_path, source, COIN, DAY).exists()
+    assert raw_left(tmp_path) == []
+
+
 def test_zstd_wrapped_parquet_is_read(tmp_path: Path) -> None:
     path = tmp_path / "x.parquet"
     with pa.CompressedOutputStream(str(path), "zstd") as out:
