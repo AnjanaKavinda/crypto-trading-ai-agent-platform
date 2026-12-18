@@ -87,7 +87,8 @@ test("status bar: PRICE, BAR VOL and DATA from the snapshot; Δ, CVD, SPREAD sho
   assert.equal(items["bar-delta"].value, "Needs trades");
   assert.equal(items.cvd.value, "Needs trades");
   assert.equal(items.spread.value, "Needs book");
-  assert.equal(items.data.value, "VALID · fresh");
+  // U1 (fail-closed): the SYNTHETIC snapshot's last candle is long past its freshness limit.
+  assert.equal(items.data.value, "STALE · no new candle");
   const futures = statusItems({ snapshot, market: "futures" }).map((item) => `${item.label} ${item.value}`);
   assert.deepEqual(futures, ["PRICE —", "BAR VOL —", "FUNDING Research data", "BASIS Research data", "DATA loading"], "while the research data is read");
   const failed = statusItems({ snapshot, market: "futures", futures: { error: { status: 404, code: "FUTURES_DATA_NOT_FOUND", reason: "SYNTHETIC" } } }).map((item) => `${item.label} ${item.value}`);

@@ -8,6 +8,7 @@ import { indicatorBindingError, plotValues, snapshotCandles } from "./workspace-
 import { change24h, displayPrice, todayState } from "./today-state.mjs";
 import { reasonText, STRATEGY_STUDIES } from "./strategy-studies.mjs";
 import { renderWatchlistFailure, renderWatchlistTable } from "./watchlist.mjs";
+import { snapshotsView, stampAfter } from "./freshness.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MINI_CANDLES = 90;
@@ -192,6 +193,11 @@ export async function mountToday({ document, desk, fetcher = globalThis.fetch, s
     }
   };
 
+  // U1: "as of HH:MM (Colombo)" for the rows shown (the oldest served as_of) and which are stale;
+  // re-judged every 30 s against each snapshot's freshness cutoff (no request).
+  const showStamp = () => { if (view.results.length) stampAfter(document, status, snapshotsView(view.results)); };
+  setInterval(showStamp, 30_000);
+
   const load = async () => {
     const current = ++sequence;
     const selection = await desk.selection();
@@ -204,6 +210,7 @@ export async function mountToday({ document, desk, fetcher = globalThis.fetch, s
       show();
       renderWatchlistTable(results, selection.timeframe, symbols);
       const failed = results.filter((entry) => !entry.row).length;
+      showStamp();
       status.textContent = `${results.length} supported pairs · stored ${timeframeLabel(selection.timeframe)} snapshots${failed ? ` · ${failed} unavailable` : ""}. NO_TRADE until a strategy passes its study. Research only — not a trade instruction.`;
     } catch (error) {
       if (current !== sequence) return;

@@ -94,11 +94,13 @@ const WATCHING = { notice: NOTICE, authority: AUTHORITY, label: "Watching: no tr
   { coin: "ETHUSDT", level_name: "prior_day_poc", level_text: "yesterday's busiest price (POC)", level_price: "1441.5", price: "1432.8", distance_percent: "0.6", distance_atr_1h: "0.7", price_is: "BELOW", could_set_up: "SHORT" },
 ] };
 
-async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null } = {}) {
+async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const errors = [];
   const requests = [];
+  const control = { failReads: false };
+  if (clock !== null) await page.clock.install({ time: clock });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(([chosen, mode, prefs, stored]) => {
     if (sessionStorage.getItem("seeded")) return;
@@ -116,6 +118,7 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
     if (url.pathname.startsWith("/api/research/practice-signals")) {
       requests.push({ method: request.method(), path: url.pathname, query: url.search, body: request.postData() });
       if (practice === "not-served") return json({ code: "LOCAL_HOST_REQUIRED", detail: "SYNTHETIC: unknown route" }, 421);
+      if (control.failReads && request.method() === "GET") return json({ code: "SYNTHETIC_UNAVAILABLE", detail: "SYNTHETIC: read failed" }, 503);
       if (request.method() === "POST") return json({ notice: NOTICE, authority: AUTHORITY, signal_id: S1, decision: { choice: JSON.parse(request.postData()).choice, reason: "", decided_at: iso(START + 119 * H) } }, 201);
       if (url.pathname.endsWith("/track-record")) return json(RECORD);
       if (url.pathname.endsWith("/watching")) return json(WATCHING);
@@ -133,7 +136,7 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
   await page.route(/^https:\/\/f?api\.binance\.com\//, (route) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: "[]" }));
   await page.goto(`${origin}/#charts`);
   await page.waitForSelector("#chart-container canvas");
-  return { page, errors, requests };
+  return { page, errors, requests, control };
 }
 const setBoxes = async (page, on) => {
   await page.locator("#practice-menu > summary").click();
@@ -286,12 +289,13 @@ test("practice signals: with no signal selected the watching list is a table in 
       left: { collapsed: document.querySelector(".ps-list .ps-watching")?.dataset.collapsed, items: document.querySelectorAll(".ps-list .ps-watching li").length, text: document.querySelector(".ps-list .ps-watching")?.innerText },
     }));
     assert.equal(table.inCentre, true);
-    assert.deepEqual(table.headers, ["Coin", "Level", "Level price", "Price now", "Distance", "Could set up", "Updated"]);
+    assert.deepEqual(table.headers, ["Coin", "Level", "Level price", "Price now", "Distance", "Nearness", "Could set up", "Updated"]);
+    // U2: closest first by the served distance in 1h ATRs (ETH 0.7 before BTC 0.8), with its nearness word.
     assert.deepEqual(table.rows, [
-      ["BTCUSDT", "the bottom of yesterday's value area (VAL)", "110.2", "110.9", "0.63% above", "LONG", table.rows[0][6]],
-      ["ETHUSDT", "yesterday's busiest price (POC)", "1441.5", "1432.8", "0.6% below", "SHORT", table.rows[0][6]],
+      ["ETHUSDT", "yesterday's busiest price (POC)", "1441.5", "1432.8", "0.6% below", "Near", "SHORT", table.rows[0][7]],
+      ["BTCUSDT", "the bottom of yesterday's value area (VAL)", "110.2", "110.9", "0.63% above", "Near", "LONG", table.rows[0][7]],
     ]);
-    assert.match(table.rows[0][6], /^\d\d:\d\d UTC$/, "the list's own time (as_of)");
+    assert.match(table.rows[0][7], /^(\d{1,2} \w{3} )?\d\d:\d\d$/, "the list's own time (as_of), in Colombo time");
     assert.equal(table.left.collapsed, "true");
     assert.equal(table.left.items, 0, "the left column shows only the count");
     assert.match(table.left.text, /^Watching, no signal yet \(2\)/);
@@ -300,6 +304,58 @@ test("practice signals: with no signal selected the watching list is a table in 
     assert.equal(await page.locator(".ps-watching-table").count(), 0, "no table while a signal is selected");
     assert.equal(await page.locator(".ps-list .ps-watching li").count(), 2, "the left list is back as today");
     assert.equal(await page.locator(".ps-list .ps-watching").getAttribute("data-collapsed"), null);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("practice signals live updates (U2): local times, next checks with countdowns, nearness, an explainer; re-read a minute after each 15m close and when the tab is shown, keeping the selection; a failed re-read keeps what is shown, marked", async () => {
+  // A clock 14.5 minutes after a whole hour (SYNTHETIC data): the next 15m close is moments away.
+  const at = Math.floor(Date.now() / H) * H + 14.5 * 60_000;
+  const { page, errors, requests, control } = await openDesk({ width: 1479, clock: at });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector(".ps-watching-table tbody tr");
+    const before = await page.evaluate(() => ({
+      next: document.querySelector("[data-control=practice-next-checks]")?.textContent,
+      explainer: document.querySelector(".ps-watching-table .ps-explainer")?.textContent,
+      near: [...document.querySelectorAll(".ps-watching-table td.ps-near")].map((n) => n.className),
+      updatedTitle: document.querySelector(".ps-list .ps-head .ps-muted span")?.title,
+    }));
+    assert.match(before.next, /^Next checks: 15m at (\d{1,2} \w{3} )?\d\d:\d\d \(in <1 min\) · 1h at (\d{1,2} \w{3} )?\d\d:\d\d \(in 4[45] min\) · 4h at (\d{1,2} \w{3} )?\d\d:\d\d \(in (\d h )?\d+ min\) \(Colombo\)$/);
+    assert.match(before.explainer, /^Levels the price is near right now, closest first\. Not signals/);
+    assert.deepEqual(before.near, ["ps-near ps-near-near", "ps-near ps-near-near"]);
+    assert.match(before.updatedTitle, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$/, "Colombo time on screen, the exact UTC in the tooltip");
+    await page.click(`.ps-card[data-signal-id="${S1}"]`);
+    await page.waitForSelector(".ps-strength");
+    const reads = () => requests.filter((r) => r.method === "GET").map((r) => r.path.replace(/[0-9a-f-]{36}$/, "{id}"));
+    const count = (path) => reads().filter((p) => p === path).length;
+    const listBefore = count("/api/research/practice-signals");
+    const detailBefore = count("/api/research/practice-signals/{id}");
+    // The close passes: the next checks move on, but nothing is read before the close + 1 minute ...
+    await page.clock.runFor(50_000);
+    assert.equal(count("/api/research/practice-signals"), listBefore, "no re-read before close + 1 minute");
+    assert.match(await page.locator(".ps-countdown").first().textContent(), /^\(in 14 min\)$/, "the next checks moved on without a re-read");
+    // ... then everything is read again once, and the selection stays.
+    await page.clock.runFor(50_000);
+    await page.waitForFunction((n) => document.querySelectorAll(".ps-card.is-selected").length === 1 && n, listBefore);
+    await page.waitForTimeout(200);
+    assert.equal(count("/api/research/practice-signals"), listBefore + 1);
+    assert.equal(count("/api/research/practice-signals/watching"), 2);
+    assert.equal(count("/api/research/practice-signals/track-record"), 2);
+    assert.equal(count("/api/research/practice-signals/{id}"), detailBefore + 1);
+    assert.equal(await page.getAttribute(".ps-card.is-selected", "data-signal-id"), S1, "the selected signal stays selected");
+    // A failed re-read keeps the list, the signal and the record on screen, marked not up to date.
+    // (re-read by showing the tab again, at most every 30 s)
+    control.failReads = true;
+    await page.clock.runFor(31_000);
+    await page.click("#of-tab-signals");
+    await page.click("#of-tab-practice");
+    await page.waitForSelector(".ps-list [data-state=stale]");
+    assert.equal(await page.locator(".ps-card").count() > 0, true);
+    assert.equal(await page.locator(".ps-strength").count(), 1);
+    assert.match(await page.locator(".ps-list [data-state=stale]").textContent(), /^Not up to date: the last re-read failed/);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

@@ -13,6 +13,7 @@ import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 import { goldDataToText, orderFlowNote } from "./gold-data.mjs";
 import { DESK_PERP_SYMBOLS, readDeskPerps } from "./futures-data.mjs";
+import { researchAge, snapshotStale, snapshotsView, stamp, stampAfter, stampView } from "./freshness.mjs";
 
 export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, depth = null, extras = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
@@ -111,7 +112,11 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       return tab;
     }));
     const shown = filterRows(rows, venue, search.value);
-    $("#symbol-count").textContent = `${shown.length} pair${shown.length === 1 ? "" : "s"}`;
+    // U1: how old the prices are (Spot: the stored snapshots, oldest as_of; the other venues show no prices).
+    const age = venue === "spot" && watch?.length ? snapshotsView(watch) : null;
+    $("#symbol-count").textContent = `${shown.length} pair${shown.length === 1 ? "" : "s"}${age ? ` · prices ${age.text}` : ""}`;
+    $("#symbol-count").title = age?.title ?? "";
+    if (age) $("#symbol-count").dataset.state = age.state; else delete $("#symbol-count").dataset.state;
     const list = $("#symbol-rows");
     list.setAttribute("aria-labelledby", `symbol-venue-${venue}`);
     list.replaceChildren(...shown.map((row) => {
@@ -525,6 +530,19 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       field("Futures study", "funding-carry-8h v1", "Its imported verdict is on Research results; margin tiers are an assumption."),
     );
     $("#of-evidence .evidence-value").dataset.decision = decision.decision;
+    stampEvidence();
+  };
+  // U1: how old the data behind the Evidence tab is (served times; fail-closed stale marker).
+  const stampEvidence = () => {
+    const { snapshot } = state();
+    const futures = state().futures;
+    const asOf = view() === "futures" ? futures?.asOf ?? null : view() === "gold" ? state().gold?.asOf ?? null : snapshot?.as_of ?? null;
+    if (asOf) {
+      const stale = view() === "spot" ? snapshotStale(snapshot) : researchAge(asOf);
+      const line = stampView({ asOf, stale });
+      if (stagesReadAt !== null) line.text += ` · forward records ${stampView({ readAt: stagesReadAt }).text}`;
+      stamp(document, $("#of-evidence"), line);
+    }
   };
   const renderReadiness = () => {
     const body = $("#of-readiness-rows");
@@ -541,13 +559,18 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
       row.append(node("td", tool.name), node("td", needs), status);
       return row;
     }));
+    // U1: this list ships with the desk (not read from the API); only funding & basis is a live read.
+    const table = body.closest("table");
+    if (table) stampAfter(document, table, { text: "Tool status from this desk version (changes with a new build, not read from the API); funding & basis from the Futures research read.", title: "", state: "ok" });
   };
   let stagesRequested = false;
+  let stagesReadAt = null;
   const loadStages = async () => {
     if (stagesRequested) return;
     stagesRequested = true;
     renderEvidence();
     stages = await desk.forwardStages();
+    stagesReadAt = Date.now();
     renderEvidence();
   };
 
@@ -639,5 +662,8 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     renderStatus(); renderEvidence(); renderReadiness();
     if (flowNoteKey !== `${view()}|${flowNote()?.text ?? ""}`) renderPanels();
   };
+  // U1 (fail-closed): the status bar's DATA re-checks the snapshot's freshness
+  // cutoff as time passes (no request; the same snapshot, re-judged).
+  setInterval(() => { renderStatus(); stampEvidence(); }, 30_000);
   return refresh;
 }

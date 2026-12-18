@@ -1428,3 +1428,15 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .ps-watching-table p { margin: 0; font-size: 11px; }
 .ps-table-scroll { overflow-x: auto; }
 .ps-table .ps-num { font-family: var(--mono); white-space: nowrap; }
+
+/* U1 live-update basics (#516 owner-answer:desk-live-updates): "as of" stamps and stale markers. Add-only. */
+.as-of-stamp { color: var(--muted); font-size: .75rem; margin: .3rem 0; }
+.as-of-stamp[data-state="stale"], #symbol-count[data-state="stale"] { color: var(--warning); }
+/* U2 practice signals: next checks, nearness, explainer. */
+.ps-next { color: var(--muted); font-size: .78rem; margin: .15rem 0 .4rem; }
+.ps-countdown { color: var(--text, #e6edf3); }
+.ps-explainer { color: var(--muted); font-size: .8rem; margin: .2rem 0 .45rem; }
+.ps-near { font-weight: 700; white-space: nowrap; }
+.ps-near-very-close { color: var(--warning); }
+.ps-near-close { color: #e3b341; }
+.ps-near-near { color: var(--muted); }
