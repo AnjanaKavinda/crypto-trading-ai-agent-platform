@@ -199,14 +199,17 @@ def detail(stored: Stored, account: Decimal, risk: Decimal) -> dict[str, Any]:
 # ---- S4: read-only reuse of the research signal ---------------------------------------
 
 
+S4_FIELDS: dict[str, tuple[str, ...]] = {
+    "strategy_id": (S4["strategy_id"],),
+    "symbol": (S4["coin"],),
+    "market": (S4["market"],),
+    "validation_stage": (S4["stage"],),
+    "side": ("BUY", "SELL"),
+}
+
+
 def is_s4(record: SignalRecord) -> bool:
-    return (
-        record.strategy_id == S4["strategy_id"]
-        and record.symbol == S4["coin"]
-        and record.market == S4["market"]
-        and record.validation_stage == S4["stage"]
-        and record.side in ("BUY", "SELL")
-    )
+    return all(getattr(record, name) in values for name, values in S4_FIELDS.items())
 
 
 def s4_view(record: SignalRecord, outcome: SignalOutcomeRecord | None) -> dict:
@@ -269,7 +272,10 @@ async def s4_items(state: Any) -> tuple[str, list[dict[str, Any]]]:
     if signals is None or outcomes is None:
         return "UNAVAILABLE", []
     try:
-        records = [r for r in await signals.recent(SCAN_LIMIT) if is_s4(r)]
+        # Reading and verifying all SCAN_LIMIT signals for a few of them took
+        # seconds per request; the database picks the few.
+        found = await signals.recent_matching(SCAN_LIMIT, S4_FIELDS)
+        records = [r for r in found if is_s4(r)]
         items = [
             s4_view(record, await outcomes.find(str(record.signal_id)))
             for record in records

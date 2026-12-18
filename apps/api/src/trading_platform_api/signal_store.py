@@ -12,10 +12,11 @@ Research evidence only: no order path and no execution authority.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_platform_api.lineage.codec import LineageError, LineageKey
@@ -147,5 +148,34 @@ class SignalStore:
                 .scalars()
                 .all()
             )
+            store = SqlAlchemyLineageStore(session)
+            return [await self._read(store, str(value)) for value in ids]
+
+    async def recent_matching(
+        self, limit: int, wanted: Mapping[str, Collection[str]]
+    ) -> list[SignalRecord]:
+        """Those of ``recent(limit)`` whose named text fields have one of the
+        wanted values, in the same order.
+
+        The database picks them by the stored document, so only the matching
+        records are read and verified, not every signal in the window.
+        """
+        window = (
+            select(records.c.record_id, records.c.occurred_at, records.c.document)
+            .where(records.c.contract_id == "C-110", records.c.version == "1")
+            .order_by(records.c.occurred_at.desc(), records.c.record_id)
+            .limit(limit)
+            .subquery()
+        )
+        payload = cast(window.c.document, JSONB)["payload"]
+        query = (
+            select(window.c.record_id)
+            .where(
+                *(payload[name].astext.in_(values) for name, values in wanted.items())
+            )
+            .order_by(window.c.occurred_at.desc(), window.c.record_id)
+        )
+        async with self.sessions() as session:
+            ids: list[str] = list((await session.execute(query)).scalars().all())
             store = SqlAlchemyLineageStore(session)
             return [await self._read(store, str(value)) for value in ids]

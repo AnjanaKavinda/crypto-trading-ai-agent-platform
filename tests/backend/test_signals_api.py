@@ -31,6 +31,13 @@ class FakeSignalStore:
         self.limits.append(limit)
         return sorted(self.records, key=lambda r: r.created_at, reverse=True)[:limit]
 
+    async def recent_matching(self, limit: int, wanted: dict) -> list[SignalRecord]:
+        return [
+            r
+            for r in await self.recent(limit)
+            if all(getattr(r, name) in values for name, values in wanted.items())
+        ]
+
     async def find(self, signal_id: str) -> SignalRecord | None:
         return next((r for r in self.records if str(r.signal_id) == signal_id), None)
 
