@@ -12,6 +12,7 @@ import { decisionNow, forwardSummary, strategyMenuItems } from "./desk-evidence.
 import { flowPanelRows } from "./flow-panels.mjs";
 import { timeframeLabel } from "./desk-state.mjs";
 import { goldDataToText, orderFlowNote } from "./gold-data.mjs";
+import { DESK_PERP_SYMBOLS, readDeskPerps } from "./futures-data.mjs";
 
 export function mountOrderFlowDesk({ document, desk, state, select, redraw, replay, live = null, panelBody = null, slotExtra = null, depth = null, extras = null, storage = globalThis.localStorage }) {
   const $ = (selector) => document.querySelector(selector);
@@ -29,6 +30,8 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
   const workspace = $("#charts-workspace");
   let gold = false;
   let perpSymbol = null;
+  // #762: the added perpetuals (validated) from GET /api/research/futures/desk-perps; null until read or when it fails.
+  let deskPerps = null;
   let venue = "spot";
   let watch = null;
   let stages = null;
@@ -60,12 +63,15 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     renderPicker();
     search.focus();
     const timeframe = state().selected.timeframe;
+    // The added perpetuals are read with the watchlist; a failed read keeps the last good list (none at first).
+    const perps = readDeskPerps().then((read) => { if (read) { deskPerps = read; renderPicker(); } }).catch(() => {});
     try {
       watch = await desk.watchlist(timeframe);
     } catch {
       watch = null;
     }
     renderPicker();
+    await perps;
   };
   const closePicker = () => {
     if (dialog.open) dialog.close?.();
@@ -92,7 +98,7 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     refresh();
   };
   function renderPicker() {
-    const rows = symbolRows({ spotSymbols: state().symbols, watch });
+    const rows = symbolRows({ spotSymbols: state().symbols, watch, deskPerps });
     const tabs = $("#symbol-venues");
     tabs.replaceChildren(...SYMBOL_VENUES.map((item) => {
       const tab = node("button", item.label);
@@ -369,6 +375,9 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
   const flowNote = () => {
     const futures = view() === "futures" ? state().futures : null;
     const gold = view() === "gold" ? state().gold : null;
+    // #762: for the added perpetuals the desk-perps order_flow block is the one shown (DOGEUSDT: "not recorded").
+    const added = DESK_PERP_SYMBOLS.includes(futures?.body?.symbol) ? deskPerps?.instruments.find((item) => item.symbol === futures.body.symbol) : null;
+    if (added) return orderFlowNote({ order_flow: added.orderFlow }, added.symbol);
     return orderFlowNote(futures?.body ?? gold?.body ?? null, futures?.body?.symbol ?? gold?.body?.symbol ?? "");
   };
   let flowNoteKey = null;
