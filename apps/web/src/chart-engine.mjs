@@ -123,6 +123,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
   let lastLogical = null;
   // The right strip in pixels (DOM ladder, volume profile) the chart reserves.
   let appliedStrip = null;
+  let appliedClear = false;
   const touched = () => { userInput = Date.now(); pendingFit = false; autoFit = false; followFit = false; };
   const applyFit = ({ all = false } = {}) => {
     if (!chart || !model?.bars?.length || root.clientWidth <= 0) return;
@@ -158,7 +159,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     chart = createChart(root, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: next.transparent ? "rgba(0,0,0,0)" : "#0b0f14" },
+        background: { type: ColorType.Solid, color: next.transparent || next.clearBackground ? "rgba(0,0,0,0)" : "#0b0f14" },
         textColor: "#9aa7b5", fontSize: compact ? 10 : 11, attributionLogo: true,
         panes: { separatorColor: "#2a3441", separatorHoverColor: "#3a4656", enableResize: true },
       },
@@ -303,7 +304,14 @@ export function createDeskChart(target, { document = globalThis.document, compac
       const previous = chart ? chart.timeScale().getVisibleLogicalRange() ?? lastLogical : null;
       const previousBars = model?.bars ?? [];
       const rebuilt = !chart || next.structure !== structure;
-      if (rebuilt) { build(next); appliedStrip = (next.rightStrip ?? 0) + RIGHT_GAP_PX; }
+      if (rebuilt) { build(next); appliedStrip = (next.rightStrip ?? 0) + RIGHT_GAP_PX; appliedClear = Boolean(next.transparent || next.clearBackground); }
+      // #516 practice boxes: a see-through background (the layer under the
+      // canvas paints the same colour) without a rebuild, so the zoom stays.
+      const clear = Boolean(next.transparent || next.clearBackground);
+      if (!rebuilt && clear !== appliedClear) {
+        appliedClear = clear;
+        chart.applyOptions({ layout: { background: { type: ColorType.Solid, color: clear ? "rgba(0,0,0,0)" : "#0b0f14" } } });
+      }
       // #516: a new right strip (the DOM ladder shown or hidden, the volume
       // profile) only moves the free space on the right; the chart is not
       // rebuilt and the user's visible candles stay exactly as they were.

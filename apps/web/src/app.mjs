@@ -109,6 +109,9 @@ import { movePane, niceTicks, orderedPanes, PANE_DEFINITIONS, paneRange } from "
 import { plainReading } from "./plain-reading.mjs";
 import { boxOnChart, drawSignalBox } from "./signal-box.mjs";
 import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
+import { chartSignals } from "./practice-signals.mjs";
+import { mountPracticeSignals } from "./practice-signals-panel.mjs";
+import { drawPracticeBoxes } from "./practice-boxes.mjs";
 
 // #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
 export const ORDERFLOW_EXTRAS = { value: loadExtras(globalThis.localStorage), set(next) { this.value = { ...this.value, ...next }; saveExtras(globalThis.localStorage, this.value); } };
@@ -818,6 +821,8 @@ globalThis.document?.addEventListener("keydown", (event) => {
 const signalBox = { view: null };
 // #516 event calendar: the events module (chip, card, reactions, reminder, markers).
 let events = null;
+// #516 practice signals (owner-answer:beginner-signals-design): the panel, and its boxes on the Single chart (OFF by default).
+let practice = null;
 const markerState = { response: null, error: null, selected: 0, accountSize: null, riskPct: null, onSelect: null, choice: null };
 
 function currentMarkers(snapshot, preferences) {
@@ -1582,6 +1587,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         references: [0], data: cvdLine(lineData(allCandles, points.map((point) => ({ candleEnd: new Date(point.close).toISOString(), value: point.value, segment: point.segment })), { split: true })) },
     ] });
   }
+  // #516 practice signals: the boxes this chart draws (Single, Futures, the signal's own coin and timeframe).
+  const practiceShown = main && futures && practice?.settings().boxes && document.querySelector("#charts-workspace")?.dataset.layout !== "panels"
+    ? chartSignals(practice.body(), { market: "usdm", symbol: snapshot.symbol, timeframe: snapshot.timeframe }, practice.settings()) : [];
+  if (main) ctx.practiceDrawn = practiceShown.length > 0;
   const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
     // #516: the right strip is not part of the structure: showing or hiding the DOM ladder never rebuilds the chart (it kept resetting the zoom).
@@ -1605,6 +1614,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines],
     height: priceHeight + panesHeight + 30,
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
+    // The boxes' zones sit under the canvas: a see-through background while any is drawn (the layer paints the same colour).
+    clearBackground: practiceShown.length > 0,
     keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip,
     // #707 follow-up: the footprint's readable zoom follows new candles until the user moves it.
     refitOnNewBars: footprintLayer,
@@ -1745,6 +1756,19 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         const openIndex = new Map(allCandles.map(({ source }, index) => [Date.parse(source.open_time), index]));
         drawSignalBox(svg, signalBox.view, { svgNode, clipUrl, priceY: g.priceY, right: width, spacing: g.spacing, formatPrice,
           openX: (time) => { const index = openIndex.get(Date.parse(time)); return index === undefined ? null : xOfIndex(index); } });
+      }
+      if (practiceShown.length) {
+        const opens = allCandles.map(({ source }) => Date.parse(source.open_time));
+        // The candle that holds a moment; after the last candle, null (drawn to the right edge).
+        const xOfTime = (ms) => {
+          if (!opens.length || !(ms >= opens[0]) || ms >= opens[opens.length - 1] + timeframeMs) return null;
+          let lo = 0;
+          let hi = opens.length - 1;
+          while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (opens[mid] <= ms) lo = mid; else hi = mid - 1; }
+          return xOfIndex(lo);
+        };
+        drawPracticeBoxes(svg, host.under, practiceShown, { svgNode, clipUrl, priceY: g.priceY, xOfTime, width: g.width, height: g.height, paneHeight: height, plotRight: width - rightStrip, textRight: width - rightStrip - VP_TAG_GAP, spacing: g.spacing, timeframeMs,
+          onOpen: (id) => practice?.open(id) });
       }
       if (events) {
         const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };
@@ -3468,6 +3492,10 @@ export async function mountCharts({ desk }) {
     onPosition: (view) => { signalBox.view = view; MAIN_CHART.host?.redraw(); },
   });
   events = mountEvents({ document, onMarkers: () => MAIN_CHART.host?.redraw() });
+  practice = mountPracticeSignals({ document, liveOn: () => live.enabled(),
+    chart: () => (futuresView() ? { market: "usdm", symbol: futuresSymbol(), timeframe: chartTimeframe() } : { market: "spot", symbol: snapshot?.symbol ?? "", timeframe: chartTimeframe() }),
+    // A full render (not only the overlay): the chart background follows whether boxes are drawn. Nothing to do while they are off.
+    onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); } });
   refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });

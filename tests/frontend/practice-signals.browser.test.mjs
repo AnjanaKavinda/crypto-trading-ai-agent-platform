@@ -1,0 +1,254 @@
+// #516 practice signals UI (owner-answer:beginner-signals-design) in the browser:
+// the new "Practice signals" tab, sizing from the API, the decision write only
+// on click, and the Single-chart boxes (OFF by default, under the canvas,
+// texts at the left, "details ›" on closed badges). Every API response and
+// candle below is SYNTHETIC (labelled; not market data, not real signals or
+// results). No network is used.
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { extname, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
+import { createSnapshot } from "./spot-fixture.mjs";
+
+const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
+const { chromium } = require("playwright");
+const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
+const API = "http://127.0.0.1:8000";
+const H = 3_600_000;
+const START = Math.floor(Date.now() / H) * H - 120 * H;
+const iso = (ms) => new Date(ms).toISOString().replace(".000Z", "Z");
+const AUTHORITY = { qualification_authorized: false, approval_authorized: false, execution_authorized: false };
+const NOTICE = "SYNTHETIC test fixture: not real signals.";
+
+let server;
+let origin;
+let browser;
+test.before(async () => {
+  server = createServer(async (request, response) => {
+    try {
+      const raw = new URL(request.url, "http://localhost").pathname;
+      const path = resolve(root, "." + (raw === "/" ? "/index.html" : raw));
+      const rel = relative(root, path);
+      if (rel.startsWith(".." + sep) || rel === "..") throw new Error("outside root");
+      const body = await readFile(path);
+      response.writeHead(200, { "Content-Type": { ".html": "text/html", ".mjs": "application/javascript", ".css": "text/css" }[extname(path)] ?? "application/octet-stream" });
+      response.end(body);
+    } catch { response.writeHead(404); response.end(); }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
+});
+test.after(async () => {
+  await browser?.close();
+  server?.close();
+});
+
+// SYNTHETIC OF2 body (120 rising 1h candles ending at the current hour).
+function futuresBody(symbol) {
+  const candle = (i, base = 100) => ({ open_time: iso(START + i * H), close_time: iso(START + (i + 1) * H), open: String(base + i * 0.1), high: String(base + i * 0.1 + 0.6), low: String(base + i * 0.1 - 0.4), close: String(base + i * 0.1 + 0.2), volume: "12.5" });
+  return {
+    label: "RESEARCH DATA - NOT CURRENT MARKET DATA - NOT AN ORDER", symbol, market: "usdm", research_only: true, temporal_context: "RESEARCH_SNAPSHOT", interval: "1h",
+    window: { start: iso(START), end: iso(START + 120 * H), limit: 500 },
+    perp_candles: Array.from({ length: 120 }, (_, i) => candle(i)),
+    premium_index: Array.from({ length: 120 }, (_, i) => ({ ...candle(i, 0), open: "0.0001", high: "0.0002", low: "0.00005", close: "0.00012", volume: "0" })),
+    funding: [{ funding_time: iso(START + 8 * H), funding_rate: "0.00010000" }],
+    funding_interval_ms: 8 * H, mark_candles: null, mark_unavailable_reason: "MARK_FILE_NOT_FETCHED (fetch with --include-mark)",
+    provenance: ["klines", "premium", "funding"].map((dataset, i) => ({ dataset, interval: "1h", venue: "BINANCE-USDM", fetched_at: `2026-12-0${5 + i}T10:00:00Z` })),
+    authority: AUTHORITY,
+  };
+}
+
+// SYNTHETIC practice signals: S1 active (candle 110), S2 closed (candle 60 to 75).
+const S1 = "00000000-0000-4000-8000-000000000001";
+const S2 = "00000000-0000-4000-8000-000000000002";
+const item = (id, extra) => ({ signal_id: id, label: "Practice — not validated", rules_version: "practice-signals-v1", market: "usdm", coin: "BTCUSDT", timeframe: "1h", expires_at: null, levels_not_available: [], decision: null, decision_allowed: true, outcome: null, costs: { round_trip_percent: "0.1", share_of_risk_percent: "4.4" }, ...extra });
+const ITEMS = [
+  item(S1, { setup: "S1", setup_name: "Failed selling/buying at a level", side: "LONG", candle_close_time: iso(START + 111 * H), created_at: iso(START + 111 * H), level: { name: "prior_day_poc", price: "110.5" }, plan: { entry: "111.4", stop: "110.6", target: "113", reward_to_risk: "2.00", cancel_price: "110.7" }, stars: 4, points: 6, max_points: 7, status: "TRIGGERED" }),
+  item(S2, { setup: "S2", setup_name: "Sweep and reclaim", side: "SHORT", candle_close_time: iso(START + 61 * H), created_at: iso(START + 61 * H), level: { name: "prior_day_high", price: "106.5" }, plan: { entry: "106.2", stop: "106.9", target: "104.8", reward_to_risk: "2.00", cancel_price: "106.6" }, stars: 3, points: 5, max_points: 7, status: "CLOSED", decision_allowed: false, outcome: { result: "CLOSED", reason: "TARGET", at: iso(START + 75 * H), price: "104.8", r_after_costs: "1.95" } }),
+];
+const PARTS = { level: { points: 2, max: 2, reason: "SYNTHETIC level reason" }, order_flow: { points: 2, max: 2, reason: "SYNTHETIC order-flow reason" }, trend: { points: 0, max: 1, reason: "SYNTHETIC trend reason" }, costs: { points: 1, max: 1, reason: "SYNTHETIC costs reason" }, event_risk: { points: 1, max: 1, reason: "SYNTHETIC event reason" } };
+function listBody({ engineOff = false } = {}) {
+  return { notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1", coins: ["BTCUSDT", "ETHUSDT"], engine: { disabled_reason: engineOff ? "PRACTICE_SIGNALS_NOT_ENABLED" : null, status: "RUNNING", updated_at: iso(START + 119 * H) }, s4_status: "AVAILABLE", complete: true, items: ITEMS };
+}
+function detailBody(id, risk) {
+  const base = ITEMS.find((entry) => entry.signal_id === id);
+  return { notice: NOTICE, authority: AUTHORITY, signal: { ...base, strength: { stars: base.stars, points: base.points, max_points: 7, parts: PARTS, meaning: "Stars count quality checks. They are not a win chance." },
+    words: { what_is_happening: "SYNTHETIC words.", entry: "SYNTHETIC entry words", stop: "SYNTHETIC stop words", target: "SYNTHETIC target words", cancelled_if: "SYNTHETIC cancel condition", time_exit: "SYNTHETIC time exit", levels_not_available: [], not_full_marks: [] },
+    // Values as the API would serve them (the UI never computes them): a marker per risk to prove they are shown as served.
+    sizing: { formula: "position size = risk amount / (stop % + round-trip cost %)", stop_percent: "0.7181", round_trip_cost_percent: "0.1", target_percent: "1.4363", account_size: "1000", risk_percent: risk, risk_amount: risk === "2" ? "20.00" : "10.00", position_size_usdt: risk === "2" ? "2444.99" : "1222.49", position_size_coin: "10.97389587", loss_if_stopped: "-10.00", win_if_target: "+16.33", position_to_account: "1.22", left_out: ["funding while held", "a price gap through the stop"], note: "The platform never places orders." },
+    history: [], decisions: [], inputs: { candles: [] } } };
+}
+const RECORD = { notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1",
+  by_setup: [{ setup: "S1", setup_name: "Failed selling/buying at a level", label: "Practice — not validated", n: 7, needed: 30, judgement: "too few to judge", win_percent: null, win_percent_range: null, average_r_after_costs: null, signals: 9, cancelled: 1, open: 1 },
+    { setup: "S2", setup_name: "Sweep and reclaim", label: "Practice — not validated", n: 31, needed: 30, judgement: "judgeable", win_percent: "45.2", win_percent_range: ["29.1", "62.3"], average_r_after_costs: "0.12", signals: 33, cancelled: 1, open: 1 }],
+  by_stars: [], range_meaning: "95% range of the win share (Wilson)", notes: [] };
+const WATCHING = { notice: NOTICE, authority: AUTHORITY, label: "Watching: no trigger yet. Not a signal.", note: "SYNTHETIC note.", as_of: iso(START + 119 * H), stale: false, unavailable: {}, items: [] };
+
+async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null } = {}) {
+  const page = await browser.newPage({ viewport: { width, height: 900 } });
+  page.setDefaultTimeout(15_000);
+  const errors = [];
+  const requests = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript(([chosen, mode, prefs, stored]) => {
+    if (sessionStorage.getItem("seeded")) return;
+    localStorage.setItem("spot-research.desk-market.v1", chosen);
+    localStorage.setItem("spot-research.desk-preferences.v1", prefs);
+    localStorage.setItem("spot-research.desk-selection.v1", JSON.stringify({ instrumentId: "BTC-USDT-SPOT", timeframe: "1h" }));
+    localStorage.setItem("spot-research.desk-layout.v1", JSON.stringify({ layout: mode, maximised: null }));
+    if (stored) localStorage.setItem("spot-research.practice-signals.v1", stored);
+    sessionStorage.setItem("seeded", "1");
+  }, [market, layout, JSON.stringify({ mode: "pro", visible: [], volume: false, signals: false }), storage ? JSON.stringify(storage) : null]);
+  await page.route(`${API}/**`, (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+    if (url.pathname.startsWith("/api/research/practice-signals")) {
+      requests.push({ method: request.method(), path: url.pathname, query: url.search, body: request.postData() });
+      if (practice === "not-served") return json({ code: "LOCAL_HOST_REQUIRED", detail: "SYNTHETIC: unknown route" }, 421);
+      if (request.method() === "POST") return json({ notice: NOTICE, authority: AUTHORITY, signal_id: S1, decision: { choice: JSON.parse(request.postData()).choice, reason: "", decided_at: iso(START + 119 * H) } }, 201);
+      if (url.pathname.endsWith("/track-record")) return json(RECORD);
+      if (url.pathname.endsWith("/watching")) return json(WATCHING);
+      const id = url.pathname.split("/").at(-1);
+      if (id.length === 36) return json(detailBody(id, url.searchParams.get("risk_percent")));
+      return json(listBody({ engineOff: practice === "engine-off" }));
+    }
+    if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
+    if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
+    if (url.pathname.startsWith("/api/research/futures/")) return url.searchParams.get("interval") === "1h" ? json(futuresBody(url.pathname.split("/").at(-1))) : json({ code: "FUTURES_DATA_NOT_FOUND" }, 404);
+    if (url.pathname.endsWith("/forward/verdicts")) return json({ items: [] });
+    return json({ code: "FORWARD_STRATEGY_NOT_REGISTERED" }, 404);
+  });
+  await page.routeWebSocket(/stream\.binance\.com/, () => {});
+  await page.route(/^https:\/\/f?api\.binance\.com\//, (route) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: "[]" }));
+  await page.goto(`${origin}/#charts`);
+  await page.waitForSelector("#chart-container canvas");
+  return { page, errors, requests };
+}
+const setBoxes = async (page, on) => {
+  await page.locator("#practice-menu > summary").click();
+  const box = page.locator('[data-control="practice-boxes"]');
+  if ((await box.isChecked()) !== on) await box.click();
+  await page.locator("#practice-menu > summary").click();
+};
+
+test("practice signals: a new last tab, boxes OFF by default; the list, strength parts and API sizing; the account and risk stay in this browser", async () => {
+  const { page, errors, requests } = await openDesk();
+  try {
+    const tabs = await page.$$eval("#of-research-tabs [role=tab]", (nodes) => nodes.map((n) => n.textContent));
+    assert.deepEqual(tabs, ["Signals", "Evidence & decision state", "Data readiness", "Record my decision", "Event reactions", "Practice signals"]);
+    assert.equal(await page.getAttribute("#of-tab-signals", "aria-selected"), "true", "the existing first tab stays selected");
+    assert.equal(await page.locator(".chart-head #practice-menu").count(), 1, "the chart menu is in the chart title row");
+    await page.waitForFunction(() => document.querySelector("#practice-signals .ps-card"));
+    assert.equal(await page.locator("#chart-container .practice-box, #chart-container .practice-badge, #chart-container .practice-under").count(), 0, "no box until turned on");
+    await page.click("#of-tab-practice");
+    assert.deepEqual(await page.$$eval(".ps-card", (n) => n.map((c) => c.dataset.signalId)), [S1], "Active shows the active signal only");
+    await page.click(`.ps-card[data-signal-id="${S1}"]`);
+    await page.waitForSelector(".ps-strength .ps-part");
+    assert.deepEqual(await page.$$eval(".ps-part", (n) => n.map((r) => r.dataset.part)), ["level", "order_flow", "trend", "costs", "event_risk"]);
+    assert.match(await page.textContent(".ps-strength"), /SYNTHETIC trend reason/);
+    assert.match(await page.textContent(".ps-sizing"), /1222\.49 USDT/, "the API's size, as served");
+    assert.match(requests.find((r) => r.path.endsWith(S1)).query, /account_size=1000&risk_percent=1/);
+    await page.fill('[data-sizing="risk"]', "2");
+    await page.press('[data-sizing="risk"]', "Tab");
+    await page.waitForFunction(() => /2444\.99 USDT/.test(document.querySelector(".ps-sizing")?.textContent ?? ""));
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem("spot-research.practice-signals.v1"))).risk, "2");
+    const record = await page.textContent(".ps-record");
+    assert.match(record, /too few to judge: 7 \/ 30 closed/);
+    assert.match(record, /45\.2% \(29\.1–62\.3%\)/, "a judgeable row shows its win share with the 95% range");
+    assert.equal(requests.filter((r) => r.method === "POST").length, 0, "nothing is written without a click");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("practice signals: a decision is sent only from an explicit click, with its optional reason", async () => {
+  const { page, errors, requests } = await openDesk();
+  try {
+    await page.click("#of-tab-practice");
+    await page.click(`.ps-card[data-signal-id="${S1}"]`);
+    await page.waitForSelector('.ps-choice[data-choice="SKIP"]');
+    await page.fill(".ps-reason", "against trend (SYNTHETIC)");
+    assert.equal(requests.filter((r) => r.method === "POST").length, 0);
+    await page.click('.ps-choice[data-choice="SKIP"]');
+    await page.waitForFunction(() => true);
+    await page.waitForTimeout(300);
+    const posts = requests.filter((r) => r.method === "POST");
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].path, `/api/research/practice-signals/${S1}/decisions`);
+    assert.deepEqual(JSON.parse(posts[0].body), { choice: "SKIP", reason: "against trend (SYNTHETIC)" });
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("practice boxes: zones under the canvas, texts at the left and out of the axis-tag gap, closed badge 'details ›', badge opens the signal, zoom kept, none in 3 panels", async () => {
+  const { page, errors } = await openDesk();
+  try {
+    await page.waitForFunction(() => document.querySelector("#practice-signals .ps-card"));
+    const range = () => page.evaluate(() => document.querySelector(".chart-toolbar")?.innerText.match(/Showing candles \d+–\d+/)?.[0]);
+    const before = await range();
+    await setBoxes(page, true);
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container .practice-badge").length === 2);
+    const drawn = await page.evaluate(() => {
+      const c = document.querySelector("#chart-container");
+      const plot = c.querySelector(".chart-overlay").getBoundingClientRect();
+      const left = c.getBoundingClientRect().x;
+      return {
+        under: c.querySelectorAll(".chart-under .practice-under .practice-box").length,
+        overlayZones: c.querySelectorAll(".chart-overlay .practice-box-target-zone, .chart-overlay .practice-box-stop-zone").length,
+        textRight: Math.max(...[...c.querySelectorAll(".practice-box-texts text")].map((n) => n.getBoundingClientRect().right - left)),
+        anchors: [...c.querySelectorAll(".practice-box-texts text")].map((n) => n.getAttribute("text-anchor")),
+        plotWidth: plot.width,
+        badges: [...c.querySelectorAll(".practice-badge-text")].map((n) => n.textContent),
+      };
+    });
+    assert.equal(drawn.under, 2, "both boxes' zones are drawn under the chart canvas");
+    assert.equal(drawn.overlayZones, 0, "no zone is drawn over the canvas (the axis tags stay on top)");
+    assert.ok(drawn.textRight <= drawn.plotWidth - 70 - 58 + 1, `texts stay left of the axis-tag gap (${JSON.stringify(drawn)})`);
+    assert.ok(drawn.badges.some((text) => /^S1 LONG .* · entered · open ›$/.test(text)), JSON.stringify(drawn.badges));
+    assert.ok(drawn.badges.some((text) => /^S2 SHORT .* · \+1\.95R after costs · details ›$/.test(text)), JSON.stringify(drawn.badges));
+    assert.equal(await range(), before, "turning boxes on keeps the visible candles");
+    await page.locator(`#chart-container .practice-badge[data-signal-id="${S2}"]`).click({ force: true });
+    await page.waitForFunction((id) => document.querySelector(".ps-card.is-selected")?.dataset.signalId === id, S2);
+    assert.equal(await page.getAttribute("#of-tab-practice", "aria-selected"), "true");
+    await page.locator('#layout-switch button[data-layout="panels"]').click();
+    await page.waitForTimeout(800);
+    assert.equal(await page.locator(".practice-box, .practice-badge").count(), 0, "not drawn in 3 panels");
+    await page.locator('#layout-switch button[data-layout="single"]').click();
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container .practice-badge").length === 2);
+    await setBoxes(page, false);
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container .practice-box, #chart-container .practice-under").length === 0);
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem("spot-research.practice-signals.v1"))).boxes, false);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("practice signals: states — API without the routes, engine off, chart not evaluated (Spot)", async () => {
+  for (const [practice, market, state, text] of [
+    ["not-served", "futures", "not-served", /not served by the running API yet/],
+    ["engine-off", "futures", "engine-off", /Engine off: new practice signals are not being looked for/],
+    ["normal", "spot", "coin-not-evaluated", /Practice signals are for perpetual futures/],
+  ]) {
+    const { page, errors } = await openDesk({ practice, market });
+    try {
+      await page.click("#of-tab-practice");
+      await page.waitForSelector(`#practice-signals [data-state="${state}"]`);
+      assert.match(await page.textContent(`#practice-signals [data-state="${state}"]`), text);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+});
