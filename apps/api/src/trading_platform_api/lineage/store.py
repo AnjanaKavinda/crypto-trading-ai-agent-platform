@@ -663,12 +663,24 @@ async def append_validated_market_snapshot(
     # checked against the records in hand instead of being read back one by
     # one (about 1,500 reads and 6,000 statements for 501 candles).
     written: dict[LineageKey, object] = {}
-    return tuple(
-        [
+    # E2 (#516): a window that continues a stored one reuses its candles. They
+    # are read in bulk and must be exactly the records in hand; a batch of new
+    # records finds none and is inserted as before.
+    stored = await store._stored((*sources, *observations))
+    for position, record in enumerate(records_to_append):
+        key = key_for(record)
+        if key in stored:
+            if encode(stored[key]) != encode(record):
+                raise LineageIntegrityError(
+                    "Immutable identity already has different content."
+                )
+            await store._check_references(record, written=written)
+            written[key] = record
+        else:
             await store._append(record, use_savepoint=False, written=written)
-            for record in records_to_append
-        ]
-    )
+        if stored and position % 100 == 99:
+            await asyncio.sleep(0)  # #669: let other requests run
+    return tuple(key_for(record) for record in records_to_append)
 
 
 def _identity(key: LineageKey) -> dict[str, str]:
@@ -818,6 +830,11 @@ class SqlAlchemyLineageStore:
             ):
                 into.setdefault(_key_of(row), []).append(row)
         return found
+
+    async def _stored(self, wanted: tuple[object, ...]) -> dict[LineageKey, object]:
+        """Those of ``wanted`` that are already stored, completely verified."""
+        found = await self._prefetch([key_for(record) for record in wanted])
+        return {key: await self.get(key, prefetched=found) for key in found.rows}
 
     async def get(
         self, key: LineageKey, *, prefetched: _Prefetched | None = None

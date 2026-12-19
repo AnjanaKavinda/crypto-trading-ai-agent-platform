@@ -73,6 +73,9 @@ SLEEP_CHUNK_SECONDS = 30.0
 FIRST_RETRY = timedelta(minutes=1)
 LONGEST_RETRY = timedelta(minutes=15)
 THROTTLE_PAUSE = timedelta(minutes=10)
+# The files are looked at every SLEEP_CHUNK_SECONDS. If that has not happened for
+# this long (a long download), the timeframes list reads them itself.
+KNOWN_FILES_SECONDS = 300.0
 FUNDING = "funding"
 ENDPOINTS = {
     "klines": "klines",
@@ -132,6 +135,37 @@ class FuturesRefresher:
         self.troubles: dict[tuple[str, str], Trouble] = {}
         self.stopped_until: datetime | None = None
         self.stopping = threading.Event()
+        # symbol -> (size and time of each of its files, what they say, looked at)
+        self.known: dict[str, tuple[object, futures_api.TimeframeFiles, float]] = {}
+
+    # what the timeframes list needs --------------------------------------------
+
+    def known_files(self, symbol: str) -> futures_api.TimeframeFiles | None:
+        """What ``symbol``'s files say, or None when they must be read again."""
+        held = self.known.get(symbol)
+        if held is None or time.monotonic() - held[2] > KNOWN_FILES_SECONDS:
+            return None
+        return held[1]
+
+    def _look(self) -> dict[str, object]:
+        """Size and time of every file, by symbol; no file is opened."""
+        found: dict[str, list[tuple[str, int, int]]] = {}
+        for root in (self.root, self.refreshed):
+            for folder in (root, root / futures_api.XAU_FOLDER):
+                try:
+                    entries = list(os.scandir(folder / "um-futures"))
+                except FileNotFoundError:
+                    continue
+                for entry in entries:
+                    symbol = entry.name.split("_", 1)[0]
+                    if entry.name.endswith(".csv") and (
+                        symbol in futures_api.DATA_SYMBOLS
+                    ):
+                        stat = entry.stat()
+                        found.setdefault(symbol, []).append(
+                            (entry.path, stat.st_size, stat.st_mtime_ns)
+                        )
+        return {symbol: sorted(files) for symbol, files in found.items()}
 
     # what is missing -----------------------------------------------------------
 
@@ -387,6 +421,7 @@ class FuturesRefresher:
                 os.replace(staging / "um-futures" / name, target / name)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+            self.known.pop(symbol, None)
 
     @staticmethod
     def _check_listing(http: httpx.Client, symbol: str, stored: str) -> None:
@@ -430,29 +465,35 @@ class FuturesRefresher:
                 else:
                     self.troubles.pop((symbol, part), None)
                     done += 1
+                    self._warm((symbol,))
         return done
 
     async def run_forever(self) -> None:
-        warmed = False
         try:
             while True:
                 try:
-                    published = await asyncio.to_thread(self.run_once)
-                    if published or not warmed:
-                        # Validate what the timeframes list needs in the background.
-                        await asyncio.to_thread(self._warm)
-                        warmed = True
+                    await asyncio.to_thread(self.run_once)
+                    # Validate what the timeframes list needs in the background.
+                    await asyncio.to_thread(self._warm)
                 except Exception:  # noqa: BLE001 - logged; the API keeps running
                     LOGGER.exception("futures_refresh_run_failed")
                 await self.sleep(SLEEP_CHUNK_SECONDS)
         finally:
             self.stopping.set()
 
-    def _warm(self) -> None:
-        for symbol in futures_api.DATA_SYMBOLS:
+    def _warm(self, symbols: tuple[str, ...] = futures_api.DATA_SYMBOLS) -> None:
+        """Read the files of each symbol again if any of them changed."""
+        now = self._look()
+        for symbol in symbols:
             if self.stopping.is_set():
                 return
-            futures_api.symbol_timeframes(self.root, symbol, self.refreshed, self)
+            files, held = now.get(symbol), self.known.get(symbol)
+            if held is not None and held[0] == files:
+                self.known[symbol] = (files, held[1], time.monotonic())
+                continue
+            self.known.pop(symbol, None)
+            said = futures_api.timeframe_files(self.root, symbol, self.refreshed)
+            self.known[symbol] = (files, said, time.monotonic())
 
 
 def attach_futures_refresh(app: Any) -> None:

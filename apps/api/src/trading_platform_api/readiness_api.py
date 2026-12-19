@@ -24,10 +24,13 @@ never makes a tool LIVE here. Read-only; no order path, no keys.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, get_args
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
 
 from trading_platform_api.spot_research import Timeframe
 from trading_platform_api.spot_symbols import SPOT_SYMBOLS
@@ -217,6 +220,28 @@ def readiness(market: str | None = None) -> dict[str, Any]:
 def create_readiness_router() -> APIRouter:
     router = APIRouter(prefix="/api/research", tags=["readiness"])
 
+    async def database_size(request: Request) -> dict[str, Any]:
+        """``owner-answer:e2-spot-storage``: how big the database is now."""
+        signals = getattr(request.app.state, "signal_store", None)
+        sessions = getattr(signals, "sessions", None)
+        size, reason = None, "STORAGE_NOT_CONFIGURED"
+        if sessions is not None:
+            try:
+                async with sessions() as session:
+                    size = int(
+                        await session.scalar(
+                            select(func.pg_database_size(func.current_database()))
+                        )
+                    )
+            except Exception:  # noqa: BLE001 - said in the answer, never guessed
+                reason = "STORAGE_UNAVAILABLE"
+        return {
+            "size_bytes": size,
+            "size": None if size is None else f"{Decimal(size) / 10**6:.1f} MB",
+            "measured_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "unavailable_reason": reason if size is None else None,
+        }
+
     @router.get("/readiness")
     async def read(
         request: Request, market: str | None = Query(default=None)
@@ -239,6 +264,9 @@ def create_readiness_router() -> APIRouter:
                 title="Readiness request rejected",
                 detail="market must be spot or futures.",
             )
-        return JSONResponse(readiness(market), headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            {**readiness(market), "database": await database_size(request)},
+            headers={"Cache-Control": "no-store"},
+        )
 
     return router

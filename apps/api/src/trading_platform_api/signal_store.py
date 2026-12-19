@@ -19,6 +19,7 @@ from sqlalchemy import cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from trading_platform_api.desk_cache import VerifiedRecords
 from trading_platform_api.lineage.codec import LineageError, LineageKey
 from trading_platform_api.lineage.store import SqlAlchemyLineageStore
 from trading_platform_api.lineage.tables import records
@@ -36,6 +37,7 @@ def signal_key(signal_id: str) -> LineageKey:
 class SignalStore:
     def __init__(self, session_factory: Callable[[], AsyncSession]):
         self.sessions = session_factory
+        self.verified: VerifiedRecords[SignalRecord] = VerifiedRecords("C-110", "1")
 
     async def _read(
         self, store: SqlAlchemyLineageStore, signal_id: str
@@ -132,7 +134,11 @@ class SignalStore:
             return [await self._read(store, str(value)) for value in ids]
 
     async def recent(self, limit: int) -> list[SignalRecord]:
-        """The ``limit`` most recently created signals, newest first."""
+        """The ``limit`` most recently created signals, newest first.
+
+        E3 (#516): a signal verified before is reused while PostgreSQL still
+        computes the same hash for its stored document.
+        """
         async with self.sessions() as session:
             ids: list[str] = list(
                 (
@@ -149,7 +155,9 @@ class SignalStore:
                 .all()
             )
             store = SqlAlchemyLineageStore(session)
-            return [await self._read(store, str(value)) for value in ids]
+            return await self.verified.read(
+                session, ids, lambda value: self._read(store, value)
+            )
 
     async def recent_matching(
         self, limit: int, wanted: Mapping[str, Collection[str]]

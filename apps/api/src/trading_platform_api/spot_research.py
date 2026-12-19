@@ -1057,6 +1057,11 @@ def _calculate_indicators(
     return outputs
 
 
+def past_freshness(cutoff: datetime, last_close: datetime, seconds: int) -> bool:
+    """Whether a VALID snapshot is served as STALE at ``cutoff``."""
+    return cutoff - last_close > timedelta(seconds=seconds)
+
+
 async def _response(**kwargs: Any) -> dict[str, Any]:
     """#669: building a response is pure CPU work (lineage, quality,
     regime and indicators over up to 501 candles: seconds). It runs in a worker
@@ -1122,10 +1127,8 @@ def _build_response(
     last_candle_close = observations[-1].event_time + timedelta(
         seconds=_TIMEFRAME_SECONDS[timeframe]
     )
-    stale = (
-        quality.status is DataQualityStatus.VALID
-        and freshness_cutoff - last_candle_close
-        > timedelta(seconds=policy.freshness_seconds)
+    stale = quality.status is DataQualityStatus.VALID and past_freshness(
+        freshness_cutoff, last_candle_close, policy.freshness_seconds
     )
     served_status = "STALE" if stale else quality.status.value
     regime_quality: DataQualityReportV2 | None = None
@@ -1325,6 +1328,8 @@ class SpotResearchService:
         body: RefreshRequest,
         correlation_id: str,
         is_disconnected: Callable[[], Awaitable[bool]],
+        provider_factory: Callable[[BinanceSpotSettings], MarketDataProvider]
+        | None = None,
     ) -> dict[str, Any]:
         if not _CORRELATION_ID.fullmatch(correlation_id):
             correlation_id = str(uuid4())
@@ -1422,7 +1427,7 @@ class SpotResearchService:
                 range_start=body.coverage_start,
                 range_end=body.coverage_end,
             )
-            provider = self.provider_factory(request_settings)
+            provider = (provider_factory or self.provider_factory)(request_settings)
             _log_refresh_lifecycle(
                 event="provider_fetch_started",
                 correlation_id=correlation_id,
