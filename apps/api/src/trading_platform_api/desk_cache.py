@@ -113,7 +113,7 @@ class CachedSpotReads:
 
     @property
     def repository(self) -> Any:
-        return self.spot.repository
+        return getattr(self.spot, "repository", None)
 
     async def read(
         self,

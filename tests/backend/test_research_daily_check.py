@@ -486,3 +486,27 @@ def test_signal_outcome_step_reports_counts_and_unresolvable_is_a_problem():
         FakeTransport({"signal-outcomes": (503, {"code": "X"})}),
     )
     assert not down.ready
+
+
+def test_a_refresh_the_api_is_too_busy_for_is_asked_for_again():
+    """E2 (#516): the API's own 15m/1h refresh may be running."""
+    answers = [(429, b'{"code": "REFRESH_ALREADY_RUNNING"}')] * 2 + [(200, b"{}")]
+    waited = []
+    call = daily_check._waits_its_turn(lambda *_: answers.pop(0), waited.append)
+    assert call("POST", "http://x/BTC-USDT-SPOT/refresh", {}, b"") == (200, b"{}")
+    assert waited == [5.0, 5.0]
+
+    # Nothing else is repeated, and it gives up in the end.
+    asked = []
+
+    def limited(code):
+        def answer(*_):
+            asked.append(code)
+            return 429, code
+
+        return daily_check._waits_its_turn(answer, waited.append)
+
+    assert limited(b"PROVIDER_RATE_LIMITED")("POST", "x/refresh", {}, b"")[0] == 429
+    assert len(asked) == 1
+    assert limited(b"REFRESH_ALREADY_RUNNING")("POST", "x/refresh", {}, b"")[0] == 429
+    assert len(asked) == 1 + 1 + daily_check.BUSY_ATTEMPTS

@@ -84,6 +84,9 @@ READ_PATHS = (
 )
 # The API refuses refreshes started less than one second apart.
 REFRESH_PAUSE_SECONDS = 1.5
+BUSY_WAIT_SECONDS = 5.0
+BUSY_ATTEMPTS = 24
+BUSY_CODES = (b"REFRESH_ALREADY_RUNNING", b"REFRESH_RATE_LIMITED")
 
 # (method, url, headers, body) -> (status, response body)
 Transport = Callable[[str, str, Mapping[str, str], bytes | None], tuple[int, bytes]]
@@ -223,6 +226,28 @@ def _snapshot_checks(
     return results
 
 
+def _waits_its_turn(transport: Transport, sleep: Callable[[float], None]) -> Transport:
+    """The API runs one Spot refresh at a time and now refreshes 15m/1h data
+    itself (E2, #516): a refresh it is too busy for is asked for again."""
+
+    def call(
+        method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> tuple[int, bytes]:
+        status, payload = transport(method, url, headers, body)
+        for _ in range(BUSY_ATTEMPTS):
+            if (
+                status != 429
+                or not url.endswith("/refresh")
+                or not any(code in payload for code in BUSY_CODES)
+            ):
+                break
+            sleep(BUSY_WAIT_SECONDS)
+            status, payload = transport(method, url, headers, body)
+        return status, payload
+
+    return call
+
+
 def run_daily_check(
     *,
     base_url: str = DEFAULT_BASE_URL,
@@ -240,6 +265,7 @@ def run_daily_check(
     events_fetch: Callable[[str, dict[str, str | int]], bytes] | None = None,
     announcements_read: Callable[[], list[Any]] | None = None,
 ) -> list[CheckResult]:
+    transport = _waits_its_turn(transport, sleep)
     base = base_url.rstrip("/")
     parts = urlsplit(base)
     origin = f"{parts.scheme}://{parts.netloc}"

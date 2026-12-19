@@ -609,6 +609,7 @@ async def append_validated_market_snapshot(
     observations: tuple[MarketData, ...],
     snapshot: MarketSnapshot,
     quality: DataQualityReport,
+    reuse_stored: bool = False,
 ) -> tuple[LineageKey, ...]:
     """Append a bounded VALID market snapshot and its exact quality report.
 
@@ -663,10 +664,10 @@ async def append_validated_market_snapshot(
     # checked against the records in hand instead of being read back one by
     # one (about 1,500 reads and 6,000 statements for 501 candles).
     written: dict[LineageKey, object] = {}
-    # E2 (#516): a window that continues a stored one reuses its candles. They
-    # are read in bulk and must be exactly the records in hand; a batch of new
-    # records finds none and is inserted as before.
-    stored = await store._stored((*sources, *observations))
+    # E2 (#516), ``reuse_stored``: a window that continues a stored one reuses
+    # its candles. They are read in bulk and must be exactly the records in
+    # hand; a batch of new records finds none and is inserted as before.
+    stored = await store._stored((*sources, *observations)) if reuse_stored else {}
     for position, record in enumerate(records_to_append):
         key = key_for(record)
         if key in stored:

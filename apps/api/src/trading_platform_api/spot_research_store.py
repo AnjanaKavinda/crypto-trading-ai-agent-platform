@@ -465,6 +465,7 @@ class SqlAlchemySpotResearchStore:
                 observations=batch.market_data,
                 snapshot=snapshot,
                 quality=quality,
+                reuse_stored=True,
             )
             await session.execute(
                 insert(spot_research_snapshots).values(
