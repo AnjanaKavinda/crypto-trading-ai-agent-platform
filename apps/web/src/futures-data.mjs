@@ -193,18 +193,20 @@ export function futuresTimeframesView(body, symbol) {
 // stale, stale_reason). Fail-closed: "on" only when the API says the data is not
 // stale and names its next update, and that time has not long passed; anything
 // else says off / stale / overdue with the API's reason. Times in Colombo, UTC in the title.
+// The chip text is short (the header row has no room to spare at 1570 px; the as-of
+// time is in the Data chip beside it); the full state is in the title.
 export const FUTURES_OVERDUE_MS = 15 * 60_000;
 export function futuresRefreshView(body, interval, nowMs = Date.now()) {
   const valid = (iso) => typeof iso === "string" && Number.isFinite(Date.parse(iso));
   if (!body || typeof body.stale !== "boolean" || !valid(body.as_of)) {
-    return { state: "unavailable", text: "Auto-refresh: not reported for this Futures data", title: "The research API did not serve its freshness fields (as_of, next_update_expected_at, stale) for this data." };
+    return { state: "unavailable", text: "Auto-refresh: not reported", title: "Auto-refresh not reported for this Futures data. The research API did not serve its freshness fields (as_of, next_update_expected_at, stale) for this data." };
   }
   const asOf = localTime(body.as_of, nowMs);
   const exact = `Data as of ${body.as_of}${valid(body.next_update_expected_at) ? `; next update expected ${body.next_update_expected_at}` : ""} (UTC).`;
   const reason = typeof body.stale_reason === "string" ? body.stale_reason.slice(0, 300) : null;
-  if (body.stale) return { state: "failed", text: `Auto-refresh: Futures data stale · as of ${asOf}`, title: `${reason ?? "The research API marks this data stale."} ${exact}` };
-  if (!valid(body.next_update_expected_at)) return { state: "off", text: `Auto-refresh: off for this Futures data · as of ${asOf}`, title: `The research API does not refresh this symbol and interval automatically. ${exact}` };
+  if (body.stale) return { state: "failed", text: "Auto-refresh: data stale", title: `Futures ${interval} data stale, as of ${asOf} (Colombo). ${reason ?? "The research API marks this data stale."} ${exact}` };
+  if (!valid(body.next_update_expected_at)) return { state: "off", text: "Auto-refresh: off (Futures)", title: `Futures ${interval}, as of ${asOf} (Colombo): the research API does not refresh this symbol and interval automatically. ${exact}` };
   const next = Date.parse(body.next_update_expected_at);
-  if (nowMs > next + FUTURES_OVERDUE_MS) return { state: "failed", text: `Auto-refresh: Futures update overdue · as of ${asOf}`, title: `The update expected at ${localTime(body.next_update_expected_at, nowMs)} (Colombo) has not arrived. ${exact}` };
-  return { state: "on", text: `Auto-refresh: on · Futures ${interval} · as of ${asOf} · next ${localTime(body.next_update_expected_at, nowMs)}`, title: `The research API refreshes this data after each candle close; the desk reads it again after the expected update. ${exact}` };
+  if (nowMs > next + FUTURES_OVERDUE_MS) return { state: "failed", text: "Auto-refresh: overdue", title: `Futures ${interval}, as of ${asOf} (Colombo): the update expected at ${localTime(body.next_update_expected_at, nowMs)} (Colombo) has not arrived. ${exact}` };
+  return { state: "on", text: `Auto-refresh: on · next ${localTime(body.next_update_expected_at, nowMs)}`, title: `Auto-refresh on · Futures ${interval} · as of ${asOf} · next ${localTime(body.next_update_expected_at, nowMs)} (Colombo). The research API refreshes this data after each candle close; the desk reads it again after the expected update. ${exact}` };
 }

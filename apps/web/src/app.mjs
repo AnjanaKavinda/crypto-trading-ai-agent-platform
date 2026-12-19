@@ -2591,7 +2591,7 @@ export async function mountCharts({ desk }) {
     if (!futuresView() || !futuresState.source) return null;
     const view = futuresRefreshView(futuresState.source.futures.body, futuresState.source.timeframe);
     if (!futuresState.rereadError) return view;
-    return { state: "failed", text: `Auto-refresh: re-read failed · showing data as of ${localTime(futuresState.source.futures.body?.as_of) ?? "—"}`, title: `${futuresState.rereadError.reason} The data shown is kept, not current. ${view.title}` };
+    return { state: "failed", text: "Auto-refresh: re-read failed", title: `Showing data as of ${localTime(futuresState.source.futures.body?.as_of) ?? "—"} (Colombo). ${futuresState.rereadError.reason} The data shown is kept, not current. ${view.title}` };
   };
   futuresDecisionState = () => (futuresView() && futuresState.key === `${futuresSymbol()}|${chartTimeframe()}` ? futuresState : null);
   // "Read again" (#673): the same read as the chart, from the server, never a cached body.
@@ -3645,8 +3645,8 @@ export async function mountCharts({ desk }) {
       // (whatever the Spot auto-refresh setting: the research API refreshes Futures on its own)
       const onFutures = document.body.dataset.market === "futures";
       const futuresAuto = onFutures ? (futuresAutoView() ?? (futuresState.error
-        ? { state: "unavailable", text: "Auto-refresh: no Futures research data here", title: futuresState.error.reason ?? "The Futures research data could not be read." }
-        : { state: "unavailable", text: "Auto-refresh: reading the Futures research data…", title: "The chip shows the research API's refresh state once the data is read." })) : null;
+        ? { state: "unavailable", text: "Auto-refresh: no data", title: futuresState.error.reason ?? "The Futures research data could not be read." }
+        : { state: "unavailable", text: "Auto-refresh: reading…", title: "Reading the Futures research data. The chip shows the research API's refresh state once the data is read." })) : null;
       if (autoStatus) {
         autoStatus.textContent = text;
         autoStatus.dataset.state = state;
@@ -3661,8 +3661,12 @@ export async function mountCharts({ desk }) {
         autoToggle.dataset.state = futuresAuto.state;
         autoToggle.textContent = futuresAuto.text;
         autoToggle.title = futuresAuto.title;
+        autoToggle.setAttribute("aria-label", futuresAuto.title);
+        autoToggle.dataset.futures = "true";
         return;
       }
+      delete autoToggle.dataset.futures;
+      autoToggle.removeAttribute("aria-label");
       const unavailable = state === "unavailable";
       autoToggle.disabled = unavailable;
       autoToggle.dataset.state = state;

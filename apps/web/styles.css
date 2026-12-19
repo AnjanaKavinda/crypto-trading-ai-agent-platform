@@ -1448,3 +1448,8 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .ps-show-chart-detail { align-self: center; margin: 0 0 0 auto; }
 .practice-go-chip { min-height: 0; height: 1.25rem; box-sizing: border-box; display: inline-flex; align-items: center; padding: 0 .5rem; font-size: .72rem; line-height: 1; border: 1px solid #3b5b85; border-radius: 999px; background: #13233a; color: #9cc6ff; cursor: pointer; white-space: nowrap; }
 .practice-go-chip[hidden] { display: none; }
+/* #773 review: on Futures the auto-refresh chip never makes the header's status row wrap
+   (it had no room to spare at 1570 px): the row breaks lines on its 7rem basis, under the
+   118 px "Auto-refresh: off" it replaces, and it grows into free room up to 11rem
+   (ellipsis beyond); the full state is in its title. */
+#auto-refresh-toggle[data-futures] { flex: 1 0 7rem; min-width: 0; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
