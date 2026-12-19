@@ -166,7 +166,7 @@ test("A2 + A4 + C4: Futures draws EMA / Bollinger / RSI on the research candles 
     // C4: one visible auto-refresh chip with the state for the market on screen.
     const chips = await page.evaluate(() => [...document.querySelectorAll("#auto-refresh-toggle, #auto-refresh-status")].filter((node) => node.offsetParent && !node.classList.contains("sr-only")).map((node) => node.textContent.trim()));
     // Item 2: on Futures the chip says the research API's refresh state; this SYNTHETIC body serves no freshness fields (fail-closed).
-    assert.deepEqual(chips, ["Auto-refresh: not reported for this Futures data"]);
+    assert.deepEqual(chips, ["Auto-refresh: not reported"]);
     assert.ok(requests.every((request) => request.method === "GET"), "read only");
   } finally {
     await page.close();
