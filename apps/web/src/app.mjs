@@ -16,7 +16,8 @@ import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
 import { symbolButtonLabel } from "./desk-symbols.mjs";
 import { liveIndicatorExtension, liveLegendNote, RESEARCH_LABEL_TEXT, researchIndicators } from "./research-indicators.mjs";
-import { FUTURES_LIMIT, futuresChip, futuresSource, markPoints, plainFacts, plainResearchLabel, readFutures, readFuturesTimeframes } from "./futures-data.mjs";
+import { localTime } from "./freshness.mjs";
+import { FUTURES_LIMIT, futuresChip, futuresRefreshView, futuresSource, markPoints, plainFacts, plainResearchLabel, readFutures, readFuturesTimeframes } from "./futures-data.mjs";
 import { GOLD_LIMIT, GOLD_SYMBOL, goldDataToText, goldSource, readGold } from "./gold-data.mjs";
 import { XAU_NOTE } from "./desk-symbols.mjs";
 import { liveStatusLine, mountLiveView } from "./live-view.mjs";
@@ -268,6 +269,7 @@ const pairLabel = (symbol) => String(symbol ?? "").replace(/USDT$/, "/USDT");
 // snapshot that is not on screen. The chart's Futures read supplies it.
 let futuresDecisionState = () => null;
 let readFuturesAgain = () => {};
+let futuresAutoView = () => null;
 // #713: the Gold view (PAXG research data) is not on the order-flow desk's market switch.
 const goldShown = () => document.querySelector("#charts-workspace")?.dataset.view === "gold";
 function renderDecisionPanel(snapshot) {
@@ -2513,6 +2515,50 @@ export async function mountCharts({ desk }) {
     showFuturesChip();
     refreshFuturesState();
     renderDecisionPanel(snapshot);
+    scheduleFuturesReread();
+  };
+  // U4 + item 2 (#516): the research API refreshes the Futures files after each close
+  // (#768) and says when it next expects new data. The desk reads the same symbol and
+  // interval again a little after that time, quietly: the chart keeps its range, and a
+  // failed or empty re-read keeps the data shown (the chip says so). The decision panel
+  // is not redrawn (a note being typed stays); a decision on files that changed since
+  // they were shown is refused with "read again", as before (fail-closed).
+  let futuresTimer = null;
+  const FUTURES_REREAD_AFTER_MS = 30_000;
+  const scheduleFuturesReread = () => {
+    clearTimeout(futuresTimer);
+    futuresTimer = null;
+    const next = Date.parse(futuresState.source?.futures.body?.next_update_expected_at ?? "");
+    if (!futuresState.key || futuresState.error || !Number.isFinite(next)) { autoRefresh.schedule(); return; }
+    // Not before 30 s from now; once the expected update is late, every 5 minutes (each
+    // attempt re-judges the chip, so "overdue" shows within 5 minutes, no extra timer).
+    const at = Math.max(next + FUTURES_REREAD_AFTER_MS, Date.now() + (Date.now() > next + FUTURES_REREAD_AFTER_MS ? 5 * 60_000 : FUTURES_REREAD_AFTER_MS));
+    futuresTimer = setTimeout(() => { futuresTimer = null; void rereadFutures(); }, at - Date.now());
+    autoRefresh.schedule();
+  };
+  const rereadFutures = async () => {
+    const key = futuresState.key;
+    if (!key || futuresState.loading || futuresState.error) return;
+    if (document.hidden) { document.addEventListener("visibilitychange", () => { void rereadFutures(); }, { once: true }); return; }
+    const [symbol, interval] = key.split("|");
+    const result = await readFutures(globalThis.fetch, symbol, interval, FUTURES_LIMIT);
+    if (futuresState.key !== key) return;
+    const candles = result.body?.perp_candles;
+    if (Array.isArray(candles) && candles.length) {
+      futuresState = { ...futuresState, source: futuresSource(result.body), rereadError: null };
+      if (futuresView()) redrawChart();
+      showFuturesChip();
+      refreshFuturesState();
+    } else {
+      futuresState = { ...futuresState, rereadError: result.error ?? { status: 200, code: null, reason: "The Futures research API returned no perpetual candles." } };
+    }
+    scheduleFuturesReread();
+  };
+  futuresAutoView = () => {
+    if (!futuresView() || !futuresState.source) return null;
+    const view = futuresRefreshView(futuresState.source.futures.body, futuresState.source.timeframe);
+    if (!futuresState.rereadError) return view;
+    return { state: "failed", text: `Auto-refresh: re-read failed · showing data as of ${localTime(futuresState.source.futures.body?.as_of) ?? "—"}`, title: `${futuresState.rereadError.reason} The data shown is kept, not current. ${view.title}` };
   };
   futuresDecisionState = () => (futuresView() && futuresState.key === `${futuresSymbol()}|${chartTimeframe()}` ? futuresState : null);
   // "Read again" (#673): the same read as the chart, from the server, never a cached body.
@@ -3502,7 +3548,7 @@ export async function mountCharts({ desk }) {
     chart: () => (futuresView() ? { market: "usdm", symbol: futuresSymbol(), timeframe: chartTimeframe() } : { market: "spot", symbol: snapshot?.symbol ?? "", timeframe: chartTimeframe() }),
     // A full render (not only the overlay): the chart background follows whether boxes are drawn. Nothing to do while they are off.
     onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); } });
-  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); };
+  refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); practice?.chartChanged?.(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
   $("#beginner-button").addEventListener("click", () => setPreferences({ ...preferences, mode: "beginner" }));
@@ -3566,6 +3612,16 @@ export async function mountCharts({ desk }) {
         autoStatus.classList.add("sr-only");
       }
       if (!autoToggle) return;
+      // Item 2: on Futures the research API refreshes the data (#768); the chip says its
+      // real state from the served freshness fields (fail-closed). Not a toggle there.
+      const futuresAuto = state === "unavailable" && document.body.dataset.market === "futures" ? futuresAutoView() : null;
+      if (futuresAuto) {
+        autoToggle.disabled = true;
+        autoToggle.dataset.state = futuresAuto.state;
+        autoToggle.textContent = futuresAuto.text;
+        autoToggle.title = futuresAuto.title;
+        return;
+      }
       const unavailable = state === "unavailable";
       autoToggle.disabled = unavailable;
       autoToggle.dataset.state = state;

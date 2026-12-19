@@ -234,9 +234,13 @@ test("practice boxes: zones under the canvas, texts at the left and out of the a
         anchors: [...c.querySelectorAll(".practice-box-texts text")].map((n) => n.getAttribute("text-anchor")),
         plotWidth: plot.width,
         badges: [...c.querySelectorAll(".practice-badge-text")].map((n) => n.textContent),
+        titles: [...c.querySelectorAll(".practice-badge title")].map((n) => n.textContent),
       };
     });
     assert.equal(drawn.under, 2, "both boxes' zones are drawn under the chart canvas");
+    // Item 4: labels sit inside their box only (never left of it, over the candles); the numbers are always in the badge tooltip.
+    assert.ok(drawn.anchors.every((anchor) => anchor === "start"), JSON.stringify(drawn.anchors));
+    assert.ok(drawn.titles.every((title) => /entry \S+ · stop \S+ · target /.test(title)), JSON.stringify(drawn.titles));
     assert.equal(drawn.overlayZones, 0, "no zone is drawn over the canvas (the axis tags stay on top)");
     assert.ok(drawn.textRight <= drawn.plotWidth - 70 - 58 + 1, `texts stay left of the axis-tag gap (${JSON.stringify(drawn)})`);
     assert.ok(drawn.badges.some((text) => /^S1 LONG .* · entered · open ›$/.test(text)), JSON.stringify(drawn.badges));

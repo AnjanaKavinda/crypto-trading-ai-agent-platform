@@ -5,8 +5,8 @@
 //
 // Layers (owner answer 4): the zones and lines are drawn UNDER the chart
 // canvas, so the candles and the price-axis / indicator tags stay on top of
-// them. The texts sit at the LEFT side of the box (or just left of it when the
-// box is too narrow), so they never meet the right-edge tags; the badge stays
+// them. The texts sit at the LEFT side inside the box (a label that does not fit
+// stays in the badge tooltip, item 4), so they never meet the right-edge tags; the badge stays
 // out of the axis-tag gap. Only the badge takes clicks: pan and zoom work
 // everywhere else.
 import { isActive, outcomeText, starsView } from "./practice-signals.mjs";
@@ -58,9 +58,13 @@ export function drawPracticeBoxes(svg, under, signals, g) {
     zones.append(box);
     // Texts (active signals only; a closed box carries its outcome on the badge).
     const texts = g.svgNode("g", { class: `practice-box-texts${active ? "" : " is-closed"}`, ...attrs });
+    // Item 4 (#516 live check): a label is drawn only when it fits inside the box; a
+    // box narrower than its label keeps the number in the badge's tooltip only (never
+    // over the candles left of it).
+    let hidden = 0;
     const text = (yy, content, className) => {
-      const inside = x1 + 4 + content.length * CHAR <= Math.min(x2, g.textRight);
-      const node = g.svgNode("text", { x: inside ? x1 + 4 : x1 - 4, y: yy, class: className, "text-anchor": inside ? "start" : "end" });
+      if (x1 + 4 + content.length * CHAR > Math.min(x2, g.textRight)) { hidden += 1; return; }
+      const node = g.svgNode("text", { x: x1 + 4, y: yy, class: className, "text-anchor": "start" });
       node.textContent = content;
       texts.append(node);
     };
@@ -71,6 +75,7 @@ export function drawPracticeBoxes(svg, under, signals, g) {
       text(yEntry + (yStop !== null && yStop > yEntry ? -4 : 13), `entry ${plan.entry}`, "practice-box-entry-label");
       if (room(yStop)) text(yStop + (up(yStop) ? 13 : -4), `stop ${plan.stop} · −1R`, "practice-box-stop-label");
     }
+    if (hidden) texts.dataset.hidden = String(hidden);
     group.append(texts);
     // The badge: above the box's top edge, inside the plot, never on another badge.
     const stars = starsView(signal.stars);
@@ -84,7 +89,8 @@ export function drawPracticeBoxes(svg, under, signals, g) {
     badges.push({ x: bx, y: by, w: badgeWidth });
     const badge = g.svgNode("g", { class: `practice-badge${active ? "" : " is-closed"}`, "data-signal-id": signal.signal_id, role: "button", tabindex: "0", "aria-label": `Open practice signal ${signal.setup} ${signal.side} ${signal.coin} ${signal.timeframe}` });
     const title = g.svgNode("title");
-    title.textContent = `${signal.setup} ${signal.setup_name} · ${signal.label} · practice signal, not an order`;
+    const numbers = [`entry ${plan.entry ?? "—"}`, `stop ${plan.stop ?? "—"}`, `target ${plan.target ?? plan.target_text ?? "—"}${plan.reward_to_risk ? ` (+${plan.reward_to_risk}R)` : ""}`].join(" · ");
+    title.textContent = `${signal.setup} ${signal.setup_name} · ${numbers} · ${signal.label} · practice signal, not an order`;
     badge.append(title, g.svgNode("rect", { x: bx, y: by, width: badgeWidth, height: 18, rx: 4, class: "practice-badge-bg" }));
     const label = g.svgNode("text", { x: bx + 6, y: by + 13, class: "practice-badge-text" });
     label.textContent = content;
