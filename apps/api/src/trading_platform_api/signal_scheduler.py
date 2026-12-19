@@ -179,6 +179,9 @@ class CandleCloseScheduler:
         # #690: optional one-way notifier, told after each tick; it works in
         # the background and can never fail or delay a run.
         self.notifier: Any = None
+        # E2 (#516): 15m/1h Spot data, refreshed between the closes above;
+        # data only, with its own log, never an engine run or a notification.
+        self.data_refresh: Any = None
 
     def _gap(
         self,
@@ -405,6 +408,8 @@ class CandleCloseScheduler:
         while True:
             try:
                 self.next_due_close = next_close(self.timeframes, cursor)
+                if self.data_refresh is not None:
+                    await self.data_refresh.step(self.next_due_close + CLOSE_DELAY)
                 now = self.clock()
                 self.last_wake_check_at = now
                 wait = (self.next_due_close + CLOSE_DELAY - now).total_seconds()
@@ -460,4 +465,7 @@ class CandleCloseScheduler:
             "runs": list(self.runs),
             "gaps": list(self.gaps),
             "log_scope": "IN_MEMORY_SINCE_API_START",
+            "spot_data_refresh": None
+            if self.data_refresh is None
+            else self.data_refresh.status(),
         }

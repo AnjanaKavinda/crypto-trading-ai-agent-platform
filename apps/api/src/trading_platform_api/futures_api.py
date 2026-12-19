@@ -601,18 +601,21 @@ def funding_hours(found: Source, symbol: str) -> int:
     return int(stated.removesuffix("h"))
 
 
-def symbol_timeframes(
-    root: Path,
-    symbol: str,
-    refreshed: Path | None = None,
-    refresher: FuturesRefresher | None = None,
-    disabled_reason: str | None = None,
-) -> dict[str, Any]:
-    """The timeframes ``/{symbol}`` serves now, and under ``invalid`` those it
-    refuses (XAUUSDT) or whose files do not validate, with the same code and the
-    reason. A timeframe with no file is in neither list."""
+@dataclass(frozen=True)
+class TimeframeFiles:
+    """What one symbol's files say, before judging how current they are."""
+
+    # (timeframe, each dataset's last row time, funding interval in hours)
+    valid: tuple[tuple[str, dict[str, int], int], ...]
+    invalid: tuple[dict[str, str], ...]
+
+
+def timeframe_files(
+    root: Path, symbol: str, refreshed: Path | None = None
+) -> TimeframeFiles:
+    """Reads and validates the files of every timeframe of ``symbol``."""
     found = source(root, symbol, refreshed)
-    valid: list[dict[str, Any]] = []
+    valid: list[tuple[str, dict[str, int], int]] = []
     invalid: list[dict[str, str]] = []
     for interval in FUTURES_INTERVALS:
         if found.xau_forward and interval not in XAU_INTERVALS:
@@ -642,14 +645,7 @@ def symbol_timeframes(
                 if check.problem is not None:
                     raise StudyError(f"{dataset}: {check.problem}")
                 last[dataset] = check.last_ms
-            current = freshness(
-                symbol,
-                interval,
-                last,
-                funding_hours(found, symbol),
-                refresher,
-                disabled_reason,
-            )
+            hours = funding_hours(found, symbol)
         except FileNotFoundError:
             continue
         except (StudyError, OSError) as exc:
@@ -661,13 +657,38 @@ def symbol_timeframes(
                 }
             )
             continue
-        valid.append({"timeframe": interval, **current})
+        valid.append((interval, last, hours))
+    return TimeframeFiles(tuple(valid), tuple(invalid))
+
+
+def symbol_timeframes(
+    root: Path,
+    symbol: str,
+    refreshed: Path | None = None,
+    refresher: FuturesRefresher | None = None,
+    disabled_reason: str | None = None,
+) -> dict[str, Any]:
+    """The timeframes ``/{symbol}`` serves now, and under ``invalid`` those it
+    refuses (XAUUSDT) or whose files do not validate, with the same code and the
+    reason. A timeframe with no file is in neither list.
+
+    #516: the refresher keeps what the files say until one of them changes; how
+    current they are is judged at every read."""
+    files = None if refresher is None else refresher.known_files(symbol)
+    if files is None:
+        files = timeframe_files(root, symbol, refreshed)
     return {
         "symbol": symbol,
         "market": "usdm",
         "instrument_id": f"{symbol.removesuffix('USDT')}-USDT-PERP",
-        "timeframes": valid,
-        "invalid": invalid,
+        "timeframes": [
+            {
+                "timeframe": interval,
+                **freshness(symbol, interval, last, hours, refresher, disabled_reason),
+            }
+            for interval, last, hours in files.valid
+        ],
+        "invalid": list(files.invalid),
     }
 
 

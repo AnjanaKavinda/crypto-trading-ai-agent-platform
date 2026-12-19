@@ -1211,6 +1211,41 @@ files fail validation under `invalid`. Timeframes the API refuses for XAUUSDT
 (all but 1h and 1d) are also under `invalid`, with the refusal's code and reason.
 Any other timeframe without files is in neither.
 
+The list is kept in memory. Every 30 seconds the refresher looks at the size and
+time of the files, and reads a symbol's files again only when one changed; how
+current they are is judged at each request. A file changed by hand therefore
+shows in the list within about 30 seconds.
+
+### Spot 15m and 1h data refresh (`owner-answer:e2-spot-refresh`)
+
+While the candle-close scheduler runs, the API also keeps 15m and 1h Spot data
+current for BTC, ETH, BNB, SOL and XRP. From 30 seconds after each close it
+refreshes one pair at a time, through the same validation as the 4h/1d refresh.
+
+- **Setting:** `TRADING_PLATFORM_SPOT_DATA_REFRESH` in `.env`; on unless it is
+  `disabled`. It needs `TRADING_PLATFORM_SIGNAL_SCHEDULER=enabled`.
+- **Data only:** no signal engine run, no signal, no notification. The 4h/1d runs
+  go first, and nothing starts within two minutes of the next one.
+- **Only new candles are stored** (`owner-answer:e2-spot-storage`). The last stored
+  candle is fetched again and compared; if it changed, the whole window is fetched.
+- **Fails closed:** a failed download or check stores nothing. Retries wait 1 to 15
+  minutes; a 418 or 429 answer pauses them for at least 10 minutes.
+- **Status:** `GET /api/research/signal-engine/schedule`, field `spot_data_refresh`:
+  per pair `as_of`, `stale`, `stale_reason`, `failures` and `retry_at`.
+- **Database growth:** about 0.33 MB per refresh, 200 MB a day (measured on
+  synthetic data). `GET /api/research/readiness` shows the size now, under
+  `database`.
+
+### Desk reads kept in memory (E3)
+
+`/api/signals`, `/api/research/forward/verdicts` and
+`/api/research/forward/{strategy_id}` keep verified records and Spot snapshots in
+memory, so a repeat read takes well under a second. A background reader picks up
+new ones about every 10 seconds. Right after the API starts, and for a few seconds
+after a 4h or 1d close, a read can still be slow. Stored signals and verdicts are
+hashed again by PostgreSQL on every read. Candles are trusted by snapshot id after
+the first full verification, because the database refuses changes to them.
+
 ### Research perpetuals and Futures intervals (EX5)
 
 The eight research coins' USDⓈ-M perpetuals (`DOGEUSDT`, `ADAUSDT`,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -464,6 +465,67 @@ def test_the_timeframes_endpoint_lists_only_valid_data(desk: Desk) -> None:
         404,
         "FUTURES_SYMBOL_NOT_RESEARCH",
     )
+
+
+def test_the_timeframes_list_is_kept_until_a_file_changes(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E3: the files are read again only after a refresh or another change."""
+    bad = desk.root / "um-futures" / "BTCUSDT_premium_4h.csv"
+    bad.write_text(bad.read_text().replace(",100,", ",100.25,", 1), newline="\n")
+    reads: list[str] = []
+    files_of = futures_api.timeframe_files
+
+    def counted(root: Path, symbol: str, refreshed: Path | None = None) -> Any:
+        reads.append(symbol)
+        return files_of(root, symbol, refreshed)
+
+    monkeypatch.setattr(futures_api, "timeframe_files", counted)
+
+    def listed() -> tuple[bytes, bytes]:
+        """The answer, and the one worked out from the files themselves."""
+        path = "/api/research/futures/timeframes"
+        answer = desk.client.get(path)
+        held, desk.worker.known = desk.worker.known, {}
+        direct = desk.client.get(path)
+        desk.worker.known = held
+        return answer.content, direct.content
+
+    def unread() -> bytes:
+        reads.clear()
+        start = time.perf_counter()
+        body = desk.client.get("/api/research/futures/timeframes").content
+        assert reads == [] and time.perf_counter() - start < 1
+        return body
+
+    desk.worker._warm()
+    before, direct = listed()
+    assert before == direct == unread()
+    assert b"SHA256 mismatch" in before
+
+    # How current it is, is judged now: the same files, a day later.
+    desk.clock[0] += timedelta(days=1)
+    assert unread() != before and listed()[0] == listed()[1]
+
+    # A refresh is in the next answer, without another read of the files.
+    reads.clear()
+    assert desk.worker.run_once() > 0
+    assert set(reads) == {"BTCUSDT"}
+    after = unread()
+    assert after != before and after == listed()[1]
+
+    # So is a research file changed by hand, once the worker has looked.
+    good = desk.root / "um-futures" / "BTCUSDT_klines_1d.csv"
+    good.unlink()
+    reads.clear()
+    desk.worker._warm()
+    assert reads == ["BTCUSDT"] and unread() == listed()[1]
+
+    # If the worker has not looked for a while, the files are read directly.
+    monkeypatch.setattr(futures_refresh, "KNOWN_FILES_SECONDS", -1.0)
+    reads.clear()
+    desk.get("timeframes", symbol="BTCUSDT")
+    assert reads == ["BTCUSDT"]
 
 
 def test_a_decision_is_recorded_on_the_refreshed_data_that_was_shown(

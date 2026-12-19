@@ -33,6 +33,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_platform_api.contracts.serialization import canonical_json_dumps
+from trading_platform_api.desk_cache import VerifiedRecords, cached_spot
 from trading_platform_api.lineage.codec import LineageError, LineageKey
 from trading_platform_api.lineage.policy import PERSONAL_SPOT_INSTRUMENTS
 from trading_platform_api.lineage.store import SqlAlchemyLineageStore
@@ -41,6 +42,7 @@ from trading_platform_api.research.candles import TIMEFRAME_SECONDS, Candle
 from trading_platform_api.research.evaluation import WalkForwardProtocol
 from trading_platform_api.research.forward import (
     FORWARD_STRATEGIES,
+    ForwardStrategy,
     _day,
     forward_card,
     forward_record,
@@ -142,6 +144,12 @@ class ForwardService:
     ):
         self.sessions = session_factory
         self.clock = clock or (lambda: datetime.now(UTC))
+        # E3 (#516): for the lists only; ``latest_verdict`` reads as before.
+        self.verified_hurdles: VerifiedRecords[VerdictHurdlesRecord]
+        self.verified_hurdles = VerifiedRecords("C-109", "3")
+        self.verified: dict[str, VerifiedRecords[Any]] = {
+            version: VerifiedRecords("C-109", version) for version in ("1", "2", "4")
+        }
 
     async def _read(
         self, store: SqlAlchemyLineageStore, record_id: str
@@ -352,42 +360,48 @@ class ForwardService:
         """The C-109v3 hurdle rows by the verdict id they attach to."""
         async with self.sessions() as session:
             store = SqlAlchemyLineageStore(session)
-            result: dict[UUID, VerdictHurdlesRecord] = {}
-            for value in await self._ids(session, "3"):
-                item = await self._read_v3(store, value)
-                result[item.verdict_id] = item
-            return result
+            found = await self.verified_hurdles.read(
+                session,
+                await self._ids(session, "3"),
+                lambda value: self._read_v3(store, value),
+            )
+            return {item.verdict_id: item for item in found}
 
     async def protocol_verdicts(self) -> list[ProtocolStudyVerdictRecord]:
         async with self.sessions() as session:
             store = SqlAlchemyLineageStore(session)
-            return [
-                await self._read_v2(store, value)
-                for value in await self._ids(session, "2")
-            ]
+            return await self.verified["2"].read(
+                session,
+                await self._ids(session, "2"),
+                lambda value: self._read_v2(store, value),
+            )
 
     async def v2_verdicts(self) -> list[V2StudyVerdictRecord]:
         """#662: C-109 schema 4 verdicts (V2 studies such as F-XS)."""
         async with self.sessions() as session:
             store = SqlAlchemyLineageStore(session)
-            return [
-                await self._read_v4(store, value)
-                for value in await self._ids(session, "4")
-            ]
+            return await self.verified["4"].read(
+                session,
+                await self._ids(session, "4"),
+                lambda value: self._read_v4(store, value),
+            )
 
     async def verdicts(self) -> list[StudyVerdictRecord]:
         async with self.sessions() as session:
             store = SqlAlchemyLineageStore(session)
-            return [
-                await self._read(store, value) for value in await self._ids(session)
-            ]
+            return await self.verified["1"].read(
+                session,
+                await self._ids(session),
+                lambda value: self._read(store, value),
+            )
 
     async def latest_verdict(self, strategy_sha256: str) -> StudyVerdictRecord | None:
-        matching = [
-            item
-            for item in await self.verdicts()
-            if item.strategy_sha256 == strategy_sha256
-        ]
+        async with self.sessions() as session:
+            store = SqlAlchemyLineageStore(session)
+            stored = [
+                await self._read(store, value) for value in await self._ids(session)
+            ]
+        matching = [item for item in stored if item.strategy_sha256 == strategy_sha256]
         return max(matching, key=lambda item: item.recorded_at, default=None)
 
 
@@ -558,6 +572,75 @@ async def c2_records(
     return result
 
 
+async def verdict_lists(forward: ForwardService) -> dict[str, Any]:
+    hurdles = await forward.hurdles()
+    return {
+        "items": [
+            verdict_view(item, hurdles.get(item.verdict_id))
+            for item in await forward.verdicts()
+        ],
+        "protocol_verdicts": [
+            verdict_view(item, hurdles.get(item.verdict_id))
+            for item in await forward.protocol_verdicts()
+        ],
+        # #662: V2 studies (C-109 schema 4); old lists are unchanged.
+        "v2_verdicts": [
+            verdict_view(item, hurdles.get(item.verdict_id))
+            for item in await forward.v2_verdicts()
+        ],
+    }
+
+
+async def strategy_record(
+    strategy: ForwardStrategy,
+    spot: Any,
+    forward: ForwardService,
+    *,
+    correlation_id: str | None,
+) -> dict[str, Any]:
+    """The forward record of one registered candidate, with its card."""
+    timeframe = V2_STRATEGIES[strategy.strategy_id][0]
+    series: dict[str, tuple[Candle, ...]] = {}
+    start = history_start(strategy)
+    step = timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
+    for instrument in sorted(PERSONAL_SPOT_INSTRUMENTS):
+        symbol, candles = await stitched_history(
+            spot,
+            instrument,
+            timeframe,
+            start=start,
+            step=step,
+            correlation_id=correlation_id,
+        )
+        series[symbol] = candles
+    verdict = await forward.latest_verdict(strategy.content_sha256)
+    try:
+        record = forward_record(
+            strategy,
+            series,
+            historical=None if verdict is None else verdict.historical(),
+            as_of=forward.clock(),
+        )
+    except ValueError as exc:
+        raise error(422, "FORWARD_HISTORY_INSUFFICIENT", str(exc)) from exc
+    record["historical_verdict"] = None if verdict is None else view(verdict)
+    summary = record["forward"]
+    review = summary["review_point"]
+    last_open = min(candles[-1].open_time for candles in series.values())
+    record["card"] = forward_card(
+        prospective_start=_day(WalkForwardProtocol().prospective_start),
+        completed_through=last_open + step,
+        closed_trades=summary["closed_trades"],
+        required_trades=review["trades"],
+        review_date=datetime.fromisoformat(review["date"].replace("Z", "+00:00")),
+        rule="ANY",
+        net_return=summary.get("net_return"),
+        max_drawdown=summary.get("max_drawdown"),
+    )
+    result: dict[str, Any] = _jsonable(record)
+    return result
+
+
 def create_forward_router() -> APIRouter:
     router = APIRouter(prefix="/api/research/forward", tags=["forward-research"])
 
@@ -610,25 +693,7 @@ def create_forward_router() -> APIRouter:
     async def list_verdicts(request: Request) -> JSONResponse:
         forward = service(request)
 
-        async def run() -> dict[str, Any]:
-            hurdles = await forward.hurdles()
-            return {
-                "items": [
-                    verdict_view(item, hurdles.get(item.verdict_id))
-                    for item in await forward.verdicts()
-                ],
-                "protocol_verdicts": [
-                    verdict_view(item, hurdles.get(item.verdict_id))
-                    for item in await forward.protocol_verdicts()
-                ],
-                # #662: V2 studies (C-109 schema 4); old lists are unchanged.
-                "v2_verdicts": [
-                    verdict_view(item, hurdles.get(item.verdict_id))
-                    for item in await forward.v2_verdicts()
-                ],
-            }
-
-        return await respond(run())
+        return await respond(verdict_lists(forward))
 
     @router.get("/{strategy_id}")
     async def read_forward(
@@ -640,7 +705,7 @@ def create_forward_router() -> APIRouter:
             service(request)  # same local-research gate as the other records
             return await respond(
                 c2_records(
-                    request.app.state.spot_research_service,
+                    cached_spot(request.app.state),
                     now=datetime.now(UTC),
                     correlation_id=request.state.correlation_id,
                 )
@@ -649,54 +714,13 @@ def create_forward_router() -> APIRouter:
         if strategy is None or strategy.version != version:
             raise error(404, "FORWARD_STRATEGY_NOT_REGISTERED")
         forward = service(request)
-        spot = request.app.state.spot_research_service
+        spot = cached_spot(request.app.state)
         if spot is None:
             raise error(503, "FORWARD_SNAPSHOTS_UNAVAILABLE")
-        timeframe = V2_STRATEGIES[strategy_id][0]
-
-        async def run() -> dict[str, Any]:
-            series: dict[str, tuple[Candle, ...]] = {}
-            start = history_start(strategy)
-            step = timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
-            for instrument in sorted(PERSONAL_SPOT_INSTRUMENTS):
-                symbol, candles = await stitched_history(
-                    spot,
-                    instrument,
-                    timeframe,
-                    start=start,
-                    step=step,
-                    correlation_id=request.state.correlation_id,
-                )
-                series[symbol] = candles
-            verdict = await forward.latest_verdict(strategy.content_sha256)
-            try:
-                record = forward_record(
-                    strategy,
-                    series,
-                    historical=None if verdict is None else verdict.historical(),
-                    as_of=forward.clock(),
-                )
-            except ValueError as exc:
-                raise error(422, "FORWARD_HISTORY_INSUFFICIENT", str(exc)) from exc
-            record["historical_verdict"] = None if verdict is None else view(verdict)
-            summary = record["forward"]
-            review = summary["review_point"]
-            last_open = min(candles[-1].open_time for candles in series.values())
-            record["card"] = forward_card(
-                prospective_start=_day(WalkForwardProtocol().prospective_start),
-                completed_through=last_open + step,
-                closed_trades=summary["closed_trades"],
-                required_trades=review["trades"],
-                review_date=datetime.fromisoformat(
-                    review["date"].replace("Z", "+00:00")
-                ),
-                rule="ANY",
-                net_return=summary.get("net_return"),
-                max_drawdown=summary.get("max_drawdown"),
+        return await respond(
+            strategy_record(
+                strategy, spot, forward, correlation_id=request.state.correlation_id
             )
-            result: dict[str, Any] = _jsonable(record)
-            return result
-
-        return await respond(run())
+        )
 
     return router

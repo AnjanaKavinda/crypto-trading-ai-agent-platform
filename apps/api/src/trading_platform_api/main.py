@@ -21,6 +21,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp
 
 from trading_platform_api.config import AppSettings, load_app_settings
+from trading_platform_api.desk_cache import attach_desk_warmer
 from trading_platform_api.docker_local import (
     DockerLocalSettings,
     load_docker_local_settings,
@@ -68,6 +69,10 @@ from trading_platform_api.signal_outcome_api import (
 from trading_platform_api.signal_scheduler import ENABLE_ENV, CandleCloseScheduler
 from trading_platform_api.signal_store import SignalStore
 from trading_platform_api.signals_api import create_signals_router
+from trading_platform_api.spot_data_refresh import (
+    ENABLE_ENV as SPOT_DATA_REFRESH_ENV,
+)
+from trading_platform_api.spot_data_refresh import SpotDataRefresher
 from trading_platform_api.spot_research import (
     SpotResearchError,
     SpotResearchService,
@@ -252,6 +257,7 @@ def create_app(
                 scheduler,
                 getattr(started.state, "practice_loop", None),
                 getattr(started.state, "futures_refresher", None),
+                getattr(started.state, "desk_warmer", None),
             )
             if service is not None
         ]
@@ -315,6 +321,7 @@ def create_app(
     )
     attach_practice_signals(app, session_factory)
     attach_futures_refresh(app)
+    attach_desk_warmer(app)
     app.state.signal_scheduler = None
     if os.environ.get(ENABLE_ENV) != "enabled":
         app.state.signal_scheduler_disabled_reason = "SCHEDULER_NOT_ENABLED"
@@ -330,6 +337,10 @@ def create_app(
             app.state.forward_service,
             app.state.signal_store,
         )
+        if os.environ.get(SPOT_DATA_REFRESH_ENV, "enabled") == "enabled":
+            app.state.signal_scheduler.data_refresh = SpotDataRefresher(
+                app.state.spot_research_service
+            )
     if docker_settings is not None:
         allowed_origin = docker_settings.origin
     elif allowed_origin is None:

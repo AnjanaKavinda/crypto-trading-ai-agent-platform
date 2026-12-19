@@ -465,6 +465,7 @@ class SqlAlchemySpotResearchStore:
                 observations=batch.market_data,
                 snapshot=snapshot,
                 quality=quality,
+                reuse_stored=True,
             )
             await session.execute(
                 insert(spot_research_snapshots).values(
@@ -887,6 +888,30 @@ class SqlAlchemySpotResearchStore:
                 )
             ).all()
         return tuple((row[0].astimezone(UTC), int(row[1])) for row in rows)
+
+    async def selected_snapshot_id(
+        self, *, instrument_id: str, timeframe: str, as_of: datetime | None
+    ) -> str | None:
+        """The id of the snapshot ``read_latest`` selects; nothing else is read."""
+        query = (
+            select(spot_research_snapshots.c.snapshot_id)
+            .where(
+                spot_research_snapshots.c.instrument_id == instrument_id,
+                spot_research_snapshots.c.timeframe == timeframe,
+            )
+            .order_by(
+                spot_research_snapshots.c.as_of.desc(),
+                spot_research_snapshots.c.snapshot_id.desc(),
+            )
+            .limit(1)
+        )
+        if as_of is not None:
+            query = query.where(spot_research_snapshots.c.as_of <= as_of)
+        async with transactional_session(self._session_factory) as session:
+            if not isinstance(session, AsyncSession):
+                raise SpotResearchStoreError("A PostgreSQL async session is required.")
+            found: str | None = (await session.execute(query)).scalar_one_or_none()
+        return found
 
     async def read_latest(
         self,
