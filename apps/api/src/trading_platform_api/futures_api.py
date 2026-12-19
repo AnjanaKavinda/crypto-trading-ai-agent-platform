@@ -80,6 +80,10 @@ REQUIRED = ("klines", "premium", "funding")
 XAU_SYMBOL = "XAUUSDT"
 XAU_FOLDER = "xau-forward"
 XAU_INTERVALS = ("1h", "1d")
+XAU_REFUSED = (
+    f"XAUUSDT is validated at {', '.join(XAU_INTERVALS)} only "
+    "(the files the XAU forward check stores)."
+)
 # Owner request 2026-12-18 (#516): perpetuals the desk lists besides the five
 # approved pairs' and XAUUSDT. All are DATA_SYMBOLS already; a coin is listed
 # only while every file the daily refresh keeps for it validates.
@@ -604,13 +608,21 @@ def symbol_timeframes(
     refresher: FuturesRefresher | None = None,
     disabled_reason: str | None = None,
 ) -> dict[str, Any]:
-    """The timeframes ``/{symbol}`` serves now, and those whose files do not
-    validate. A timeframe with no file is in neither list."""
+    """The timeframes ``/{symbol}`` serves now, and under ``invalid`` those it
+    refuses (XAUUSDT) or whose files do not validate, with the same code and the
+    reason. A timeframe with no file is in neither list."""
     found = source(root, symbol, refreshed)
     valid: list[dict[str, Any]] = []
     invalid: list[dict[str, str]] = []
     for interval in FUTURES_INTERVALS:
         if found.xau_forward and interval not in XAU_INTERVALS:
+            invalid.append(
+                {
+                    "timeframe": interval,
+                    "code": "FUTURES_INTERVAL_NOT_VALIDATED",
+                    "reason": XAU_REFUSED,
+                }
+            )
             continue
         last: dict[str, int] = {}
         try:
@@ -775,8 +787,7 @@ def create_futures_router() -> APIRouter:
             raise error(
                 422,
                 "FUTURES_INTERVAL_NOT_VALIDATED",
-                f"XAUUSDT is validated at {', '.join(XAU_INTERVALS)} only "
-                "(the files the XAU forward check stores).",
+                XAU_REFUSED,
             )
         try:
             folder = folder_for(found, symbol, "klines", interval)

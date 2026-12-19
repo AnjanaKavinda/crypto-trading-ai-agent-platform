@@ -415,6 +415,19 @@ def test_gold_keeps_its_folder_and_its_timeframes(
     assert refused.json()["code"] == "FUTURES_INTERVAL_NOT_VALIDATED"
     (item,) = desk.get("timeframes", symbol="XAUUSDT")["instruments"]
     assert [t["timeframe"] for t in item["timeframes"]] == ["1h", "1d"]
+    # Every refused timeframe is listed with the code and reason its read gives.
+    assert [t["timeframe"] for t in item["invalid"]] == [
+        interval
+        for interval in futures_api.FUTURES_INTERVALS
+        if interval not in ("1h", "1d")
+    ]
+    for entry in item["invalid"]:
+        answer = desk.client.get(
+            f"/api/research/futures/XAUUSDT?interval={entry['timeframe']}"
+        )
+        assert answer.status_code == 422
+        assert entry["code"] == answer.json()["code"]
+        assert entry["reason"] in answer.json().values()
 
 
 def test_the_timeframes_endpoint_lists_only_valid_data(desk: Desk) -> None:

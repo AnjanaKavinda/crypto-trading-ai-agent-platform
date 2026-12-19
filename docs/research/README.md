@@ -1207,7 +1207,9 @@ files: after a refresh, use "Read again" before recording one.
 
 `GET /api/research/futures/timeframes` (optional `?symbol=`) lists, per perpetual,
 the `timeframes` with validated data, each with the fields above, and those whose
-files fail validation under `invalid`. A timeframe without files is in neither.
+files fail validation under `invalid`. Timeframes the API refuses for XAUUSDT
+(all but 1h and 1d) are also under `invalid`, with the refusal's code and reason.
+Any other timeframe without files is in neither.
 
 ### Research perpetuals and Futures intervals (EX5)
 
