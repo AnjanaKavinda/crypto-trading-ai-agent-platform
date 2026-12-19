@@ -31,7 +31,8 @@ export function byNearness(items) {
   return items.map((item, index) => ({ item, index })).sort((a, b) => key(a.item) - key(b.item) || a.index - b.index).map(({ item }) => item);
 }
 
-export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind(globalThis), storage = globalThis.localStorage, chart = () => null, onChange = () => {}, now = () => Date.now(), liveOn = () => false }) {
+// showOnChart(signal): the chart switches to the signal's coin and timeframe (owner, 2026-12-19).
+export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind(globalThis), storage = globalThis.localStorage, chart = () => null, onChange = () => {}, now = () => Date.now(), liveOn = () => false, showOnChart = null }) {
   const root = document.getElementById("practice-signals");
   const menu = document.getElementById("practice-menu-panel");
   if (!root) return null;
@@ -135,6 +136,32 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   let lastRead = null;
   const refresh = async (background = false) => { lastRead = now(); await loadList(background); void loadSide(background); if (state.selected) void loadDetail(background); };
 
+  // Owner, 2026-12-19: back to the watching list (button, the selected card again, or Esc).
+  // The page keeps its scroll position.
+  function deselect() {
+    if (!state.selected) return;
+    const y = globalThis.scrollY ?? 0;
+    state.selected = null;
+    state.detail = null;
+    state.detailError = null;
+    state.decisionError = null;
+    state.researchContext = null;
+    state.context = null;
+    render();
+    if (globalThis.scrollY !== y) globalThis.scrollTo?.(globalThis.scrollX ?? 0, y);
+  }
+  // "Show on chart": boxes on, then the app moves the chart to the signal.
+  function show(signal) {
+    if (!showOnChart || !signal) return;
+    if (!settings.boxes) { save({ ...settings, boxes: true }); renderMenu(); start(); }
+    showOnChart(signal);
+  }
+  const showButton = (signal, className) => {
+    const button = el("button", "Show on chart ›", className, { type: "button", "data-show-chart": signal.signal_id, title: `Switch the chart to ${signal.coin} PERP ${signal.timeframe} (Futures, Single) with this signal's box in view` });
+    button.addEventListener("click", (event) => { event.stopPropagation(); show(signal); });
+    return button;
+  };
+
   function open(id) {
     state.selected = id;
     state.detail = null;
@@ -214,7 +241,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     foot.append(label(item.label), el("span", isActive(item) ? statusText(item.status) : outcomeText(item) ?? statusText(item.status), "ps-muted"), el("span", null, "ps-grow"), el("span", ago(item.created_at, now()), "ps-muted"));
     box.append(head, el("span", `${item.setup} · ${item.setup_name}`, "ps-card-setup"), grid, foot);
     if (item.decision) box.append(el("span", `My decision: ${choiceText(item.decision.choice)}`, "ps-card-decision"));
-    box.addEventListener("click", () => open(item.signal_id));
+    box.addEventListener("click", () => (item.signal_id === state.selected ? deselect() : open(item.signal_id)));
     return box;
   }
 
@@ -312,7 +339,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
         : "No practice signal matches these filters yet.", "ps-state", { "data-state": "empty" }));
     }
     const list = el("div", null, "ps-cards");
-    for (const item of items) list.append(card(item));
+    for (const item of items) list.append(card(item), ...(showOnChart ? [showButton(item, "ps-show-chart")] : []));
     column.append(list, watchingBox(), el("p", state.body.notice ?? "", "ps-notice"));
     return column;
   }
@@ -385,11 +412,15 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       middle.append(el("p", "Select a signal to see its plan, the reasons for its stars and a safe size.", "ps-state", { "data-state": "none-selected" }), watchingTable());
       return [middle, side];
     }
+    const back = el("button", "× Back to watching list", "ps-back", { type: "button", "data-control": "practice-back", title: "Close this signal and show the watching list (Esc)" });
+    back.addEventListener("click", deselect);
+    middle.append(back);
     if (state.detailError) { middle.append(el("p", `This signal could not be read: ${state.detailError.message}`, "ps-state", { "data-state": "error" })); return [middle, side]; }
     const s = state.detail;
     if (!s) { middle.append(el("p", "Reading the signal…", "ps-state", { "data-state": "loading" })); return [middle, side]; }
     const head = el("div", null, "ps-head");
     head.append(el("h3", `${s.coin} PERP · ${s.timeframe} · ${s.setup} ${s.setup_name}`, "ps-title"), label(s.label));
+    if (showOnChart) head.append(showButton(s, "ps-show-chart ps-show-chart-detail"));
     const closed = el("p", `${s.side} · ${statusText(s.status)}${s.outcome ? ` · ${outcomeText(s)}` : ""} · signal candle closed `, "ps-muted");
     closed.append(when(s.candle_close_time), " (Colombo)");
     middle.append(head, closed);
@@ -541,7 +572,33 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // only if what the panel says about this chart changed (no request).
   let coverageKey = null;
   const coverageNow = () => JSON.stringify(chartCoverage(state.body, chart()));
-  const chartChanged = () => { if (state.body && coverageNow() !== coverageKey) paint(true); };
+  const chartChanged = () => {
+    // Owner, 2026-12-19: the "go to signal" chip works on any Futures chart, so the list is read once a Futures chart is shown.
+    if (!started && !listRead && chart()?.market === "usdm") { listRead = true; void loadList(); }
+    if (state.body && coverageNow() !== coverageKey) paint(true);
+    renderChip();
+  };
+  // The chip in the chart title row: open or waiting signals for this coin on another timeframe.
+  let chip = null;
+  let listRead = false; // the list only (for the chip); the rest waits for the tab or the boxes
+  function renderChip() {
+    const current = chart();
+    const others = current?.market === "usdm" && current.symbol && current.timeframe
+      ? (state.body?.items ?? []).filter((item) => isActive(item) && item.market === "usdm" && item.coin === current.symbol && item.timeframe !== current.timeframe && !isS4(item))
+      : [];
+    if (!others.length) { if (chip) chip.hidden = true; return; }
+    if (!chip) {
+      chip = el("button", null, "practice-go-chip", { type: "button", "data-control": "practice-go-chip" });
+      chip.addEventListener("click", () => show(chip.signal));
+      document.getElementById("chart-heading")?.after(chip);
+    }
+    const base = String(current.symbol).replace(/USDT$/, "");
+    const parts = others.slice(0, 2).map((item) => `${item.timeframe} ${item.side} ${starsView(item.stars)?.on ?? ""}`.trim());
+    chip.textContent = `${others.length} signal${others.length === 1 ? "" : "s"} on ${base}: ${parts.join(", ")}${others.length > 2 ? ", …" : ""} · go ›`;
+    chip.title = `Practice signals on ${base} at another timeframe. Go: the chart switches to ${others[0].timeframe} with the signal's box in view. Practice signals, not orders.`;
+    chip.signal = others[0];
+    chip.hidden = false;
+  }
 
   function render() {
     coverageKey = coverageNow();
@@ -563,6 +620,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     }
     for (const holder of root.querySelectorAll(".ps-minichart-holder")) drawMini(holder);
     renderMenu();
+    renderChip();
   }
 
   // ---- the chart menu: "Signals on chart" (boxes OFF by default) ----
@@ -630,6 +688,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     render();
     if (state.detail && !state.context && liveOn() && !isS4(state.detail)) void loadContext(state.detail, state.selected);
   });
+  // Esc closes the selected signal (Practice signals tab shown; not while typing, a dialog or menu is open).
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || !state.selected || typing()) return;
+    if (document.getElementById("of-tab-practice")?.getAttribute("aria-selected") !== "true" || root.closest("[hidden]")) return;
+    if (document.querySelector("dialog[open], details.chart-menu[open]")) return;
+    deselect();
+  });
   const details = document.getElementById("practice-menu");
   details?.addEventListener("toggle", () => { if (details.open) renderMenu(); });
   document.addEventListener("click", (event) => { if (details?.open && !details.contains(event.target)) details.open = false; });
@@ -640,7 +705,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     clearTimeout(closeTimer);
     // (+1 s: a timer that fires a moment early never schedules the same close twice)
     const at = nextClose(now() - AFTER_CLOSE_MS + 1000, 15) + AFTER_CLOSE_MS;
-    closeTimer = setTimeout(() => { if (started && inUse() && document.visibilityState === "visible") void refresh(true); scheduleClose(); }, Math.max(1000, at - now()));
+    closeTimer = setTimeout(() => {
+      if (document.visibilityState === "visible") {
+        if (started && inUse()) void refresh(true);
+        else if (listRead && chart()?.market === "usdm") void loadList(true); // the chip's list only
+      }
+      scheduleClose();
+    }, Math.max(1000, at - now()));
   };
   scheduleClose();
   document.addEventListener("visibilitychange", () => {

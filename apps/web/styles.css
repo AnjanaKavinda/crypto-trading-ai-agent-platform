@@ -1440,3 +1440,11 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .ps-near-very-close { color: var(--warning); }
 .ps-near-close { color: #e3b341; }
 .ps-near-near { color: var(--muted); }
+
+/* Signal navigation (#516 owner, 2026-12-19): back to watching, show on chart, go-to-signal chip. Add-only. */
+.ps-back { min-height: 0; align-self: flex-start; margin: 0 0 .4rem; padding: .15rem .55rem; font-size: .78rem; border: 1px solid var(--border); border-radius: .35rem; background: transparent; color: var(--text); cursor: pointer; }
+.ps-back:hover, .ps-show-chart:hover, .practice-go-chip:hover { border-color: var(--muted); }
+.ps-show-chart { min-height: 0; align-self: flex-end; margin-top: -.3rem; padding: .05rem .45rem; font-size: .72rem; border: 1px solid var(--border); border-radius: .3rem; background: transparent; color: var(--muted); cursor: pointer; }
+.ps-show-chart-detail { align-self: center; margin: 0 0 0 auto; }
+.practice-go-chip { min-height: 0; height: 1.25rem; box-sizing: border-box; display: inline-flex; align-items: center; padding: 0 .5rem; font-size: .72rem; line-height: 1; border: 1px solid #3b5b85; border-radius: 999px; background: #13233a; color: #9cc6ff; cursor: pointer; white-space: nowrap; }
+.practice-go-chip[hidden] { display: none; }

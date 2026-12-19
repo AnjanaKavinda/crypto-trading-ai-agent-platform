@@ -457,6 +457,15 @@ export function createDeskChart(target, { document = globalThis.document, compac
       target.dataset.crosshairTime = String(bar.time);
     },
     clearCrosshair() { chart?.clearCrosshairPosition(); },
+    // "Show on chart" (owner, 2026-12-19): a range the owner asked for, kept like a
+    // zoom of their own (no pending or resize fit puts the whole history back).
+    focusRange(range) {
+      if (!chart || !range) return;
+      pendingFit = false;
+      autoFit = false;
+      followFit = false;
+      host.setVisibleRange(range);
+    },
     setVisibleRange(range) {
       if (!chart || !range) return;
       syncing = true;
