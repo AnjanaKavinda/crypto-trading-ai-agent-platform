@@ -28,7 +28,12 @@ from trading_platform_api.research.futures_data import format_dataset
 START = datetime(2026, 10, 1, tzinfo=UTC)
 OLD = datetime(2026, 12, 15, 16, tzinfo=UTC)  # the research folder ends here
 NOW = datetime(2026, 12, 18, 16, 0, 45, tzinfo=UTC)
-STEP = {"1h": timedelta(hours=1), "4h": timedelta(hours=4), "1d": timedelta(days=1)}
+STEP = {
+    "15m": timedelta(minutes=15),
+    "1h": timedelta(hours=1),
+    "4h": timedelta(hours=4),
+    "1d": timedelta(days=1),
+}
 EIGHT = timedelta(hours=8)
 FRESH = ("as_of", "next_update_expected_at", "stale", "stale_reason", "served_from")
 LISTING = {
@@ -72,7 +77,8 @@ def store(
             text, encoding="utf-8", newline="\n"
         )
 
-    for interval, step in STEP.items():
+    for interval in ("1h", "4h", "1d"):
+        step = STEP[interval]
         rows = [candle(at, step) for at in times(START, OLD, step)]
         for name in ("klines", "premium", "mark"):
             if name != "mark" or interval in mark:
@@ -91,6 +97,7 @@ class Exchange:
         self.headers: dict[str, str] = {}
         self.edit: Any = lambda dataset, interval, rows: rows
         self.trading = "TRADING"
+        self.gold_listed = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.seen.append(request)
@@ -106,9 +113,12 @@ class Exchange:
                 "status": self.trading,
                 "onboardDate": _ms(START),
             }
-            return httpx.Response(200, json={"symbols": [item]})
+            gold = {**item, "symbol": "XAUUSDT", "contractType": "TRADIFI_PERPETUAL"}
+            listed = [item, gold] if self.gold_listed else [item]
+            return httpx.Response(200, json={"symbols": listed})
         if kind == "fundingInfo":
-            return httpx.Response(200, json=[])
+            rate = {"symbol": "XAUUSDT", "fundingIntervalHours": 8}
+            return httpx.Response(200, json=[rate] if self.gold_listed else [])
         first, last = int(query["startTime"]), int(query["endTime"])
         rows: list[Any]
         if kind == "fundingRate":
@@ -139,7 +149,11 @@ class Desk:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         symbols: tuple[str, ...] = ("BTCUSDT",),
+        *,
+        charts: bool = False,
     ) -> None:
+        if not charts:  # the chart timeframes: test_chart_timeframes_516.py
+            monkeypatch.setattr(futures_api, "DESK_COPIES", {})
         self.root, self.copies = tmp_path / "research", tmp_path / "copies"
         for symbol in symbols:
             store(self.root, symbol)
@@ -562,7 +576,7 @@ def test_existing_responses_are_byte_identical_on_the_same_files(
     """Without the added fields, each body is exactly the view of those files."""
     monkeypatch.delenv(futures_api.REFRESH_ROOT_ENV)
     desk.client.app.state.futures_refresher = None  # type: ignore[attr-defined]
-    for interval in STEP:
+    for interval in ("1h", "4h", "1d"):
         answer = desk.client.get(
             f"/api/research/futures/BTCUSDT?interval={interval}&limit=50"
         )

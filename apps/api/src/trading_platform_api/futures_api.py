@@ -29,6 +29,11 @@ served. Every response says how current it is (``as_of``,
 ``next_update_expected_at``, ``stale``, ``stale_reason``, ``served_from``), and
 ``GET /api/research/futures/timeframes`` lists the timeframes with valid data.
 
+``owner-answer:xau-4h-15m`` (#516): ``DESK_COPIES`` are chart timeframes the
+research folder does not hold. ``futures_refresh`` makes them as copies of its
+own, with the same validation. The gold forward check, the studies and the signal
+engine read the research folder only and never see them.
+
 This is RESEARCH DATA as of each file's ``fetched_at``, not current market
 data; symbols are the E11a research symbols only. No order path, no keys, no
 account data.
@@ -53,6 +58,7 @@ from trading_platform_api.research.futures_data import (
     DATA_SYMBOLS,
     FUTURES_INTERVALS,
     HOUR_MS,
+    SYMBOLS,
     interval_ms,
     validate_rows,
 )
@@ -89,6 +95,11 @@ XAU_REFUSED = (
 # only while every file the daily refresh keeps for it validates.
 DESK_PERPS = ("DOGEUSDT", "ADAUSDT", "LINKUSDT", "AVAXUSDT")
 DESK_PERP_INTERVALS = ("1h", "4h", "1d")
+# owner-answer:xau-4h-15m: kept by the refresher alone, for the desk's charts.
+DESK_COPIES: dict[str, tuple[str, ...]] = {
+    **{symbol: ("15m",) for symbol in (*SYMBOLS, *DESK_PERPS)},
+    XAU_SYMBOL: ("15m", "4h"),
+}
 DESK_PERP_ORDER_FLOW = {
     "recorded": False,
     "reason": "ORDER_FLOW_NOT_RECORDED (the recorder does not record this symbol)",
@@ -155,14 +166,35 @@ def last_time(path: Path) -> int:
     return stored_range(path)[1]
 
 
+def desk_copy(symbol: str, interval: str) -> bool:
+    return interval in DESK_COPIES.get(symbol, ())
+
+
+def refused(found: Source, symbol: str, interval: str) -> bool:
+    """Gold at a timeframe the forward check does not store, unless the
+    refresher has published a validated copy of it."""
+    if not found.xau_forward or interval in XAU_INTERVALS:
+        return False
+    return not (
+        found.refreshed is not None
+        and desk_copy(symbol, interval)
+        and _path(found.refreshed, symbol, "klines", interval).exists()
+    )
+
+
 def folder_for(found: Source, symbol: str, dataset: str, interval: str) -> Path:
     """The folder to read: the refreshed copy unless the research file is newer.
 
     A file the research folder does not have is never served from a copy, so a
-    missing file stays "not found".
+    missing file stays "not found"; except ``DESK_COPIES``, which only exist as
+    copies.
     """
     if found.refreshed is None:
         return found.research
+    if dataset != "funding" and desk_copy(symbol, interval):
+        if not _path(found.research, symbol, "klines", interval).exists():
+            made = _path(found.refreshed, symbol, "klines", interval).exists()
+            return found.refreshed if made else found.research
     # The perpetual candles decide for the premium and mark candles with them.
     leading = "funding" if dataset == "funding" else "klines"
     try:
@@ -618,7 +650,7 @@ def timeframe_files(
     valid: list[tuple[str, dict[str, int], int]] = []
     invalid: list[dict[str, str]] = []
     for interval in FUTURES_INTERVALS:
-        if found.xau_forward and interval not in XAU_INTERVALS:
+        if refused(found, symbol, interval):
             invalid.append(
                 {
                     "timeframe": interval,
@@ -804,7 +836,7 @@ def create_futures_router() -> APIRouter:
                 f"Set {ROOT_ENV} to the research data folder.",
             )
         found = source(Path(raw_root), symbol, refresh_root())
-        if found.xau_forward and interval not in XAU_INTERVALS:
+        if refused(found, symbol, interval):
             raise error(
                 422,
                 "FUTURES_INTERVAL_NOT_VALIDATED",

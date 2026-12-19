@@ -1173,7 +1173,7 @@ existing response changes.
 ### Futures data refresh, freshness and timeframes (`owner-answer:desk-live-updates`)
 
 The API keeps the desk's Futures research data current. 40 seconds after each
-1h, 4h and 1d close it fetches the missing perpetual, premium and mark candles
+15m, 1h, 4h and 1d close it fetches the missing perpetual, premium and mark candles
 and funding settlements for BTC, ETH, BNB, SOL, XRP, DOGE, ADA, LINK, AVAX and
 XAUUSDT, from Binance's public endpoints (no key).
 
@@ -1188,9 +1188,13 @@ XAUUSDT, from Binance's public endpoints (no key).
   before it replaces anything. A failed download or check publishes nothing;
   retries wait 1 to 15 minutes, and a 418 or 429 answer pauses all of them for at
   least 10 minutes.
-- **Needs one manual fetch:** a symbol or interval with no file in the research
-  folder stays "not found". XAUUSDT is refreshed at 1h and 1d, the timeframes it is
-  served at.
+- **Chart timeframes the API keeps by itself** (`owner-answer:xau-4h-15m`): 15m for
+  the nine other perpetuals, and 15m and 4h for XAUUSDT. The research folder needs no
+  file for them. The first copy is the newest 1,500 closed candles (about 15 days at
+  15m, 250 days at 4h); after that only new candles are asked for. The gold forward
+  check keeps its own files and its 1h/1d rule, and never reads these copies.
+- **Needs one manual fetch:** any other symbol or interval with no file in the
+  research folder stays "not found".
 
 `GET /api/research/futures/{symbol}` and `.../desk-perps` carry added fields:
 
@@ -1208,7 +1212,7 @@ files: after a refresh, use "Read again" before recording one.
 `GET /api/research/futures/timeframes` (optional `?symbol=`) lists, per perpetual,
 the `timeframes` with validated data, each with the fields above, and those whose
 files fail validation under `invalid`. Timeframes the API refuses for XAUUSDT
-(all but 1h and 1d) are also under `invalid`, with the refusal's code and reason.
+(all but 1h, 1d, and 15m and 4h once their copies are published) are also under `invalid`, with the refusal's code and reason.
 Any other timeframe without files is in neither.
 
 The list is kept in memory. Every 30 seconds the refresher looks at the size and

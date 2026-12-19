@@ -17,6 +17,11 @@ for the desk's perpetuals and XAUUSDT.
 - **Polite.** Only missing rows are requested, one request at a time with a
   pause; failures back off, and a 418 or 429 answer stops everything for a while.
 
+``futures_api.DESK_COPIES`` (``owner-answer:xau-4h-15m``) are chart timeframes the
+research folder does not hold: 15m for the desk's perpetuals, and 15m and 4h for
+XAUUSDT. Their first copy is the newest ``KEEP_CANDLES`` closed candles; after that
+only new candles are asked for, like every other copy.
+
 A copy holds the newest ``KEEP_CANDLES`` candles (the API serves at most 1,000)
 and all funding. It can be deleted at any time: it is rebuilt from the research
 folder. No key, no account, no order path.
@@ -31,7 +36,7 @@ import shutil
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -170,7 +175,11 @@ class FuturesRefresher:
     # what is missing -----------------------------------------------------------
 
     def covers(self, symbol: str, interval: str) -> bool:
-        if symbol not in self.symbols or interval not in REFRESH_INTERVALS:
+        if symbol not in self.symbols:
+            return False
+        if futures_api.desk_copy(symbol, interval):
+            return True
+        if interval not in REFRESH_INTERVALS:
             return False
         source = futures_api.source(self.root, symbol, self.refreshed)
         return not source.xau_forward or interval in XAU_INTERVALS
@@ -189,6 +198,7 @@ class FuturesRefresher:
         missing. Judged by the data itself, so a sleep or restart catches up."""
         ready = _ms(now - REFRESH_DELAY)
         found = []
+        charts = []  # after everything else, so nothing waits for them
         for symbol in self.symbols:
             source = futures_api.source(self.root, symbol, self.refreshed)
             for part in (*REFRESH_INTERVALS, FUNDING):
@@ -197,6 +207,8 @@ class FuturesRefresher:
                     continue
                 if part != FUNDING and not self.covers(symbol, part):
                     continue
+                if futures_api.desk_copy(symbol, part):
+                    continue  # below
                 try:
                     if part == FUNDING:
                         folder = futures_api.folder_for(source, symbol, FUNDING, "1h")
@@ -216,6 +228,31 @@ class FuturesRefresher:
                     continue
                 if last + wait <= ready:
                     found.append((symbol, part))
+            charts += self._charts_due(source, symbol, now, ready)
+        return found + charts
+
+    def _charts_due(
+        self, source: futures_api.Source, symbol: str, now: datetime, ready: int
+    ) -> list[tuple[str, str]]:
+        """The ``DESK_COPIES`` of a desk symbol that are missing or behind."""
+        found = []
+        for interval in futures_api.DESK_COPIES.get(symbol, ()):
+            trouble = self.trouble(symbol, interval)
+            if trouble is not None and now < trouble.retry_at:
+                continue
+            try:
+                # Only for a symbol that has been fetched (and is on the desk).
+                if not futures_api._path(source.research, symbol, "klines").exists():
+                    continue
+                folder = futures_api.folder_for(source, symbol, "klines", interval)
+                last = futures_api.last_time(
+                    futures_api._path(folder, symbol, "klines", interval)
+                )
+            except (StudyError, CandleDataError, ValueError, OSError):
+                found.append((symbol, interval))  # none yet, or unreadable
+                continue
+            if last + 2 * interval_ms(interval) <= ready:
+                found.append((symbol, interval))
         return found
 
     def _failed(self, symbol: str, part: str, exc: Exception, now: datetime) -> None:
@@ -303,6 +340,47 @@ class FuturesRefresher:
                 raise
             return self._read(source.research, symbol, dataset, interval)
 
+    def _chart_base(
+        self, symbol: str, dataset: str, interval: str, end: int
+    ) -> tuple[Dataset, int]:
+        """What a ``DESK_COPIES`` file continues from, and its last candle.
+
+        Without a valid copy, or when it ends before the candles a copy keeps,
+        that is no rows, starting ``KEEP_CANDLES`` candles ago (or at the listing).
+        """
+        step = interval_ms(interval)
+        start = end - KEEP_CANDLES * step
+        try:
+            base = self._last_valid(symbol, dataset, interval)
+            last = int(base.rows[-1][0])
+            if last + step >= start:
+                return base, last
+        except FAILURES:
+            pass
+        # The listing facts every file of these symbols states (EX2, EX5).
+        meta = dict(self._last_valid(symbol, "klines", "1h").meta)
+        if "listed_at" in meta:
+            listed = datetime.fromisoformat(meta["listed_at"])
+            start = max(start, first_open_ms(interval, _ms(listed)))
+        empty = Dataset((), "", "", (), interval, tuple(meta.items()))
+        return empty, start - step
+
+    @staticmethod
+    def _first_rows(
+        base: Dataset, new: list[list[str]], symbol: str, dataset: str, start: int
+    ) -> Dataset:
+        """``base`` with the listing facts of its first rows, which must start at
+        the candle asked for."""
+        if not new or int(new[0][0]) != start:
+            raise CandleDataError(
+                f"{symbol} {dataset} {base.interval}: Binance did not send the"
+                f" candle at {futures_api._iso(start)}"
+            )
+        meta = dict(base.meta)
+        if "first_candle" in meta:
+            meta["first_candle"] = futures_api._iso(start)
+        return replace(base, meta=tuple(meta.items()))
+
     @staticmethod
     def _read(folder: Path, symbol: str, dataset: str, interval: str) -> Dataset:
         path = futures_api._path(folder, symbol, dataset, interval)
@@ -338,7 +416,7 @@ class FuturesRefresher:
             snapped = (moved, worst) if base.snapped or moved else None
         else:
             # A file keeps its own columns (older ones have no taker volume).
-            width = len(rows[0])
+            width = len((rows or new)[0])
             rows = (rows + [row[:width] for row in new])[-KEEP_CANDLES:]
         return format_dataset(
             rows,
@@ -366,7 +444,8 @@ class FuturesRefresher:
         # The open of the candle still forming: only earlier ones count.
         end = first_open_ms(interval, _ms(now - REFRESH_DELAY) - step + 1)
         datasets = [FUNDING] if funding else ["premium", "klines"]
-        if (
+        chart = not funding and futures_api.desk_copy(symbol, interval)
+        if chart or (
             not funding
             and futures_api._path(source.research, symbol, "mark", interval).exists()
         ):
@@ -377,8 +456,11 @@ class FuturesRefresher:
         names: list[str] = []
         try:
             for dataset in datasets:
-                base = self._last_valid(symbol, dataset, interval)
-                last = int(base.rows[-1][0])
+                if chart:
+                    base, last = self._chart_base(symbol, dataset, interval, end)
+                else:
+                    base = self._last_valid(symbol, dataset, interval)
+                    last = int(base.rows[-1][0])
                 if funding:
                     size = int(base.interval.removesuffix("h")) * HOUR_MS
                     if symbol in LISTED_SYMBOLS:
@@ -394,6 +476,8 @@ class FuturesRefresher:
                     last + (1 if funding else step),
                     end,
                 )
+                if not base.rows:
+                    base = self._first_rows(base, new, symbol, dataset, last + step)
                 document = self._document(
                     base,
                     new,
