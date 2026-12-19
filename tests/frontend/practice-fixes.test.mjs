@@ -17,16 +17,18 @@ test("item 2: the Futures auto-refresh chip from the API's freshness fields, fai
   const body = { as_of: "2026-12-18T18:00:00Z", next_update_expected_at: "2026-12-18T19:00:40Z", stale: false, stale_reason: null };
   const on = futuresRefreshView(body, "1h", now);
   assert.equal(on.state, "on");
-  assert.equal(on.text, "Auto-refresh: on · Futures 1h · as of 23:30 · next 19 Dec 00:30");
+  // Short chip text (the header row has no room to spare); the full state is in the title.
+  assert.equal(on.text, "Auto-refresh: on · next 19 Dec 00:30");
+  assert.match(on.title, /^Auto-refresh on · Futures 1h · as of 23:30 · next 19 Dec 00:30 \(Colombo\)\./);
   assert.match(on.title, /Data as of 2026-12-18T18:00:00Z; next update expected 2026-12-18T19:00:40Z \(UTC\)/);
   const stale = futuresRefreshView({ ...body, stale: true, stale_reason: "OUT_OF_DATE: the 1h candles end at 2026-12-18 12:00 UTC. Last refresh failed: SYNTHETIC." }, "1h", now);
   assert.equal(stale.state, "failed");
-  assert.equal(stale.text, "Auto-refresh: Futures data stale · as of 23:30");
-  assert.match(stale.title, /^OUT_OF_DATE: .*Last refresh failed: SYNTHETIC\./);
+  assert.equal(stale.text, "Auto-refresh: data stale");
+  assert.match(stale.title, /^Futures 1h data stale, as of 23:30 \(Colombo\)\. OUT_OF_DATE: .*Last refresh failed: SYNTHETIC\./);
   assert.equal(futuresRefreshView({ ...body, next_update_expected_at: null }, "1h", now).state, "off");
   const overdue = futuresRefreshView(body, "1h", Date.parse("2026-12-18T19:16:00Z"));
   assert.equal(overdue.state, "failed");
-  assert.match(overdue.text, /^Auto-refresh: Futures update overdue/);
+  assert.equal(overdue.text, "Auto-refresh: overdue");
   assert.equal(futuresRefreshView(body, "1h", Date.parse("2026-12-18T19:14:00Z")).state, "on", "within 15 minutes of the expected update");
   assert.equal(futuresRefreshView({ perp_candles: [] }, "1h", now).state, "unavailable", "fields not served: never 'on'");
 });

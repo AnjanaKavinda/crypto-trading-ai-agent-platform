@@ -654,6 +654,9 @@ export function mountOrderFlowDesk({ document, desk, state, select, redraw, repl
     if (stagesRequested && !stages) void loadStages();
     if (goldChanged) document.dispatchEvent(new CustomEvent("desk:market"));
   }
+  // "Show on chart" (owner, 2026-12-19): the picker's own path to a perpetual, and the layout switch.
+  refresh.showPerp = (symbol) => choose({ market: "futures", symbol });
+  refresh.setLayout = (name) => { if (layout.layout === name) return; document.querySelector(`#layout-switch [data-layout="${name}"]`)?.click(); };
   refresh.perpSymbol = () => perpSymbol ?? state().symbols.find((item) => item.instrument_id === state().selected.instrumentId)?.symbol ?? null;
   refresh();
   refresh.status = renderStatus;

@@ -270,6 +270,7 @@ const pairLabel = (symbol) => String(symbol ?? "").replace(/USDT$/, "/USDT");
 let futuresDecisionState = () => null;
 let readFuturesAgain = () => {};
 let futuresAutoView = () => null;
+let showSignalOnChart = () => {};
 // #713: the Gold view (PAXG research data) is not on the order-flow desk's market switch.
 const goldShown = () => document.querySelector("#charts-workspace")?.dataset.view === "gold";
 function renderDecisionPanel(snapshot) {
@@ -1624,6 +1625,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     initialBarsFor: footprintLayer ? footprintInitialBars : null,
     minBarSpacing: footprintLayer ? FOOTPRINT_MIN_SLOT_PX : null,
   });
+  // "Show on chart" (owner, 2026-12-19): switching coin, timeframe and boxes redraws a few
+  // times; for a few seconds after the click the signal's range is applied after each redraw.
+  if (main && ctx.focus && Date.now() < ctx.focus.until) host.focusRange(ctx.focus.range);
   if (ladderShown) {
     if (!ctx.ladder || ctx.ladder.host !== host) {
       ctx.ladder?.destroy();
@@ -2516,6 +2520,35 @@ export async function mountCharts({ desk }) {
     refreshFuturesState();
     renderDecisionPanel(snapshot);
     scheduleFuturesReread();
+    focusPendingSignal();
+  };
+  // "Show on chart" / "go" (owner, 2026-12-19): Futures, Single, the signal's coin and
+  // timeframe; once that data is drawn, the chart shows the signal's candle with room
+  // before it, and the page scrolls to the chart. Only on the owner's click.
+  let pendingFocus = null;
+  const focusPendingSignal = () => {
+    const signal = pendingFocus;
+    if (!signal || futuresState.key !== `${signal.coin}|${signal.timeframe}` || !futuresState.source) return;
+    pendingFocus = null;
+    const step = (TIMEFRAME_SECONDS[signal.timeframe] ?? 3600);
+    const open = Date.parse(signal.candle_close_time) / 1000 - step;
+    const last = Date.parse(futuresState.source.candles.at(-1)?.open_time ?? "") / 1000;
+    if (!Number.isFinite(open) || !Number.isFinite(last)) return;
+    const range = { from: open - 40 * step, to: Math.min(last, open + 25 * step) };
+    MAIN_CHART.focus = { range, until: Date.now() + 3000 };
+    MAIN_CHART.host?.focusRange(range);
+    // The chart card's top just below the sticky desk header.
+    const card = document.querySelector(".chart-card");
+    const header = document.querySelector(".desk-header")?.getBoundingClientRect().bottom ?? 0;
+    if (card) globalThis.scrollTo({ top: Math.max(0, card.getBoundingClientRect().top + globalThis.scrollY - Math.max(0, header) - 8) });
+  };
+  showSignalOnChart = (signal) => {
+    pendingFocus = signal;
+    refreshOrderFlowDesk.setLayout?.("single");
+    if (!futuresView() || futuresSymbol() !== signal.coin) refreshOrderFlowDesk.showPerp?.(signal.coin);
+    if (selected.timeframe !== signal.timeframe) desk.select({ timeframe: signal.timeframe });
+    // Already on screen: no new read, focus at once.
+    setTimeout(() => { if (futuresState.key === `${signal.coin}|${signal.timeframe}` && !futuresState.loading) { redrawChart(); focusPendingSignal(); } }, 0);
   };
   // U4 + item 2 (#516): the research API refreshes the Futures files after each close
   // (#768) and says when it next expects new data. The desk reads the same symbol and
@@ -2558,7 +2591,7 @@ export async function mountCharts({ desk }) {
     if (!futuresView() || !futuresState.source) return null;
     const view = futuresRefreshView(futuresState.source.futures.body, futuresState.source.timeframe);
     if (!futuresState.rereadError) return view;
-    return { state: "failed", text: `Auto-refresh: re-read failed · showing data as of ${localTime(futuresState.source.futures.body?.as_of) ?? "—"}`, title: `${futuresState.rereadError.reason} The data shown is kept, not current. ${view.title}` };
+    return { state: "failed", text: "Auto-refresh: re-read failed", title: `Showing data as of ${localTime(futuresState.source.futures.body?.as_of) ?? "—"} (Colombo). ${futuresState.rereadError.reason} The data shown is kept, not current. ${view.title}` };
   };
   futuresDecisionState = () => (futuresView() && futuresState.key === `${futuresSymbol()}|${chartTimeframe()}` ? futuresState : null);
   // "Read again" (#673): the same read as the chart, from the server, never a cached body.
@@ -3547,7 +3580,8 @@ export async function mountCharts({ desk }) {
   practice = mountPracticeSignals({ document, liveOn: () => live.enabled(),
     chart: () => (futuresView() ? { market: "usdm", symbol: futuresSymbol(), timeframe: chartTimeframe() } : { market: "spot", symbol: snapshot?.symbol ?? "", timeframe: chartTimeframe() }),
     // A full render (not only the overlay): the chart background follows whether boxes are drawn. Nothing to do while they are off.
-    onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); } });
+    onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); },
+    showOnChart: (signal) => showSignalOnChart(signal) });
   refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); practice?.chartChanged?.(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
@@ -3606,22 +3640,33 @@ export async function mountCharts({ desk }) {
     // #660 C4: one visible chip with the state for the market on screen (the
     // status line stays for screen readers only, never a second, contrary chip).
     onStatus: ({ state, text }) => {
+      // Item 2: on Futures the research API refreshes the data (#768); the chip says its
+      // real state from the served freshness fields (fail-closed). Not a toggle there.
+      // (whatever the Spot auto-refresh setting: the research API refreshes Futures on its own)
+      const onFutures = document.body.dataset.market === "futures";
+      const futuresAuto = onFutures ? (futuresAutoView() ?? (futuresState.error
+        ? { state: "unavailable", text: "Auto-refresh: no data", title: futuresState.error.reason ?? "The Futures research data could not be read." }
+        : { state: "unavailable", text: "Auto-refresh: reading…", title: "Reading the Futures research data. The chip shows the research API's refresh state once the data is read." })) : null;
       if (autoStatus) {
         autoStatus.textContent = text;
         autoStatus.dataset.state = state;
         autoStatus.classList.add("sr-only");
+        // Owner, 2026-12-19: on Futures only the chip above says the state; the Spot
+        // status line ("not available here") is taken out, also for screen readers.
+        autoStatus.hidden = Boolean(futuresAuto);
       }
       if (!autoToggle) return;
-      // Item 2: on Futures the research API refreshes the data (#768); the chip says its
-      // real state from the served freshness fields (fail-closed). Not a toggle there.
-      const futuresAuto = state === "unavailable" && document.body.dataset.market === "futures" ? futuresAutoView() : null;
       if (futuresAuto) {
         autoToggle.disabled = true;
         autoToggle.dataset.state = futuresAuto.state;
         autoToggle.textContent = futuresAuto.text;
         autoToggle.title = futuresAuto.title;
+        autoToggle.setAttribute("aria-label", futuresAuto.title);
+        autoToggle.dataset.futures = "true";
         return;
       }
+      delete autoToggle.dataset.futures;
+      autoToggle.removeAttribute("aria-label");
       const unavailable = state === "unavailable";
       autoToggle.disabled = unavailable;
       autoToggle.dataset.state = state;

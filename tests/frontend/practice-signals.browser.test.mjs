@@ -94,7 +94,7 @@ const WATCHING = { notice: NOTICE, authority: AUTHORITY, label: "Watching: no tr
   { coin: "ETHUSDT", level_name: "prior_day_poc", level_text: "yesterday's busiest price (POC)", level_price: "1441.5", price: "1432.8", distance_percent: "0.6", distance_atr_1h: "0.7", price_is: "BELOW", could_set_up: "SHORT" },
 ] };
 
-async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null } = {}) {
+async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null, timeframe = "1h" } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const errors = [];
@@ -102,15 +102,15 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
   const control = { failReads: false };
   if (clock !== null) await page.clock.install({ time: clock });
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(([chosen, mode, prefs, stored]) => {
+  await page.addInitScript(([chosen, mode, prefs, stored, tf]) => {
     if (sessionStorage.getItem("seeded")) return;
     localStorage.setItem("spot-research.desk-market.v1", chosen);
     localStorage.setItem("spot-research.desk-preferences.v1", prefs);
-    localStorage.setItem("spot-research.desk-selection.v1", JSON.stringify({ instrumentId: "BTC-USDT-SPOT", timeframe: "1h" }));
+    localStorage.setItem("spot-research.desk-selection.v1", JSON.stringify({ instrumentId: "BTC-USDT-SPOT", timeframe: tf }));
     localStorage.setItem("spot-research.desk-layout.v1", JSON.stringify({ layout: mode, maximised: null }));
     if (stored) localStorage.setItem("spot-research.practice-signals.v1", stored);
     sessionStorage.setItem("seeded", "1");
-  }, [market, layout, JSON.stringify({ mode: "pro", visible: [], volume: false, signals: false }), storage ? JSON.stringify(storage) : null]);
+  }, [market, layout, JSON.stringify({ mode: "pro", visible: [], volume: false, signals: false }), storage ? JSON.stringify(storage) : null, timeframe]);
   await page.route(`${API}/**`, (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -135,7 +135,9 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
   await page.routeWebSocket(/stream\.binance\.com/, () => {});
   await page.route(/^https:\/\/f?api\.binance\.com\//, (route) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: "[]" }));
   await page.goto(`${origin}/#charts`);
-  await page.waitForSelector("#chart-container canvas");
+  // (a timeframe without SYNTHETIC research data draws no chart: it fails closed)
+  if (timeframe === "1h") await page.waitForSelector("#chart-container canvas");
+  else await page.waitForSelector("#chart-container [data-futures], #chart-container .futures-blocked, #chart-heading");
   return { page, errors, requests, control };
 }
 const setBoxes = async (page, on) => {
@@ -170,7 +172,8 @@ test("practice signals: a new last tab, boxes OFF by default and nothing request
     }
     await page.setViewportSize({ width: 1479, height: 900 });
     await page.waitForTimeout(1500);
-    assert.equal(requests.length, 0, "nothing is requested until the tab is opened or the boxes are on");
+    // Owner, 2026-12-19: on a Futures chart the list alone is read (the go-to-signal chip); nothing else until the tab is opened or the boxes are on.
+    assert.deepEqual(requests.map((r) => `${r.method} ${r.path}`), ["GET /api/research/practice-signals"]);
     assert.equal(await page.locator("#chart-container .practice-box, #chart-container .practice-badge, #chart-container .practice-under").count(), 0, "no box until turned on");
     await page.click("#of-tab-practice");
     await page.waitForSelector("#practice-signals .ps-card");
@@ -360,6 +363,45 @@ test("practice signals live updates (U2): local times, next checks with countdow
     assert.equal(await page.locator(".ps-card").count() > 0, true);
     assert.equal(await page.locator(".ps-strength").count(), 1);
     assert.match(await page.locator(".ps-list [data-state=stale]").textContent(), /^Not up to date: the last re-read failed/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("signal navigation (owner, 2026-12-19): back to the watching list (button, the selected card again, Esc) keeping the scroll; the go chip on another timeframe and Show on chart switch the chart to the signal with boxes on and its candle in view; one auto-refresh chip on Futures", async () => {
+  const { page, errors, requests } = await openDesk({ width: 1479, timeframe: "4h" });
+  try {
+    // On BTC 4h (no SYNTHETIC research data there) the chip names the active BTC 1h signal.
+    await page.waitForSelector("[data-control=practice-go-chip]:not([hidden])");
+    assert.match(await page.locator("[data-control=practice-go-chip]").innerText(), /^1 signal on BTC: 1h LONG ★★★★ · go ›$/);
+    assert.equal(await page.locator(".chart-head [data-control=practice-go-chip]").count(), 1, "in the chart title row");
+    // One auto-refresh state on Futures: the Spot status line is taken out (also for screen readers).
+    assert.equal(await page.locator("#auto-refresh-status").isHidden(), true);
+    assert.equal(await page.locator("#auto-refresh-status").getAttribute("hidden"), "");
+    // Back to the watching list.
+    await page.click("#of-tab-practice");
+    await page.waitForSelector(`.ps-card[data-signal-id="${S1}"]`);
+    for (const how of ["button", "card", "esc"]) {
+      await page.click(`.ps-card[data-signal-id="${S1}"]`);
+      await page.waitForSelector("[data-control=practice-back]");
+      const y = await page.evaluate(() => scrollY);
+      if (how === "button") await page.click("[data-control=practice-back]");
+      if (how === "card") await page.click(`.ps-card[data-signal-id="${S1}"]`);
+      if (how === "esc") { await page.locator("[data-control=practice-back]").focus(); await page.keyboard.press("Escape"); }
+      await page.waitForSelector(".ps-detail.is-wide .ps-watching-table");
+      assert.equal(await page.locator(".ps-card.is-selected").count(), 0, how);
+      assert.equal(await page.evaluate(() => scrollY), y, `${how}: the page keeps its scroll position`);
+    }
+    // Show on chart from the list: Futures, Single, BTC 1h, boxes on, the signal's candle in view.
+    await page.click(`[data-show-chart="${S1}"]`);
+    await page.waitForFunction(() => document.querySelector('#timeframe-pills [data-timeframe="1h"]')?.getAttribute("aria-pressed") === "true");
+    await page.waitForSelector(`#chart-container .practice-badge[data-signal-id="${S1}"]`);
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem("spot-research.practice-signals.v1"))).boxes, true);
+    const open = (START + 110 * H) / 1000;
+    await page.waitForFunction((from) => document.querySelector("#chart-container")?.dataset.syncedFrom === String(from), open - 40 * 3600);
+    await page.waitForFunction(() => document.querySelector("[data-control=practice-go-chip]")?.hidden === true);
+    assert.ok(requests.every((r) => r.method === "GET"), "nothing written");
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
