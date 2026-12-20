@@ -1326,7 +1326,9 @@ def reuse_stored_candles(
                 )
                 == source
             ):
-                item, source = known, known_source
+                # Storage writes 7.50 as 7.5. This refresh's own answer still gives
+                # the numbers as received; what is stored is the same either way.
+                item, source = replace(known, metrics=item.metrics), known_source
         observations.append(item)
         sources.append(source)
     return replace(
