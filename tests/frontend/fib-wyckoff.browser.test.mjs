@@ -313,3 +313,29 @@ test("Futures with the mark line: hint labels and lines end left of the wide \"M
     await page.close();
   }
 });
+
+test("Swing setting (owner-answer:auto-fib-major-swing): Recent by default; Major redraws from the major leg and the legend chip names it", async () => {
+  const { page, errors } = await openDesk({ visible: ["auto-fib"], width: 1570 });
+  try {
+    const before = await hints(page);
+    assert.ok(before.legend.some((text) => /Auto Fibonacci.*last swing 118\.30 → 112\.20/.test(text)), before.legend.join(" | "));
+    await page.locator("#indicators-button").click();
+    await page.locator('#indicators-rows .indicator-row[data-row="auto-fib"] .study-settings > summary').click();
+    const select = page.locator('[data-control="setting-auto-fib-swing"]');
+    assert.equal(await select.inputValue(), "Recent");
+    assert.deepEqual(await select.locator("option").allTextContents(), ["Recent", "Major"]);
+    assert.match(await select.evaluate((node) => node.closest("label").title), /Major: the latest confirmed swing \(same swing rule\) at least 5 × ATR\(14\)/);
+    await select.selectOption("Major");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => [...document.querySelectorAll("#chart-container .legend-study")].some((node) => /major swing/.test(node.textContent)));
+    const drawn = await hints(page);
+    assert.equal(drawn.lines, 7);
+    const legend = drawn.legend.find((text) => /Auto Fibonacci/.test(text));
+    assert.match(legend, /major swing [\d.]+ → [\d.]+/);
+    assert.notEqual(legend, before.legend.find((text) => /Auto Fibonacci/.test(text)));
+    assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem("spot-research.desk-preferences.v1"))).studySettings["auto-fib"].swing, "Major");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

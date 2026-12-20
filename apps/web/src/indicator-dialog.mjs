@@ -107,6 +107,7 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
         input.value = String(values[param.key]);
         input.dataset.control = `setting-${id}-${param.key}`;
         input.setAttribute("aria-label", `${SERIES_LABELS[id] ?? item.name} ${param.label.toLowerCase()}`);
+        if (param.hint) label.title = param.hint;
         input.addEventListener("change", () => {
           const prefs = state().preferences;
           const next = studySettings(id, { ...values, [param.key]: param.type === "int" ? Number(input.value) : input.value.slice(0, 16) });
