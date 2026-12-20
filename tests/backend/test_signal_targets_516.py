@@ -982,7 +982,9 @@ def test_entries_already_past_a_rules_target_are_counted_per_rule() -> None:
     assert notes["signals_with_skipped_minutes"] == 0
     assert run.measures([row, plain], "B")["n"] == 2  # the verdict keeps every signal
     words = "\n".join(run.notes_markdown(notes))
-    assert "| B | n=2," in words and "| 1 | n=1," in words and "| v1 |" in words
+    assert (
+        "| v1 | 2 |" in words and "| 1 | B | 1 |" in words and "| 0 | C | 2 |" in words
+    )
     short = sig("SHORT", fill=D(97))
     assert st.beyond_target(short, D(97)) and not st.beyond_target(short, D("96.99"))
     assert not st.beyond_target(short, None)
@@ -1133,6 +1135,68 @@ def test_a_signal_tracked_over_a_gap_is_counted_and_shown_without(
     )
 
 
+MAIN_FIGURES = {  # section 5: what is reported for every rule and v1
+    "n",
+    "average_r",
+    "average_r_range",
+    "win",
+    "ended_by",
+    "half_closed_percent",
+    "median_minutes",
+    "deepest_run_down_r",
+    "longest_losing_run",
+}
+
+
+def test_every_main_figure_is_given_again_without_the_gap_affected_signals() -> None:
+    targets = {"v1": (D(105), None), "A": (D(105), D(102)), "B": (D(104), None)}
+    win = minutes(ENTRY, (101.5, 102, 101.5, 102), CALM, CALM, (102, 106, 101.5, 105))
+    loss = minutes(ENTRY, CALM, CALM, (101, 101.5, 98, 99))
+    rows = []
+    for i in range(6):  # SYNTHETIC: four clean signals, two tracked over a gap
+        signal = sig(closed_at=T0 + i * H, entry_at=T0 + i * H + M)
+        path = [
+            replace(b, open_time=b.open_time + i * H) for b in (win if i % 2 else loss)
+        ]
+        if i >= 4:
+            path = [b for b in path if b.open_time != T0 + i * H + 3 * M]
+        rows.append(run.row_for(Minutes(path), signal, targets))
+    assert [row.skipped for row in rows] == [0, 0, 0, 0, 1, 1]
+    notes = run.side_notes(rows, ["v1", "A", "B"])
+    assert notes["signals_with_skipped_minutes"] == 2
+    clean = notes["without_skipped_minutes"]
+    for name in ("v1", "A", "B"):
+        assert set(clean[name]) >= MAIN_FIGURES, name
+        assert clean[name] == run.brief(rows[:4], name)
+        assert clean[name]["n"] == 4 and clean[name]["win"]["percent"] == "50.0"
+        assert set(clean[name]["ended_by"]) == {"target", "stop", "time_exit"}
+        assert clean[name]["longest_losing_run"] == 1
+    assert clean["v1"]["ended_by"] == {
+        "target": "50.0",
+        "stop": "50.0",
+        "time_exit": "0.0",
+    }
+    assert (
+        clean["v1"]["median_minutes"] == 3
+        and clean["v1"]["average_r_range"] is not None
+    )
+    assert "average_d" not in clean["v1"]
+    assert clean["B"]["average_d"] == run.num(
+        st.mean([row.r("B") - row.r("v1") for row in rows[:4]])
+    )
+    assert len(clean["B"]["average_d_range"]) == 2
+    # The same full set for the entries-past-target exclusion.
+    for name in ("A", "B"):
+        assert set(notes["entry_past_target"][name]["without_them"]) >= MAIN_FIGURES
+    words = "\n".join(run.notes_markdown(notes))
+    assert (
+        "### Every main figure again, without the signals with skipped minutes" in words
+    )
+    for column in ("wins", "by target", "by stop", "by time", "median time in trade"):
+        assert column in words
+    assert "deepest run-down" in words and "longest losing run" in words
+
+
 # ---- the stages -----------------------------------------------------------------------
 
 
@@ -1269,6 +1333,24 @@ def test_the_stages_run_in_order_and_the_sealed_test_is_read_once(
     assert (
         sealed["gaps_and_entries_past_target"]["without_skipped_minutes"]["A"]["n"]
         == sealed["signals"]
+    )
+    # Every main figure, per rule and v1, without the gap-affected signals:
+    # in the sealed report and in the development report.
+    for report, names in (
+        (sealed, ["v1", "A", "B", "C"]),
+        (development, list(development["rules"])),
+    ):
+        again = report["gaps_and_entries_past_target"]["without_skipped_minutes"]
+        assert list(again) == names
+        for name in names:
+            assert set(again[name]) >= MAIN_FIGURES, name
+            assert ("average_d" in again[name]) == (name != "v1")
+            # No signal here has a skipped minute, so they are the main table's.
+            assert {k: again[name][k] for k in MAIN_FIGURES} == report["rules"][name]
+    sealed_words = (out / "signal-targets-sealed.md").read_text("utf-8")
+    assert (
+        "### Every main figure again, without the signals with skipped minutes"
+        in sealed_words
     )
     words = (out / "signal-targets-sealed.md").read_text("utf-8")
     assert words.index("## In plain words") < words.index("## Verdict per rule")

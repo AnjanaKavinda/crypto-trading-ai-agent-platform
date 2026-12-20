@@ -488,12 +488,14 @@ def walks_for(archive: st.Archive, signal: Signal, targets: Targets) -> dict[str
 
 
 def brief(rows: Sequence[Row], name: str) -> dict[str, Any]:
-    """The main figures of one rule on some rows, for information."""
-    if not rows:
-        return {"n": 0}
-    found = {"n": len(rows), "average_r": num(st.mean([row.r(name) for row in rows]))}
-    if name != "v1" and "v1" in rows[0].walks:
-        found["average_d"] = num(st.mean([row.r(name) - row.r("v1") for row in rows]))
+    """Every main figure of section 5 for one rule on some rows (in entry
+    order), and the average difference from v1 with its plain 95 % range."""
+    found = measures(rows, name)
+    if rows and name != "v1" and "v1" in rows[0].walks:
+        ds = [row.r(name) - row.r("v1") for row in rows]
+        spread = st.plain_range(ds)
+        found["average_d"] = num(st.mean(ds))
+        found["average_d_range"] = spread and [num(spread[0]), num(spread[1])]
     return found
 
 
@@ -517,32 +519,41 @@ def side_notes(rows: Sequence[Row], names: Sequence[str]) -> dict[str, Any]:
 
 
 def notes_markdown(notes: Mapping[str, Any]) -> list[str]:
-    def cell(found: Mapping[str, Any]) -> str:
-        if not found.get("n"):
-            return "n=0"
-        d = f", D {found['average_d']}R" if "average_d" in found else ""
-        return f"n={found['n']:,}, {found['average_r']}R{d}"
+    def line(name: str, found: Mapping[str, Any], lead: str = "") -> str:
+        d = ""
+        if "average_d" in found:
+            low, high = found["average_d_range"] or (None, None)
+            d = f"{found['average_d']}R ({show(low)} to {show(high)})"
+        return f"{lead}{rule_line(name, found)} {d} |"
 
+    head = f"{RULE_HEAD} average D against v1 (95% range) |"
     past = notes["entry_past_target"]
     return [
         "## Gaps and entries past a target (for information; no verdict uses these)",
         "",
         f"Signals with one or more skipped minutes (not published by the exchange): "
-        f'**{notes["signals_with_skipped_minutes"]:,}**. An entry "past the target" '
-        "was filled at or beyond the rule's target (for A, its first target); the "
-        "target is then filled later at the target, never better, which is a loss.",
+        f"**{notes['signals_with_skipped_minutes']:,}**.",
         "",
-        "| rule | without skipped-minute signals (average R, average D) | entries "
-        "past the target | without those entries |",
-        "|---|---|---|---|",
+        "### Every main figure again, without the signals with skipped minutes",
+        "",
+        head,
+        "|---" * 11 + "|",
         *[
-            f"| {name} | {cell(found)} | "
-            + (
-                f"{past[name]['signals']:,} | {cell(past[name]['without_them'])} |"
-                if name in past
-                else "none by rule | |"
-            )
+            line(name, found)
             for name, found in notes["without_skipped_minutes"].items()
+        ],
+        "",
+        "### Entries already past a rule's target, and every main figure without them",
+        "",
+        'An entry "past the target" was filled at or beyond the rule\'s target (for '
+        "A, its first target); the target is then filled later at the target, never "
+        "better, which is a loss. v1 has none by rule (it cancels such a signal).",
+        "",
+        f"| entries past the target {head}",
+        "|---" * 12 + "|",
+        *[
+            line(name, found["without_them"], f"| {found['signals']:,} ")
+            for name, found in past.items()
         ],
         "",
     ]
