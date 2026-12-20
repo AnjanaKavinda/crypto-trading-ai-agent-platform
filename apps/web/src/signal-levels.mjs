@@ -126,6 +126,8 @@ export function drawSignalLevels(svg, under, signal, view, g, boxes) {
   const lines = g.svgNode("g", { class: "signal-levels-lines", "data-signal-id": signal.signal_id, "clip-path": zones?.querySelector(".practice-zones")?.getAttribute("clip-path") ?? "" });
   const labels = g.svgNode("g", { class: "signal-levels", "data-signal-id": signal.signal_id, "clip-path": g.clipUrl });
   const yEntry = yOf(Number(signal.plan.entry));
+  // #516 label size: Large (about +30%) scales the label widths and spacing.
+  const k = g.labelScale ?? 1;
   const taken = [];
   let hidden = 0;
   // Priority: target, stop, entry, then the levels in the way.
@@ -135,8 +137,8 @@ export function drawSignalLevels(svg, under, signal, view, g, boxes) {
     if (y === null) { hidden += 1; continue; }
     lines.append(g.svgNode("line", { x1: 0, x2, y1: y, y2: y, class: `signal-level-line signal-level-${row.className}` }));
     const content = `${row.role === "In the way" ? "in the way" : row.role.toUpperCase()} · ${row.source} ${row.price}${row.className === "entry" ? "" : ` · ${row.r} · ${row.move}${row.usdt === "—" ? "" : ` · ${row.usdt} USDT`}`}`;
-    const ly = yEntry !== null && y > yEntry ? y + 11 : y - 4; // outside the box: above a level over the entry, below one under it
-    if (6 + content.length * 6.1 > leftOfBox || taken.some((other) => Math.abs(other - ly) < 12)) { hidden += 1; continue; }
+    const ly = yEntry !== null && y > yEntry ? y + 11 * k : y - 4; // outside the box: above a level over the entry, below one under it
+    if (6 + content.length * 6.1 * k > leftOfBox || taken.some((other) => Math.abs(other - ly) < 12 * k)) { hidden += 1; continue; }
     taken.push(ly);
     const text = g.svgNode("text", { x: 6, y: ly, class: `signal-level-label signal-level-${row.className}`, "text-anchor": "start" });
     text.textContent = content;
@@ -151,7 +153,7 @@ export function drawSignalLevels(svg, under, signal, view, g, boxes) {
     const y = yOf(tick.value);
     if (y === null) continue;
     labels.append(g.svgNode("line", { x1: edge - 6, x2: edge, y1: y, y2: y, class: "signal-level-tick" }));
-    const text = g.svgNode("text", { x: edge - 8, y: y + 3.5, class: "signal-level-tick-label", "text-anchor": "end" });
+    const text = g.svgNode("text", { x: edge - 8, y: y + 3.5 * k, class: "signal-level-tick-label", "text-anchor": "end" });
     text.textContent = tick.label;
     labels.append(text);
   }

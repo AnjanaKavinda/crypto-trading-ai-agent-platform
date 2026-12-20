@@ -92,9 +92,9 @@ summary { cursor: pointer; color: #cfe3ff; font-weight: 700; padding: .25rem 0; 
 .segmented button[aria-pressed="true"] { background: var(--accent); color: #fff; }
 /* #516 default zoom: "Show: 50 · 100 · 200 · All" in the chart's title row. */
 /* 22 px tall: the height of the title row's own items, so the row (and the page below it) never grows. */
-.chart-show { box-sizing: border-box; height: 22px; }
-.chart-show .chart-show-label { display: inline-flex; align-items: center; padding: 0 .5rem; font-size: .74rem; line-height: 20px; color: var(--muted, #9aa7b4); border-right: 1px solid var(--border-strong); }
-.chart-show button { min-height: 0; height: 20px; padding: 0 .55rem; font-size: .74rem; line-height: 20px; }
+.chart-show, .chart-display-settings { box-sizing: border-box; height: 22px; }
+.chart-show .chart-show-label, .chart-display-settings .chart-show-label { display: inline-flex; align-items: center; padding: 0 .5rem; font-size: .74rem; line-height: 20px; color: var(--muted, #9aa7b4); border-right: 1px solid var(--border-strong); }
+.chart-show button, .chart-display-settings button { min-height: 0; height: 20px; padding: 0 .55rem; font-size: .74rem; line-height: 20px; }
 
 /* One style for every state chip (UR3). */
 .state-chip { display: inline-block; font-size: .7rem; font-weight: 700; letter-spacing: .02em; padding: .15rem .5rem; border-radius: 999px; background: #222a35; color: #c9d4df; white-space: nowrap; }
@@ -734,6 +734,10 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .wyckoff-tag-box { fill: #1e1b4bd9; stroke: #a78bfa; stroke-width: 1; }
 .chart-container .wyckoff-tag:focus-visible .wyckoff-tag-box { stroke: #e9d5ff; stroke-width: 2; }
 .chart-container .wyckoff-tag-text { fill: #ede9fe; font: 600 9.5px var(--mono); }
+/* #516 label size Large (about +30%): signal levels, R ticks, Auto Fibonacci and Wyckoff labels. */
+#chart-container[data-label-size="large"] .hint-label { font-size: 13px; }
+#chart-container[data-label-size="large"] .wyckoff-tag-text { font-size: 12.4px; }
+#chart-container[data-label-size="large"] .signal-level-label, #chart-container[data-label-size="large"] .signal-level-tick-label { font-size: 13px; }
 .indicator-legend { margin: .3rem 0 0; font-size: .78rem; }
 .indicator-legend summary { cursor: pointer; color: #c4b5fd; }
 .indicator-legend p { margin: .15rem 0; }
@@ -890,6 +894,12 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .pane-headers .indicator-pane[hidden] { display: none; }
 .chart-container .pane-headers .pane-tools { display: inline-flex; gap: .1rem; pointer-events: auto; }
 .chart-container .pane-headers .pane-tool { min-height: 1.3rem; min-width: 1.3rem; padding: 0; font-size: .72rem; border-color: transparent; background: transparent; }
+/* #516 fit-to-price: the pane tools sit after the pane's title and values (in the row, never over
+   its text; the generic .pane-tools rule made them absolute) and are visible: border, background, hover. */
+.chart-container .pane-headers .indicator-pane .pane-tools { position: static; margin-left: .35rem; gap: .15rem; }
+.chart-container .pane-headers .indicator-pane .pane-tool { min-height: 1.15rem; min-width: 1.3rem; padding: 0 .2rem; font: 700 .74rem/1 var(--mono); color: #e6edf3; background: #1b2430; border: 1px solid var(--border-strong); border-radius: .25rem; cursor: pointer; }
+.chart-container .pane-headers .indicator-pane .pane-tool:hover { background: #2a3646; border-color: #60a5fa; color: #fff; }
+.chart-container .pane-headers .indicator-pane .pane-tool:focus-visible { outline: 2px solid #facc15; outline-offset: 1px; }
 .chart-attribution { margin-left: auto; font-size: .7rem; color: var(--muted); }
 .chart-attribution:hover { color: var(--text); }
 .toolbar-icon { vertical-align: -3px; }
