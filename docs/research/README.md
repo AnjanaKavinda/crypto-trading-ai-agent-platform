@@ -837,7 +837,8 @@ One-way messages from the API to your phone, so you don't miss earned signals
 while away from the chart (`owner-answer:notifications` on #516). **Off by
 default.** They need the candle-close scheduler above to be enabled.
 
-**What is sent.** Every message starts with "RESEARCH — not an order".
+**What is sent.** Every message starts with a line that says it is not an order
+("RESEARCH — not an order", or the practice label below).
 
 - **Earned signals:** a stored signal with side BUY, SELL or EXIT from a
   strategy at FORWARD_TESTING or FORWARD_PASS. NO_TRADE and signals from
@@ -850,9 +851,25 @@ default.** They need the candle-close scheduler above to be enabled.
   manual engine run is sent too.
 - **Alerts**, once per incident plus a "recovered" message: missed closes
   (scheduler gap), a failed engine run, stale or unavailable data at a run.
-- **Daily summary** at `TELEGRAM_DAILY_SUMMARY_UTC` (default `03:00` UTC), or
-  within an hour of it. **No summary means the PC or the API was down**: a
-  stopped process cannot report itself.
+- **Daily summary** at `TELEGRAM_DAILY_SUMMARY_UTC` (default `03:00` UTC). **No
+  summary means the PC or the API was down**: a stopped process cannot report
+  itself. Once the API is back, the latest missed summary is sent once, marked
+  "late". With practice signals running it also counts their events in 24 hours.
+- **Practice signals** (`owner-answer:practice-signal-telegram`), while the practice
+  engine runs: one message each when a signal is **new**, **entered**, **closed** (R
+  after costs) or **cancelled** (and why), with coin, timeframe, side, setup, stars,
+  entry, stop, target, reward to risk and cost share. Labelled "Practice — not
+  validated · not an order".
+  - `TELEGRAM_PRACTICE_MIN_STARS` in `.env`: the fewest stars to send, `1` to `5`.
+    Empty sends all; `off` sends none. An unusable value turns only these off, and
+    the status in step 7 says so.
+  - **S4 (gold)** has no stars and ignores that setting. Its entry is already sent as
+    an earned signal; its result is added here once the daily check has computed it.
+  - **After downtime** everything found more than 15 minutes late comes as one
+    "CATCH-UP" message. The first start after an update does the same for the last
+    26 hours.
+  - Each event is sent once, also across restarts. After a crash while sending, that
+    message comes once more, marked "(possible repeat)".
 
 **Safety.** The bot never reads messages and has no commands: nothing on the
 phone can place, approve or change anything. There are no exchange keys, and
@@ -885,6 +902,7 @@ re-sent.
    TELEGRAM_BOT_TOKEN=<token from BotFather>
    TELEGRAM_CHAT_ID=<your chat id>
    TELEGRAM_DAILY_SUMMARY_UTC=03:00
+   TELEGRAM_PRACTICE_MIN_STARS=
    ```
 
 5. Restart the stack: `docker compose up -d`.

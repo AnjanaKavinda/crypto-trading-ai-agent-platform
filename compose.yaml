@@ -68,6 +68,7 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       TELEGRAM_DAILY_SUMMARY_UTC: ${TELEGRAM_DAILY_SUMMARY_UTC:-}
+      TELEGRAM_PRACTICE_MIN_STARS: ${TELEGRAM_PRACTICE_MIN_STARS:-}
       # OF2: E11a Futures research files, mounted read-only below.
       TRADING_PLATFORM_FUTURES_RESEARCH_ROOT: /futures-research
       # #516 desk-live-updates: newer validated copies, kept inside this container.
