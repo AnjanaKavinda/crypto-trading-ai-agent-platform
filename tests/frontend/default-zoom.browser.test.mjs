@@ -196,7 +196,9 @@ test("the user's zoom survives a Futures re-read (a new snapshot with a new cand
     await waitShowing(page, "Showing candles 201–300 of 300");
     await page.locator('[data-chart-action="zoom-in"]').click();
     await page.locator('[data-chart-action="zoom-in"]').click();
-    const zoomed = await showing(page);
+    // The range settles (both zoom steps applied) before it is read.
+    let zoomed = await showing(page);
+    for (let settled = 0; settled < 3;) { await page.waitForTimeout(250); const now = await showing(page); settled = now === zoomed ? settled + 1 : 0; zoomed = now; }
     const [, from, to] = zoomed.match(/(\d+)–(\d+)/).map(Number);
     assert.ok(to - from < 90, zoomed);
     const before = reads();
