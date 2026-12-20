@@ -167,3 +167,19 @@ continuation of the trading-platform development chat. Approval covers only the
 personal Spot OHLCV hot/cold retention and backup policy stated in this ADR.
 Production retention, tenancy, deployment topology and all other data kinds
 remain open.
+
+## Amendment: routine intraday snapshots (2026-12-20)
+
+`owner-answer:retention-in-principle` on #516; the exact rule is accepted by the
+owner's merge of the PR that adds this section.
+
+The desk's 15m and 1h refresh stores a new C-002 snapshot and C-003 v1 report after
+every close, over candles that are already stored. Such a snapshot, its report and
+their links may be removed when it is older than 14 days, is not the last of its UTC
+day for its pair and timeframe, and nothing refers to it. An unclear reference keeps
+it. C-001 and C-091 records, 4h and 1d snapshots, and everything a decision, outcome,
+verdict, signal, practice signal or analysis refers to stay under the rules above.
+
+Removal is an operator command, dry run by default and never scheduled
+(`lineage/snapshot_retention.py`). The append-only guards are lifted only inside its
+one transaction; the application itself still cannot delete.
