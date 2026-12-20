@@ -485,6 +485,27 @@ export function anchoredVwapFrom(candles, startMs) {
 // opposite swing. Null when there is no such leg (or it is not a real move).
 export function lastSwingLeg(candles, width = 2) {
   const swings = swingPoints(candles, width);
+  return legEndingAt(swings, swings.length - 1);
+}
+
+// #516 owner-answer:auto-fib-major-swing: the latest swing leg (the same rule as
+// lastSwingLeg, as if each confirmed swing in turn were the last one) whose size is
+// at least MAJOR_SWING_ATR × ATR(14) at the leg's end. None found: null (never the recent leg).
+export const MAJOR_SWING_ATR = 5;
+export function majorSwingLeg(candles, width = 2, multiple = MAJOR_SWING_ATR) {
+  const swings = swingPoints(candles, width);
+  const range = atr(candles, 14);
+  for (let lastAt = swings.length - 1; lastAt > 0; lastAt -= 1) {
+    const leg = legEndingAt(swings, lastAt);
+    const size = leg && Math.abs(leg.end.price - leg.start.price);
+    const unit = leg && range[leg.end.index];
+    if (leg && Number.isFinite(unit) && unit > 0 && size >= multiple * unit) return leg;
+  }
+  return null;
+}
+
+function legEndingAt(all, lastAt) {
+  const swings = all.slice(0, lastAt + 1);
   const last = swings.at(-1);
   if (!last) return null;
   let startAt = -1;

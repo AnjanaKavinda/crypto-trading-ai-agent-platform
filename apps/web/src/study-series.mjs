@@ -5,7 +5,7 @@ import { studySettings } from "./indicator-catalog.mjs";
 import { currentLevels } from "./chart-series.mjs";
 import {
   adx, anchoredVwap, anchoredVwapFrom, sessionVwap, donchian, ema, fairValueGaps, ichimoku, keltner, marketStructure, obv, pivotPoints,
-  lastSwingLeg, previousHighLow, relativeVolume, sma, sourceValues, stochRsi, supertrend, swingLiquidity, vwma, wma, wyckoffEvents,
+  lastSwingLeg, majorSwingLeg, MAJOR_SWING_ATR, previousHighLow, relativeVolume, sma, sourceValues, stochRsi, supertrend, swingLiquidity, vwma, wma, wyckoffEvents,
 } from "./indicator-studies.mjs";
 import { fibLevels } from "./chart-drawings.mjs";
 
@@ -143,14 +143,15 @@ export function browserStudy(id, candles, saved = {}, timeframeSeconds = 0) {
   }
   if (id === "auto-fib") {
     // #516: levels of the latest confirmed swing; 0% at the swing end, 100% at its start.
-    const leg = lastSwingLeg(candles, settings.width);
-    if (!leg) return { ...empty, legend: () => "no confirmed swing yet" };
+    const major = settings.swing === "Major";
+    const leg = major ? majorSwingLeg(candles, settings.width) : lastSwingLeg(candles, settings.width);
+    if (!leg) return { ...empty, legend: () => (major ? `no major swing (≥ ${MAJOR_SWING_ATR} × ATR 14) on screen yet` : "no confirmed swing yet") };
     const from = at(candles, leg.start.index);
     const to = at(candles, candles.length - 1);
     const levels = [...fibLevels(leg.start.price, leg.end.price),
       ...(settings.extensions === "on" ? FIB_EXTENSIONS.map((ratio) => ({ ratio, price: leg.end.price + (leg.start.price - leg.end.price) * ratio })) : [])];
     const zone = (ratio) => leg.end.price + (leg.start.price - leg.end.price) * ratio;
-    return { ...empty, legend: (format) => `last swing ${format(leg.start.price)} → ${format(leg.end.price)}`, shapes: [
+    return { ...empty, legend: (format) => `${major ? "major swing" : "last swing"} ${format(leg.start.price)} → ${format(leg.end.price)}`, shapes: [
       ...levels.map(({ ratio, price }) => ({ kind: "level", from, to, price, className: `auto-fib-level${ratio > 1 ? " auto-fib-extension" : ""}`, label: percent(ratio) })),
       ...(settings.zone === "on" ? [{ kind: "box", from: at(candles, leg.end.index), to, top: Math.max(zone(0.618), zone(0.65)), bottom: Math.min(zone(0.618), zone(0.65)),
         className: "auto-fib-zone", label: "61.8–65% zone", labelEnd: true }] : []),

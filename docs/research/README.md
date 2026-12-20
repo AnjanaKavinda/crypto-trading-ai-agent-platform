@@ -2302,3 +2302,34 @@ The rules are the approved text `claude-question:level-failed-aggression-prereg`
 - **Skipped, never guessed:** a day whose previous day's footprint has a GAP minute, or whose baseline has one; a touch whose trigger minute is a GAP is counted as unknown.
 - **Go/no-go:** at least 100 entries and 60 distinct entry dates in each of 2022 and 2023, both coins together. It prints `GO` or `UNDERPOWERED`.
 - **Output:** `research-output/level-failed-aggression/lfa-counts-<hash>.json` and `.md`. Post both on #516.
+
+## Practice-signal targets: `practice-signal-targets-v1` (Lane R, simulation only)
+
+The owner's question: the targets on practice signals feel too far. This study replays **v1's own signal list** on past candles and compares three nearer-target rules with v1's target, after costs, with 2025-01-01 → 2026-11-30 kept unseen until the end. The approved text, and how the build reads the points it leaves open, is [`practice-signal-targets-v1.md`](practice-signal-targets-v1.md) (`claude-question:signal-targets-prereg`, approved as written in `owner-answer:signal-targets-prereg` on #516). The code pins that file's sha256 and refuses to run if it changes. No order path, no key, no account; the signals stay "Practice — not validated".
+
+**Run it only after the order-flow step 0 has finished on the PC** (owner answer). One stage at a time, in this order; each refuses to start unless the one before is on disk and matches. The code must be a clean checkout of `dev`, and the same commit from the freeze to the sealed test.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research signal-targets --stage fetch
+.venv\Scripts\python -m trading_platform_api.research signal-targets --stage counts
+.venv\Scripts\python -m trading_platform_api.research signal-targets --stage development
+.venv\Scripts\python -m trading_platform_api.research signal-targets --stage freeze
+.venv\Scripts\python -m trading_platform_api.research signal-targets --stage sealed --freeze-sha256 <the sha256 the freeze stage printed>
+```
+
+| Stage | What it does | Writes (`research-output/signal-targets/`) | Then |
+|---|---|---|---|
+| `fetch` | Downloads the monthly 1m, 15m, 1h and 4h klines of the ten coins from Binance's public archive (no key) into `research-data/signal-targets/`, checks each file against its `.CHECKSUM`, stores today's price ticks, then checks every candle. A stopped download continues where it stopped | `signal-targets-data.json`, `.md` | If it says **UNAVAILABLE**, stop and post the `.md` on #516 |
+| `counts` | Builds v1's signal list for both windows and counts signals created and entered per setup, timeframe, coin and year. **No trade result is computed or kept.** Finished coins are not redone | `signal-targets-counts.json`, `.md`, `signals/<coin>.json` | Post the `.md` on #516. If it says **UNDERPOWERED** (under 300 entered signals in either window), the study stops |
+| `development` | v1, A, the five B options and the five C options on 2022–2024 only; chooses `k` and the percentile by the fixed recipe; the reach table. Opens no candle from 2025-01-01 on | `signal-targets-development.json`, `.md` | Post the `.md` on #516 |
+| `freeze` | Records `k`, the percentile, every `d`, the code commit and the protocol text's hash, and prints the record's sha256 | `signal-targets-freeze.json` | **Post the sha256 on #516 before the next stage** |
+| `sealed` | v1, A, B and C on the sealed window, **once**: the verdict per rule (BETTER, NOT_WORSE, NOT_SHOWN) | `signal-targets-sealed.json`, `.md`, `signal-targets-sealed.started` | Post the `.md` on #516 |
+
+- **The signals are exactly v1's.** Setups, levels, plan, cost rule, cancel rules, fills and v1's own outcome come from the `practice_signals` code (`rules.find`, `make_plan`, `levels_from`, `volume_profile`, `track`); nothing is re-implemented. The study adds the archive reader, v1's evaluation run over history (setups S1, S2, S3, each long then short, the last 200 closed candles, one open signal per coin, timeframe and side), and one exit walker for the three rules. Given v1's own target, that walker must give exactly the exit, price and R of v1's tracker; every stage checks this on every signal and stops if it ever differs.
+- **Rules.** A: half is closed at the first in-the-way level at least 0.5R from the entry (else at 1R), the stop moves to the entry price, the rest runs to the v1 target. B: the v1 target, but no farther than `k` × ATR. C: entry + `d` × R, `d` being a percentile of how far price went in past signals of the same setup and timeframe. Every rule is applied to the same signals, so each signal gives a matched pair.
+- **Verdicts (sealed window only).** Bootstrap over ISO weeks of entry, seed 20261220. BETTER: lower bound of the average difference above zero at 5% / 65, average difference above zero at 1.5× costs, and deepest run-down at most 1.25× v1's. NOT_WORSE: lower bound above −0.10R at 5% / 3 and average difference at 1.5× costs above −0.10R. Otherwise NOT_SHOWN.
+- **Fail closed.** A missing file, a failed checksum, a bad row or a missing candle in any file makes the study **UNAVAILABLE**: no later stage starts and nothing is computed. A sample minimum that is missed makes it **UNDERPOWERED**.
+- **The sealed test is read once.** It needs the freeze record, the sha256 that was posted and the frozen commit, writes `signal-targets-sealed.started` before it reads any sealed outcome, and refuses to start again while that file exists. **If it is interrupted, do not delete that file: report on #516.**
+- **Trial ledger.** No stage changes it. Rows A, B and C are added by a separate PR when the sealed result exists (or when the study stops UNDERPOWERED).
+- **Size and time (estimates, not measured on real data).** About 2,240 small files and 1.5–2 GB on disk. `fetch` is mostly download time; `counts` is the long stage, probably one to three hours; the others take minutes. One coin is held at a time (its 15m, 1h and 4h candles, and at most three months of 1m candles), which should stay well under 1 GB of memory.
+- **Reports** open with a plain-words summary. The reach table describes 2022–2024 only: on a card it must read "in past data", and a cell with fewer than 30 signals reads "too few".

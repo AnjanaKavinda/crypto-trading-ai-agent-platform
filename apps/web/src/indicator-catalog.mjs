@@ -52,7 +52,10 @@ export const STUDY_PARAMS = Object.freeze({
   // #516 owner design (fib-wyckoff): hints drawn from the candles on screen, off by default.
   "auto-fib": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 },
     { key: "zone", label: "61.8–65% zone", type: "select", default: "on", options: ["on", "off"] },
-    { key: "extensions", label: "Extensions 127.2 / 161.8", type: "select", default: "off", options: ["off", "on"] }],
+    { key: "extensions", label: "Extensions 127.2 / 161.8", type: "select", default: "off", options: ["off", "on"] },
+    // #516 owner-answer:auto-fib-major-swing: Major = the latest swing of at least 5 × ATR(14), same swing rule.
+    { key: "swing", label: "Swing", type: "select", default: "Recent", options: ["Recent", "Major"],
+      hint: "Recent: the latest confirmed swing. Major: the latest confirmed swing (same swing rule) at least 5 × ATR(14) in size; none on screen: nothing drawn." }],
   wyckoff: [{ key: "sensitivity", label: "Sensitivity", type: "select", default: "normal", options: ["low", "normal", "high"] },
     { key: "phases", label: "Show phases", type: "select", default: "on", options: ["on", "off"] }],
 });

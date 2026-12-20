@@ -1,0 +1,982 @@
+"""``practice-signal-targets-v1``: the stages and their reports.
+
+``fetch`` -> ``counts`` -> ``development`` -> ``freeze`` -> ``sealed``, each a
+separate command, each refusing to start unless the one before it is on disk
+and matches (same data, same protocol text; the sealed test also the same code
+commit as the freeze, and the sha256 that was posted). Rules and measures are
+in ``signal_targets``; this module only orders the work and writes reports.
+
+What each stage may read:
+
+- ``counts`` builds v1's signal list for both windows and keeps, per signal,
+  only whether and where it was entered. No exit and no R is kept or reported.
+- ``development`` opens no candle from 2025-01-01 on.
+- ``sealed`` writes its marker before it reads an outcome, and never starts
+  again once that marker exists.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from statistics import median
+from typing import Any
+
+from trading_platform_api.practice_signals import rules
+from trading_platform_api.research import signal_targets as st
+from trading_platform_api.research.signal_targets import (
+    Signal,
+    TargetsError,
+    Unavailable,
+    Walk,
+)
+
+PREFIX = "signal-targets"
+MARKER = f"{PREFIX}-sealed.started"
+Say = Callable[[str], None]
+Number = Decimal | None
+
+
+def quiet(_: str) -> None:
+    return None
+
+
+# ---- files --------------------------------------------------------------------------
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write_json(path: Path, document: Mapping[str, Any]) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(document, indent=1, sort_keys=True) + "\n"
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def read_json(path: Path, what: str) -> dict[str, Any]:
+    try:
+        found = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TargetsError(f"{what} is not on disk or not readable: {exc}") from None
+    if not isinstance(found, dict):
+        raise TargetsError(f"{what} is not a JSON object")
+    return found
+
+
+def write_report(out: Path, stage: str, report: dict[str, Any], text: str) -> str:
+    digest = write_json(out / f"{PREFIX}-{stage}.json", report)
+    (out / f"{PREFIX}-{stage}.md").write_text(text, encoding="utf-8", newline="\n")
+    return digest
+
+
+def header(stage: str, commit: str, manifest: Mapping[str, str]) -> dict[str, Any]:
+    return {
+        "study": st.STUDY_ID,
+        "label": st.LABEL,
+        "stage": stage,
+        "code_commit": commit,
+        "protocol_sha256": st.PROTOCOL_SHA256,
+        "pre_registration": st.PREREG,
+        "owner_answer": st.OWNER_ANSWER,
+        "manifest_sha256": st.manifest_sha256(manifest),
+    }
+
+
+def earlier(out: Path, stage: str, manifest: Mapping[str, str]) -> dict[str, Any]:
+    """An earlier stage's report, made from the same data and protocol text."""
+    report = read_json(out / f"{PREFIX}-{stage}.json", f"the {stage} report")
+    if report.get("protocol_sha256") != st.PROTOCOL_SHA256:
+        raise TargetsError(f"the {stage} report was made under another protocol text")
+    if report.get("manifest_sha256") != st.manifest_sha256(manifest):
+        raise TargetsError(f"the {stage} report was made from other data files")
+    if report.get("status") != "OK":
+        raise TargetsError(f"the {stage} stage ended {report.get('status')}: stop")
+    return report
+
+
+# ---- numbers as text ----------------------------------------------------------------
+
+
+def num(value: Number, places: int = 4) -> str | None:
+    return None if value is None else format(round(value, places) + 0, "f")
+
+
+def span(window: str) -> str:
+    first, last = st.WINDOWS[window]
+    return f"{first} to {last}"
+
+
+def show(value: str | None, unit: str = "") -> str:
+    return "n/a" if value is None else f"{value}{unit}"
+
+
+def share(hits: int, n: int) -> dict[str, Any]:
+    """A share with its 95 % range, in percent."""
+    if n == 0:
+        return {"n": 0, "percent": None, "range": None}
+    low, high = st.wilson(hits, n)
+    return {
+        "n": n,
+        "percent": num(Decimal(100 * hits) / n, 1),
+        "range": [num(low, 1), num(high, 1)],
+    }
+
+
+# ---- stage 0: fetch -----------------------------------------------------------------
+
+
+def fetch_ticks() -> dict[str, Decimal]:
+    """Today's price tick per coin, from the keyless exchange-information
+    endpoint, through v1's own reader."""
+    import asyncio
+
+    from trading_platform_api.practice_signals.engine import BinanceKlines, SourceError
+
+    async def read() -> dict[str, Decimal]:
+        source = BinanceKlines()
+        return {coin: await source.tick(coin) for coin in st.COINS}
+
+    try:
+        return asyncio.run(read())
+    except SourceError as exc:
+        raise TargetsError(f"the price ticks could not be read: {exc}") from None
+
+
+def run_fetch(
+    data: Path,
+    out: Path,
+    commit: str,
+    fetch: st.Fetch,
+    ticks: Callable[[], Mapping[str, Decimal]] = fetch_ticks,
+    say: Say = quiet,
+) -> dict[str, Any]:
+    """Download every month file, then check every candle of every file. Any
+    missing file, failed checksum, bad row or gap makes the status UNAVAILABLE."""
+    data.mkdir(parents=True, exist_ok=True)
+    if not (data / "ticks.json").is_file():
+        found = {coin: st._text(tick) for coin, tick in ticks().items()}
+        write_json(data / "ticks.json", found)
+    problems: list[str] = []
+    try:
+        st.read_ticks(data)
+        for coin in st.COINS:
+            say(f"download {coin}")
+            st.download(data, fetch, [coin])
+    except Unavailable as exc:
+        problems.append(str(exc))
+    manifest = st.read_manifest(data)
+    candles = 0
+    if not problems:
+        for coin in st.COINS:
+            archive = st.Archive(data, coin, keep_months=1)
+            for interval in st.INTERVALS:
+                for month in st.months(coin):
+                    try:
+                        candles += len(archive.month(interval, month))
+                    except Unavailable as exc:
+                        problems.append(str(exc))
+            say(f"checked {coin}")
+    report = header("data", commit, manifest) | {
+        "status": "UNAVAILABLE" if problems else "OK",
+        "problems": problems,
+        "files": len(manifest),
+        "candles_checked": candles,
+        "ticks": json.loads((data / "ticks.json").read_text("utf-8")),
+        "archive": st.ARCHIVE,
+    }
+    lines = [
+        f"# {st.STUDY_ID}: data check",
+        "",
+        f"_{st.LABEL}_",
+        "",
+        f"**Status: {report['status']}.** {len(manifest)} files, "
+        f"{candles:,} candles checked (1m, 15m, 1h, 4h; ten coins).",
+        "",
+    ]
+    if problems:
+        lines += [
+            "The data fails its checks, so the study is UNAVAILABLE and no later "
+            "stage will start. Nothing was computed. Problems:",
+            "",
+            *[f"- {problem}" for problem in problems],
+            "",
+        ]
+    else:
+        lines += ["Every file matches its checksum and no candle is missing.", ""]
+    write_report(out, "data", report, "\n".join(lines))
+    return report
+
+
+# ---- stage 1: counts ----------------------------------------------------------------
+
+GROUPS = ("setup", "timeframe", "coin", "year")
+
+
+def group_of(signal: Signal, by: str) -> str:
+    if by == "year":
+        return str(signal.closed_at.year)
+    return str(getattr(signal, by))
+
+
+def load_signals(out: Path, counts: Mapping[str, Any], coin: str) -> list[Signal]:
+    path = out / "signals" / f"{coin}.json"
+    if not path.is_file() or sha256(path) != counts["signal_files"].get(coin):
+        raise TargetsError(f"{coin}: not the signal list the counts stage wrote")
+    return [Signal.from_json(item) for item in read_json(path, coin)["signals"]]
+
+
+def count_table(signals: Iterable[Signal]) -> dict[str, Any]:
+    table: dict[str, Any] = {
+        window: {"created": 0, "triggered": 0, "by": {by: {} for by in GROUPS}}
+        for window in st.WINDOWS
+    }
+    for signal in signals:
+        if signal.kind != "v1" or not signal.window:
+            continue
+        entered = int(signal.state == "TRIGGERED")
+        cell = table[signal.window]
+        cell["created"] += 1
+        cell["triggered"] += entered
+        for by in GROUPS:
+            row = cell["by"][by].setdefault(
+                group_of(signal, by), {"created": 0, "triggered": 0}
+            )
+            row["created"] += 1
+            row["triggered"] += entered
+    return table
+
+
+def run_counts(data: Path, out: Path, commit: str, say: Say = quiet) -> dict[str, Any]:
+    """Step 1: v1's signal list for both windows; created and triggered
+    counts; the 300 / 300 go/no-go. No outcome is computed or kept."""
+    manifest = st.read_manifest(data)
+    earlier(out, "data", manifest)
+    ticks = st.read_ticks(data)
+    stamp = header("signals", commit, manifest)
+    files: dict[str, str] = {}
+    skipped: dict[str, dict[str, int]] = {}
+    signals: list[Signal] = []
+    for coin in st.COINS:
+        path = out / "signals" / f"{coin}.json"
+        stored = read_json(path, coin) if path.is_file() else {}
+        if {k: stored.get(k) for k in stamp} != stamp:  # resume: redo only if stale
+            say(f"signals {coin}")
+            found, not_made = st.coin_signals(st.Archive(data, coin), ticks[coin], say)
+            stored = stamp | {
+                "coin": coin,
+                "tick": st._text(ticks[coin]),
+                "not_made": dict(sorted(not_made.items())),
+                "signals": [signal.to_json() for signal in found],
+            }
+            write_json(path, stored)
+        files[coin] = sha256(path)
+        skipped[coin] = stored["not_made"]
+        signals += [Signal.from_json(item) for item in stored["signals"]]
+    table = count_table(signals)
+    go = all(table[w]["triggered"] >= st.MIN_TRIGGERED for w in st.WINDOWS)
+    report = header("counts", commit, manifest) | {
+        "status": "OK" if go else "UNDERPOWERED",
+        "minimum_triggered": st.MIN_TRIGGERED,
+        "windows": table,
+        "not_made": skipped,
+        "no_target_signals": sum(s.kind == "no_target" for s in signals),
+        "in_no_window": sum(s.kind == "v1" and not s.window for s in signals),
+        "signal_files": files,
+    }
+    write_report(out, "counts", report, counts_markdown(report))
+    return report
+
+
+def counts_markdown(report: Mapping[str, Any]) -> str:
+    table = report["windows"]
+    dev, sealed = table["development"], table["sealed"]
+    go = report["status"] == "OK"
+    lines = [
+        f"# {st.STUDY_ID}: step 1, counts",
+        "",
+        f"_{st.LABEL}_",
+        "",
+        "## In plain words",
+        "",
+        f"- v1 would have made **{dev['created']:,}** signals in the development "
+        f"window ({span('development')}), of which **{dev['triggered']:,}** were "
+        f"entered, and **{sealed['created']:,}** in the sealed window "
+        f"({span('sealed')}), of which **{sealed['triggered']:,}** were entered.",
+        f"- The study needs at least {report['minimum_triggered']} entered signals in "
+        "each period. "
+        + (
+            "**Both have enough, so the study goes on** to the development step."
+            if go
+            else "**That is not met, so the study stops here as UNDERPOWERED.** "
+            "Nothing else is run."
+        ),
+        "- No result of any trade was computed or kept in this step.",
+        "",
+    ]
+    for window in st.WINDOWS:
+        title = span(window)
+        for by in GROUPS:
+            rows = table[window]["by"][by]
+            lines += [
+                f"## {window.capitalize()} window ({title}), by {by}",
+                "",
+                f"| {by} | created | entered |",
+                "|---|---|---|",
+                *[
+                    f"| {name} | {row['created']:,} | {row['triggered']:,} |"
+                    for name, row in sorted(rows.items())
+                ],
+                "",
+            ]
+    lines += [
+        "## Setups that did not become a signal (all coins, both windows and between)",
+        "",
+        "| reason | count |",
+        "|---|---|",
+    ]
+    totals: dict[str, int] = {}
+    for per_coin in report["not_made"].values():
+        for reason, count in per_coin.items():
+            totals[reason] = totals.get(reason, 0) + count
+    lines += [f"| {reason} | {count:,} |" for reason, count in sorted(totals.items())]
+    lines += [
+        "",
+        f"Signals in neither window (too close to a window's end): "
+        f"{report['in_no_window']:,}. Setups v1 skipped for want of a 1.5R to 5R "
+        f"level, kept for information: {report['no_target_signals']:,}.",
+        "",
+        f"Code `{report['code_commit']}`; data manifest `{report['manifest_sha256']}`.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# ---- outcomes -----------------------------------------------------------------------
+
+Targets = Mapping[str, tuple[Decimal | None, Decimal | None]]
+
+
+@dataclass(frozen=True, slots=True)
+class Row:
+    signal: Signal
+    walks: Mapping[str, Walk]
+
+    def r(self, rule: str, times: Decimal = Decimal(1)) -> Decimal:
+        return self.walks[rule].r_after_costs(self.signal, times)
+
+
+def order(rows: Iterable[Row]) -> list[Row]:
+    """Entry order; ties by coin, timeframe, setup, side."""
+
+    def key(row: Row) -> tuple[Any, ...]:
+        s = row.signal
+        return (s.entry_at, s.coin, s.timeframe, s.setup, s.side)
+
+    return sorted(rows, key=key)
+
+
+def walks_for(archive: st.Archive, signal: Signal, targets: Targets) -> dict[str, Walk]:
+    """The signal's exits under each named target, from its 1m candles. For a
+    v1 signal, v1's own tracker is run first and the exit walker must agree."""
+    minutes = list(
+        archive.minutes_from(signal.closed_at + rules.MINUTE, signal.latest_exit())
+    )
+    if signal.kind == "v1":
+        st.v1_outcome(signal, minutes)
+    return {
+        name: st.walk(signal, minutes, target, first)
+        for name, (target, first) in targets.items()
+    }
+
+
+def b_name(k: Decimal) -> str:
+    return f"B k={k}"
+
+
+def c_name(percent: int) -> str:
+    return f"C p{percent}"
+
+
+def measures(rows: Sequence[Row], rule: str, times: Decimal = Decimal(1)) -> dict:
+    """Section 5, for one rule on rows in entry order."""
+    n = len(rows)
+    if n == 0:
+        return {"n": 0}
+    values = [row.r(rule, times) for row in rows]
+    walks = [row.walks[rule] for row in rows]
+    spread = st.plain_range(values)
+    return {
+        "n": n,
+        "average_r": num(st.mean(values)),
+        "average_r_range": spread and [num(spread[0]), num(spread[1])],
+        "win": share(sum(v > 0 for v in values), n),
+        "ended_by": {
+            reason.lower(): num(
+                Decimal(100 * sum(w.reason == reason for w in walks)) / n, 1
+            )
+            for reason in ("TARGET", "STOP", "TIME_EXIT")
+        },
+        "half_closed_percent": num(
+            Decimal(100 * sum(w.half_closed for w in walks)) / n, 1
+        ),
+        "median_minutes": int(
+            median(
+                w.minutes_in_trade(r.signal) for w, r in zip(walks, rows, strict=True)
+            )
+        ),
+        "deepest_run_down_r": num(st.run_down(values)),
+        "longest_losing_run": st.losing_run(values),
+    }
+
+
+def by_group(rows: Sequence[Row], names: Sequence[str], minimum: int = 0) -> dict:
+    """Section 5's tables: each rule by setup, timeframe, coin and year."""
+    table: dict[str, Any] = {}
+    for by in GROUPS:
+        groups: dict[str, list[Row]] = {}
+        for row in rows:
+            groups.setdefault(group_of(row.signal, by), []).append(row)
+        table[by] = {
+            group: (
+                {"n": len(found), "too_few": True}
+                if by == "setup" and len(found) < minimum
+                else {name: measures(found, name) for name in names}
+            )
+            for group, found in sorted(groups.items())
+        }
+    return table
+
+
+# ---- stage 2: development -----------------------------------------------------------
+
+
+def choose(options: Sequence[tuple[str, Decimal]]) -> str:
+    """The fixed recipe: the highest average R after costs; a tie goes to the
+    nearer target, which is the earlier option."""
+    best = max(value for _, value in options)
+    return next(name for name, value in options if value == best)
+
+
+def bucket(distance: Decimal) -> str | None:
+    edges = st.REACH_BUCKETS
+    for low, high in zip(edges, edges[1:], strict=False):
+        if low <= distance < high or (high == edges[-1] and distance == high):
+            return f"{low}-{high}R"
+    return None
+
+
+def reach_table(rows: Sequence[Row]) -> dict[str, Any]:
+    """Section 9: how often price reached a level before the stop and the
+    time exit, with no target in place. Development signals only."""
+    cells: dict[tuple[str, str, str], list[int]] = {}
+    for row in rows:
+        signal, free = row.signal, row.walks["free"]
+        levels = [("in the way", n, p) for n, p in signal.in_the_way]
+        if signal.target is not None:
+            levels.append(("v1 target", signal.target_name, signal.target))
+        for role, name, price in levels:
+            reached = free.best is not None and signal.sign * (free.best - price) >= 0
+            distance = signal.sign * (price - signal.entry) / signal.risk
+            where = f"{signal.setup} {signal.timeframe}"
+            for column in ("all", bucket(distance)):
+                if column is not None:
+                    cell = cells.setdefault((where, f"{name} ({role})", column), [0, 0])
+                    cell[0] += 1
+                    cell[1] += int(reached)
+    table: dict[str, Any] = {}
+    for (where, level, column), (n, hits) in sorted(cells.items()):
+        entry = {"n": n, "too_few": True} if n < st.REACH_MIN else share(hits, n)
+        table.setdefault(where, {}).setdefault(level, {})[column] = entry
+    return table
+
+
+def run_development(
+    data: Path, out: Path, commit: str, say: Say = quiet
+) -> dict[str, Any]:
+    """Step 2: v1, A, the five B and the five C options on development signals
+    only; ``k`` and the percentile by the fixed recipe; the reach table."""
+    manifest = st.read_manifest(data)
+    earlier(out, "data", manifest)
+    counts = earlier(out, "counts", manifest)
+    ticks = st.read_ticks(data)
+    limit = st.utc(st.SEALED[0])
+    coins = [coin for coin in st.COINS if coin != st.XAU]
+    chosen: dict[str, list[Signal]] = {}
+    for coin in coins:
+        chosen[coin] = [
+            s
+            for s in load_signals(out, counts, coin)
+            if s.kind == "v1" and s.window == "development" and s.state == "TRIGGERED"
+        ]
+    rows: list[Row] = []
+    for coin in coins:
+        say(f"development {coin}: v1, A, B")
+        archive, tick = st.Archive(data, coin, last=limit), ticks[coin]
+        for signal in chosen[coin]:
+            targets: dict[str, tuple[Decimal | None, Decimal | None]] = {
+                "v1": (signal.target, None),
+                "free": (None, None),
+                "A": (signal.target, st.first_target(signal, tick)),
+            }
+            for k in st.B_OPTIONS:
+                targets[b_name(k)] = (st.b_target(signal, k, tick), None)
+            rows.append(Row(signal, walks_for(archive, signal, targets)))
+    moves: dict[tuple[str, str], list[Decimal]] = {}
+    for row in rows:
+        cell = (row.signal.setup, row.signal.timeframe)
+        moves.setdefault(cell, []).append(
+            st.favourable_move(row.signal, row.walks["free"])
+        )
+    tables = {percent: st.distances(moves, percent) for percent in st.C_OPTIONS}
+    with_c: list[Row] = []
+    at = 0
+    for coin in coins:
+        say(f"development {coin}: C")
+        archive, tick = st.Archive(data, coin, last=limit), ticks[coin]
+        for signal in chosen[coin]:
+            where = f"{signal.setup} {signal.timeframe}"
+            targets = {
+                c_name(p): (
+                    st.c_target(signal, Decimal(tables[p][where]["d"]), tick),
+                    None,
+                )
+                for p in st.C_OPTIONS
+            }
+            walks = dict(rows[at].walks) | walks_for(archive, signal, targets)
+            with_c.append(Row(signal, walks))
+            at += 1
+    rows = order(with_c)
+    b_names = [b_name(k) for k in st.B_OPTIONS]
+    c_names = [c_name(p) for p in st.C_OPTIONS]
+    names = ["v1", "A", *b_names, *c_names]
+    pooled = {name: measures(rows, name) for name in names}
+    best_b = choose([(n, st.mean([r.r(n) for r in rows])) for n in b_names])
+    best_c = choose([(n, st.mean([r.r(n) for r in rows])) for n in c_names])
+    k = st.B_OPTIONS[b_names.index(best_b)]
+    percent = st.C_OPTIONS[c_names.index(best_c)]
+    report = header("development", commit, manifest) | {
+        "status": "OK",
+        "window": [str(day) for day in st.DEVELOPMENT],
+        "signals": len(rows),
+        "rules": pooled,
+        "chosen": {"k": str(k), "percentile": percent, "d": tables[percent]},
+        "d_by_percentile": {str(p): tables[p] for p in st.C_OPTIONS},
+        "tables": by_group(rows, ["v1", "A", best_b, best_c]),
+        "reach": reach_table(rows),
+        "reach_note": "Descriptions of the development window ('in past data'); not a forecast.",
+    }
+    write_report(out, "development", report, development_markdown(report))
+    return report
+
+
+RULE_HEAD = (
+    "| rule | signals | average R after costs (95% range) | wins | by target | "
+    "by stop | by time | median time in trade | deepest run-down | longest losing run |"
+)
+
+
+def rule_line(name: str, m: Mapping[str, Any]) -> str:
+    if not m.get("n"):
+        return f"| {name} | 0 | | | | | | | | |"
+    low, high = m["average_r_range"] or (None, None)
+    ended = m["ended_by"]
+    spent = m["median_minutes"]
+    time = f"{spent} min" if spent < 120 else f"{num(Decimal(spent) / 60, 1)} h"
+    return (
+        f"| {name} | {m['n']:,} | {m['average_r']}R ({show(low)} to {show(high)}) | "
+        f"{m['win']['percent']}% | {ended['target']}% | {ended['stop']}% | "
+        f"{ended['time_exit']}% | {time} | {m['deepest_run_down_r']}R | "
+        f"{m['longest_losing_run']} |"
+    )
+
+
+def group_tables(tables: Mapping[str, Any], names: Sequence[str]) -> list[str]:
+    lines: list[str] = []
+    for by in GROUPS:
+        lines += [f"### By {by}", "", f"| {by} {RULE_HEAD}", "|---" * 11 + "|"]
+        for group, found in tables[by].items():
+            if found.get("too_few"):
+                lines.append(
+                    f"| {group} | all | too few to judge (n={found['n']}) |" + " |" * 8
+                )
+                continue
+            for name in names:
+                lines.append(f"| {group} {rule_line(name, found[name])}")
+        lines.append("")
+    return lines
+
+
+def reach_cell(cell: Mapping[str, Any] | None) -> str:
+    if cell is None:
+        return ""
+    if cell.get("too_few"):
+        return f"too few (n={cell['n']})"
+    low, high = cell["range"]
+    return f"{cell['percent']}% ({low} to {high}), n={cell['n']}"
+
+
+def development_markdown(report: Mapping[str, Any]) -> str:
+    chosen, pooled = report["chosen"], report["rules"]
+    b, c = f"B k={chosen['k']}", f"C p{chosen['percentile']}"
+    lines = [
+        f"# {st.STUDY_ID}: step 2, development ({span('development')})",
+        "",
+        f"_{st.LABEL}_",
+        "",
+        "## In plain words",
+        "",
+        f"- {report['signals']:,} entered v1 signals from the development window "
+        "(nine coins; gold has no data in these years) were replayed under each "
+        "target rule.",
+        f"- By the fixed recipe, rule B uses **k = {chosen['k']}** × ATR and rule C "
+        f"uses the **{chosen['percentile']}th percentile** of how far price went.",
+        f"- Average result per trade after costs in these years: v1 "
+        f"{pooled['v1']['average_r']}R, A {pooled['A']['average_r']}R, "
+        f"B {pooled[b]['average_r']}R, C {pooled[c]['average_r']}R.",
+        "- **This is not a verdict.** These years were used to choose k and the "
+        "percentile, so they flatter the chosen options. Only the sealed test counts.",
+        "- Next: the freeze (step 3), then the sealed test (step 4), read once.",
+        "",
+        "## Every rule and option, all development signals together",
+        "",
+        RULE_HEAD,
+        "|---" * 10 + "|",
+        *[rule_line(name, m) for name, m in pooled.items()],
+        "",
+        "## Rule C: the distance `d` (in R) for each setup and timeframe",
+        "",
+        "| setup and timeframe | development signals | taken from | d |",
+        "|---|---|---|---|",
+        *[
+            f"| {where} | {cell['signals']} | {cell['from']} | {cell['d']} |"
+            for where, cell in chosen["d"].items()
+        ],
+        "",
+        "## v1, A and the chosen B and C",
+        "",
+        *group_tables(report["tables"], ["v1", "A", b, c]),
+        f"## Reach table (in past data, {span('development')}; not a forecast)",
+        "",
+        "Share of entered signals where price reached the level before the stop and "
+        "before the time exit, with its 95% range. A cell with fewer than "
+        f'{st.REACH_MIN} signals reads "too few".',
+        "",
+    ]
+    columns = [
+        "all",
+        *[
+            f"{a}-{b}R"
+            for a, b in zip(st.REACH_BUCKETS, st.REACH_BUCKETS[1:], strict=False)
+        ],
+    ]
+    for where, levels in report["reach"].items():
+        lines += [
+            f"### {where}",
+            "",
+            "| level (role) | any distance | " + " | ".join(columns[1:]) + " |",
+            "|---" * (len(columns) + 1) + "|",
+            *[
+                f"| {level} | "
+                + " | ".join(reach_cell(cells.get(c)) for c in columns)
+                + " |"
+                for level, cells in levels.items()
+            ],
+            "",
+        ]
+    lines += [
+        f"Code `{report['code_commit']}`; data manifest `{report['manifest_sha256']}`.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# ---- stage 3: freeze ----------------------------------------------------------------
+
+
+def run_freeze(data: Path, out: Path, commit: str) -> tuple[dict[str, Any], str]:
+    """Step 3: the choices, the code commit and the protocol text's hash, in
+    one file whose sha256 is posted before the sealed test."""
+    manifest = st.read_manifest(data)
+    development = earlier(out, "development", manifest)
+    if (out / MARKER).exists():
+        raise TargetsError("the sealed test has already been started")
+    record = header("freeze", commit, manifest) | {
+        "status": "OK",
+        "k": development["chosen"]["k"],
+        "percentile": development["chosen"]["percentile"],
+        "d": {where: cell["d"] for where, cell in development["chosen"]["d"].items()},
+        "development_report_sha256": sha256(out / f"{PREFIX}-development.json"),
+        "counts_report_sha256": sha256(out / f"{PREFIX}-counts.json"),
+        "seed": st.SEED,
+    }
+    path = out / f"{PREFIX}-freeze.json"
+    if path.is_file() and read_json(path, "the freeze record") != record:
+        raise TargetsError("a different freeze record is already on disk: stop")
+    return record, write_json(path, record)
+
+
+# ---- stage 4: the sealed test -------------------------------------------------------
+
+
+def judge(rows: Sequence[Row], rule: str) -> dict[str, Any]:
+    """Section 7 for one rule: the matched difference D against v1."""
+    weeks: dict[tuple[int, int], list[Decimal]] = {}
+    differences = []
+    for row in rows:
+        assert row.signal.entry_at is not None
+        d = row.r(rule) - row.r("v1")
+        differences.append(d)
+        weeks.setdefault(st.week_of(row.signal.entry_at), []).append(d)
+    dearer = st.mean(
+        [
+            row.r(rule, st.COST_RUNS["x1_5"]) - row.r("v1", st.COST_RUNS["x1_5"])
+            for row in rows
+        ]
+    )
+    lower_better = st.week_lower_bound(weeks, Decimal("0.05") / st.BETTER_TRIALS)
+    lower_not_worse = st.week_lower_bound(weeks, Decimal("0.05") / st.NOT_WORSE_TRIALS)
+    rule_down = st.run_down([row.r(rule) for row in rows])
+    v1_down = st.run_down([row.r("v1") for row in rows])
+    found = st.verdict(
+        lower_better=lower_better,
+        lower_not_worse=lower_not_worse,
+        mean_d_dearer=dearer,
+        run_down_rule=rule_down,
+        run_down_v1=v1_down,
+    )
+    spread = st.plain_range(differences)
+    return found | {
+        "signals": len(rows),
+        "weeks": len(weeks),
+        "average_d": num(st.mean(differences)),
+        "average_d_range": spread and [num(spread[0]), num(spread[1])],
+        "lower_bound_5pct_over_65": num(lower_better),
+        "lower_bound_5pct_over_3": num(lower_not_worse),
+        "average_d_at_1_5x_costs": num(dearer),
+        "deepest_run_down_r": num(rule_down),
+        "v1_deepest_run_down_r": num(v1_down),
+    }
+
+
+def setup_statements(rows: Sequence[Row]) -> dict[str, Any]:
+    """Average D per setup, where the setup has at least 100 sealed signals."""
+    table: dict[str, Any] = {}
+    for setup in rules.SETUPS:
+        found = [row for row in rows if row.signal.setup == setup]
+        if len(found) < st.SETUP_MIN:
+            table[setup] = {"n": len(found), "too_few": True}
+            continue
+        table[setup] = {"n": len(found)}
+        for rule in st.RULES:
+            ds = [row.r(rule) - row.r("v1") for row in found]
+            spread = st.plain_range(ds)
+            table[setup][rule] = {
+                "average_d": num(st.mean(ds)),
+                "range": spread and [num(spread[0]), num(spread[1])],
+            }
+    return table
+
+
+def v2_statement(verdicts: Mapping[str, Mapping[str, Any]]) -> str:
+    """Section 8, as a statement; this study changes nothing itself."""
+    better = [r for r in st.RULES if verdicts[r]["verdict"] == "BETTER"]
+    fine = [r for r in st.RULES if verdicts[r]["verdict"] == "NOT_WORSE"]
+    if better:
+        top = max(better, key=lambda r: Decimal(verdicts[r]["average_d"]))
+        return f"Rule {top} is BETTER with the largest average D: by section 8 it becomes practice signals v2."
+    if fine:
+        return (
+            f"No rule is BETTER. NOT_WORSE: {', '.join(fine)}. No automatic change; "
+            'the owner may adopt one for comfort, and its card then says "Target '
+            'rule chosen for comfort. Not shown to earn more than v1."'
+        )
+    return "No rule is BETTER or NOT_WORSE: no change. v1 stays."
+
+
+def run_sealed(
+    data: Path, out: Path, commit: str, posted_sha256: str, say: Say = quiet
+) -> dict[str, Any]:
+    """Step 4: v1, A, B and C on the sealed window, once."""
+    manifest = st.read_manifest(data)
+    earlier(out, "data", manifest)
+    counts = earlier(out, "counts", manifest)
+    path = out / f"{PREFIX}-freeze.json"
+    freeze = earlier(out, "freeze", manifest)
+    if sha256(path) != posted_sha256.strip().lower():
+        raise TargetsError("the freeze record is not the one whose sha256 was posted")
+    if freeze["code_commit"] != commit:
+        raise TargetsError("the code is not the commit that was frozen")
+    if freeze["counts_report_sha256"] != sha256(out / f"{PREFIX}-counts.json"):
+        raise TargetsError("the counts report changed after the freeze")
+    marker = out / MARKER
+    try:
+        with marker.open("x", encoding="utf-8") as handle:
+            handle.write(f"sealed test started; freeze sha256 {posted_sha256}\n")
+    except FileExistsError:
+        raise TargetsError(
+            "the sealed test was already started; it is read once. Do not delete "
+            f"{MARKER}: report on #516"
+        ) from None
+    ticks = st.read_ticks(data)
+    k, percent = Decimal(freeze["k"]), int(freeze["percentile"])
+    rows: list[Row] = []
+    extra: list[Row] = []
+    for coin in st.COINS:
+        say(f"sealed {coin}")
+        archive, tick = st.Archive(data, coin), ticks[coin]
+        for signal in load_signals(out, counts, coin):
+            if signal.window != "sealed" or signal.state != "TRIGGERED":
+                continue
+            d = Decimal(freeze["d"][f"{signal.setup} {signal.timeframe}"])
+            targets: dict[str, tuple[Decimal | None, Decimal | None]] = {
+                "B": (st.b_target(signal, k, tick), None),
+                "C": (st.c_target(signal, d, tick), None),
+            }
+            if signal.kind == "v1":
+                targets["v1"] = (signal.target, None)
+                targets["A"] = (signal.target, st.first_target(signal, tick))
+            row = Row(signal, walks_for(archive, signal, targets))
+            (rows if signal.kind == "v1" else extra).append(row)
+    rows, extra = order(rows), order(extra)
+    if len(rows) < st.MIN_TRIGGERED:
+        raise TargetsError("fewer sealed signals than the counts stage reported")
+    names = ["v1", *st.RULES]
+    verdicts = {rule: judge(rows, rule) for rule in st.RULES}
+    gold = [row for row in rows if row.signal.coin == st.XAU]
+    report = header("sealed", commit, manifest) | {
+        "status": "OK",
+        "window": [str(day) for day in st.SEALED],
+        "freeze_sha256": sha256(path),
+        "k": freeze["k"],
+        "percentile": percent,
+        "signals": len(rows),
+        "verdicts": verdicts,
+        "v2": v2_statement(verdicts),
+        "rules": {name: measures(rows, name) for name in names},
+        "rules_at_1_5x_costs": {
+            name: measures(rows, name, st.COST_RUNS["x1_5"]) for name in names
+        },
+        "per_setup_d": setup_statements(rows),
+        "tables": by_group(rows, names, st.SETUP_MIN),
+        "xauusdt": {name: measures(gold, name) for name in names},
+        "no_target_information_only": {
+            name: measures(extra, name) for name in ("B", "C")
+        },
+        "ledger_note": "Not changed by this run. Rows A, B, C are added in a separate PR.",
+    }
+    write_report(out, "sealed", report, sealed_markdown(report))
+    return report
+
+
+WORDS = {
+    "BETTER": "BETTER: it earned more per trade than v1 on unseen data, at the full bar",
+    "NOT_WORSE": "NOT WORSE: no proof it earns more, but shown not to earn meaningfully less",
+    "NOT_SHOWN": "NOT SHOWN: neither better nor shown to be no worse",
+}
+
+
+def sealed_markdown(report: Mapping[str, Any]) -> str:
+    verdicts, pooled = report["verdicts"], report["rules"]
+    names = ["v1", *st.RULES]
+    lines = [
+        f"# {st.STUDY_ID}: step 4, the sealed test ({span('sealed')})",
+        "",
+        f"_{st.LABEL}_",
+        "",
+        "## In plain words",
+        "",
+        f"- {report['signals']:,} entered v1 signals from the unseen period were "
+        f"replayed under each rule (B with k = {report['k']}, C with the "
+        f"{report['percentile']}th percentile, both fixed beforehand).",
+        *[
+            f"- **Rule {rule}: {WORDS[verdicts[rule]['verdict']]}.** Average "
+            f"difference from v1: {verdicts[rule]['average_d']}R a trade."
+            for rule in st.RULES
+        ],
+        f"- v1 itself averaged {pooled['v1']['average_r']}R a trade after costs and "
+        f"won {pooled['v1']['win']['percent']}% of the time. This study does not say "
+        "whether the setups make money.",
+        f"- **What follows (section 8):** {report['v2']}",
+        '- The signals stay "Practice — not validated". v1\'s live track record is '
+        "separate and unchanged.",
+        "",
+        "## Verdict per rule",
+        "",
+        "| rule | verdict | signals | weeks | average D (plain 95% range) | lower bound "
+        "at 5%/65 | lower bound at 5%/3 | average D at 1.5× costs | deepest run-down "
+        "(v1's) |",
+        "|---" * 9 + "|",
+    ]
+    for rule in st.RULES:
+        v = verdicts[rule]
+        low, high = v["average_d_range"] or (None, None)
+        lines.append(
+            f"| {rule} | **{v['verdict']}** | {v['signals']:,} | {v['weeks']} | "
+            f"{v['average_d']}R ({show(low)} to {show(high)}) | "
+            f"{v['lower_bound_5pct_over_65']}R | {v['lower_bound_5pct_over_3']}R | "
+            f"{v['average_d_at_1_5x_costs']}R | {v['deepest_run_down_r']}R "
+            f"({v['v1_deepest_run_down_r']}R) |"
+        )
+    lines += ["", "Each condition, yes or no:", ""]
+    for rule in st.RULES:
+        for part in ("better", "not_worse"):
+            for text, met in verdicts[rule][part].items():
+                lines.append(
+                    f"- {rule}, {part.replace('_', ' ')}: {text}: {'yes' if met else 'no'}"
+                )
+    lines += [
+        "",
+        "## Every rule, all sealed signals together",
+        "",
+        RULE_HEAD,
+        "|---" * 10 + "|",
+        *[rule_line(name, pooled[name]) for name in names],
+        "",
+        "At 1.5× costs:",
+        "",
+        RULE_HEAD,
+        "|---" * 10 + "|",
+        *[rule_line(name, report["rules_at_1_5x_costs"][name]) for name in names],
+        "",
+        "## Average D per setup (needs 100 sealed signals)",
+        "",
+        "| setup | signals | A | B | C |",
+        "|---|---|---|---|---|",
+    ]
+    for setup, found in report["per_setup_d"].items():
+        if found.get("too_few"):
+            lines.append(f"| {setup} | {found['n']} | too few to judge | | |")
+            continue
+        cells = []
+        for rule in st.RULES:
+            low, high = found[rule]["range"] or (None, None)
+            cells.append(f"{found[rule]['average_d']}R ({show(low)} to {show(high)})")
+        lines.append(f"| {setup} | {found['n']} | " + " | ".join(cells) + " |")
+    lines += ["", "## For information", "", *group_tables(report["tables"], names)]
+    lines += [
+        "### XAUUSDT alone (no development data; tested with the other coins' choices)",
+        "",
+        RULE_HEAD,
+        "|---" * 10 + "|",
+        *[rule_line(name, report["xauusdt"][name]) for name in names],
+        "",
+        "### Setups v1 skips for want of a 1.5R to 5R level (B and C only; not in any verdict)",
+        "",
+        RULE_HEAD,
+        "|---" * 10 + "|",
+        *[rule_line(n, m) for n, m in report["no_target_information_only"].items()],
+        "",
+        "Rule A's result is a floor: after its stop moves to the entry, any minute "
+        "that dips to the entry counts as stopped out (section 11.1).",
+        "",
+        f"Code `{report['code_commit']}`; freeze `{report['freeze_sha256']}`; data "
+        f"manifest `{report['manifest_sha256']}`. {report['ledger_note']}",
+        "",
+    ]
+    return "\n".join(lines)

@@ -25,7 +25,7 @@ from sqlalchemy.pool import NullPool
 from test_backup_owner_records_516 import backup_settings as backup_settings
 from test_backup_owner_records_516 import database_url as database_url
 from test_backup_owner_records_516 import practice_decision, run_sql
-from test_desk_reads_516 import Exchange, refresh, spot_service
+from test_desk_reads_516 import Exchange, connected, refresh, spot_service, window
 from test_spot_research_api import client_for
 from test_study_verdict import report
 from trading_platform_api import spot_research as module
@@ -50,8 +50,9 @@ RECEIPT = ("retrieval_time", "availability_time", "content_sha256")
 
 def corrected(rows: list[list[Any]]) -> list[list[Any]]:
     for row in rows:
-        if row[0] == int(CORRECTED.timestamp()) * 1000:
-            row[5] = "8.5"
+        # 7.5 is sent as Binance sends it; only the corrected candle differs.
+        changed = row[0] == int(CORRECTED.timestamp()) * 1000
+        row[5] = "8.50000000" if changed else "7.50000000"
     return rows
 
 
@@ -68,7 +69,14 @@ async def history(sessions: Any, *, limit: int = LIMIT) -> dict[str, bytes]:
         clock[0] = moment
         for timeframe in ("4h", "1d"):
             for pair in (*PAIRS, *(["PAXG-USDT-SPOT"] if timeframe == "1d" else [])):
-                await refresh(spot, pair, timeframe, limit)
+                reply = await spot.refresh(
+                    instrument_id=pair,
+                    body=window(timeframe, moment, limit),
+                    correlation_id=str(UUID(int=7)),
+                    is_disconnected=connected,
+                )
+                if pair == BTC:
+                    found[f"refresh {timeframe} {moment}"] = json.dumps(reply).encode()
         ran = await run_signal_engine(
             spot, forward, store, now=clock[0], correlation_id=str(UUID(int=7))
         )
@@ -189,7 +197,7 @@ def test_answers_are_the_same_and_unchanged_candles_are_stored_once(
 
     assert list(before) == list(after)
     for path in before:
-        if "/candles?" not in path:
+        if "/candles?" not in path and not path.startswith("refresh"):
             assert after[path] == before[path], path  # byte for byte
             continue
         old, old_receipts = named(before[path])
@@ -198,15 +206,14 @@ def test_answers_are_the_same_and_unchanged_candles_are_stored_once(
         differ = {
             name for name in old_receipts if old_receipts[name] != new_receipts[name]
         }
-        if "as_of" in path:
+        if "as_of" in path or str(START) in path:  # the first snapshot
             assert after[path] == before[path]
         else:
-            # Every candle but the new one; for BTC 4h also not the corrected one.
-            changed = 1 + (CORRECTED.isoformat()[:19] in old and "8.5" in old)
-            assert len(differ) == LIMIT - changed
+            # Every candle but the new one and the corrected one.
+            assert len(differ) == LIMIT - 2
 
     # 11 series, two closes: one new candle each, plus the corrected one.
-    records = 11 * (LIMIT + 1) + 11
+    records = 11 * (LIMIT + 2)
     assert stored_before["C-001"] == stored_before["C-091"] == 22 * LIMIT
     assert stored_after["C-001"] == stored_after["C-091"] == records
     for contract in ("C-002", "C-003", "C-109", "C-110"):
