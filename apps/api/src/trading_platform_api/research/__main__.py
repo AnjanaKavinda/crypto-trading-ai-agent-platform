@@ -422,6 +422,27 @@ def _parser() -> argparse.ArgumentParser:
     lfa_count.add_argument(
         "--out", type=Path, default=Path("research-output/level-failed-aggression")
     )
+    signal_targets = commands.add_parser(
+        "signal-targets",
+        help="practice-signal-targets-v1: nearer-target rules A, B, C against v1"
+        " on v1's own signal list (fetch, counts, development, freeze, sealed).",
+    )
+    signal_targets.add_argument(
+        "--stage",
+        required=True,
+        choices=("fetch", "counts", "development", "freeze", "sealed"),
+    )
+    signal_targets.add_argument(
+        "--data", type=Path, default=Path("research-data/signal-targets")
+    )
+    signal_targets.add_argument(
+        "--out", type=Path, default=Path("research-output/signal-targets")
+    )
+    signal_targets.add_argument(
+        "--freeze-sha256",
+        default="",
+        help="sealed: the sha256 the freeze stage printed and that was posted on #516",
+    )
     sweep_develop = commands.add_parser(
         "sweep-develop",
         help="futures-sweep-reclaim-v1 step 2: the development run of A, B and C"
@@ -899,6 +920,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_sweep_develop_command(args)
     if args.command == "lfa-count":
         return run_lfa_count_command(args)
+    if args.command == "signal-targets":
+        return run_signal_targets_command(args)
     if args.command == "orderflow-storage":
         from trading_platform_api.research.orderflow_reduce import (
             ReduceError,
@@ -1365,6 +1388,53 @@ def run_sweep_develop_command(args: argparse.Namespace) -> int:
         print(f"idea {idea}: {gate['result']} ({gate['deciding_condition']})")
     print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
     return 0
+
+
+def run_signal_targets_command(args: argparse.Namespace) -> int:
+    """practice-signal-targets-v1, one stage at a time; a clean commit and the
+    approved protocol text. Exit 0: done; 1: UNDERPOWERED or UNAVAILABLE; 2: refused."""
+    from trading_platform_api.research import provenance
+    from trading_platform_api.research import signal_targets as targets
+    from trading_platform_api.research import signal_targets_run as stages
+    from trading_platform_api.research.crowded_positioning import CrowdedError, http_get
+
+    def say(text: str) -> None:
+        print(text, flush=True)
+
+    try:
+        git = provenance.run_git(Path(__file__).resolve().parent)
+        commit = provenance.code_commit(git)
+        targets.check_protocol(Path(git(["rev-parse", "--show-toplevel"]).strip()))
+        status = "OK"
+        if args.stage == "fetch":
+            status = stages.run_fetch(args.data, args.out, commit, http_get, say=say)[
+                "status"
+            ]
+        elif args.stage == "counts":
+            status = stages.run_counts(args.data, args.out, commit, say)["status"]
+        elif args.stage == "development":
+            stages.run_development(args.data, args.out, commit, say)
+        elif args.stage == "freeze":
+            _, digest = stages.run_freeze(args.data, args.out, commit)
+            print(
+                f"freeze record sha256 {digest}\nPost this sha256 on #516 before "
+                f"the sealed test, then run the sealed stage with --freeze-sha256."
+            )
+        else:
+            if not args.freeze_sha256:
+                raise targets.TargetsError("the sealed stage needs --freeze-sha256")
+            stages.run_sealed(args.data, args.out, commit, args.freeze_sha256, say)
+    except (
+        targets.TargetsError,
+        provenance.ProvenanceError,
+        CrowdedError,
+        OSError,
+    ) as exc:
+        print(f"refused (fail closed): {exc}", file=sys.stderr)
+        return 2
+    name = "data" if args.stage == "fetch" else args.stage
+    print(f"{status}: wrote {args.out}/signal-targets-{name}. {targets.LABEL}")
+    return 0 if status == "OK" else 1
 
 
 def run_crowded_positioning_command(args: argparse.Namespace) -> int:
