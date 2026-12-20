@@ -23,6 +23,7 @@ import httpx
 from trading_platform_api.practice_signals import document, rules
 from trading_platform_api.practice_signals.rules import (
     COINS,
+    MINUTE,
     STEP,
     TIMEFRAMES,
     Bar,
@@ -49,6 +50,8 @@ RETRY_SECONDS = (2.0, 10.0)
 NOT_READY_SECONDS = 5.0
 NOT_READY_TRIES = 4
 LOG_SIZE = 200
+# Today's forming levels are read last and within this time: they are only shown.
+FORMING_SECONDS = 60.0
 
 
 class SourceError(RuntimeError):
@@ -207,6 +210,9 @@ class PracticeEngine:
         self.gaps: deque[dict[str, Any]] = deque(maxlen=LOG_SIZE)
         self.last_run: dict[str, Any] | None = None
         self.watching: dict[str, Any] | None = None
+        # For display: the levels as ``watch`` got them, and today's so far.
+        self.key_levels: dict[str, Any] | None = None
+        self.forming: dict[str, Any] | None = None
         # Told after each run; what it does never reaches the engine.
         self.notifier: Any = None
 
@@ -274,10 +280,12 @@ class PracticeEngine:
         return self.profiles[key]
 
     async def _levels(
-        self, coin: str, opened: datetime
+        self, coin: str, opened: datetime, why: dict[str, str] | None = None
     ) -> tuple[dict[str, Decimal], dict[str, str]]:
         """The levels known when a candle opens. A period that is not complete
-        leaves its levels out; a failed read is not that, and stops the coin."""
+        leaves its levels out; a failed read is not that, and stops the coin.
+        ``why``, if given, receives the reason for each period left out."""
+        why = {} if why is None else why
         found: dict[str, tuple[rules.Profile, str] | None] = {}
         for kind, start in (
             ("day", rules.prior_day(opened)),
@@ -285,16 +293,16 @@ class PracticeEngine:
         ):
             try:
                 found[kind] = await self._profile(coin, kind, start)
-            except PracticeDataError:
-                found[kind] = None
+            except PracticeDataError as exc:
+                found[kind], why[f"prior_{kind}"] = None, str(exc)
         window: list[Bar] | None = await self.source.bars(
             coin, "15m", opened - timedelta(hours=48), opened
         )
         try:
             rules.check_bars(window or [], "15m")
             rules.levels_from(None, None, window)
-        except PracticeDataError:
-            window = None
+        except PracticeDataError as exc:
+            window, why["hours48"] = None, str(exc)
         day, week = found["day"], found["week"]
         return rules.levels_from(day and day[0], week and week[0], window), {
             "prior_day_sha256": day[1] if day else "",
@@ -387,13 +395,16 @@ class PracticeEngine:
         """Trigger levels near the last closed 15m close: shown, never stored."""
         near: dict[str, list[rules.Watched]] = {}
         failed: dict[str, str] = {}
+        known: dict[str, dict[str, Any]] = {}
         for coin in self.coins:
             try:
                 quarter = await self._closed(coin, "15m", 1, closed_at)
                 hourly = await self._closed(
                     coin, "1h", int(T["history_candles"]), closed_at
                 )
-                levels, _ = await self._levels(coin, closed_at)
+                why: dict[str, str] = {}
+                levels, digests = await self._levels(coin, closed_at, why)
+                known[coin] = {"levels": levels, "digests": digests, "why": why}
                 near[coin] = rules.near_levels(
                     quarter[-1].close, rules.atr_before(hourly, len(hourly)), levels
                 )
@@ -402,6 +413,45 @@ class PracticeEngine:
             except (SourceError, PracticeDataError) as exc:
                 failed[coin] = str(exc)
         self.watching = {"as_of": closed_at, "near": near, "failed": failed}
+        self.key_levels = {"as_of": closed_at, "coins": known, "failed": failed}
+
+    async def form(self, closed_at: datetime) -> None:
+        """Today's high, low and POC so far. Shown only: no signal reads them, so
+        this runs after the signals and never raises."""
+        start = rules.prior_day(closed_at) + timedelta(days=1)
+        known: dict[str, rules.Profile] = {}
+        failed: dict[str, str] = {}
+        late = "not read in time"
+        try:
+            async with asyncio.timeout(FORMING_SECONDS):
+                for coin in self.coins:
+                    try:
+                        known[coin] = await self._form_one(coin, start, closed_at)
+                    except Throttled:
+                        late = "the exchange asked for fewer requests"
+                        break
+                    except (SourceError, PracticeDataError) as exc:
+                        failed[coin] = str(exc)
+        except TimeoutError:
+            pass
+        except Exception as exc:  # noqa: BLE001 - logged; the signals go on
+            LOGGER.exception("practice_signal_forming_failed")
+            late = type(exc).__name__
+        for coin in self.coins:
+            if coin not in known:
+                failed.setdefault(coin, late)
+        self.forming = {"as_of": closed_at, "coins": known, "failed": failed}
+
+    async def _form_one(
+        self, coin: str, start: datetime, end: datetime
+    ) -> rules.Profile:
+        if end == start:
+            raise PracticeDataError("the UTC day has just started")
+        bars = await self.source.bars(coin, "1m", start, end)
+        if len(bars) != (end - start) // MINUTE or bars[0].open_time != start:
+            raise PracticeDataError("today's 1m candles are not complete")
+        rules.check_bars(bars, "1m")
+        return await asyncio.to_thread(rules.volume_profile, bars)
 
     # tracking --------------------------------------------------------------------
 
@@ -487,6 +537,10 @@ class PracticeEngine:
                     self._gap(timeframe, closed_at, "THROTTLED")
         run["finished_at"] = document.iso(self.clock())
         self.updated_at, self.last_run = self.clock(), run
+        if "stopped" not in run:
+            for closed_at, timeframe in due:
+                if timeframe == "15m":
+                    await self.form(closed_at)
         return max(after, until)
 
     async def _evaluate_all(
@@ -532,10 +586,12 @@ class PracticeEngine:
             await self._safely(step)
 
     async def _track_now(self) -> None:
+        closed_at = floor_close("15m", self.clock() - CLOSE_DELAY)
         async with self.lock:
             await self.track_all()
-            await self.watch(floor_close("15m", self.clock() - CLOSE_DELAY))
+            await self.watch(closed_at)
         self.updated_at = self.clock()
+        await self.form(closed_at)
 
     async def _safely(self, work: Callable[[], Awaitable[None]]) -> None:
         try:

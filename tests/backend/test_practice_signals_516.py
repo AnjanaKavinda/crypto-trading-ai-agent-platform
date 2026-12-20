@@ -1192,7 +1192,7 @@ def test_existing_signal_endpoints_answer_exactly_as_before() -> None:
         now = {f"{m.upper()} {p}" for p, v in paths.items() for m in v}
         assert set(existing["routes"]) <= now
         new = {r for r in now if URL in r}
-        assert len(new) == 5 and not new & set(existing["routes"])
+        assert len(new) == 6 and not new & set(existing["routes"])
 
 
 def test_without_storage_or_the_setting_nothing_runs(monkeypatch: Any) -> None:
