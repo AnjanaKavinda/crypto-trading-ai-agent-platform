@@ -444,6 +444,33 @@ class Row:
         return self.walks[rule].r_after_costs(self.signal, times)
 
 
+def write_v1_outcomes(
+    out: Path, stage: str, head: Mapping[str, Any], rows: Sequence[Row]
+) -> str:
+    """Each signal's v1 result, as v1's tracker gave it, for studies that
+    compare other things on the same signals (``practice-signal-feargreed-v1``
+    reads it and simulates nothing). Returns the file's sha256."""
+    document = dict(head) | {
+        "stage": f"v1-outcomes-{stage}",
+        "window": stage,
+        "signals": [
+            {
+                "coin": row.signal.coin,
+                "timeframe": row.signal.timeframe,
+                "setup": row.signal.setup,
+                "side": row.signal.side,
+                "closed_at": row.signal.closed_at.isoformat(),
+                "entry_at": row.signal.entry_at and row.signal.entry_at.isoformat(),
+                "r": st._text(row.r("v1")),
+                "r_1_5x": st._text(row.r("v1", st.COST_RUNS["x1_5"])),
+                "skipped_minutes": row.skipped,
+            }
+            for row in rows
+        ],
+    }
+    return write_json(out / f"{PREFIX}-v1-outcomes-{stage}.json", document)
+
+
 def order(rows: Iterable[Row]) -> list[Row]:
     """Entry order; ties by coin, timeframe, setup, side."""
 
@@ -732,8 +759,10 @@ def run_development(
     best_c = choose([(n, st.mean([r.r(n) for r in rows])) for n in c_names])
     k = st.B_OPTIONS[b_names.index(best_b)]
     percent = st.C_OPTIONS[c_names.index(best_c)]
-    report = header("development", commit, manifest) | {
+    head = header("development", commit, manifest)
+    report = head | {
         "status": "OK",
+        "v1_outcomes_sha256": write_v1_outcomes(out, "development", head, rows),
         "window": [str(day) for day in st.DEVELOPMENT],
         "signals": len(rows),
         "rules": pooled,
@@ -1023,8 +1052,10 @@ def run_sealed(
     names = ["v1", *st.RULES]
     verdicts = {rule: judge(rows, rule) for rule in st.RULES}
     gold = [row for row in rows if row.signal.coin == st.XAU]
-    report = header("sealed", commit, manifest) | {
+    head = header("sealed", commit, manifest)
+    report = head | {
         "status": "OK",
+        "v1_outcomes_sha256": write_v1_outcomes(out, "sealed", head, rows),
         "window": [str(day) for day in st.SEALED],
         "freeze_sha256": sha256(path),
         "k": freeze["k"],

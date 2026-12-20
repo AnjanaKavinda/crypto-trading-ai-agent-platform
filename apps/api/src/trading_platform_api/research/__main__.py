@@ -443,6 +443,41 @@ def _parser() -> argparse.ArgumentParser:
         default="",
         help="sealed: the sha256 the freeze stage printed and that was posted on #516",
     )
+    fear_greed = commands.add_parser(
+        "fear-greed",
+        help="practice-signal-feargreed-v1: v1's results at Fear & Greed extremes"
+        " (poll, history, revisions, counts, development, sealed, own-record).",
+    )
+    fear_greed.add_argument(
+        "--stage",
+        required=True,
+        choices=(
+            "poll",
+            "history",
+            "revisions",
+            "counts",
+            "development",
+            "sealed",
+            "own-record",
+        ),
+    )
+    fear_greed.add_argument(
+        "--data", type=Path, default=Path("research-data/fear-greed")
+    )
+    fear_greed.add_argument(
+        "--out", type=Path, default=Path("research-output/fear-greed")
+    )
+    fear_greed.add_argument(
+        "--targets-out",
+        type=Path,
+        default=Path("research-output/signal-targets"),
+        help="the practice-signal-targets-v1 output folder (its v1 results)",
+    )
+    fear_greed.add_argument(
+        "--no-web-archive",
+        action="store_true",
+        help="revisions: use only the dated copies already in <data>/copies",
+    )
     sweep_develop = commands.add_parser(
         "sweep-develop",
         help="futures-sweep-reclaim-v1 step 2: the development run of A, B and C"
@@ -922,6 +957,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_lfa_count_command(args)
     if args.command == "signal-targets":
         return run_signal_targets_command(args)
+    if args.command == "fear-greed":
+        return run_fear_greed_command(args)
     if args.command == "orderflow-storage":
         from trading_platform_api.research.orderflow_reduce import (
             ReduceError,
@@ -1388,6 +1425,51 @@ def run_sweep_develop_command(args: argparse.Namespace) -> int:
         print(f"idea {idea}: {gate['result']} ({gate['deciding_condition']})")
     print(f"wrote {path} sha256 {digest} (and the .md beside it); post both on #516")
     return 0
+
+
+def run_fear_greed_command(args: argparse.Namespace) -> int:
+    """practice-signal-feargreed-v1, one stage at a time; a clean commit and the
+    approved protocol text. Exit 0: done; 1: a check or count did not pass; 2: refused."""
+    from trading_platform_api.research import fear_greed as study
+    from trading_platform_api.research import provenance
+    from trading_platform_api.research import signal_targets as targets
+    from trading_platform_api.research.crowded_positioning import CrowdedError, http_get
+
+    def say(text: str) -> None:
+        print(text, flush=True)
+
+    data, out, upstream = args.data, args.out, args.targets_out
+    try:
+        git = provenance.run_git(Path(__file__).resolve().parent)
+        commit = provenance.code_commit(git)
+        study.check_protocol(Path(git(["rev-parse", "--show-toplevel"]).strip()))
+        if args.stage == "poll":
+            report = study.run_poll(data, out, commit, say=say)
+        elif args.stage == "history":
+            report = study.run_history(data, out, commit, http_get)
+        elif args.stage == "revisions":
+            get = None if args.no_web_archive else http_get
+            report = study.run_revisions(data, out, commit, get, say=say)
+        elif args.stage == "counts":
+            report = study.run_counts(data, out, upstream, commit)
+        elif args.stage == "development":
+            report = study.run_development(data, out, upstream, commit)
+        elif args.stage == "sealed":
+            report = study.run_sealed(data, out, upstream, commit)
+        else:
+            report = study.run_own_record(data, out, commit, http_get)
+    except (
+        study.FearGreedError,
+        targets.TargetsError,
+        provenance.ProvenanceError,
+        CrowdedError,
+        OSError,
+    ) as exc:
+        print(f"refused (fail closed): {exc}", file=sys.stderr)
+        return 2
+    stage = "publication" if args.stage == "poll" else args.stage
+    print(f"{report['status']}: wrote {out}/fear-greed-{stage}. {study.LABEL}")
+    return 0 if report["status"] in ("OK", "PASS", "USABLE") else 1
 
 
 def run_signal_targets_command(args: argparse.Namespace) -> int:

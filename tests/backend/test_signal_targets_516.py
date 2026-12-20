@@ -1355,6 +1355,33 @@ def test_the_stages_run_in_order_and_the_sealed_test_is_read_once(
     words = (out / "signal-targets-sealed.md").read_text("utf-8")
     assert words.index("## In plain words") < words.index("## Verdict per rule")
     assert "too few to judge" in words and "Practice — not validated" in words
+    # Each stage also writes every signal's v1 result, for studies that reuse it.
+    for report, stage in ((development, "development"), (sealed, "sealed")):
+        kept = out / f"signal-targets-v1-outcomes-{stage}.json"
+        assert (
+            report["v1_outcomes_sha256"]
+            == hashlib.sha256(kept.read_bytes()).hexdigest()
+        )
+        stored_rows = json.loads(kept.read_text("utf-8"))
+        assert stored_rows["window"] == stage and stored_rows["code_commit"] == COMMIT
+        assert len(stored_rows["signals"]) == report["signals"]
+        one = next(r for r in stored_rows["signals"] if r["timeframe"] == "1h")
+        assert set(one) == {
+            "coin",
+            "timeframe",
+            "setup",
+            "side",
+            "closed_at",
+            "entry_at",
+            "r",
+            "r_1_5x",
+            "skipped_minutes",
+        }
+        assert D(one["r"]) > D(one["r_1_5x"]) and one["skipped_minutes"] == 0
+        assert (
+            run.num(st.mean([D(r["r"]) for r in stored_rows["signals"]]))
+            == (report["rules"]["v1"]["average_r"])
+        )
     with pytest.raises(st.TargetsError, match="read once"):
         run.run_sealed(data, out, COMMIT, posted)
     with pytest.raises(st.TargetsError, match="already been started"):
