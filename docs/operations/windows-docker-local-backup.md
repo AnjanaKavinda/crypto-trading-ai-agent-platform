@@ -139,8 +139,12 @@ From the repository root, back up a selected project:
 .venv\Scripts\python.exe -m trading_platform_api.lineage.docker_local_backup `
   --project <exact-compose-project> `
   --config <external-protected-backup.env> `
+  --confirm-retained-project <exact-compose-project> `
   backup
 ```
+
+`--confirm-retained-project spot-research` is required for every operation on
+`spot-research`, the backup included. Omit it for a disposable `spot-test-*` project.
 
 The command builds the dedicated worker image, runs only against the selected
 healthy PostgreSQL container, and prints the verified bundle key and digest.
