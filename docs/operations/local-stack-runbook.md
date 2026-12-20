@@ -77,8 +77,9 @@ The stack stays up:
 
 The drill restores into a separate temporary database, compares every decision,
 outcome and signal with the original, and removes only that temporary database. Right
-after a backup expect `owner_records_not_in_backup=0`. A database whose backup would
-exceed 1 GiB is refused and nothing is published; use the volume archive then.
+after a backup expect `owner_records_not_in_backup=0`. A backup over 1 GiB is refused
+and nothing is published; use the volume archive then. The backup is compressed: on
+synthetic data it was 7 to 9 times smaller than the database size.
 
 **Volume archive** (no setup, not encrypted, the stack must be stopped):
 
@@ -98,6 +99,40 @@ Accept it only if `PG_VERSION` is listed. Note the size and hash with it.
 Neither kind includes `.env`, the encryption keys, `research-data\` or
 `research-output\`. Keep the keys and a private copy of `.env` separately: without
 the key an encrypted backup cannot be opened.
+
+## Thin out old 15m and 1h snapshots
+
+The desk stores a new 501-candle snapshot per pair after every 15m and 1h close:
+about 600 and 200 MB a day. This command removes the old ones nothing uses. Nothing
+runs it for you. Start with the dry run, which only reads:
+
+```powershell
+docker compose exec api python -m trading_platform_api.lineage.snapshot_retention
+```
+
+**The rule:** a 15m or 1h Spot snapshot goes only if it is older than 14 days, is not
+the last one of its UTC day for that pair and timeframe, and nothing refers to it: no
+decision, outcome, verdict, signal, practice signal or any other stored record. When a
+reference is unclear the snapshot stays. Candles, and every 4h and 1d snapshot, are
+never removed. The table counts each snapshot under the first reason that keeps it.
+
+To remove what the dry run listed:
+
+1. Take an encrypted backup and pass its drill (above), or a volume archive.
+2. Choose a moment more than 10 minutes away from a 4h close. Refreshes and
+   decisions wait while it runs; on synthetic data, 3,000 snapshots took 8 seconds.
+3. Run:
+
+   ```powershell
+   docker compose exec api python -m trading_platform_api.lineage.snapshot_retention `
+     --delete --confirm-retained-project spot-research
+   ```
+
+4. Take a new backup and pass its drill.
+
+It is one transaction: `REFUSED` means nothing changed. Removed snapshots cannot be
+brought back except from a backup. Afterwards the next backup is smaller, but the
+database size does not drop: PostgreSQL keeps the freed space and reuses it.
 
 ## Update to the latest dev
 
@@ -141,7 +176,7 @@ API application log lines are one JSON object each: read `level`, `event` and `d
 | `RATE_LIMITED`, `PROVIDER_…`, `TIMED_OUT` | Binance is limiting, unreachable or slow | Wait; retries are automatic. Do not refresh by hand in a loop |
 | Data marked stale or not `VALID` | The desk is refusing to treat old or bad data as current | Do not decide on it. Check the reason, then run the daily check |
 | `SIGNALS_EVIDENCE_INVALID` or `SPOT_SNAPSHOT_PROVENANCE_INVALID` | A stored record failed its integrity check | Stop recording, keep the database as it is, take a volume archive, ask |
-| Disk filling up | Database growth (about 200 MB a day) or research downloads | Check `readiness` database size. Never delete from the database or the volume |
+| Disk filling up | Database growth (about 200 MB a day) or research downloads | Check `readiness` database size, then [thin out old snapshots](#thin-out-old-15m-and-1h-snapshots). Never delete from the database or the volume in any other way |
 | Recorder pull or archive PROBLEM | Server unreachable, or a file failed its check | See the [recorder runbook](of5-public-recorder-runbook.md) |
 | A password, token or key was exposed | Treat it as compromised | Telegram: `/revoke` in @BotFather, then update `.env`. Proxy secret: new value, then `docker compose up -d --force-recreate` |
 
