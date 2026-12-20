@@ -398,18 +398,20 @@ def test_restore_drill_verifies_lineage_before_owned_cleanup() -> None:
             events.append("restored")
             return "b" * 64
 
-        async def verify(database: str) -> int:
+        checks = local_backup_cli.RestoreDrillChecks(3, 2, 0)
+
+        async def verify(database: str) -> local_backup_cli.RestoreDrillChecks:
             assert database == "trading_restore_owned"
             events.append("resolved")
-            return 3
+            return checks
 
         with (
             patch.object(local_backup_cli, "_owned_restore_database", owned),
             patch.object(local_backup_cli, "_restore", restore),
-            patch.object(local_backup_cli, "_verify_restored_lineage", verify),
+            patch.object(local_backup_cli, "_verify_restored_database", verify),
         ):
             result = await _restore_drill("verified.zip")
-        assert result == ("b" * 64, "trading_restore_owned", 3)
+        assert result == ("b" * 64, "trading_restore_owned", checks)
         assert events == ["created", "restored", "resolved", "cleaned"]
 
     asyncio.run(check())

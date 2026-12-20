@@ -46,6 +46,10 @@ digests, builds the bounded bundle, encrypts it with AES-GCM, writes it
 immutably, then reads and verifies the full bundle. Any missing or corrupt
 referenced object fails the run.
 
+One bundle is bounded at 1 GiB and is built in memory: expect about seven
+times the bundle size at peak (a 434 MB bundle used 3.2 GB). A larger database
+fails the run and publishes nothing.
+
 For a daily systemd user timer, copy the service and timer from
 `scripts/systemd/` into `~/.config/systemd/user/`, adjust `WorkingDirectory`
 and the Python environment path in the service, then run:
@@ -78,10 +82,23 @@ manually. Use the documented Docker operator lifecycle:
 For disposable `spot-test-*` projects, omit the retained-project confirmation.
 The command requires an absent target, creates only that target, marks it with
 the drill invocation identity, verifies the complete bundle before restoring,
-and runs bounded C-001 and analysis-input resolution through
-`SqlAlchemyLineageStore.resolve`. It verifies the marker again before dropping
+checks the restored copy (below), and verifies the marker again before dropping
 only the database it created. A pre-existing target is never overwritten or
 dropped. The bundle and key remain retained.
+
+What a passing drill proves:
+
+- every restored lineage document matches its stored digest;
+- one record of each kind decodes through `SqlAlchemyLineageStore`, and one
+  quality report resolves with its whole snapshot (`resolved_c001`);
+- every restored owner record is identical to the source's, row by row
+  (`owner_records`): decisions, trade outcomes, imported verdicts, engine
+  signals and outcomes, decision links, and practice signals, events and
+  decisions.
+
+`owner_records_not_in_backup` counts owner rows the source has and this backup
+does not. Right after a backup it is 0; later it is what was recorded since. A
+rising number means it is time for a new backup.
 
 If verification fails, scoped cleanup is attempted. An ownership mismatch or
 drop failure fails closed and reports the exact remaining disposable database;

@@ -168,9 +168,11 @@ only target confirmation; separate owner authorization is still required.
 The drill validates the selected healthy, unpublished PostgreSQL service and
 requires the target to be absent and different from the source. It creates the
 target, records an invocation-specific database comment, verifies the complete
-encrypted bundle and referenced archive objects, restores the dump, and uses
-the bounded `SqlAlchemyLineageStore.resolve` path to verify restored C-001 and
-analysis-input lineage. It then rechecks the ownership comment and drops only
+encrypted bundle and referenced archive objects, restores the dump, checks the
+restored documents, and compares the journal, outcome and signal records with
+the source row by row (see
+[what a passing drill proves](issue-47-backup-bundle.md#restore-drill)). It
+only reads the source. It then rechecks the ownership comment and drops only
 that database. The bundle and encryption key remain in place.
 
 If the target already exists, the command refuses it without modification. If
