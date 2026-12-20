@@ -12,20 +12,20 @@ import subprocess
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from trading_platform_api.lineage.archive_storage import (
     EncryptedObjectStore,
     LocalFilesystemObjectStore,
 )
-from trading_platform_api.lineage.backups import BackupLimits
+from trading_platform_api.lineage.backups import BackupBundleError, BackupLimits
 from trading_platform_api.lineage.codec import LineageError, LineageKey
 from trading_platform_api.lineage.local_backups import (
     LocalBackupError,
@@ -48,6 +48,28 @@ _RESTORE_PREFIX = "trading_restore_"
 _RESTORE_DATABASE = re.compile(r"^trading_restore_[a-z0-9_]{1,47}$")
 _DRILL_MARKER_PREFIX = "trading-platform-restore-drill:"
 _LINEAGE_RESOLUTION_LIMIT = 2000
+# The library default (64 MiB) holds about 90 stored 501-candle snapshots; the
+# whole bundle is built in memory, so this stays a hard bound.
+_LIMITS = BackupLimits(max_bundle_bytes=1024 * 1024 * 1024)
+# What the owner cannot download again (#516 E8): decisions, his trade
+# outcomes, imported verdicts, engine signals and outcomes, decision links.
+_OWNER_CONTRACTS = ("C-107", "C-108", "C-109", "C-110", "C-111", "C-112")
+_OWNER_TABLES = (
+    "research_journal_requests",
+    "practice_signals",
+    "practice_signal_events",
+    "practice_signal_decisions",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RestoreDrillChecks:
+    """What one restore drill proved about the restored copy."""
+
+    resolved_c001: int
+    owner_records: int
+    # In the source but not in this backup: recorded after it was taken.
+    owner_records_not_in_backup: int
 
 
 class RestoreDrillCleanupError(LocalBackupError):
@@ -345,43 +367,111 @@ async def _owned_restore_database():
                 raise RestoreDrillCleanupError(target)
 
 
-async def _verify_restored_lineage(target_database: str) -> int:
-    """Resolve a bounded set of restored C-001 and analysis lineage roots."""
+async def _verify_document_digests(session: AsyncSession) -> None:
+    """Recompute the digest of every restored lineage document in PostgreSQL."""
+    for table in ("lineage_records", "lineage_market_payloads"):
+        damaged = await session.scalar(
+            text(
+                f"SELECT count(*) FROM {table} WHERE document IS NOT NULL AND "
+                "encode(sha256(convert_to(document, 'UTF8')), 'hex') "
+                "<> document_sha256"
+            )
+        )
+        if damaged:
+            raise LocalBackupError("A restored document failed its digest check.")
+
+
+async def _verify_restored_lineage(session: AsyncSession, archive_root: Path) -> int:
+    """Decode one record of each kind and resolve one quality report's graph.
+
+    ``_verify_document_digests`` covers every document and the restored foreign
+    keys cover every link, so this only has to prove that the application can
+    read the copy. Resolving every root would exceed the store's read budget
+    from the second 501-candle snapshot on.
+    """
+    store = SqlAlchemyLineageStore(
+        session, archive_store=LocalFilesystemObjectStore(archive_root)
+    )
+    root_contracts = ("C-001", "C-003", "C-005", "C-007", "C-008", "C-093")
+    resolved: set[LineageKey] = set()
+    for contract_id in (*root_contracts, *_OWNER_CONTRACTS):
+        row = (
+            await session.execute(
+                select(records.c.contract_id, records.c.record_id, records.c.version)
+                .where(records.c.contract_id == contract_id)
+                .order_by(
+                    records.c.occurred_at.desc().nulls_last(),
+                    records.c.record_id,
+                    records.c.version,
+                )
+                .limit(1)
+            )
+        ).one_or_none()
+        if row is None:
+            continue
+        key = LineageKey(*row)
+        if contract_id == "C-003":
+            resolved.update(
+                await store.resolve((key,), maximum_records=_LINEAGE_RESOLUTION_LIMIT)
+            )
+        else:
+            await store.get(key)
+            resolved.add(key)
+    return sum(key.contract_id == "C-001" for key in resolved)
+
+
+async def _owner_record_rows(session: AsyncSession) -> set[tuple[str, str]]:
+    """One digest per whole stored row of every owner record and its links."""
+    await session.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+    owner = ", ".join(f"'{contract_id}'" for contract_id in _OWNER_CONTRACTS)
+    rows: set[tuple[str, str]] = set()
+    for table, condition in (
+        ("lineage_records", f"WHERE contract_id IN ({owner})"),
+        ("lineage_links", f"WHERE contract_id IN ({owner})"),
+        *((table, "") for table in _OWNER_TABLES),
+    ):
+        # An older backup can predate a table: its rows then count as missing.
+        if await session.scalar(text(f"SELECT to_regclass('{table}')")) is None:
+            continue
+        digests = await session.scalars(
+            text(
+                "SELECT encode(sha256(convert_to(item::text, 'UTF8')), 'hex') "
+                f"FROM {table} AS item {condition}"
+            )
+        )
+        rows.update((table, digest) for digest in digests)
+    return rows
+
+
+async def _verify_restored_database(target_database: str) -> RestoreDrillChecks:
+    """Check a restored copy by itself, then its owner records with the source."""
     settings = load_database_settings()
     target_url = make_url(settings.database_url).set(database=target_database)
     target_settings = replace(
         settings, database_url=target_url.render_as_string(hide_password=False)
     )
-    engine = create_async_engine_instance(target_settings)
     archive_root, _ = _local_roots()
-    root_contracts = ("C-001", "C-003", "C-005", "C-007", "C-008", "C-093")
+    target = create_async_engine_instance(target_settings)
+    source = create_async_engine_instance(settings)
     try:
-        sessions = create_async_session_factory(engine)
-        async with sessions() as session:
-            rows = (
-                await session.execute(
-                    select(
-                        records.c.contract_id,
-                        records.c.record_id,
-                        records.c.version,
-                    )
-                    .where(records.c.contract_id.in_(root_contracts))
-                    .limit(_LINEAGE_RESOLUTION_LIMIT + 1)
-                )
-            ).all()
-            if len(rows) > _LINEAGE_RESOLUTION_LIMIT:
-                raise LocalBackupError(
-                    "Restored lineage exceeds the drill read budget."
-                )
-            keys = tuple(LineageKey(*row) for row in rows)
-            store = SqlAlchemyLineageStore(
-                session, archive_store=LocalFilesystemObjectStore(archive_root)
-            )
-            if keys:
-                await store.resolve(keys, maximum_records=_LINEAGE_RESOLUTION_LIMIT)
-            return sum(key.contract_id == "C-001" for key in keys)
+        async with create_async_session_factory(target)() as session:
+            await _verify_document_digests(session)
+            resolved_c001 = await _verify_restored_lineage(session, archive_root)
+            restored = await _owner_record_rows(session)
+        async with create_async_session_factory(source)() as session:
+            current = await _owner_record_rows(session)
     finally:
-        await engine.dispose()
+        await target.dispose()
+        await source.dispose()
+    # These tables are append-only, so a restored row the source does not hold
+    # exactly was changed on one side.
+    if restored - current:
+        raise LocalBackupError("Restored owner records differ from the source.")
+    return RestoreDrillChecks(
+        resolved_c001=resolved_c001,
+        owner_records=len(restored),
+        owner_records_not_in_backup=len(current - restored),
+    )
 
 
 async def _backup() -> tuple[str, str]:
@@ -404,7 +494,7 @@ async def _backup() -> tuple[str, str]:
                 backup_id=backup_id,
                 created_at=now,
                 database_dump=database_dump,
-                limits=BackupLimits(),
+                limits=_LIMITS,
             )
     finally:
         await engine.dispose()
@@ -426,16 +516,16 @@ async def _restore(object_key: str) -> str:
         archive_store,
         object_key=object_key,
         restore_database=restore_database,
-        limits=BackupLimits(),
+        limits=_LIMITS,
     )
 
 
-async def _restore_drill(object_key: str) -> tuple[str, str, int]:
+async def _restore_drill(object_key: str) -> tuple[str, str, RestoreDrillChecks]:
     """Create, verify, and remove one owned disposable restore database."""
     async with _owned_restore_database() as target_database:
         digest = await _restore(object_key)
-        resolved_c001 = await _verify_restored_lineage(target_database)
-        return digest, target_database, resolved_c001
+        checks = await _verify_restored_database(target_database)
+        return digest, target_database, checks
 
 
 async def _remove_hot_payloads_from_database(
@@ -537,12 +627,13 @@ def main() -> None:
             digest = asyncio.run(_restore(arguments.object_key))
             print(f"Restore completed: sha256={digest}")
         elif arguments.command == "restore-drill":
-            digest, database, resolved = asyncio.run(
-                _restore_drill(arguments.object_key)
-            )
+            digest, database, checks = asyncio.run(_restore_drill(arguments.object_key))
             print(
                 "Restore drill verified and cleaned: "
-                f"database={database} sha256={digest} resolved_c001={resolved}"
+                f"database={database} sha256={digest} "
+                f"resolved_c001={checks.resolved_c001} "
+                f"owner_records={checks.owner_records} "
+                f"owner_records_not_in_backup={checks.owner_records_not_in_backup}"
             )
         else:
             object_key, digest, count = asyncio.run(_prune_hot(arguments.object_key))
@@ -557,6 +648,7 @@ def main() -> None:
             f"code=RESTORE_DATABASE_REMAINS resource={exc.database}\n",
         )
     except (
+        BackupBundleError,
         LineageError,
         LocalBackupError,
         OSError,

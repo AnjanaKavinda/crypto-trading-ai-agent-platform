@@ -1077,7 +1077,8 @@ class LocalStackAcceptanceTests(unittest.TestCase):
                 drill_result,
                 rf"^Restore drill verified and cleaned: "
                 rf"database={re.escape(restore_database)} "
-                rf"sha256=[0-9a-f]{{64}} resolved_c001=[0-9]+$",
+                rf"sha256=[0-9a-f]{{64}} resolved_c001=[0-9]+ "
+                rf"owner_records=[0-9]+ owner_records_not_in_backup=0$",
             )
             self.assertEqual(
                 stack.database(
