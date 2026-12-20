@@ -133,6 +133,9 @@ export const INDICATOR_ROWS = Object.freeze([
       ["LPS / LPSY", "last point of support (supply): the pull-back after the SOS (SOW)"],
       ["Phases A–E", "A stops the trend, B builds the range, C tests it, D leaves it, E trends on"],
     ]) }),
+  // #516 owner-answer:key-levels-design: the signal engine's own levels (#790 endpoint), drawn as served.
+  row({ id: "key-levels", name: "Key levels (signal engine)", category: "Price action", placement: "overlay", sets: PRO, kind: "browser",
+    ids: ["key-levels"], description: "The practice signal engine's prior-day, 48-hour and prior-week levels (and today's forming ones) as served · display only, not a signal" }),
   row({ id: "obv", name: "OBV", category: "Volume", placement: "sub-panel", sets: PRO, kind: "browser",
     ids: ["obv"], description: "On-balance volume from the first candle on screen" }),
   row({ id: "rvol", name: "Relative volume", category: "Volume", placement: "sub-panel", sets: PRO, kind: "browser",

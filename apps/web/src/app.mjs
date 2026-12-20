@@ -12,7 +12,7 @@ import { BROWSER_STUDY_IDS, rowActive, rowsForSet, studySettings } from "./indic
 export const FOOTPRINT_ROWS = Object.freeze(["ma", "wma", "bollinger", "vwap", "anchored-vwap", "prev-hl", "volume", "rsi", "macd", "atr"]);
 import { browserStudy } from "./study-series.mjs";
 // #516: Auto Fibonacci and Wyckoff hints (shape-only browser rows with a legend summary).
-const HINT_ROWS = new Set(["auto-fib", "wyckoff"]);
+const HINT_ROWS = new Set(["auto-fib", "wyckoff", "key-levels"]);
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
@@ -112,7 +112,8 @@ import { movePane, niceTicks, orderedPanes, PANE_DEFINITIONS, paneRange } from "
 import { plainReading } from "./plain-reading.mjs";
 import { boxOnChart, drawSignalBox } from "./signal-box.mjs";
 import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
-import { chartSignals } from "./practice-signals.mjs";
+import { chartSignals, practiceApi, PracticeError } from "./practice-signals.mjs";
+import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLevelsView, loadKeyLevels, presetText, saveKeyLevels } from "./key-levels.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
 import { drawPracticeBoxes } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
@@ -839,6 +840,35 @@ const signalBox = { view: null };
 let events = null;
 // #516 practice signals (owner-answer:beginner-signals-design): the panel, and its boxes on the Single chart (OFF by default).
 let practice = null;
+// #516 Key levels (signal engine): the last read of the #790 endpoint for the chart's coin
+// (display only; refreshed a minute after each 15m close while the row is on).
+const keyLevelsState = { coin: null, body: null, error: null, at: 0, loading: false };
+let keyLevelsSettings = loadKeyLevels(globalThis.localStorage);
+let keyLevelsRedraw = () => {};
+const KEY_LEVELS_QUARTER = 15 * 60_000;
+function keyLevelsDue(coin, now = Date.now()) {
+  if (keyLevelsState.loading) return false;
+  if (keyLevelsState.coin !== coin) return true;
+  const lastClose = Math.floor((now - 60_000) / KEY_LEVELS_QUARTER) * KEY_LEVELS_QUARTER + 60_000;
+  return keyLevelsState.at < lastClose;
+}
+async function loadKeyLevelsFor(coin) {
+  const changed = keyLevelsState.coin !== coin;
+  Object.assign(keyLevelsState, { coin, loading: true, ...(changed ? { body: null, error: null } : {}) });
+  try {
+    const body = await practiceApi(globalThis.fetch.bind(globalThis)).levels(coin);
+    if (keyLevelsState.coin !== coin) return;
+    Object.assign(keyLevelsState, { body, error: null });
+  } catch (error) {
+    if (keyLevelsState.coin !== coin) return;
+    const served = !(error instanceof PracticeError && (error.status === 404 || error.status === 421));
+    // Fail closed: a failed read draws nothing (an earlier read is not kept as current).
+    Object.assign(keyLevelsState, { body: null, error: served ? (error.status === 422 ? `${coin} is not evaluated by the signal engine` : error.message) : "the running API does not serve key levels yet (#790: after the next API rebuild)" });
+  } finally {
+    if (keyLevelsState.coin === coin) Object.assign(keyLevelsState, { loading: false, at: Date.now() });
+    keyLevelsRedraw();
+  }
+}
 const markerState = { response: null, error: null, selected: 0, accountSize: null, riskPct: null, onSelect: null, choice: null };
 
 function currentMarkers(snapshot, preferences) {
@@ -1471,6 +1501,24 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ? enabled.filter((id) => BROWSER_STUDY_IDS.includes(id)).map((id) => ({ id, ...browserStudy(id, allCandles, preferences.studySettings?.[id], TIMEFRAME_SECONDS[snapshot.timeframe]) }))
     : [];
   for (const study of studies) overlays.push(...study.overlays);
+  // #516 Key levels (signal engine): drawn from the endpoint's numbers only (Single chart).
+  const keyStudy = studies.find((study) => study.id === KEY_LEVELS_ROW);
+  if (main) { const keyMenu = document.getElementById("key-levels-menu"); if (keyMenu) keyMenu.hidden = !enabled.includes(KEY_LEVELS_ROW); }
+  let keyLevelPrices = [];
+  if (keyStudy) {
+    const coin = String(snapshot.symbol ?? "");
+    if (!main) keyStudy.shapes = [];
+    else {
+      if (keyLevelsDue(coin)) void loadKeyLevelsFor(coin);
+      const startAt = (iso) => { const at = Date.parse(iso ?? ""); const candle = Number.isFinite(at) ? allCandles.find((item) => Date.parse(item.source.open_time) >= at) : null; return candle?.source.close_time ?? null; };
+      const view = keyLevelsState.coin === coin
+        ? keyLevelsView(keyLevelsState.body, coin, keyLevelsSettings, { firstTime: allCandles[0]?.source.close_time, lastTime: allCandles.at(-1)?.source.close_time, startAt, error: keyLevelsState.error })
+        : keyLevelsView(null, coin, keyLevelsSettings, {});
+      keyStudy.shapes = view.shapes;
+      keyStudy.legend = () => view.legend;
+      keyLevelPrices = view.prices;
+    }
+  }
   // #635 C9: a moving average longer than about a third of the loaded candles
   // is still warming up: labelled so, its first 3 × period points not drawn.
   const closeTimes = allCandles.map((candle) => candle.source.close_time);
@@ -1642,7 +1690,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
     // The boxes' zones sit under the canvas: a see-through background while any is drawn (the layer paints the same colour).
     clearBackground: practiceShown.length > 0,
-    autoscalePrices: main ? [...(ctx.focusPrices?.prices ?? []), ...signalScalePrices] : null,
+    autoscalePrices: main ? [...(ctx.focusPrices?.prices ?? []), ...signalScalePrices, ...(ctx.display?.scaleIndicators ? keyLevelPrices : [])] : null,
     // Indicator overlays in the Auto scale: the main chart follows its setting (default off); every other chart as before.
     overlaysInScale: main && !footprintLayer ? Boolean(ctx.display?.scaleIndicators) : true,
     keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip,
@@ -1775,9 +1823,17 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           if (y === null) continue;
           // A swing that starts near the right edge still gets a visible line: start it at least 80 px left of the label column.
           group.append(svgNode("line", { x1: Math.min(x1, textRight - 80), x2: textRight, y1: y, y2: y, class: `hint-line ${shape.className}` }));
+          // #516 key levels: hover a line for how it is calculated, its UTC period and which setups use it.
+          if (shape.title) {
+            const hit = svgNode("line", { x1: Math.min(x1, textRight - 80), x2: textRight, y1: y, y2: y, class: `hint-hit ${shape.className}`, tabindex: "0", role: "img", "aria-label": shape.title.replace(/\n/g, " ") });
+            const tip = svgNode("title", {});
+            tip.textContent = shape.title;
+            hit.append(tip);
+            group.append(hit);
+          }
           if (!fitsRight(y - 3)) continue;
           const label = svgNode("text", { x: textRight, y: y - 3, class: `hint-label ${shape.className}`, "text-anchor": "end" });
-          label.textContent = `${shape.label} ${formatPrice(shape.price)}`;
+          label.textContent = `${shape.label} ${formatPrice(shape.price)}${shape.suffix ? ` · ${shape.suffix}` : ""}`;
           group.append(label);
         } else if (shape.kind === "tag") {
           // #516 Wyckoff hint: a small label under the low (or over the high)
@@ -1980,7 +2036,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const drawnOnly = liveOnly || Boolean(futures) || Boolean(gold);
   const drawn = (row) => overlayModels.some((item) => row.ids.includes(item.id)) || paneModels.some((pane) => row.ids.includes(pane.id) || row.id === pane.id)
     || (row.id === "volume-profile" && Boolean(wholeProfile)) || (row.id === "prev-hl" && priceLines.length > 0)
-    || (HINT_ROWS.has(row.id) && studies.some((study) => study.id === row.id && study.shapes.length > 0));
+    || (HINT_ROWS.has(row.id) && studies.some((study) => study.id === row.id && study.shapes.length > 0))
+    || (row.id === KEY_LEVELS_ROW && main && studies.some((study) => study.id === row.id));
   const rowsActive = drawnOnly ? rowsChosen.filter(drawn) : rowsChosen;
   const notDrawn = rowsChosen.length - rowsActive.length;
   const toggle = element("button", "", "legend-toggle");
@@ -3727,6 +3784,61 @@ export async function mountCharts({ desk }) {
   paintDisplay();
   displayGroup.append(indicatorsButton, largeButton);
   showGroup.after(displayGroup);
+  // #516 Key levels (signal engine): "Key levels: All ▾" in the title row, only while the row is on.
+  const keyMenu = document.createElement("details");
+  keyMenu.id = "key-levels-menu";
+  keyMenu.className = "chart-menu key-levels-menu";
+  keyMenu.hidden = true;
+  const keySummary = document.createElement("summary");
+  const keyPanel = Object.assign(document.createElement("div"), { className: "chart-menu-panel key-levels-panel" });
+  keyPanel.setAttribute("role", "group");
+  keyPanel.setAttribute("aria-label", "Key levels shown");
+  const paintKeyMenu = () => {
+    keySummary.textContent = `Key levels: ${presetText(keyLevelsSettings)}`;
+    keyPanel.replaceChildren();
+    for (const [value, text] of KEY_LEVEL_PRESETS) {
+      const label = Object.assign(document.createElement("label"), { className: "key-levels-row" });
+      const input = Object.assign(document.createElement("input"), { type: "radio", name: "key-levels-preset", checked: keyLevelsSettings.preset === value });
+      input.dataset.control = `key-levels-${value.toLowerCase().replace(/\s+/g, "-")}`;
+      input.addEventListener("change", () => { keyLevelsSettings = { ...keyLevelsSettings, preset: value }; saveKeyLevels(localStorage, keyLevelsSettings); paintKeyMenu(); redrawChart(); });
+      label.append(input, ` ${text}`);
+      keyPanel.append(label);
+    }
+    if (keyLevelsSettings.preset === "Custom") {
+      const custom = Object.assign(document.createElement("div"), { className: "key-levels-custom" });
+      for (const [name, short, words] of KEY_LEVELS) {
+        const label = Object.assign(document.createElement("label"), { className: "key-levels-row" });
+        const input = Object.assign(document.createElement("input"), { type: "checkbox", checked: keyLevelsSettings.custom.includes(name) });
+        input.dataset.control = `key-level-${name}`;
+        input.addEventListener("change", () => {
+          const set = new Set(keyLevelsSettings.custom);
+          if (input.checked) set.add(name); else set.delete(name);
+          keyLevelsSettings = { ...keyLevelsSettings, custom: KEY_LEVELS.map(([id]) => id).filter((id) => set.has(id)) };
+          saveKeyLevels(localStorage, keyLevelsSettings);
+          redrawChart();
+        });
+        label.append(input, ` ${short} — ${words}`);
+        custom.append(label);
+      }
+      keyPanel.append(custom);
+    }
+    keyPanel.append(Object.assign(document.createElement("p"), { className: "card-note", textContent: "The signal engine's own levels as served (never recomputed here). Display only, not a signal." }));
+  };
+  paintKeyMenu();
+  keyMenu.append(keySummary, keyPanel);
+  displayGroup.after(keyMenu);
+  document.addEventListener("click", (event) => { if (keyMenu.open && !keyMenu.contains(event.target)) keyMenu.open = false; });
+  keyLevelsRedraw = () => redrawChart();
+  // A minute after each 15m close: read the levels again while the row is on (the chart's own coin).
+  const scheduleKeyLevels = () => {
+    const now = Date.now();
+    const next = Math.floor((now - 60_000) / KEY_LEVELS_QUARTER) * KEY_LEVELS_QUARTER + KEY_LEVELS_QUARTER + 60_000;
+    setTimeout(() => {
+      if (!keyMenu.hidden && document.visibilityState === "visible" && keyLevelsState.coin && keyLevelsDue(keyLevelsState.coin)) void loadKeyLevelsFor(keyLevelsState.coin);
+      scheduleKeyLevels();
+    }, Math.max(1000, next - now));
+  };
+  scheduleKeyLevels();
   refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); practice?.chartChanged?.(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });

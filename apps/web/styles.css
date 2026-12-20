@@ -734,6 +734,23 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .wyckoff-tag-box { fill: #1e1b4bd9; stroke: #a78bfa; stroke-width: 1; }
 .chart-container .wyckoff-tag:focus-visible .wyckoff-tag-box { stroke: #e9d5ff; stroke-width: 2; }
 .chart-container .wyckoff-tag-text { fill: #ede9fe; font: 600 9.5px var(--mono); }
+/* #516 Key levels (signal engine): prior day blue (solid high/low, dashed VAH/VAL, dotted POC),
+   48-hour purple, prior week grey dashed, today forming amber dotted. Hover a line for its details. */
+.chart-container .hint-line.key-level { stroke-width: 1; stroke-dasharray: none; }
+.chart-container .hint-line.key-level-prior_day { stroke: #60a5fa; }
+.chart-container .hint-line.key-level-prior_day.key-level-vah, .chart-container .hint-line.key-level-prior_day.key-level-val { stroke-dasharray: 6 4; }
+.chart-container .hint-line.key-level-prior_day.key-level-poc { stroke-dasharray: 1 3; }
+.chart-container .hint-line.key-level-hours48 { stroke: #c084fc; }
+.chart-container .hint-line.key-level-prior_week { stroke: #94a3b8; stroke-dasharray: 7 4; }
+.chart-container .hint-line.key-level-today { stroke: #f59e0b; stroke-dasharray: 1 3; }
+.chart-container .hint-label.key-level-prior_day { fill: #93c5fd; }
+.chart-container .hint-label.key-level-hours48 { fill: #d8b4fe; }
+.chart-container .hint-label.key-level-prior_week { fill: #cbd5e1; }
+.chart-container .hint-label.key-level-today { fill: #fbbf24; }
+.chart-container .chart-overlay .hint-hit { stroke: transparent; stroke-width: 9; pointer-events: stroke; cursor: help; outline: none; }
+.key-levels-panel { display: grid; gap: .25rem; min-width: 18rem; font-size: .8rem; }
+.key-levels-panel .key-levels-row { display: flex; gap: .35rem; align-items: center; }
+.key-levels-custom { display: grid; gap: .15rem; padding-left: 1.2rem; }
 /* #516 label size Large (about +30%): signal levels, R ticks, Auto Fibonacci and Wyckoff labels. */
 #chart-container[data-label-size="large"] .hint-label { font-size: 13px; }
 #chart-container[data-label-size="large"] .wyckoff-tag-text { font-size: 12.4px; }
@@ -1349,6 +1366,10 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .practice-menu[open] { z-index: 15; }
 .practice-menu > summary { padding: .05rem .5rem; font-size: .72rem; line-height: 1.3; }
 .practice-menu .chart-menu-panel { left: auto; right: 0; width: 320px; }
+/* #516 Key levels control: the title row's own size (like "Signals on chart"). */
+.key-levels-menu[open] { z-index: 15; }
+.key-levels-menu > summary { padding: .05rem .5rem; font-size: .72rem; line-height: 1.3; }
+.key-levels-menu .chart-menu-panel { width: 330px; }
 .ps-menu-row { display: flex; align-items: center; gap: .4rem; margin: .3rem 0; font-size: .78rem; }
 .ps-menu-setups button { min-height: 26px; padding: 0 .5rem; font-size: .72rem; }
 .ps-menu-setups button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
