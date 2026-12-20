@@ -358,7 +358,10 @@ export function createDeskChart(target, { document = globalThis.document, compac
           // #635 C2: each price-pane overlay names itself on the price axis.
           const options = { color: item.color, lineWidth: item.width ?? 2, priceLineVisible: false, lastValueVisible: item.pane > 0 || Boolean(item.axisTitle), crosshairMarkerVisible: item.pane > 0, title: item.axisTitle ?? "",
             // #660 C8: a fraction shown as a percentage (realized volatility), the axis tag included.
-            ...(item.percent ? { priceFormat: { type: "custom", minMove: 0.0001, formatter: (value) => `${(value * 100).toFixed(1)}%` } } : {}) };
+            ...(item.percent ? { priceFormat: { type: "custom", minMove: 0.0001, formatter: (value) => `${(value * 100).toFixed(1)}%` } } : {}),
+            // #516 fit-to-price: a price-pane overlay is left out of the Auto scale when the
+            // chart says so (model.overlaysInScale === false); otherwise unchanged.
+            ...(item.pane === 0 ? { autoscaleInfoProvider: (original) => (model?.overlaysInScale === false ? null : original()) } : {}) };
           if (item.type === "histogram") api = chart.addSeries(HistogramSeries, { color: item.color, priceLineVisible: false, lastValueVisible: false, ...(item.volume ? { priceFormat: { type: "volume" } } : {}) }, item.pane);
           else api = chart.addSeries(LineSeries, { ...options, lineType: item.step ? LineType.WithSteps : LineType.Simple, lineStyle: LINE_STYLES[item.lineStyle] ?? (item.dashed ? LineStyle.Dashed : LineStyle.Solid) }, item.pane);
           for (const price of item.references ?? []) api.createPriceLine({ price, color: "#3a4656", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
@@ -501,7 +504,10 @@ export function createDeskChart(target, { document = globalThis.document, compac
     reset() {
       if (!chart) return;
       touched();
-      if (model?.resetBars) applyFit(); else applyFit({ all: true });
+      const fit = () => (model?.resetBars ? applyFit() : applyFit({ all: true }));
+      fit();
+      // #516: fit again once the layout has settled (as the first load does), so "All" starts at candle 1.
+      requestAnimationFrame?.(() => { if (chart) fit(); });
       for (const pane of chart.panes()) for (const item of pane.getSeries()) item.priceScale().applyOptions({ autoScale: true });
     },
     // #660 B1: the real autoscale state (a price-axis drag turns it off) and the Auto button.

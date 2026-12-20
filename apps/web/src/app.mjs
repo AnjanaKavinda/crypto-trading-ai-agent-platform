@@ -116,6 +116,7 @@ import { chartSignals } from "./practice-signals.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
 import { drawPracticeBoxes } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
+import { labelScale, loadDisplay, saveDisplay } from "./chart-view-settings.mjs";
 import { drawSignalLevels, levelsSignal, signalLevels } from "./signal-levels.mjs";
 
 // #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
@@ -803,6 +804,9 @@ const MAIN_CHART = { id: "main", target: () => $("#chart-container"), view: char
 MAIN_CHART.show = loadShow(globalThis.localStorage);
 MAIN_CHART.initialBars = showBars(MAIN_CHART.show);
 MAIN_CHART.resetBars = showBars(MAIN_CHART.show);
+// #516 fit-to-price: the Auto scale fits the candles and the drawn signal's levels, not the
+// indicator overlays (unless "Scale includes indicators"); chart label size Normal / Large.
+MAIN_CHART.display = loadDisplay(globalThis.localStorage);
 const layoutState = { fullscreen: false };
 let refreshChartMenus = () => {};
 // Set by mountCharts: pane collapse/move actions.
@@ -1603,6 +1607,11 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const practiceShown = main && futures && practice?.settings().boxes && document.querySelector("#charts-workspace")?.dataset.layout !== "panels"
     ? chartSignals(practice.body(), { market: "usdm", symbol: snapshot.symbol, timeframe: snapshot.timeframe }, practice.settings()) : [];
   if (main) ctx.practiceDrawn = practiceShown.length > 0;
+  // #516 fit-to-price: the drawn signal's entry, stop, target and levels in the way stay inside the Auto scale.
+  const scaleSignal = main && practiceShown.length ? levelsSignal(practiceShown, practice?.selected?.()) : null;
+  const signalScalePrices = scaleSignal ? [scaleSignal.plan.entry, scaleSignal.plan.stop, scaleSignal.plan.target, ...(scaleSignal.plan.levels_in_the_way ?? []).map((level) => level?.price)]
+    .map(Number).filter((value) => Number.isFinite(value) && value > 0) : [];
+  if (main) target.dataset.labelSize = ctx.display?.labels === "Large" ? "large" : "normal";
   const structure = [snapshot.snapshot_id, snapshot.instrument_id, snapshot.timeframe, style, chartView.replayEnd === null ? "live" : "replay",
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
     // #516: the right strip is not part of the structure: showing or hiding the DOM ladder never rebuilds the chart (it kept resetting the zoom).
@@ -1633,7 +1642,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
     // The boxes' zones sit under the canvas: a see-through background while any is drawn (the layer paints the same colour).
     clearBackground: practiceShown.length > 0,
-    autoscalePrices: main ? ctx.focusPrices?.prices ?? null : null,
+    autoscalePrices: main ? [...(ctx.focusPrices?.prices ?? []), ...signalScalePrices] : null,
+    // Indicator overlays in the Auto scale: the main chart follows its setting (default off); every other chart as before.
+    overlaysInScale: main && !footprintLayer ? Boolean(ctx.display?.scaleIndicators) : true,
     keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip,
     // #707 follow-up: the footprint's readable zoom follows new candles until the user moves it.
     refitOnNewBars: footprintLayer,
@@ -1730,7 +1741,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const group = svgNode("g", { class: "smc-overlay", "clip-path": clipUrl });
       // #516: right-end hint labels are drawn only where they fit (no overlap); their lines always draw.
       const rightLabels = [];
-      const fitsRight = (y) => { if (rightLabels.some((taken) => Math.abs(taken - y) < 11)) return false; rightLabels.push(y); return true; };
+      // #516 label size: Large labels (about +30%) keep the same no-overlap rules, scaled.
+      const k = main ? labelScale(ctx.display) : 1;
+      const fitsRight = (y) => { if (rightLabels.some((taken) => Math.abs(taken - y) < 11 * k)) return false; rightLabels.push(y); return true; };
       let lastPhaseX = -Infinity;
       // Hint labels and lines end left of the widest titled price-axis tag (e.g. "Mark (research)"), never under it.
       const hintGap = axisTagGap;
@@ -1771,20 +1784,20 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           // of its candle; the tooltip gives the rule and the candle.
           const y = g.priceY(shape.price);
           if (y === null) continue;
-          const boxWidth = shape.label.length * 6.2 + 8;
-          const centre = Math.min(height - 9, Math.max(top + 9, y + (shape.at === "low" ? 14 : -14)));
+          const boxWidth = (shape.label.length * 6.2 + 8) * k;
+          const centre = Math.min(height - 9 * k, Math.max(top + 9 * k, y + (shape.at === "low" ? 14 : -14) * k));
           const tag = svgNode("g", { class: shape.className, "data-hint": shape.label, tabindex: "0", role: "img", "aria-label": shape.title.replace(/\n/g, " ") });
           const tip = svgNode("title", {});
           tip.textContent = shape.title;
           tag.append(tip,
-            svgNode("rect", { x: x1 - boxWidth / 2, y: centre - 7, width: boxWidth, height: 14, rx: 3, class: "wyckoff-tag-box" }));
-          const label = svgNode("text", { x: x1, y: centre + 3.5, class: "wyckoff-tag-text", "text-anchor": "middle" });
+            svgNode("rect", { x: x1 - boxWidth / 2, y: centre - 7 * k, width: boxWidth, height: 14 * k, rx: 3, class: "wyckoff-tag-box" }));
+          const label = svgNode("text", { x: x1, y: centre + 3.5 * k, class: "wyckoff-tag-text", "text-anchor": "middle" });
           label.textContent = shape.label;
           tag.append(label);
           group.append(tag);
         } else if (shape.kind === "phase") {
           // Skip a phase label that would overlap the previous one (its event label and tooltip still draw).
-          if (x1 - lastPhaseX < 50) continue;
+          if (x1 - lastPhaseX < 50 * k) continue;
           lastPhaseX = x1;
           const label = svgNode("text", { x: x1, y: height - 6, class: `hint-label ${shape.className}`, "text-anchor": "middle" });
           label.textContent = shape.label;
@@ -1847,7 +1860,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         // #516 signal levels: at most one signal's (the selected one, else the newest active one on this chart).
         const levelsFor = practice.settings().levels ? levelsSignal(practiceShown, practice.selected?.()) : null;
         // #516: the R ticks and level labels follow the #780 gap rule (left of the widest axis tag).
-        if (levelsFor) drawSignalLevels(svg, host.under, levelsFor, signalLevels(levelsFor, practice.settings()), { ...boxGeometry, textRight: width - rightStrip - axisTagGap }, boxes);
+        if (levelsFor) drawSignalLevels(svg, host.under, levelsFor, signalLevels(levelsFor, practice.settings()), { ...boxGeometry, textRight: width - rightStrip - axisTagGap, labelScale: labelScale(ctx.display) }, boxes);
       }
       if (events) {
         const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };
@@ -3688,6 +3701,32 @@ export async function mountCharts({ desk }) {
   });
   showGroup.append(...showButtons);
   $(".chart-head #practice-menu")?.before(showGroup);
+  // #516 fit-to-price: the price-scale setting and the label size, in the title row next to "Show"
+  // (the chart toolbar has no free room at narrow widths: two more buttons there wrap it).
+  // The Auto scale leaves the indicator overlays out unless "Scale includes indicators" is on. Both remembered.
+  const displayGroup = document.createElement("div");
+  displayGroup.className = "chart-display-settings segmented";
+  displayGroup.setAttribute("role", "group");
+  displayGroup.setAttribute("aria-label", "Price scale and label size");
+  displayGroup.append(Object.assign(document.createElement("span"), { className: "chart-show-label", textContent: "Scale:" }));
+  const displayButton = (control, text) => { const button = Object.assign(document.createElement("button"), { type: "button", textContent: text }); button.dataset.control = control; return button; };
+  const indicatorsButton = displayButton("chart-scale-indicators", "+ indicators");
+  const largeButton = displayButton("chart-label-size", "A+ labels");
+  const paintDisplay = () => {
+    const display = MAIN_CHART.display;
+    indicatorsButton.setAttribute("aria-pressed", String(display.scaleIndicators));
+    indicatorsButton.title = display.scaleIndicators
+      ? "Scale includes indicators: on — the Auto scale also fits the indicator lines. Click to fit the candles and the signal's levels only."
+      : "Scale includes indicators: off — the Auto scale fits the candles and the signal's levels; indicator lines may run off the chart. Click to include them.";
+    largeButton.setAttribute("aria-pressed", String(display.labels === "Large"));
+    largeButton.title = `Chart label size: ${display.labels} (signal levels, R ticks, Auto Fibonacci, Wyckoff). Click for ${display.labels === "Large" ? "Normal" : "Large (about +30%)"}.`;
+  };
+  const setDisplay = (next) => { MAIN_CHART.display = next; saveDisplay(localStorage, next); paintDisplay(); MAIN_CHART.host?.setAutoScale(true); redrawChart(); };
+  indicatorsButton.addEventListener("click", () => setDisplay({ ...MAIN_CHART.display, scaleIndicators: !MAIN_CHART.display.scaleIndicators }));
+  largeButton.addEventListener("click", () => setDisplay({ ...MAIN_CHART.display, labels: MAIN_CHART.display.labels === "Large" ? "Normal" : "Large" }));
+  paintDisplay();
+  displayGroup.append(indicatorsButton, largeButton);
+  showGroup.after(displayGroup);
   refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); practice?.chartChanged?.(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });
