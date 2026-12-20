@@ -176,7 +176,7 @@ API application log lines are one JSON object each: read `level`, `event` and `d
 | `RATE_LIMITED`, `PROVIDER_…`, `TIMED_OUT` | Binance is limiting, unreachable or slow | Wait; retries are automatic. Do not refresh by hand in a loop |
 | Data marked stale or not `VALID` | The desk is refusing to treat old or bad data as current | Do not decide on it. Check the reason, then run the daily check |
 | `SIGNALS_EVIDENCE_INVALID` or `SPOT_SNAPSHOT_PROVENANCE_INVALID` | A stored record failed its integrity check | Stop recording, keep the database as it is, take a volume archive, ask |
-| Disk filling up | Database growth (about 200 MB a day) or research downloads | Check `readiness` database size, then [thin out old snapshots](#thin-out-old-15m-and-1h-snapshots). Never delete from the database or the volume in any other way |
+| Disk filling up | Database growth (about 215 MB a day) or research downloads | Check `readiness` database size, then [thin out old snapshots](#thin-out-old-15m-and-1h-snapshots). Never delete from the database or the volume in any other way |
 | Recorder pull or archive PROBLEM | Server unreachable, or a file failed its check | See the [recorder runbook](of5-public-recorder-runbook.md) |
 | A password, token or key was exposed | Treat it as compromised | Telegram: `/revoke` in @BotFather, then update `.env`. Proxy secret: new value, then `docker compose up -d --force-recreate` |
 

@@ -1240,6 +1240,14 @@ refreshes one pair at a time, through the same validation as the 4h/1d refresh.
   synthetic data). `GET /api/research/readiness` shows the size now, under
   `database`.
 
+**4h and 1d refreshes** (the scheduler, the daily check and the desk's own refresh;
+`owner-answer:reuse-candles-4h-1d`) also store only new candles, in a different way.
+They still fetch the whole window, so a candle the exchange corrected is stored again
+and used. Every candle equal to the one in the latest stored snapshot keeps its
+stored record, with its ids and first download time. If that snapshot does not verify,
+all candles are stored, as before, and the log says `stored_candles_not_reused`. One
+refresh adds about 0.34 MB instead of 1.9 MB (synthetic data).
+
 ### Desk reads kept in memory (E3)
 
 `/api/signals`, `/api/research/forward/verdicts` and

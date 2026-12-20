@@ -9,7 +9,7 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -116,6 +116,9 @@ from trading_platform_api.timeframes import SPOT_TIMEFRAME_SECONDS, is_aligned
 
 MAX_REFRESH_CANDLES = MAX_READ_CANDLES
 _TIMEFRAME_SECONDS = dict(SPOT_TIMEFRAME_SECONDS)
+# E14 (#516): refreshes that store a candle again only when it is new or changed.
+# The scheduled 15m and 1h refresh does this itself (``spot_data_refresh``).
+REUSED_TIMEFRAMES = frozenset({"4h", "1d"})
 _REQUIRED_METRICS = frozenset({"open", "high", "low", "close", "volume"})
 _CORRELATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 # The five APPROVED pairs: decisions and outcomes are recorded only for these.
@@ -1286,9 +1289,61 @@ def _analysis_fanout_projection(
     }
 
 
-def _same_quality(expected: DataQualityReport, actual: DataQualityReport) -> bool:
-    from dataclasses import replace
+def reuse_stored_candles(
+    batch: ProviderBatch, stored: StoredSpotSnapshot
+) -> ProviderBatch:
+    """``batch`` with the stored record of every candle that did not change.
 
+    The whole window was fetched, so a candle the exchange has corrected differs
+    from its stored record and stays new. What a candle says never changes here;
+    only which record says it does: its ids, and when and from which response it
+    was first received.
+    """
+    stored_sources = {item.source_record_id: item for item in stored.sources}
+    held = {item.event_time: item for item in stored.observations}
+    fresh_sources = {item.source_record_id: item for item in batch.source_records}
+    observations, sources = [], []
+    for item in batch.market_data:
+        source = fresh_sources[item.source_record_id]
+        known = held.get(item.event_time)
+        if known is not None:
+            known_source = stored_sources[known.source_record_id]
+            if (
+                replace(
+                    known,
+                    market_data_id=item.market_data_id,
+                    source_record_id=item.source_record_id,
+                    ingestion_time=item.ingestion_time,
+                    availability_time=item.availability_time,
+                )
+                == item
+                and replace(
+                    known_source,
+                    source_record_id=source.source_record_id,
+                    retrieval_time=source.retrieval_time,
+                    availability_time=source.availability_time,
+                    content_sha256=source.content_sha256,
+                )
+                == source
+            ):
+                item, source = known, known_source
+        observations.append(item)
+        sources.append(source)
+    return replace(
+        batch,
+        market_data=tuple(observations),
+        source_records=tuple(sources),
+        snapshots=(
+            replace(
+                batch.snapshots[0],
+                market_data_ids=tuple(item.market_data_id for item in observations),
+                source_record_ids=tuple(item.source_record_id for item in sources),
+            ),
+        ),
+    )
+
+
+def _same_quality(expected: DataQualityReport, actual: DataQualityReport) -> bool:
     return _json_value(replace(actual, report_id=expected.report_id)) == _json_value(
         expected
     )
@@ -1483,6 +1538,8 @@ class SpotResearchService:
                     title="Provider response rejected",
                     detail="The complete, bounded Spot response did not meet the accepted adapter contract.",
                 )
+            if provider_factory is None and body.timeframe in REUSED_TIMEFRAMES:
+                batch = await self._with_stored_candles(batch, body.timeframe)
             snapshot = batch.snapshots[0]
             policy = self.quality_policy.for_request(
                 instrument_id=instrument_id,
@@ -1746,6 +1803,37 @@ class SpotResearchService:
             )
             response["request_started_at"] = _json_value(now)
             return response
+
+    async def _with_stored_candles(
+        self, batch: ProviderBatch, timeframe: str
+    ) -> ProviderBatch:
+        """E14 (#516): store only the candles the latest snapshot does not hold.
+
+        Saves space only. Without a stored snapshot that verifies in time, the
+        complete fetched batch is stored, as before.
+        """
+        assert self.repository is not None
+        try:
+            stored = await asyncio.wait_for(
+                self.repository.read_latest(
+                    instrument_id=batch.snapshots[0].instrument_id,
+                    timeframe=timeframe,
+                    as_of=None,
+                    maximum_candles=MAX_READ_CANDLES,
+                ),
+                self.persistence_deadline_seconds,
+            )
+            return reuse_stored_candles(batch, stored)
+        except SpotResearchSnapshotNotFound:
+            return batch
+        except Exception as exc:  # noqa: BLE001 - the fetched batch is complete
+            _LOG.warning(
+                "stored_candles_not_reused %s %s %s",
+                batch.snapshots[0].instrument_id,
+                timeframe,
+                type(exc).__name__,
+            )
+            return batch
 
     async def _fetch_cancellable(
         self,
