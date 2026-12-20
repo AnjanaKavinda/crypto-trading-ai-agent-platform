@@ -11,6 +11,8 @@ import { BROWSER_STUDY_IDS, rowActive, rowsForSet, studySettings } from "./indic
 // read on a footprint, and the Volume, RSI, MACD and ATR panes).
 export const FOOTPRINT_ROWS = Object.freeze(["ma", "wma", "bollinger", "vwap", "anchored-vwap", "prev-hl", "volume", "rsi", "macd", "atr"]);
 import { browserStudy } from "./study-series.mjs";
+// #516: Auto Fibonacci and Wyckoff hints (shape-only browser rows with a legend summary).
+const HINT_ROWS = new Set(["auto-fib", "wyckoff"]);
 import { CHART_STYLES, closePath } from "./chart-display.mjs";
 import { mountChartToolbar } from "./chart-toolbar.mjs";
 import { mountOrderFlowDesk } from "./order-flow-desk.mjs";
@@ -1711,6 +1713,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     }
     if (studyShapes.length) {
       const group = svgNode("g", { class: "smc-overlay", "clip-path": clipUrl });
+      // #516: right-end hint labels are drawn only where they fit (no overlap); their lines always draw.
+      const rightLabels = [];
+      const fitsRight = (y) => { if (rightLabels.some((taken) => Math.abs(taken - y) < 11)) return false; rightLabels.push(y); return true; };
       for (const shape of studyShapes) {
         const x1 = timeX(shape.from);
         const x2raw = timeX(shape.to);
@@ -1721,6 +1726,47 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           const y2 = g.priceY(shape.bottom);
           if (y1 === null || y2 === null) continue;
           group.append(svgNode("rect", { x: x1, y: Math.min(y1, y2), width: x2 - x1, height: Math.max(1, Math.abs(y2 - y1)), class: `smc-box ${shape.className}` }));
+          // #516 hints: an optional box label (Auto Fib zone at the right end, Wyckoff range above its top right).
+          if (shape.label && (shape.labelEnd || shape.labelTop)) {
+            const textRight = width - rightStrip - VP_TAG_GAP;
+            const y = shape.labelEnd ? Math.max(y1, y2) + 10 : Math.min(y1, y2) - 4;
+            if (!shape.labelEnd || fitsRight(y)) {
+              const label = svgNode("text", { x: shape.labelEnd ? textRight : x2 - 4, y, class: `hint-label ${shape.className}`, "text-anchor": "end" });
+              label.textContent = shape.label;
+              group.append(label);
+            }
+          }
+        } else if (shape.kind === "level") {
+          // #516 Auto Fibonacci: the line runs to the right edge of the plot
+          // (left of the strips and price tags); its price label sits at the right end.
+          const y = g.priceY(shape.price);
+          const textRight = width - rightStrip - VP_TAG_GAP;
+          if (y === null || x1 >= textRight) continue;
+          group.append(svgNode("line", { x1, x2: textRight, y1: y, y2: y, class: `hint-line ${shape.className}` }));
+          if (!fitsRight(y - 3)) continue;
+          const label = svgNode("text", { x: textRight, y: y - 3, class: `hint-label ${shape.className}`, "text-anchor": "end" });
+          label.textContent = `${shape.label} ${formatPrice(shape.price)}`;
+          group.append(label);
+        } else if (shape.kind === "tag") {
+          // #516 Wyckoff hint: a small label under the low (or over the high)
+          // of its candle; the tooltip gives the rule and the candle.
+          const y = g.priceY(shape.price);
+          if (y === null) continue;
+          const boxWidth = shape.label.length * 6.2 + 8;
+          const centre = Math.min(height - 9, Math.max(top + 9, y + (shape.at === "low" ? 14 : -14)));
+          const tag = svgNode("g", { class: shape.className, "data-hint": shape.label, tabindex: "0", role: "img", "aria-label": shape.title.replace(/\n/g, " ") });
+          const tip = svgNode("title", {});
+          tip.textContent = shape.title;
+          tag.append(tip,
+            svgNode("rect", { x: x1 - boxWidth / 2, y: centre - 7, width: boxWidth, height: 14, rx: 3, class: "wyckoff-tag-box" }));
+          const label = svgNode("text", { x: x1, y: centre + 3.5, class: "wyckoff-tag-text", "text-anchor": "middle" });
+          label.textContent = shape.label;
+          tag.append(label);
+          group.append(tag);
+        } else if (shape.kind === "phase") {
+          const label = svgNode("text", { x: x1, y: height - 6, class: `hint-label ${shape.className}`, "text-anchor": "middle" });
+          label.textContent = shape.label;
+          group.append(label);
         } else {
           const y = g.priceY(shape.price);
           if (y === null) continue;
@@ -1893,7 +1939,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // drawn, so their chips are not listed; one line says so instead.
   const drawnOnly = liveOnly || Boolean(futures) || Boolean(gold);
   const drawn = (row) => overlayModels.some((item) => row.ids.includes(item.id)) || paneModels.some((pane) => row.ids.includes(pane.id) || row.id === pane.id)
-    || (row.id === "volume-profile" && Boolean(wholeProfile)) || (row.id === "prev-hl" && priceLines.length > 0);
+    || (row.id === "volume-profile" && Boolean(wholeProfile)) || (row.id === "prev-hl" && priceLines.length > 0)
+    || (HINT_ROWS.has(row.id) && studies.some((study) => study.id === row.id && study.shapes.length > 0));
   const rowsActive = drawnOnly ? rowsChosen.filter(drawn) : rowsChosen;
   const notDrawn = rowsChosen.length - rowsActive.length;
   const toggle = element("button", "", "legend-toggle");
@@ -1952,6 +1999,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       text.style.color = VOLUME_PROFILE_COLOR;
       group.append(text);
     }
+    const hintLegend = HINT_ROWS.has(row.id) ? studies.find((study) => study.id === row.id)?.legend : null;
+    if (hintLegend) group.append(element("span", hintLegend(formatPrice), `legend-label legend-${row.id}`));
     if (row.id === "prev-hl" && priceLines.length) group.append(element("span", priceLines.map((line) => `${line.title} ${formatPrice(line.price)}`).join(" · "), "legend-label legend-levels"));
     const remove = element("button", "✕", "legend-remove");
     remove.type = "button";
@@ -1962,7 +2011,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     group.append(remove);
     body.append(group);
   }
-  if (studyShapes.length) body.append(element("span", "SMC · visual aid, not evidence", "legend-label legend-smc"));
+  if (studies.some((study) => !HINT_ROWS.has(study.id) && study.shapes.length)) body.append(element("span", "SMC · visual aid, not evidence", "legend-label legend-smc"));
   // #667 M6 (review): one note, only when a drawn indicator received live
   // points; a drawn served indicator without live points is named (it keeps its
   // "at … (last …)" value note). Browser studies and the profile are computed on

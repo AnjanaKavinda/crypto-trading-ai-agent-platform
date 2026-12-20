@@ -477,3 +477,168 @@ export function anchoredVwapFrom(candles, startMs) {
   if (anchor < 0) return candles.map(() => null);
   return anchoredVwap(candles, candles.length - anchor);
 }
+
+// Auto Fibonacci (#516, owner-answer:fib-wyckoff-design): the latest confirmed
+// swing leg from swingPoints — the same swing rule as "SMC: swing liquidity",
+// no new swing logic. The leg ends at the most extreme swing of the latest
+// swing's type after the last opposite swing before it, and starts at that
+// opposite swing. Null when there is no such leg (or it is not a real move).
+export function lastSwingLeg(candles, width = 2) {
+  const swings = swingPoints(candles, width);
+  const last = swings.at(-1);
+  if (!last) return null;
+  let startAt = -1;
+  for (let index = swings.length - 1; index >= 0; index -= 1) {
+    if (swings[index].type !== last.type && swings[index].index < last.index) { startAt = index; break; }
+  }
+  if (startAt < 0) return null;
+  const start = swings[startAt];
+  const up = last.type === "high";
+  const end = swings.slice(startAt + 1).filter((swing) => swing.type === last.type)
+    .reduce((best, swing) => ((up ? swing.price > best.price : swing.price < best.price) ? swing : best));
+  if (up ? end.price <= start.price : end.price >= start.price) return null;
+  return { direction: up ? "up" : "down", start, end };
+}
+
+// Wyckoff events (hints) — documented range + volume rules (#516). Hints only:
+// never used in signal strength, practice signals or any decision record.
+// Accumulation (distribution is the exact mirror: highs ↔ lows):
+//  SC  selling climax: a confirmed swing low that is the lowest low of the
+//      previous 30 candles, on volume ≥ k × the average of the previous 20
+//      candles (k = 2 / 1.5 / 1.2 for sensitivity low / normal / high).
+//  AR  automatic rally: the highest high from the SC to the first confirmed
+//      swing high after it. Range = SC low … AR high.
+//  ST  secondary test: the first confirmed swing low after the AR within 20%
+//      of the range height of the SC low, on less volume than the SC (before
+//      any close above the range top or below the bottom by more than 20%).
+//  Spring: after the ST, a low below the range bottom whose candle, or the
+//      next one, closes back inside the range (otherwise the range broke down).
+//  SOS sign of strength: the first close above the range top on volume above
+//      the average of the previous 20 candles; it ends the range.
+//  LPS last point of support: the first confirmed swing low after the SOS that
+//      holds above the middle of the range, on less volume than the SOS (none
+//      if a close falls below the middle first).
+//  Distribution: BC, AR (automatic reaction), ST, UTAD, SOW, LPSY.
+//  Phases: A from the SC, B from the ST, C from the Spring, D from the SOS,
+//  E from the LPS. Only the latest range is returned; ranges never overlap.
+export const WYCKOFF_VOLUME = Object.freeze({ low: 2, normal: 1.5, high: 1.2 });
+const WYCKOFF_CODES = Object.freeze({
+  accumulation: { climax: "SC", ar: "AR", st: "ST", spring: "Spring", sos: "SOS", lps: "LPS" },
+  distribution: { climax: "BC", ar: "AR", st: "ST", spring: "UTAD", sos: "SOW", lps: "LPSY" },
+});
+export function wyckoffRule(code, k = WYCKOFF_VOLUME.normal) {
+  return {
+    SC: `Selling climax: a confirmed swing low that is the lowest low of the previous 30 candles, on volume at least ${k}× the average of the previous 20 candles.`,
+    BC: `Buying climax: a confirmed swing high that is the highest high of the previous 30 candles, on volume at least ${k}× the average of the previous 20 candles.`,
+    "AR+": "Automatic rally: the highest high from the selling climax to the first confirmed swing high after it; it sets the range top.",
+    "AR-": "Automatic reaction: the lowest low from the buying climax to the first confirmed swing low after it; it sets the range bottom.",
+    "ST+": "Secondary test: the first confirmed swing low after the AR within 20% of the range height of the SC low, on less volume than the SC.",
+    "ST-": "Secondary test: the first confirmed swing high after the AR within 20% of the range height of the BC high, on less volume than the BC.",
+    Spring: "Spring: a low below the range bottom whose candle, or the next one, closes back inside the range.",
+    UTAD: "Upthrust after distribution: a high above the range top whose candle, or the next one, closes back inside the range.",
+    SOS: "Sign of strength: the first close above the range top on volume above the average of the previous 20 candles.",
+    SOW: "Sign of weakness: the first close below the range bottom on volume above the average of the previous 20 candles.",
+    LPS: "Last point of support: the first confirmed swing low after the SOS that holds above the middle of the range, on less volume than the SOS.",
+    LPSY: "Last point of supply: the first confirmed swing high after the SOW that stays below the middle of the range, on less volume than the SOW.",
+  }[code];
+}
+
+// Accumulation on (possibly mirrored) arrays; prices in that space.
+function wyckoffRange(candles, high, low, close, volume, k, width) {
+  const n = candles.length;
+  const swings = swingPoints(candles, width);
+  const averageVolume = (index) => {
+    if (index < 20) return null;
+    let sum = 0;
+    for (let back = index - 20; back < index; back += 1) sum += volume[back];
+    return sum > 0 ? sum / 20 : null;
+  };
+  let found = null;
+  let blockedUntil = -1;
+  for (const climax of swings) {
+    if (climax.type !== "low" || climax.index <= blockedUntil || climax.index < 1) continue;
+    const sc = climax.index;
+    let prior = Infinity;
+    for (let back = Math.max(0, sc - 30); back < sc; back += 1) prior = Math.min(prior, low[back]);
+    const average = averageVolume(sc);
+    if (!(low[sc] < prior) || average === null || !(volume[sc] >= k * average)) continue;
+    const arSwing = swings.find((swing) => swing.type === "high" && swing.index > sc);
+    if (!arSwing) continue;
+    let ar = sc + 1;
+    for (let index = sc + 1; index <= arSwing.index; index += 1) if (high[index] > high[ar]) ar = index;
+    const top = high[ar];
+    const bottom = low[sc];
+    const height = top - bottom;
+    if (!(height > 0)) continue;
+    const tolerance = 0.2 * height;
+    let st = null;
+    for (const swing of swings) {
+      if (swing.type !== "low" || swing.index <= ar) continue;
+      let broken = false;
+      for (let index = ar + 1; index <= swing.index; index += 1) {
+        if (close[index] > top || close[index] < bottom - tolerance) { broken = true; break; }
+      }
+      if (broken) break;
+      if (Math.abs(low[swing.index] - bottom) <= tolerance && volume[swing.index] < volume[sc]) { st = swing.index; break; }
+    }
+    if (st === null) continue;
+    let spring = null;
+    let sos = null;
+    let end = n - 1;
+    for (let index = st + 1; index < n; index += 1) {
+      if (spring !== null && close[index] < low[spring]) { end = index; break; }
+      if (spring === null && low[index] < bottom) {
+        if (close[index] >= bottom) { spring = index; continue; }
+        if (index + 1 >= n) break;
+        if (close[index + 1] >= bottom) { spring = index; continue; }
+        end = index;
+        break;
+      }
+      const sosAverage = averageVolume(index);
+      if (close[index] > top && sosAverage !== null && volume[index] > sosAverage) { sos = index; end = index; break; }
+    }
+    let lps = null;
+    if (sos !== null) {
+      const middle = bottom + height / 2;
+      for (const swing of swings) {
+        if (swing.type !== "low" || swing.index <= sos) continue;
+        let fell = false;
+        for (let index = sos + 1; index <= swing.index; index += 1) if (close[index] < middle) { fell = true; break; }
+        if (fell) break;
+        if (low[swing.index] > middle && volume[swing.index] < volume[sos]) { lps = swing.index; break; }
+      }
+    }
+    found = { sc, ar, st, spring, sos, lps, top, bottom, end };
+    blockedUntil = end;
+  }
+  return found;
+}
+
+export function wyckoffEvents(candles, { sensitivity = "normal", width = 2 } = {}) {
+  const k = WYCKOFF_VOLUME[sensitivity] ?? WYCKOFF_VOLUME.normal;
+  const high = field(candles, "high");
+  const low = field(candles, "low");
+  const close = field(candles, "close");
+  // No volume (or zero volume) means no climax can qualify: no hints, never a guess.
+  const volume = candles.map(({ values }) => (Number.isFinite(values.volume?.numeric) ? values.volume.numeric : 0));
+  const mirrored = candles.map((_, index) => ({ values: { high: { numeric: -low[index] }, low: { numeric: -high[index] } } }));
+  const sides = [
+    ["accumulation", wyckoffRange(candles, high, low, close, volume, k, width), 1],
+    ["distribution", wyckoffRange(mirrored, low.map((value) => -value), high.map((value) => -value), close.map((value) => -value), volume, k, width), -1],
+  ].filter(([, range]) => range);
+  if (!sides.length) return null;
+  const [side, range, sign] = sides.reduce((best, item) => (item[1].sc > best[1].sc ? item : best));
+  const codes = WYCKOFF_CODES[side];
+  // "low"/"high" in accumulation space; flipped for distribution.
+  const place = (where) => (sign === 1 ? where : where === "low" ? "high" : "low");
+  const priceAt = (index, where) => (place(where) === "low" ? low[index] : high[index]);
+  const suffix = (code) => (code === "AR" || code === "ST" ? (sign === 1 ? "+" : "-") : "");
+  const events = [["climax", range.sc, "low"], ["ar", range.ar, "high"], ["st", range.st, "low"], ["spring", range.spring, "low"], ["sos", range.sos, "high"], ["lps", range.lps, "low"]]
+    .filter(([, index]) => index !== null)
+    .map(([key, index, where]) => ({ code: codes[key], index, price: priceAt(index, where), at: place(where), rule: wyckoffRule(`${codes[key]}${suffix(codes[key])}`, k) }));
+  const phases = [["A", range.sc], ["B", range.st], ["C", range.spring], ["D", range.sos], ["E", range.lps]]
+    .filter(([, index]) => index !== null).map(([phase, index]) => ({ phase, index }));
+  const top = sign === 1 ? range.top : -range.bottom;
+  const bottom = sign === 1 ? range.bottom : -range.top;
+  return { side, sensitivity: k, range: { from: range.sc, to: range.end, top, bottom }, events, phases };
+}

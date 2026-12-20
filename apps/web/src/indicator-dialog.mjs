@@ -24,6 +24,7 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
   const search = $("indicators-search");
   let category = "All";
   let openSettings = null;
+  let openLegend = null;
 
   const set = () => (state().preferences.mode === "pro" ? "pro" : "beginner");
   const active = () => activeSeries(state().preferences);
@@ -150,6 +151,21 @@ export function mountIndicatorDialog({ document, state, update, availability }) 
     body.append(node("strong", item.name), node("p", item.description, "indicator-description"));
     if (set() === "beginner" && item.plain) body.append(node("p", item.plain, "indicator-plain"));
     body.append(node("small", `${item.category} · ${item.placement}`, "indicator-meta"));
+    // #516: a small plain-words legend for rows that draw labels (Wyckoff hints).
+    if (item.legend) {
+      const legend = node("details", undefined, "indicator-legend");
+      legend.dataset.control = `legend-${item.id}`;
+      legend.open = openLegend === item.id;
+      legend.addEventListener("toggle", () => { openLegend = legend.open ? item.id : openLegend === item.id ? null : openLegend; });
+      legend.append(node("summary", "What the labels mean"));
+      for (const [code, meaning] of item.legend) {
+        const line = node("p");
+        line.append(node("strong", code), ` ${meaning}`);
+        legend.append(line);
+      }
+      legend.append(node("p", "Hover a label on the chart for its rule and the candle it came from. Hints only — not validated, never a signal.", "card-note"));
+      body.append(legend);
+    }
     if (item.active) {
       const notes = [...new Set(item.ids.filter((id) => active().includes(id)).map(seriesNote).filter(Boolean))];
       for (const note of notes) body.append(node("p", note, "indicator-note"));

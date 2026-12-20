@@ -49,6 +49,12 @@ export const STUDY_PARAMS = Object.freeze({
   "volume-profile": [{ key: "rows", label: "Rows", type: "int", default: 60, min: 10, max: 200 }, { key: "range", label: "Range", type: "select", default: "Visible range", options: ["Visible range", "Whole snapshot"] }],
   "smc-structure": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 }],
   "smc-liquidity": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 }],
+  // #516 owner design (fib-wyckoff): hints drawn from the candles on screen, off by default.
+  "auto-fib": [{ key: "width", label: "Swing width", type: "int", default: 2, min: 1, max: 5 },
+    { key: "zone", label: "61.8–65% zone", type: "select", default: "on", options: ["on", "off"] },
+    { key: "extensions", label: "Extensions 127.2 / 161.8", type: "select", default: "off", options: ["off", "on"] }],
+  wyckoff: [{ key: "sensitivity", label: "Sensitivity", type: "select", default: "normal", options: ["low", "normal", "high"] },
+    { key: "phases", label: "Show phases", type: "select", default: "on", options: ["on", "off"] }],
 });
 
 export const SERIES_LABELS = Object.freeze({
@@ -111,6 +117,19 @@ export const INDICATOR_ROWS = Object.freeze([
     ids: ["smc-structure"], description: "Closes beyond the last swing high or low · visual aid, not evidence" }),
   row({ id: "smc-liquidity", name: "SMC: swing liquidity", category: "Price action", placement: "overlay", sets: PRO, kind: "browser",
     ids: ["smc-liquidity"], description: "Swing highs and lows until they are swept · visual aid, not evidence" }),
+  row({ id: "auto-fib", name: "Auto Fibonacci", category: "Price action", placement: "overlay", sets: PRO, kind: "browser",
+    ids: ["auto-fib"], description: "Retracement levels of the latest confirmed swing (the SMC swing rule), 61.8–65% zone · visual aid, not evidence" }),
+  row({ id: "wyckoff", name: "Wyckoff events (hints)", category: "Price action", placement: "overlay", sets: PRO, kind: "browser",
+    ids: ["wyckoff"], description: "SC, AR, ST, Spring/UTAD, SOS/SOW, LPS from range + volume rules, range box and phases A–E · hints, not validated",
+    legend: Object.freeze([
+      ["SC / BC", "selling (buying) climax: panic selling (buying) on very high volume"],
+      ["AR", "automatic rally (reaction): the bounce that sets the other side of the range"],
+      ["ST", "secondary test: price retests the climax on less volume"],
+      ["Spring / UTAD", "a quick move beyond the range that fails and closes back inside"],
+      ["SOS / SOW", "sign of strength (weakness): a close out of the range on rising volume"],
+      ["LPS / LPSY", "last point of support (supply): the pull-back after the SOS (SOW)"],
+      ["Phases A–E", "A stops the trend, B builds the range, C tests it, D leaves it, E trends on"],
+    ]) }),
   row({ id: "obv", name: "OBV", category: "Volume", placement: "sub-panel", sets: PRO, kind: "browser",
     ids: ["obv"], description: "On-balance volume from the first candle on screen" }),
   row({ id: "rvol", name: "Relative volume", category: "Volume", placement: "sub-panel", sets: PRO, kind: "browser",

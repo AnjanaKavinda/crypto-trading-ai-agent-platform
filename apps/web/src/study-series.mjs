@@ -5,8 +5,15 @@ import { studySettings } from "./indicator-catalog.mjs";
 import { currentLevels } from "./chart-series.mjs";
 import {
   adx, anchoredVwap, anchoredVwapFrom, sessionVwap, donchian, ema, fairValueGaps, ichimoku, keltner, marketStructure, obv, pivotPoints,
-  previousHighLow, relativeVolume, sma, sourceValues, stochRsi, supertrend, swingLiquidity, vwma, wma,
+  lastSwingLeg, previousHighLow, relativeVolume, sma, sourceValues, stochRsi, supertrend, swingLiquidity, vwma, wma, wyckoffEvents,
 } from "./indicator-studies.mjs";
+import { fibLevels } from "./chart-drawings.mjs";
+
+// Auto Fibonacci extensions (setting, off by default), beyond the swing start
+// like the retracement ratios: price = end + (start − end) × ratio.
+export const FIB_EXTENSIONS = Object.freeze([1.272, 1.618]);
+const percent = (ratio) => `${(ratio * 100).toFixed(1)}%`;
+const candleText = (candle) => `${candle.source.open_time.slice(0, 16).replace("T", " ")} UTC`;
 
 const UP = "#4ade80";
 const DOWN = "#f87171";
@@ -133,6 +140,35 @@ export function browserStudy(id, candles, saved = {}, timeframeSeconds = 0) {
       className: `smc-liquidity smc-${level.type === "high" ? "up" : "down"}${level.swept ? " smc-swept" : ""}`,
       label: level.swept ? "swept" : level.type === "high" ? "BSL" : "SSL",
     })) };
+  }
+  if (id === "auto-fib") {
+    // #516: levels of the latest confirmed swing; 0% at the swing end, 100% at its start.
+    const leg = lastSwingLeg(candles, settings.width);
+    if (!leg) return { ...empty, legend: () => "no confirmed swing yet" };
+    const from = at(candles, leg.start.index);
+    const to = at(candles, candles.length - 1);
+    const levels = [...fibLevels(leg.start.price, leg.end.price),
+      ...(settings.extensions === "on" ? FIB_EXTENSIONS.map((ratio) => ({ ratio, price: leg.end.price + (leg.start.price - leg.end.price) * ratio })) : [])];
+    const zone = (ratio) => leg.end.price + (leg.start.price - leg.end.price) * ratio;
+    return { ...empty, legend: (format) => `last swing ${format(leg.start.price)} → ${format(leg.end.price)}`, shapes: [
+      ...levels.map(({ ratio, price }) => ({ kind: "level", from, to, price, className: `auto-fib-level${ratio > 1 ? " auto-fib-extension" : ""}`, label: percent(ratio) })),
+      ...(settings.zone === "on" ? [{ kind: "box", from: at(candles, leg.end.index), to, top: Math.max(zone(0.618), zone(0.65)), bottom: Math.min(zone(0.618), zone(0.65)),
+        className: "auto-fib-zone", label: "61.8–65% zone", labelEnd: true }] : []),
+    ] };
+  }
+  if (id === "wyckoff") {
+    // #516: hints only (rules in indicator-studies.mjs); never a signal or a decision input.
+    const found = wyckoffEvents(candles, { sensitivity: settings.sensitivity, width: 2 });
+    if (!found) return { ...empty, legend: () => "no trading range found · hints" };
+    const { range } = found;
+    return { ...empty, legend: () => `possible ${found.side} · hints, not validated`, shapes: [
+      { kind: "box", from: at(candles, range.from), to: at(candles, range.to), top: range.top, bottom: range.bottom,
+        className: "wyckoff-range", label: `Trading range (possible ${found.side})`, labelTop: true },
+      ...found.events.map((event) => ({ kind: "tag", from: at(candles, event.index), to: at(candles, event.index), price: event.price, at: event.at,
+        className: `wyckoff-tag wyckoff-${event.code.toLowerCase()}`, label: event.code,
+        title: `${event.code} — ${event.rule}\nCandle: ${candleText(candles[event.index])}\nHint — not validated.` })),
+      ...(settings.phases === "on" ? found.phases.map(({ phase, index }) => ({ kind: "phase", from: at(candles, index), to: at(candles, index), className: "wyckoff-phase", label: `phase ${phase}` })) : []),
+    ] };
   }
   if (id === "stoch-rsi") {
     const result = stochRsi(sourceValues(candles), { rsiPeriod: settings.period, stochPeriod: settings.period });
