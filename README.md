@@ -88,6 +88,9 @@ The secret authenticates the internal proxy hop, not user identity or trading
 approval. It never reaches browser JavaScript or image layers. This local
 boundary does not protect against a host/Docker administrator.
 
+Daily operation, updates, backups and what to do when something fails are in the
+[local stack runbook](docs/operations/local-stack-runbook.md).
+
 ### Collection remains explicit and disabled by default
 
 Empty research data is expected on a fresh volume. Reads and startup never

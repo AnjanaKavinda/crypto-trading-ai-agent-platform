@@ -59,6 +59,11 @@ _REQUIRED_STRUCTURED_LOG_FIELDS = frozenset(
     }
 )
 
+# Everything else on a record was passed by the caller as ``extra``.
+_STANDARD_RECORD_FIELDS = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__
+) | {"message", "asctime", "taskName"}
+
 
 class StructuredLoggingError(ValueError):
     """Raised when structured log serialization cannot be completed safely."""
@@ -148,9 +153,39 @@ def serialize_log_entry(entry: Mapping[str, Any]) -> str:
 
 class StructuredJsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        if not isinstance(record.msg, Mapping):
-            raise StructuredLoggingError("Structured log record must be a mapping.")
-        return serialize_log_entry(record.msg)
+        if isinstance(record.msg, Mapping):
+            return serialize_log_entry(record.msg)
+        return serialize_log_entry(_plain_record_entry(record))
+
+
+def _plain_record_entry(record: logging.LogRecord) -> dict[str, Any]:
+    """An ordinary ``LOGGER.warning("text", ...)`` record as one structured line.
+
+    Of an exception only the type and the place it was raised are kept: its text
+    can hold a request address, and some addresses hold a credential.
+    """
+    details = {
+        key: value
+        for key, value in record.__dict__.items()
+        if key not in _STANDARD_RECORD_FIELDS
+    }
+    error = record.exc_info[1] if record.exc_info else None
+    if error is not None:
+        details["exception"] = type(error).__name__
+        trace = error.__traceback__
+        while trace is not None and trace.tb_next is not None:
+            trace = trace.tb_next
+        if trace is not None:
+            module = trace.tb_frame.f_globals.get("__name__", "unknown")
+            details["raised_at"] = f"{module}:{trace.tb_lineno}"
+    return build_structured_log_entry(
+        level=record.levelno,
+        service="trading-platform-api",
+        component=record.name,
+        event=record.getMessage(),
+        context=create_correlation_context(),
+        details=details,
+    )
 
 
 def configure_structured_logging() -> None:

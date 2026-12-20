@@ -85,6 +85,36 @@ def test_configured_application_logging_emits_redacted_json_once(
         logger.propagate = original_propagate
 
 
+def test_plain_records_are_one_readable_line_without_the_exception_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    logger = logging.getLogger("trading_platform_api")
+    original = (logger.handlers[:], logger.level, logger.propagate)
+    child = logging.getLogger("trading_platform_api.synthetic")
+    try:
+        logger.handlers.clear()
+        configure_structured_logging()
+        child.warning("refresh_failed %s %s", "BTC-USDT-SPOT", "TIMED_OUT")
+        child.warning("gap", extra={"gap": {"reason": "MISSED_CLOSE", "token": "x"}})
+        try:
+            raise RuntimeError(f"https://example.invalid/{SYNTHETIC_CANARY}")
+        except RuntimeError:
+            child.exception("run_failed")
+        output = capsys.readouterr().err
+    finally:
+        logger.handlers, logger.level, logger.propagate = original
+
+    failed, gap, crashed = (json.loads(line) for line in output.splitlines())
+    assert failed["event"] == "refresh_failed BTC-USDT-SPOT TIMED_OUT"
+    assert (failed["level"], failed["component"]) == ("WARNING", child.name)
+    assert failed["details"] == {}
+    assert gap["details"]["gap"] == {"reason": "MISSED_CLOSE", "token": REDACTED_VALUE}
+    assert crashed["level"] == "ERROR"
+    assert crashed["details"]["exception"] == "RuntimeError"
+    assert crashed["details"]["raised_at"].startswith(f"{__name__}:")
+    assert SYNTHETIC_CANARY not in output
+
+
 def test_independent_generated_contexts_use_distinct_identifiers() -> None:
     first = create_correlation_context()
     second = create_correlation_context()
