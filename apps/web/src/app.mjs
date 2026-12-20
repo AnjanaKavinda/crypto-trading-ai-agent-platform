@@ -115,6 +115,7 @@ import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
 import { chartSignals } from "./practice-signals.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
 import { drawPracticeBoxes } from "./practice-boxes.mjs";
+import { drawSignalLevels, levelsSignal, signalLevels } from "./signal-levels.mjs";
 
 // #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
 export const ORDERFLOW_EXTRAS = { value: loadExtras(globalThis.localStorage), set(next) { this.value = { ...this.value, ...next }; saveExtras(globalThis.localStorage, this.value); } };
@@ -1826,8 +1827,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (opens[mid] <= ms) lo = mid; else hi = mid - 1; }
           return xOfIndex(lo);
         };
-        drawPracticeBoxes(svg, host.under, practiceShown, { svgNode, clipUrl, priceY: g.priceY, xOfTime, width: g.width, height: g.height, paneHeight: height, plotRight: width - rightStrip, textRight: width - rightStrip - VP_TAG_GAP, spacing: g.spacing, timeframeMs,
-          onOpen: (id) => practice?.open(id) });
+        const boxGeometry = { svgNode, clipUrl, priceY: g.priceY, xOfTime, width: g.width, height: g.height, paneHeight: height, plotRight: width - rightStrip, textRight: width - rightStrip - VP_TAG_GAP, spacing: g.spacing, timeframeMs,
+          onOpen: (id) => practice?.open(id) };
+        const boxes = drawPracticeBoxes(svg, host.under, practiceShown, boxGeometry);
+        // #516 signal levels: at most one signal's (the selected one, else the newest active one on this chart).
+        const levelsFor = practice.settings().levels ? levelsSignal(practiceShown, practice.selected?.()) : null;
+        if (levelsFor) drawSignalLevels(svg, host.under, levelsFor, signalLevels(levelsFor, practice.settings()), boxGeometry, boxes);
       }
       if (events) {
         const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };

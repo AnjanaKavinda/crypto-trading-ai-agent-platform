@@ -1433,6 +1433,26 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .practice-badge.is-closed .practice-badge-bg { stroke: #475569; }
 .practice-badge-text { font: 10.5px "JetBrains Mono", ui-monospace, monospace; fill: #f8fafc; }
 .practice-badge:focus-visible .practice-badge-bg { stroke: #facc15; stroke-width: 2; }
+/* #516 signal levels: the selected signal's stored levels (lines under the canvas, labels at the left). */
+.signal-level-line { stroke-width: 1; }
+.signal-level-line.signal-level-target { stroke: #22c55e; }
+.signal-level-line.signal-level-way { stroke: #f59e0b; stroke-dasharray: 5 4; }
+.signal-level-line.signal-level-entry { stroke: #e2e8f0; }
+.signal-level-line.signal-level-stop { stroke: #ef4444; }
+.signal-level-label, .signal-level-tick-label { font: 10px "JetBrains Mono", ui-monospace, monospace; paint-order: stroke; stroke: #070b12; stroke-width: 3px; stroke-linejoin: round; }
+.signal-level-label.signal-level-target { fill: #4ade80; }
+.signal-level-label.signal-level-way { fill: #fbbf24; }
+.signal-level-label.signal-level-entry { fill: #e2e8f0; }
+.signal-level-label.signal-level-stop { fill: #f87171; }
+.signal-level-tick { stroke: #94a3b8; stroke-width: 1; }
+.signal-level-tick-label { fill: #cbd5e1; }
+.ps-levels-form { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; font-size: 12px; }
+.ps-levels-form label { display: inline-flex; gap: .35rem; align-items: center; margin: 0; }
+.ps-levels-form input { width: 7rem; }
+.ps-levels-sizing { margin: .35rem 0; font-size: 12px; }
+.ps-levels-table .ps-level-target td:first-child { color: #4ade80; }
+.ps-levels-table .ps-level-way td:first-child { color: #fbbf24; }
+.ps-levels-table .ps-level-stop td:first-child { color: #f87171; }
 .ps-minichart-holder { min-width: 0; }
 .ps-minichart-holder .ps-minichart { width: 100%; height: 230px; max-height: none; }
 .ps-mc-own { stroke: #facc15; stroke-width: 1; }
