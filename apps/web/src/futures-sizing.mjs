@@ -40,6 +40,8 @@ const percent = (fraction) => `${plain(fraction * 100n, 2)}%`;
 // exchange's tier table; it is required because it moves the liquidation
 // price. fundingRatePct is the last settled 8h funding rate (%) from data, or
 // null when no funding data is available (then funding is reported unavailable).
+// #516 signal levels: maintenancePct === null (not given) still sizes the
+// position; the liquidation fields are then null (unknown), never guessed.
 export function futuresSizing({
   account, riskPct, leverage, side, entry, stop, maintenancePct, fundingRatePct = null,
 }) {
@@ -55,7 +57,8 @@ export function futuresSizing({
   if (e === null || e <= 0n || s === null || s <= 0n) return { ok: false, reason: "Enter an entry and a stop price above 0." };
   if (side === "long" && s >= e) return { ok: false, reason: "For a long, the stop must be below the entry." };
   if (side === "short" && s <= e) return { ok: false, reason: "For a short, the stop must be above the entry." };
-  if (m === null || m <= 0n || m >= 100n * SCALE) {
+  const noMaintenance = maintenancePct === null;
+  if (!noMaintenance && (m === null || m <= 0n || m >= 100n * SCALE)) {
     return { ok: false, reason: "Enter the maintenance-margin rate (%) from the exchange's tier table for this size; without it the liquidation distance is unknown." };
   }
   const lev = BigInt(leverage);
@@ -74,8 +77,9 @@ export function futuresSizing({
   // Fractions of the entry price, scaled. Approximate isolated liquidation
   // distance = 1/leverage − maintenance rate (fees and funding ignored).
   const stopFraction = (stopGap * SCALE) / e;
-  const liquidationFraction = SCALE / lev - m / 100n;
-  const skip = liquidationFraction <= 0n || liquidationFraction < LIQUIDATION_STOP_MULTIPLE * stopFraction;
+  const liquidationFraction = noMaintenance ? null : SCALE / lev - m / 100n;
+  const skip = !noMaintenance && (liquidationFraction <= 0n || liquidationFraction < LIQUIDATION_STOP_MULTIPLE * stopFraction);
+  const liquidationGap = noMaintenance || liquidationFraction <= 0n ? 0n : (e * liquidationFraction) / SCALE;
   let funding = null;
   if (fundingRatePct !== null && fundingRatePct !== undefined && String(fundingRatePct).trim() !== "") {
     const rate = signedScaled(fundingRatePct);
@@ -95,7 +99,10 @@ export function futuresSizing({
     riskAmount: plain(risk, 2),
     capped,
     stopDistance: percent(stopFraction),
-    liquidationDistance: liquidationFraction > 0n ? percent(liquidationFraction) : "0.00%",
+    liquidationDistance: noMaintenance ? null : liquidationFraction > 0n ? percent(liquidationFraction) : "0.00%",
+    // Approximate liquidation price, and whether it comes at or before the stop.
+    liquidationPrice: noMaintenance ? null : plain(side === "long" ? e - liquidationGap : e + liquidationGap, 8),
+    liquidationBeforeStop: noMaintenance ? null : liquidationFraction <= stopFraction,
     skip,
     skipReason: skip
       ? `Skip: liquidation (≈${liquidationFraction > 0n ? percent(liquidationFraction) : "0.00%"} away) is within 3× the stop distance (${percent(stopFraction)}).`

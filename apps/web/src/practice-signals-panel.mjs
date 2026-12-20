@@ -9,6 +9,7 @@ import {
 } from "./practice-signals.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 import { readFutures } from "./futures-data.mjs";
+import { LEVELS_FOOTNOTE, LEVELS_WHY, signalLevels, sizingWords } from "./signal-levels.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 // U2 (owner-answer:desk-live-updates): everything in the panel is read again a
@@ -148,6 +149,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     state.researchContext = null;
     state.context = null;
     render();
+    onChange();
     if (globalThis.scrollY !== y) globalThis.scrollTo?.(globalThis.scrollX ?? 0, y);
   }
   // "Show on chart": boxes on, then the app moves the chart to the signal.
@@ -170,6 +172,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     state.decisionError = null;
     state.reason = "";
     render();
+    onChange();
     void loadDetail();
   }
 
@@ -444,7 +447,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (words.time_exit) plain.append(el("p", `Time exit: ${words.time_exit}.`, "ps-muted"));
     for (const reason of words.not_full_marks ?? []) plain.append(el("p", reason, "ps-warn"));
     for (const note of words.levels_not_available ?? []) plain.append(el("p", note, "ps-muted"));
-    middle.append(plain);
+    middle.append(plain, levelsSection(s));
 
     // Strength: the five parts with their reasons.
     const strength = el("div", null, "ps-box ps-strength");
@@ -470,6 +473,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
         const v = field.value.trim();
         if (!decimal(v) || !(Number(v) > 0) || (name === "risk" && Number(v) > 100)) { field.setAttribute("aria-invalid", "true"); return; }
         save({ ...settings, [name]: v });
+        onChange();
         void loadDetail();
       });
       box.append(field);
@@ -519,6 +523,51 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     decision.append(el("p", "The outcome is tracked for every signal, followed or not, so your choices can be compared with the signals.", "ps-muted"));
     side.append(strength, sizing, decision);
     return [middle, side];
+  }
+
+  // #516 signal levels: the signal's own stored levels as a table, sized with the
+  // saved account / risk / leverage (display only; never changes the signal).
+  function levelsSection(s) {
+    const view = signalLevels(s, settings);
+    const box = el("section", null, "ps-box ps-levels", { "aria-label": "Levels in this signal", "data-control": "practice-levels-table" });
+    box.append(el("h4", "Levels in this signal"));
+    if (!view) { box.append(el("p", "No stored target for this signal, so no levels to show.", "ps-muted")); return box; }
+    const form = el("div", null, "ps-levels-form");
+    form.append(el("span", `Account ${settings.account} USDT · Risk ${settings.risk}% (set under "size it safely")`, "ps-muted"));
+    if (view.futures) {
+      const leverage = el("label", "Leverage ");
+      const select = el("select", null, null, { "data-control": "practice-leverage", "aria-label": "Leverage (isolated)" });
+      for (const value of ["1", "2", "3"]) { const option = el("option", `${value}×`, null, { value }); option.selected = settings.leverage === value; select.append(option); }
+      select.addEventListener("change", () => { save({ ...settings, leverage: select.value }); render(); onChange(); });
+      leverage.append(select);
+      const maintenance = el("label", "Maint. margin % ");
+      const field = el("input", null, null, { inputmode: "decimal", autocomplete: "off", "data-control": "practice-maintenance", placeholder: "from the tier table", value: settings.maintenance, "aria-label": "Maintenance-margin rate (%) from the exchange's tier table" });
+      field.addEventListener("change", () => {
+        const v = field.value.trim();
+        if (v && !(decimal(v) && Number(v) > 0 && Number(v) < 100)) { field.setAttribute("aria-invalid", "true"); return; }
+        save({ ...settings, maintenance: v });
+        render();
+        onChange();
+      });
+      maintenance.append(field);
+      form.append(leverage, maintenance);
+    }
+    const words = sizingWords(view);
+    box.append(form, el("p", words.text, words.warn ? "ps-levels-sizing ps-error" : "ps-levels-sizing", { "data-state": words.warn ? "liquidation-before-stop" : "ok", ...(words.warn ? { role: "alert" } : {}) }));
+    const table = el("table", null, "ps-table ps-levels-table");
+    const head = el("tr");
+    for (const name of ["Level", "Source", "Price", "R", "Move", "USDT*"]) head.append(el("th", name, null, { scope: "col" }));
+    const thead = el("thead");
+    thead.append(head);
+    const body = el("tbody");
+    for (const row of view.rows) {
+      const tr = el("tr", null, `ps-level-${row.className}`);
+      tr.append(el("td", row.role), el("td", row.source), el("td", row.price, "ps-num"), el("td", row.r, "ps-num"), el("td", row.move, "ps-num"), el("td", row.usdt, "ps-num"));
+      body.append(tr);
+    }
+    table.append(thead, body);
+    box.append(table, el("p", LEVELS_FOOTNOTE, "ps-muted"), el("p", LEVELS_WHY, "ps-muted"));
+    return box;
   }
 
   function recordSection() {
@@ -657,6 +706,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       check("boxes", "Show practice signals on the chart", settings.boxes, (on) => ({ ...settings, boxes: on })),
       check("active", "Show active signals", settings.active, (on) => ({ ...settings, active: on })),
       check("closed", "Show closed signals (faded)", settings.closed, (on) => ({ ...settings, closed: on })),
+      check("levels", "Show signal levels", settings.levels, (on) => ({ ...settings, levels: on })),
       minimum, setups,
       el("p", settings.boxes && state.body && !coverage.evaluated && coverage.text ? coverage.text : "Single chart, the signal's own coin and timeframe. Click a badge to open the signal. Practice signals, not orders.", "card-note"),
     );
@@ -725,6 +775,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     chartChanged,
     body: () => state.body,
     settings: () => settings,
+    selected: () => state.selected,
     open: (id) => {
       document.getElementById("of-tab-practice")?.click();
       // A closed signal opened from the chart is listed, not hidden by "Active".

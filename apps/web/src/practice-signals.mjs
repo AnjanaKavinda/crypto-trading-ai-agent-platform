@@ -30,6 +30,11 @@ export const DEFAULT_PRACTICE = Object.freeze({
   setups: PRACTICE_SETUPS,
   account: "1000",
   risk: "1",
+  // #516 signal levels: drawn with the boxes (on by default); leverage 1–3× and the
+  // maintenance-margin rate (%) the owner types, for margin and the liquidation estimate.
+  levels: true,
+  leverage: "1",
+  maintenance: "",
   filter: Object.freeze({ coin: "", timeframe: "", minStars: 0, show: "ACTIVE" }),
 });
 
@@ -48,6 +53,9 @@ export function loadPractice(storage) {
     setups: Array.isArray(r.setups) ? PRACTICE_SETUPS.filter((s) => r.setups.includes(s)) : [...PRACTICE_SETUPS],
     account: positive(r.account, DEFAULT_PRACTICE.account, 1e12),
     risk: positive(r.risk, DEFAULT_PRACTICE.risk, 100),
+    levels: r.levels !== false,
+    leverage: ["1", "2", "3"].includes(r.leverage) ? r.leverage : DEFAULT_PRACTICE.leverage,
+    maintenance: decimal(r.maintenance) && Number(r.maintenance) > 0 && Number(r.maintenance) < 100 ? r.maintenance : "",
     filter: {
       coin: typeof f.coin === "string" && COIN.test(f.coin) ? f.coin : "",
       timeframe: PRACTICE_TIMEFRAMES.includes(f.timeframe) ? f.timeframe : "",
