@@ -8,7 +8,9 @@
   Skip, accepted only before the outcome is known;
 - ``GET  /api/research/practice-signals/track-record``: per setup and star level;
 - ``GET  /api/research/practice-signals/watching``: levels near the price. Display
-  only: not signals, not stored, never in the track record.
+  only: not signals, not stored, never in the track record;
+- ``GET  /api/research/practice-signals/levels``: the engine's key levels per coin
+  (``practice_signals/key_levels.py``). Display only, from memory.
 
 S1 to S3 are "Practice — not validated". S4 is the existing ``ema-cross-1d``
 XAUUSDT research signal, read from its own store and never changed here. These
@@ -43,6 +45,7 @@ from trading_platform_api.practice_signals.engine import (
     PracticeEngine,
     SourceError,
 )
+from trading_platform_api.practice_signals.key_levels import key_levels_view
 from trading_platform_api.practice_signals.rules import PracticeDataError
 from trading_platform_api.practice_signals.store import (
     OutcomeKnown,
@@ -517,6 +520,19 @@ def create_practice_signals_router() -> APIRouter:
     async def read_watching(request: Request) -> JSONResponse:
         found = engine(request)
         return await respond(watching_view(found))
+
+    @router.get("/levels")
+    async def read_levels(
+        request: Request, coin: str | None = Query(default=None)
+    ) -> JSONResponse:
+        _one_of("coin", coin, rules.COINS)
+        found = engine(request)
+
+        async def run() -> dict[str, Any]:
+            reason = getattr(request.app.state, "practice_disabled_reason", None)
+            return key_levels_view(found, reason, coin)
+
+        return await respond(run())
 
     @router.get("/{signal_id}")
     async def read_signal(

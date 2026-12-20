@@ -828,8 +828,19 @@ TRADING_PLATFORM_PRACTICE_SIGNALS=enabled
   `setup`, `status`, `min_stars`), `GET .../{signal_id}` (sizing with
   `account_size` and `risk_percent`), `POST .../{signal_id}/decisions`
   (`FOLLOW`, `PAPER_ONLY` or `SKIP`, refused once the outcome is known),
-  `GET .../track-record` and `GET .../watching` (levels near the price; display
-  only, not signals).
+  `GET .../track-record`, `GET .../watching` (levels near the price; display
+  only, not signals) and `GET .../levels` (below).
+- **Key levels** (`owner-answer:key-levels-overlay`): `GET .../levels?coin=` gives
+  the twelve levels the engine itself got after the last 15m close: prior-day and
+  prior-week high, low, POC, VAH and VAL, and the 48-hour high and low. Each has its
+  price, group, calculation, UTC period and the setups that use it. It reads memory
+  only. A period with missing data is under `left_out` with the reason. There are no
+  numbers when the engine is off, has not run since the API started, or last ran
+  before the current UTC day or more than 30 minutes ago. `today_forming` is today's
+  high, low and POC so far: "still forming — information only, never used by
+  signals". It is read after the signals, from today's 1m candles, every 15 minutes.
+  A signal uses the levels of its own setup candle's open, so its 48-hour high or low
+  can be an earlier one than the one shown.
 
 ### Phone notifications (Telegram, #690)
 
