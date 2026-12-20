@@ -2344,4 +2344,36 @@ The owner's question: the targets on practice signals feel too far. This study r
 - **The sealed test is read once.** It needs the freeze record, the sha256 that was posted and the frozen commit, writes `signal-targets-sealed.started` before it reads any sealed outcome, and refuses to start again while that file exists. **If it is interrupted, do not delete that file: report on #516.**
 - **Trial ledger.** No stage changes it. Rows A, B and C are added by a separate PR when the sealed result exists (or when the study stops UNDERPOWERED).
 - **Size and time (estimates, not measured on real data).** About 2,240 small files and 1.5–2 GB on disk. `fetch` is mostly download time; `counts` is the long stage, probably one to three hours; the others take minutes. One coin is held at a time (its 15m, 1h and 4h candles, and at most three months of 1m candles), which should stay well under 1 GB of memory.
+- **v1 results for other studies.** `development` and `sealed` also write each entered signal's v1 result (R after costs at 1× and 1.5× costs) to `signal-targets-v1-outcomes-development.json` and `signal-targets-v1-outcomes-sealed.json`, and record each file's sha256 in their report. `practice-signal-feargreed-v1` reads them.
 - **Reports** open with a plain-words summary. The reach table describes 2022–2024 only: on a card it must read "in past data", and a cell with fewer than 30 signals reads "too few".
+
+## Fear & Greed at extremes: `practice-signal-feargreed-v1` (Lane R, no simulation)
+
+The question: when the Crypto Fear & Greed Index (alternative.me, `api.alternative.me/fng/`, public, no key) is at an extreme, do practice signals do better or worse? Two skip rules are tested on **v1's own signals and results**, taken unchanged from `practice-signal-targets-v1`: **F1** skips trades that go with the crowd (longs in extreme greed, shorts in extreme fear), **F2** skips trades that go against it. The approved text, and how the build reads the points it leaves open, is [`practice-signal-feargreed-v1.md`](practice-signal-feargreed-v1.md) (`claude-question:fear-greed-prereg`, approved as written in `owner-answer:fear-greed-prereg` on #516). The code pins that file's sha256. This study simulates nothing: it labels each signal with the index value known when its setup candle closed. No order path, no key, no account.
+
+**Run it only after the order-flow step 0 has finished on the PC.** The three checks need no result and can run first; `counts` needs the targets study's `counts`, `development` its `development`, and `sealed` its `freeze` and `sealed`. A clean checkout of `dev`.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research fear-greed --stage poll
+.venv\Scripts\python -m trading_platform_api.research fear-greed --stage history
+.venv\Scripts\python -m trading_platform_api.research fear-greed --stage revisions
+.venv\Scripts\python -m trading_platform_api.research fear-greed --stage counts
+.venv\Scripts\python -m trading_platform_api.research fear-greed --stage development
+.venv\Scripts\python -m trading_platform_api.research fear-greed --stage sealed
+```
+
+| Stage | What it does | Writes (`research-output/fear-greed/`) | Then |
+|---|---|---|---|
+| `poll` | **Check 1, publication time.** Looks at the API once a minute from 23:45 to 01:05 UTC, every night, and stores each look with its time in `research-data/fear-greed/fng-polls.jsonl`. It runs for about a week: until 7 midnights showed the new value by 01:00 UTC (PASS) or one did not (FAIL). It can be stopped and started again; a night it did not watch counts for nothing | `fear-greed-publication.json`, `.md` | Post the `.md`. On FAIL every signal uses the value of the day before |
+| `history` | **Check 2.** Downloads the vendor's full history once (kept as downloaded) and lists days with no value and the method changes entered in `method-changes.json` | `fear-greed-history.json`, `.md` | **UNAVAILABLE** (no download, or over 5% of a window's days missing): stop |
+| `revisions` | **Check 3.** Compares the history with independent dated copies: web-archive captures of the API, fetched into `research-data/fear-greed/copies/`, and any dated copy put there by hand (`<YYYY-MM-DD>-<name>.json` in the API's format, or `.csv` with `date,value`). `--no-web-archive` uses only the files already there | `fear-greed-revisions.json`, `.md` | PASS, REVISED or NOT_ESTABLISHED. The last two do not stop the study; a HELPS then reads HELPS_ON_VENDOR_HISTORY and changes nothing |
+| `counts` | Go/no-go per rule, counts only: at least 50 entered sealed signals the rule would skip, from at least 6 separate spells. Reads the targets study's signal list, which holds no result | `fear-greed-counts.json`, `.md` | A rule that is UNDERPOWERED is not run |
+| `development` | First look and gate on 2022–2024: a rule goes on only if kept-minus-skipped is above zero | `fear-greed-development.json`, `.md` | A rule stopped here is NO_EFFECT_SHOWN; its sealed figure is not computed |
+| `sealed` | The verdict per rule from the targets study's sealed v1 results: HELPS, HELPS_ON_VENDOR_HISTORY, NO_EFFECT_SHOWN or UNDERPOWERED | `fear-greed-sealed.json`, `.md` | Post the `.md` on #516 |
+
+- **The checks come first.** `counts`, `development` and `sealed` refuse to start until all three checks have finished and reported, and stop if a check report or the history file changes afterwards (run `counts` again in that case).
+- **Which value a signal uses.** A setup candle that closes at 01:00 UTC or later uses that day's value; an earlier one uses the day before's. Extremes are by number: 25 or less is extreme fear, 75 or more is extreme greed. A day with no value leaves its signals out, counted.
+- **Verdict.** Bootstrap over calendar months of entry, seed 20261220, level 5% / 67. HELPS needs the lower bound of kept-minus-skipped above zero, also at 1.5× costs, and the skipped signals' own average R at or below zero. Nine crypto coins; XAUUSDT is left out of the test and shown separately.
+- **Section 8, the 180-day rule.** `--stage own-record` compares the values we stored day by day (the poll log, and any `own-record/*.jsonl` in the same format) with the vendor's history as it then is: USABLE with at least 180 days stored and at least 99% matching. Only then can a HELPS_ON_VENDOR_HISTORY be used.
+- **Data hygiene.** The history, the poll log and the copies stay in `research-data/fear-greed/` (not committed). Reports hold dates, counts and averages, and name the source. Post only the reports.
+- **Trial ledger.** No stage changes it. Rows F1 and F2 are added by a separate PR when a result exists.
