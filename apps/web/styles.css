@@ -716,6 +716,23 @@ body:not([data-market="futures"]) .futures-view { display: none; }
 .chart-container .smc-label { font-size: 10px; font-family: var(--mono); }
 .chart-container .smc-label.smc-up { fill: #4ade80; }
 .chart-container .smc-label.smc-down { fill: #f87171; }
+/* #516 Auto Fibonacci (teal like the FIB drawing) and Wyckoff hints (violet). */
+.chart-container .hint-line { stroke-width: 1; stroke-dasharray: 4 3; }
+.chart-container .hint-label { font-size: 10px; font-family: var(--mono); paint-order: stroke; stroke: #0b0f14; stroke-width: 3px; stroke-linejoin: round; }
+.chart-container .hint-line.auto-fib-level { stroke: #2dd4bf; }
+.chart-container .hint-line.auto-fib-extension { stroke-dasharray: 2 3; opacity: .8; }
+.chart-container .hint-label.auto-fib-level, .chart-container .hint-label.auto-fib-zone { fill: #2dd4bf; }
+.chart-container .smc-box.auto-fib-zone { fill: #2dd4bf1f; stroke: none; }
+.chart-container .smc-box.wyckoff-range { fill: #a78bfa0f; stroke: #a78bfa88; stroke-width: 1; stroke-dasharray: 5 4; }
+.chart-container .hint-label.wyckoff-range, .chart-container .hint-label.wyckoff-phase { fill: #c4b5fd; }
+.chart-container .chart-overlay .wyckoff-tag { pointer-events: auto; cursor: help; outline: none; }
+.chart-container .wyckoff-tag-box { fill: #1e1b4bd9; stroke: #a78bfa; stroke-width: 1; }
+.chart-container .wyckoff-tag:focus-visible .wyckoff-tag-box { stroke: #e9d5ff; stroke-width: 2; }
+.chart-container .wyckoff-tag-text { fill: #ede9fe; font: 600 9.5px var(--mono); }
+.indicator-legend { margin: .3rem 0 0; font-size: .78rem; }
+.indicator-legend summary { cursor: pointer; color: #c4b5fd; }
+.indicator-legend p { margin: .15rem 0; }
+.indicator-legend strong { color: #c4b5fd; }
 .chart-container .rvol-bar.hist-up, .chart-container .rvol-bar.hist-down { fill: #facc1599; }
 @media (max-width: 700px) {
   .indicators-body { grid-template-columns: 1fr; }
