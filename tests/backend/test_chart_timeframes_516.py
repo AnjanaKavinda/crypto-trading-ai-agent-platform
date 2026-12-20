@@ -109,11 +109,17 @@ def test_the_chart_timeframes_are_published_listed_and_served(desk: Desk) -> Non
     # Gold's other timeframes stay refused, with the same code and reason.
     item = listed(desk, "XAUUSDT")
     assert [t["timeframe"] for t in item["timeframes"]] == ["15m", "1h", "4h", "1d"]
+    reason = (
+        "XAUUSDT is validated at 15m, 1h, 4h, 1d only (the files the XAU forward"
+        " check stores, and the validated copies the API keeps)."
+    )
+    read = desk.client.get(f"{API}/XAUUSDT?interval=1m").json()
+    assert read["detail"] == reason
     assert item["invalid"] == [
         {
             "timeframe": interval,
             "code": "FUTURES_INTERVAL_NOT_VALIDATED",
-            "reason": futures_api.XAU_REFUSED,
+            "reason": reason,
         }
         for interval in futures_api.FUTURES_INTERVALS
         if interval not in ("15m", "1h", "4h", "1d")
@@ -121,6 +127,34 @@ def test_the_chart_timeframes_are_published_listed_and_served(desk: Desk) -> Non
     # Public endpoints only, no key.
     assert {r.method for r in desk.exchange.seen} == {"GET"}
     assert all("x-mbx-apikey" not in r.headers for r in desk.exchange.seen)
+
+
+def test_gold_reason_names_exactly_the_timeframes_served_now(desk: Desk) -> None:
+    def reasons() -> tuple[set[str], list[str]]:
+        item = listed(desk, "XAUUSDT")
+        served = [t["timeframe"] for t in item["timeframes"]]
+        return {i["reason"] for i in item["invalid"]}, served
+
+    # Before any copy: word for word what it always said.
+    assert reasons() == (
+        {
+            "XAUUSDT is validated at 1h, 1d only (the files the XAU forward check"
+            " stores)."
+        },
+        ["1h", "1d"],
+    )
+    # Only one copy published: the text names that one too, not the other.
+    desk.exchange.edit = lambda kind, interval, rows: (
+        rows[:-1] if interval == "4h" else rows
+    )
+    desk.worker.run_once()
+    for expected in (["15m", "1h", "1d"], ["15m", "1h", "4h", "1d"]):
+        (reason,), served = reasons()
+        assert served == expected
+        assert f" at {', '.join(expected)} only " in reason
+        desk.exchange.edit = lambda kind, interval, rows: rows
+        desk.clock[0] += timedelta(minutes=2)
+        desk.worker.run_once()
 
 
 def test_a_bounded_first_copy_then_only_new_candles(desk: Desk) -> None:
@@ -249,9 +283,8 @@ def test_existing_answers_and_the_gold_check_are_unchanged(
             for path in paths:
                 answer = desk.client.get(path)
                 found[path] = (answer.status_code, answer.content)
-                if answer.status_code != 200:  # the rest of a problem is its time
-                    problem = answer.json()
-                    found[path] = (problem["code"], problem["detail"])
+                if answer.status_code != 200:  # its reason names the copies
+                    found[path] = (answer.status_code, answer.json()["code"])
             return found, files(desk.root), xau_series()
 
     before, after = answers(False), answers(True)
