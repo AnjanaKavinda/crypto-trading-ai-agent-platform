@@ -90,6 +90,11 @@ summary { cursor: pointer; color: #cfe3ff; font-weight: 700; padding: .25rem 0; 
 .segmented button { border: 0; border-radius: 0; background: transparent; min-height: 2rem; padding: .3rem .8rem; font-size: .82rem; }
 .segmented button + button { border-left: 1px solid var(--border-strong); }
 .segmented button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+/* #516 default zoom: "Show: 50 · 100 · 200 · All" in the chart's title row. */
+/* 22 px tall: the height of the title row's own items, so the row (and the page below it) never grows. */
+.chart-show { box-sizing: border-box; height: 22px; }
+.chart-show .chart-show-label { display: inline-flex; align-items: center; padding: 0 .5rem; font-size: .74rem; line-height: 20px; color: var(--muted, #9aa7b4); border-right: 1px solid var(--border-strong); }
+.chart-show button { min-height: 0; height: 20px; padding: 0 .55rem; font-size: .74rem; line-height: 20px; }
 
 /* One style for every state chip (UR3). */
 .state-chip { display: inline-block; font-size: .7rem; font-weight: 700; letter-spacing: .02em; padding: .15rem .5rem; border-radius: 999px; background: #222a35; color: #c9d4df; white-space: nowrap; }
