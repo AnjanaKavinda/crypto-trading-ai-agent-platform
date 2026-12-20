@@ -611,36 +611,106 @@ def test_a_missing_file_or_a_wrong_checksum_is_unavailable(
         {**published, url: None},
         {**published, url + ".CHECKSUM": b"0" * 64 + b"  x.zip\n"},
     ):
+        asked: list[str] = []
         data, out = tmp_path / str(len(list(tmp_path.iterdir()))), tmp_path / "out"
-        report = run.run_fetch(data, out, COMMIT, broken.get, lambda: TICKS)
+        report = run.run_fetch(
+            data, out, COMMIT, lambda u: asked.append(u) or broken.get(u), lambda: TICKS
+        )
         assert report["status"] == "UNAVAILABLE"
         assert "BTCUSDT-1h-2026-12.zip" in report["problems"][0]
+        assert asked.count(url) == 2  # downloaded once more before giving up
         with pytest.raises(st.TargetsError, match="UNAVAILABLE"):
             run.run_counts(data, out, COMMIT)
 
 
-def test_a_gap_an_impossible_candle_or_a_changed_file_is_unavailable(
+def test_a_fault_that_a_second_download_fixes_is_not_a_fault(
+    small, tmp_path, published
+) -> None:
+    url = next(u for u in published if u.endswith("-1h-2026-12.zip"))
+    tries: list[str] = []
+
+    def fetch(asked: str) -> bytes | None:
+        tries.append(asked)
+        if asked == url and tries.count(url) == 1:
+            return published[url][:-20]  # SYNTHETIC: cut short the first time
+        return published.get(asked)
+
+    report = run.run_fetch(tmp_path / "d", tmp_path / "o", COMMIT, fetch, lambda: TICKS)
+    assert report["status"] == "OK" and tries.count(url) == 2
+    assert report["missing_candles"] == 0
+
+
+def served_with(
+    published: dict[str, bytes], interval: str, bars: Sequence[Bar]
+) -> dict:
+    """SYNTHETIC: the archive with one interval's month file replaced."""
+    body = zipped("BTCUSDT", interval, "2026-12", bars)
+    url = next(u for u in published if u.endswith(f"-{interval}-2026-12.zip"))
+    return {
+        **published,
+        url: body,
+        url + ".CHECKSUM": hashlib.sha256(body).hexdigest().encode(),
+    }
+
+
+def test_a_missing_candle_is_a_gap_and_is_reported_not_a_stop(
+    small, tmp_path, published
+) -> None:
+    bars = market()["1h"]
+    # SYNTHETIC gaps: one candle, then three in a row, then the month's last two.
+    holed = bars[:300] + bars[301:400] + bars[403:-2]
+    data, out = tmp_path / "gap", tmp_path / "gap-out"
+    report = run.run_fetch(
+        data, out, COMMIT, served_with(published, "1h", holed).get, lambda: TICKS
+    )
+    assert report["status"] == "OK" and report["problems"] == []
+    assert report["missing_candles"] == 6
+    assert report["candles_checked"] == 31 * (1440 + 96 + 24 + 6) - 6
+    found = report["gaps"]["BTCUSDT"]
+    assert [found[i]["missing"] for i in st.INTERVALS] == [0, 0, 6, 0]
+    assert found["1h"]["spans"] == [
+        [(START + 300 * H).isoformat(), (START + 301 * H).isoformat(), 1],
+        [(START + 400 * H).isoformat(), (START + 403 * H).isoformat(), 3],
+        [(END - 2 * H).isoformat(), END.isoformat(), 2],
+    ]
+    words = (out / "signal-targets-data.md").read_text("utf-8")
+    assert "**6 candles were not published by the exchange**" in words
+    assert "| BTCUSDT | 0 | 0 | 6 | 0 |" in words
+    assert (
+        "- BTCUSDT 1h: 2026-12-13T12:00:00+00:00 to 2026-12-13T13:00:00+00:00 (1)"
+        in words
+    )
+    assert "No outcome has been read" in words and "UNAVAILABLE" not in words
+    # The series is handed out with its holes, in order.
+    series = st.Archive(data, "BTCUSDT").series("1h")
+    assert len(series) == 31 * 24 - 6 and series[300].open_time == START + 301 * H
+
+
+def test_a_row_that_is_not_a_possible_candle_or_is_out_of_place_is_unavailable(
     small, tmp_path, published
 ) -> None:
     bars = market()["1h"]
     low_above_high = replace(bars[50], low=D(200))
+    off_grid = replace(bars[50], open_time=bars[50].open_time + M)
+    other_month = replace(bars[-1], open_time=END)
     for name, changed in (
-        ("gap", bars[:300] + bars[301:]),
         ("impossible", [*bars[:50], low_above_high, *bars[51:]]),
-        ("short", bars[:-1]),
+        ("repeated", [*bars[:51], bars[50], *bars[51:]]),
+        ("out of order", [*bars[:50], bars[51], bars[50], *bars[52:]]),
+        ("off the grid", [*bars[:50], off_grid, *bars[51:]]),
+        ("another month", [*bars, other_month]),
+        ("empty", []),
     ):
-        body = zipped("BTCUSDT", "1h", "2026-12", changed)
-        url = next(u for u in published if u.endswith("-1h-2026-12.zip"))
-        served = {
-            **published,
-            url: body,
-            url + ".CHECKSUM": hashlib.sha256(body).hexdigest().encode(),
-        }
         data, out = tmp_path / name, tmp_path / f"{name}-out"
-        report = run.run_fetch(data, out, COMMIT, served.get, lambda: TICKS)
+        report = run.run_fetch(
+            data, out, COMMIT, served_with(published, "1h", changed).get, lambda: TICKS
+        )
         assert report["status"] == "UNAVAILABLE", name
         assert report["problems"] and "BTCUSDT-1h-2026-12.zip" in report["problems"][0]
         assert "UNAVAILABLE" in (out / "signal-targets-data.md").read_text("utf-8")
+        with pytest.raises(st.TargetsError, match="UNAVAILABLE"):
+            run.run_counts(data, out, COMMIT)
+    url = next(u for u in published if u.endswith("-1h-2026-12.zip"))
     # A coin's first month may begin at its listing: that is not a gap.
     body = zipped("BTCUSDT", "1h", "2026-12", bars[100:])
     served = {
@@ -781,6 +851,352 @@ def test_one_open_signal_per_side_is_decided_by_v1s_tracker(small, prepared) -> 
     assert st.still_open(entered, events, T0 + 3 * M, archive) is False
 
 
+# ---- gaps follow v1's own rules ---------------------------------------------------------
+
+
+class Minutes:
+    """SYNTHETIC 1m candles standing in for the archive reader."""
+
+    def __init__(self, bars: Sequence[Bar], last: datetime = END) -> None:
+        self.bars, self.last = list(bars), last
+
+    def minutes_from(self, start: datetime, end: datetime):
+        return (b for b in self.bars if start <= b.open_time < min(end, self.last))
+
+
+CALM = (101.5, 101.8, 101.2, 101.5)
+
+
+def without(path: Sequence[Bar], *missing: int) -> list[Bar]:
+    """SYNTHETIC: the path with the minutes ``T0 + n`` not published."""
+    gone = {T0 + n * M for n in missing}
+    return [b for b in path if b.open_time not in gone]
+
+
+def test_a_missing_minute_is_skipped_and_counted_as_in_v1() -> None:
+    signal = sig()
+    full = minutes(ENTRY, CALM, CALM, CALM, (102, 106, 101.5, 105))
+    path = without(full, 3, 4)
+    final = st.v1_outcome(signal, path)  # the walker and v1's tracker agree
+    done = st.walk(signal, path, signal.target)
+    assert (done.reason, done.exit_at, done.missing) == ("TARGET", T0 + 5 * M, 2)
+    assert final.missing_minutes == 2 and st.skipped_before_entry(signal, path) == 0
+    assert st.walk(signal, full, signal.target).missing == 0
+    # A minute missing before the entry: entered a minute later, counted too.
+    plan = sig(state="OPEN", fill=None, entry_at=None)
+    late = st.tracked(plan, rules.track(plan.track_plan(), without(full, 1, 3)))
+    assert (late.state, late.entry_at) == ("TRIGGERED", T0 + 2 * M)
+    final = st.v1_outcome(late, without(full, 1, 3))
+    assert st.skipped_before_entry(late, without(full, 1, 3)) == 1
+    assert final.missing_minutes == 2
+    # The time exit is at the first published minute at or after its time.
+    hold = 24 * 15
+    rows = [ENTRY, *[CALM] * (hold + 9)]
+    rows[hold + 5] = (101.7, 101.9, 101.6, 101.8)
+    path = without(minutes(*rows), *range(hold + 1, hold + 6))
+    final = st.v1_outcome(signal, path)
+    done = st.walk(signal, path, signal.target)
+    assert (final.reason, final.at, final.price) == (
+        "TIME_EXIT",
+        T0 + (hold + 6) * M,
+        D("101.7"),
+    )
+    assert (done.exit_at, done.missing) == (final.at, 5)
+    # Rule A is walked over the same published minutes.
+    half = st.walk(
+        signal,
+        without(
+            minutes(
+                ENTRY, CALM, (101.5, 102, 101.5, 102), CALM, (102, 105, 101.5, 105)
+            ),
+            2,
+            4,
+        ),
+        signal.target,
+        D(102),
+    )
+    assert half.parts == (HALF, (D("0.5"), D(105))) and half.missing == 2
+
+
+def test_an_exit_pushed_past_the_latest_time_by_a_gap_is_still_found() -> None:
+    signal = sig()
+    bound = 28 * 15 + 1  # latest_exit, in minutes after the close
+    rows = [ENTRY, *[CALM] * (bound + 20)]
+    gone = range(24 * 15 + 1, bound + 10)  # the exit time and the usual latest
+    archive = Minutes(without(minutes(*rows), *gone))
+    row = run.row_for(
+        archive, signal, {"v1": (signal.target, None), "B": (D(104), None)}
+    )
+    assert row.walks["v1"].reason == row.walks["B"].reason == "TIME_EXIT"
+    assert row.walks["v1"].exit_at == T0 + (bound + 10) * M
+    assert row.skipped == len(gone)
+    # Such a signal is in a window only if that later exit is inside it too.
+    closed = datetime(2025, 1, 1, tzinfo=UTC) - bound * M
+    plan = sig(coin="BTCUSDT", closed_at=closed, state="OPEN", fill=None, entry_at=None)
+    shifted = [replace(b, open_time=b.open_time - T0 + closed) for b in minutes(*rows)]
+    whole = st.tracked(plan, rules.track(plan.track_plan(), shifted))
+    holed = [b for b in shifted if (b.open_time - closed) // M not in gone]
+    pushed = st.tracked(plan, rules.track(plan.track_plan(), holed))
+    assert (whole.state, whole.window) == ("TRIGGERED", "development")
+    assert (pushed.state, pushed.window) == ("TRIGGERED", "")
+
+
+def test_an_end_only_a_missing_minute_would_show_is_not_yet_known() -> None:
+    waiting = sig(entry=D(120), target=D(130))  # 15m: expires an hour after the close
+    full = minutes(*[CALM] * 90)
+    archive = Minutes(without(full, *range(60, 70)))
+    events = rules.track(waiting.track_plan(), archive.bars)
+    assert [e.reason for e in events] == ["NOT_ENTERED_IN_TIME"]
+    assert st.still_open(waiting, events, T0 + 60 * M, archive)
+    assert st.still_open(waiting, events, T0 + 70 * M, archive)  # nothing seen since
+    assert st.still_open(waiting, events, T0 + 71 * M, archive) is False
+    # With every minute published it is known at once.
+    assert st.still_open(waiting, events, T0 + 61 * M, Minutes(full)) is False
+
+
+def test_entries_already_past_a_rules_target_are_counted_per_rule() -> None:
+    gapped = sig(fill=D(103))  # SYNTHETIC: the entry minute opened at 103
+    path = minutes(
+        (103, 103.5, 102.5, 103), (103, 106, 102.5, 105), (105, 106, 104, 105)
+    )
+    targets = {
+        "v1": (D(105), None),
+        "A": (D(105), D(103)),  # first target exactly at the fill
+        "B": (D(102), None),
+        "C": (D("103.01"), None),  # one tick beyond the fill: not past
+    }
+    row = run.row_for(Minutes(path), gapped, targets)
+    assert row.past == {"A", "B"} and row.skipped == 0
+    assert row.walks["B"].parts == ((D(1), D(102)),) and row.r("B") < 0
+    plain = run.row_for(
+        Minutes(minutes(ENTRY, (101, 106, 101.5, 105), (105, 106, 104, 105))),
+        sig(),
+        targets,
+    )
+    assert plain.past == frozenset()
+    notes = run.side_notes([row, plain], ["v1", "A", "B", "C"])
+    assert set(notes["entry_past_target"]) == {"A", "B", "C"}
+    assert [notes["entry_past_target"][r]["signals"] for r in "ABC"] == [1, 1, 0]
+    assert notes["entry_past_target"]["B"]["without_them"] == run.brief([plain], "B")
+    assert notes["entry_past_target"]["C"]["without_them"]["n"] == 2
+    assert notes["signals_with_skipped_minutes"] == 0
+    assert run.measures([row, plain], "B")["n"] == 2  # the verdict keeps every signal
+    words = "\n".join(run.notes_markdown(notes))
+    assert (
+        "| v1 | 2 |" in words and "| 1 | B | 1 |" in words and "| 0 | C | 2 |" in words
+    )
+    short = sig("SHORT", fill=D(97))
+    assert st.beyond_target(short, D(97)) and not st.beyond_target(short, D("96.99"))
+    assert not st.beyond_target(short, None)
+
+
+GAP_HOUR = T0 + 24 * H  # SYNTHETIC: a 1h candle not published, between the sweeps
+GAP_QUARTER = datetime(2026, 12, 19, 10, tzinfo=UTC)
+GAP_MINUTE = datetime(2026, 12, 20, 5, tzinfo=UTC)
+
+
+@cache
+def gapped_market() -> dict[str, list[Bar]]:
+    """SYNTHETIC ``market()`` with candles the exchange "did not publish":
+    three minutes just after the first signal's entry and one on 20 December,
+    a 15m candle on 19 December, and a 1h candle a day after the first sweep."""
+    bars = dict(market())
+    tracking = {T0 + n * M for n in (2, 3, 4)}
+    bars["1m"] = [b for b in bars["1m"] if b.open_time not in tracking | {GAP_MINUTE}]
+    bars["15m"] = [b for b in bars["15m"] if b.open_time != GAP_QUARTER]
+    bars["1h"] = [b for b in bars["1h"] if b.open_time != GAP_HOUR]
+    return bars
+
+
+@pytest.fixture(scope="module")
+def gapped(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict, dict]:
+    """The SYNTHETIC archive with gaps, downloaded and counted once."""
+    root = tmp_path_factory.mktemp("gapped")
+    served: dict[str, bytes] = {}
+    for interval in st.INTERVALS:
+        body = zipped("BTCUSDT", interval, "2026-12", gapped_market()[interval])
+        url = f"{st.ARCHIVE}/BTCUSDT/{interval}/BTCUSDT-{interval}-2026-12.zip"
+        served[url] = body
+        served[url + ".CHECKSUM"] = hashlib.sha256(body).hexdigest().encode()
+    with pytest.MonkeyPatch.context() as patch:
+        shrink(patch)
+        patch.setattr(st, "MIN_TRIGGERED", 0)
+        data, out = root / "data", root / "out"
+        report = run.run_fetch(data, out, COMMIT, served.get, lambda: TICKS)
+        counts = run.run_counts(data, out, COMMIT)
+    return root, report, counts
+
+
+def test_fetch_reports_every_gap_before_any_outcome_is_read(small, gapped) -> None:
+    root, report, _ = gapped
+    assert report["status"] == "OK" and report["missing_candles"] == 6
+    found = report["gaps"]["BTCUSDT"]
+    assert [found[i]["missing"] for i in st.INTERVALS] == [4, 1, 1, 0]
+    assert found["1m"]["spans"] == [
+        [(T0 + 2 * M).isoformat(), (T0 + 5 * M).isoformat(), 3],
+        [GAP_MINUTE.isoformat(), (GAP_MINUTE + M).isoformat(), 1],
+    ]
+    assert found["1h"]["spans"] == [
+        [GAP_HOUR.isoformat(), (GAP_HOUR + H).isoformat(), 1]
+    ]
+    words = (root / "out" / "signal-targets-data.md").read_text("utf-8")
+    assert "| BTCUSDT | 4 | 1 | 1 | 0 |" in words
+    assert (
+        not (root / "out" / "signals").exists() or "No outcome has been read" in words
+    )
+
+
+def test_a_setup_with_a_gap_in_its_history_is_not_evaluated_as_in_v1(
+    small, gapped
+) -> None:
+    root, _, counts = gapped
+    found = run.load_signals(root / "out", counts, "BTCUSDT")
+    mine = [s for s in found if s.kind == "v1" and s.timeframe == "1h"]
+    # The first sweep is before the gap; the second has it in its 200 candles.
+    assert [s.closed_at for s in mine] == [T0]
+    not_made = counts["not_made"]["BTCUSDT"]
+    # One 15m and one 1h candle missing. Each spoils the next 198 closes: after
+    # that it is the oldest of the 200 asked for, which only makes them 199.
+    assert (not_made["CANDLE_MISSING"], not_made["GAP_IN_HISTORY"]) == (2, 396)
+    assert counts["closes_not_evaluated_for_gaps"] == {"BTCUSDT": 398}
+    words = (root / "out" / "signal-targets-counts.md").read_text("utf-8")
+    assert "398 candle closes were not evaluated because a candle was missing" in words
+    # The live v1 engine on the same SYNTHETIC candles does the same.
+    kept = Kept()
+
+    def live_at(at: datetime) -> None:
+        now = at + timedelta(seconds=25)
+        live = engine.PracticeEngine(
+            kept, Source(gapped_market()), clock=lambda: now, coins=("BTCUSDT",)
+        )
+        asyncio.run(live.evaluate("BTCUSDT", "1h", at))
+
+    live_at(SWEEPS[0])
+    assert len(kept.items) == 1
+    for at in (SWEEPS[1], GAP_HOUR + 2 * H, GAP_HOUR + 199 * H):
+        with pytest.raises(rules.PracticeDataError):
+            live_at(at)
+    live_at(GAP_HOUR + 200 * H)  # the gap is the oldest of the 200: evaluated again
+    assert len(kept.items) == 1
+    # The first close after the gap that the backtest evaluates is that one too.
+    archive = st.Archive(root / "data", "BTCUSDT")
+    series = archive.series("1h")
+    assert GAP_HOUR not in {b.open_time for b in series} and len(series) == 31 * 24 - 1
+
+
+def test_an_incomplete_day_week_or_48_hours_gives_no_level_of_that_kind(
+    small, gapped
+) -> None:
+    root, _, _ = gapped
+    archive = st.Archive(root / "data", "BTCUSDT")
+    levels = st.Levels(archive, archive.series("15m"))
+    live = engine.PracticeEngine(
+        Kept(), Source(gapped_market()), clock=lambda: END, coins=("BTCUSDT",)
+    )
+
+    def kinds(opened: datetime) -> set[str]:
+        found = levels.at(opened)
+        assert found == asyncio.run(live._levels("BTCUSDT", opened))[0]  # as v1
+        return {name.rsplit("_", 1)[0] for name in found}
+
+    day = lambda d, h=12: datetime(2026, 12, d, h, tzinfo=UTC)  # noqa: E731
+    assert kinds(day(15)) == {"prior_day", "prior_week", "hours48"}
+    # 19 December 10:00 (15m) is missing: no 48-hour level while it is in the span.
+    assert kinds(day(20)) == {"prior_day", "prior_week"}
+    assert kinds(day(21, 11)) == {"hours48"}  # no day (20 Dec 1m), no week (15m)
+    # 16 December lacks three minutes: no prior-day level on the 17th.
+    assert kinds(day(17)) == {"prior_week", "hours48"}
+    assert kinds(day(22)) == {"prior_day", "hours48"}  # the week of the 14th is short
+    assert kinds(day(28)) == {"prior_day", "prior_week", "hours48"}
+
+
+def test_a_signal_tracked_over_a_gap_is_counted_and_shown_without(
+    small, gapped
+) -> None:
+    root, _, counts = gapped
+    signal = next(
+        s
+        for s in run.load_signals(root / "out", counts, "BTCUSDT")
+        if s.kind == "v1" and s.timeframe == "1h"
+    )
+    archive = st.Archive(root / "data", "BTCUSDT")
+    assert (signal.entry_at, signal.fill) == (T0 + M, D(105))
+    row = run.row_for(
+        archive, signal, {"v1": (signal.target, None), "B": (D(107), None)}
+    )
+    # Minutes 2 to 4 after the close were not published: the exit is at minute 5.
+    assert (row.walks["v1"].reason, row.walks["v1"].exit_at) == ("TARGET", T0 + 5 * M)
+    assert row.skipped == 3 and row.walks["B"].missing == 3
+    notes = run.side_notes([row], ["v1", "B"])
+    assert notes["signals_with_skipped_minutes"] == 1
+    assert notes["without_skipped_minutes"] == {"v1": {"n": 0}, "B": {"n": 0}}
+    assert "skipped minutes (not published by the exchange): **1**" in "\n".join(
+        run.notes_markdown(notes)
+    )
+
+
+MAIN_FIGURES = {  # section 5: what is reported for every rule and v1
+    "n",
+    "average_r",
+    "average_r_range",
+    "win",
+    "ended_by",
+    "half_closed_percent",
+    "median_minutes",
+    "deepest_run_down_r",
+    "longest_losing_run",
+}
+
+
+def test_every_main_figure_is_given_again_without_the_gap_affected_signals() -> None:
+    targets = {"v1": (D(105), None), "A": (D(105), D(102)), "B": (D(104), None)}
+    win = minutes(ENTRY, (101.5, 102, 101.5, 102), CALM, CALM, (102, 106, 101.5, 105))
+    loss = minutes(ENTRY, CALM, CALM, (101, 101.5, 98, 99))
+    rows = []
+    for i in range(6):  # SYNTHETIC: four clean signals, two tracked over a gap
+        signal = sig(closed_at=T0 + i * H, entry_at=T0 + i * H + M)
+        path = [
+            replace(b, open_time=b.open_time + i * H) for b in (win if i % 2 else loss)
+        ]
+        if i >= 4:
+            path = [b for b in path if b.open_time != T0 + i * H + 3 * M]
+        rows.append(run.row_for(Minutes(path), signal, targets))
+    assert [row.skipped for row in rows] == [0, 0, 0, 0, 1, 1]
+    notes = run.side_notes(rows, ["v1", "A", "B"])
+    assert notes["signals_with_skipped_minutes"] == 2
+    clean = notes["without_skipped_minutes"]
+    for name in ("v1", "A", "B"):
+        assert set(clean[name]) >= MAIN_FIGURES, name
+        assert clean[name] == run.brief(rows[:4], name)
+        assert clean[name]["n"] == 4 and clean[name]["win"]["percent"] == "50.0"
+        assert set(clean[name]["ended_by"]) == {"target", "stop", "time_exit"}
+        assert clean[name]["longest_losing_run"] == 1
+    assert clean["v1"]["ended_by"] == {
+        "target": "50.0",
+        "stop": "50.0",
+        "time_exit": "0.0",
+    }
+    assert (
+        clean["v1"]["median_minutes"] == 3
+        and clean["v1"]["average_r_range"] is not None
+    )
+    assert "average_d" not in clean["v1"]
+    assert clean["B"]["average_d"] == run.num(
+        st.mean([row.r("B") - row.r("v1") for row in rows[:4]])
+    )
+    assert len(clean["B"]["average_d_range"]) == 2
+    # The same full set for the entries-past-target exclusion.
+    for name in ("A", "B"):
+        assert set(notes["entry_past_target"][name]["without_them"]) >= MAIN_FIGURES
+    words = "\n".join(run.notes_markdown(notes))
+    assert (
+        "### Every main figure again, without the signals with skipped minutes" in words
+    )
+    for column in ("wins", "by target", "by stop", "by time", "median time in trade"):
+        assert column in words
+    assert "deepest run-down" in words and "longest losing run" in words
+
+
 # ---- the stages -----------------------------------------------------------------------
 
 
@@ -861,7 +1277,17 @@ def test_the_stages_run_in_order_and_the_sealed_test_is_read_once(
     )
     assert development["chosen"]["k"] == str(best)
     assert all(cell["from"] == "all" for cell in development["chosen"]["d"].values())
+    notes = development["gaps_and_entries_past_target"]
+    assert notes["signals_with_skipped_minutes"] == 0
+    # SYNTHETIC: filled at 105, past A's first target (104.2) and B's at k = 1.0 (103).
+    assert notes["entry_past_target"]["A"]["signals"] == n
+    assert notes["entry_past_target"][run.b_name(st.B_OPTIONS[0])]["without_them"] == {
+        "n": 0
+    }
+    assert notes["entry_past_target"][run.b_name(st.B_OPTIONS[-1])]["signals"] == 0
+    assert "v1" not in notes["entry_past_target"]
     words = (out / "signal-targets-development.md").read_text("utf-8")
+    assert "## Gaps and entries past a target" in words
     assert words.index("## In plain words") < words.index("| rule |")
     assert "This is not a verdict" in words and "in past data" in words
     assert "too few (n=" in words
@@ -899,6 +1325,33 @@ def test_the_stages_run_in_order_and_the_sealed_test_is_read_once(
         assert found["verdict"] in ("BETTER", "NOT_WORSE", "NOT_SHOWN"), rule
         assert found["signals"] == sealed["signals"]
     assert "Not changed by this run" in sealed["ledger_note"]
+    assert set(sealed["gaps_and_entries_past_target"]["entry_past_target"]) == {
+        "A",
+        "B",
+        "C",
+    }
+    assert (
+        sealed["gaps_and_entries_past_target"]["without_skipped_minutes"]["A"]["n"]
+        == sealed["signals"]
+    )
+    # Every main figure, per rule and v1, without the gap-affected signals:
+    # in the sealed report and in the development report.
+    for report, names in (
+        (sealed, ["v1", "A", "B", "C"]),
+        (development, list(development["rules"])),
+    ):
+        again = report["gaps_and_entries_past_target"]["without_skipped_minutes"]
+        assert list(again) == names
+        for name in names:
+            assert set(again[name]) >= MAIN_FIGURES, name
+            assert ("average_d" in again[name]) == (name != "v1")
+            # No signal here has a skipped minute, so they are the main table's.
+            assert {k: again[name][k] for k in MAIN_FIGURES} == report["rules"][name]
+    sealed_words = (out / "signal-targets-sealed.md").read_text("utf-8")
+    assert (
+        "### Every main figure again, without the signals with skipped minutes"
+        in sealed_words
+    )
     words = (out / "signal-targets-sealed.md").read_text("utf-8")
     assert words.index("## In plain words") < words.index("## Verdict per rule")
     assert "too few to judge" in words and "Practice — not validated" in words

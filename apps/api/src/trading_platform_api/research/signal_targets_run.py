@@ -36,6 +36,8 @@ from trading_platform_api.research.signal_targets import (
 )
 
 PREFIX = "signal-targets"
+GAPS_SHOWN = 40  # gaps listed per coin and interval in the .md; all are in the .json
+GAP_REASONS = ("CANDLE_MISSING", "GAP_IN_HISTORY")
 MARKER = f"{PREFIX}-sealed.started"
 Say = Callable[[str], None]
 Number = Decimal | None
@@ -156,8 +158,11 @@ def run_fetch(
     ticks: Callable[[], Mapping[str, Decimal]] = fetch_ticks,
     say: Say = quiet,
 ) -> dict[str, Any]:
-    """Download every month file, then check every candle of every file. Any
-    missing file, failed checksum, bad row or gap makes the status UNAVAILABLE."""
+    """Download every month file, then check every candle of every file and
+    report every gap (a candle the exchange did not publish), before any
+    outcome is read. Gaps follow v1's rules in the later stages. A file that is
+    missing or fails its checksum after a second download, or a row that is not
+    a possible candle, makes the status UNAVAILABLE."""
     data.mkdir(parents=True, exist_ok=True)
     if not (data / "ticks.json").is_file():
         found = {coin: st._text(tick) for coin, tick in ticks().items()}
@@ -172,21 +177,38 @@ def run_fetch(
         problems.append(str(exc))
     manifest = st.read_manifest(data)
     candles = 0
+    gaps: dict[str, dict[str, Any]] = {}
     if not problems:
         for coin in st.COINS:
             archive = st.Archive(data, coin, keep_months=1)
+            gaps[coin] = {}
             for interval in st.INTERVALS:
+                spans: list[list[Any]] = []
                 for month in st.months(coin):
                     try:
                         candles += len(archive.month(interval, month))
                     except Unavailable as exc:
                         problems.append(str(exc))
+                        continue
+                    for start, end in archive.gaps[(interval, month)]:
+                        count = (end - start) // rules.STEP[interval]
+                        if spans and spans[-1][1] == start.isoformat():
+                            spans[-1][1:] = [end.isoformat(), spans[-1][2] + count]
+                        else:
+                            spans.append([start.isoformat(), end.isoformat(), count])
+                gaps[coin][interval] = {
+                    "missing": sum(span[2] for span in spans),
+                    "spans": spans,
+                }
             say(f"checked {coin}")
+    missing = sum(cell["missing"] for per in gaps.values() for cell in per.values())
     report = header("data", commit, manifest) | {
         "status": "UNAVAILABLE" if problems else "OK",
         "problems": problems,
         "files": len(manifest),
         "candles_checked": candles,
+        "missing_candles": missing,
+        "gaps": gaps,
         "ticks": json.loads((data / "ticks.json").read_text("utf-8")),
         "archive": st.ARCHIVE,
     }
@@ -207,8 +229,43 @@ def run_fetch(
             *[f"- {problem}" for problem in problems],
             "",
         ]
-    else:
+    elif not missing:
         lines += ["Every file matches its checksum and no candle is missing.", ""]
+    else:
+        lines += [
+            f"Every file matches its checksum. **{missing:,} candles were not "
+            "published by the exchange** (gaps). The study goes on with v1's own "
+            "gap rules: a setup whose history has a gap is not evaluated at that "
+            "close; an incomplete prior day, week or 48 hours gives no level of "
+            "that kind; a missing minute is skipped by the tracker and counted. "
+            "No outcome has been read.",
+            "",
+            "## Missing candles per coin and interval",
+            "",
+            "| coin | " + " | ".join(st.INTERVALS) + " |",
+            "|---" * (len(st.INTERVALS) + 1) + "|",
+            *[
+                f"| {coin} | "
+                + " | ".join(f"{per[i]['missing']:,}" for i in st.INTERVALS)
+                + " |"
+                for coin, per in gaps.items()
+            ],
+            "",
+            "## Every gap (from, up to but not including, candles)",
+            "",
+        ]
+        for coin, per in gaps.items():
+            for interval, cell in per.items():
+                shown = cell["spans"][:GAPS_SHOWN]
+                lines += [
+                    f"- {coin} {interval}: {a} to {b} ({n:,})" for a, b, n in shown
+                ]
+                if len(cell["spans"]) > len(shown):
+                    more = len(cell["spans"]) - len(shown)
+                    lines.append(
+                        f"- {coin} {interval}: and {more:,} more, in the .json"
+                    )
+        lines.append("")
     write_report(out, "data", report, "\n".join(lines))
     return report
 
@@ -285,6 +342,10 @@ def run_counts(data: Path, out: Path, commit: str, say: Say = quiet) -> dict[str
         "minimum_triggered": st.MIN_TRIGGERED,
         "windows": table,
         "not_made": skipped,
+        "closes_not_evaluated_for_gaps": {
+            coin: sum(per.get(reason, 0) for reason in GAP_REASONS)
+            for coin, per in skipped.items()
+        },
         "no_target_signals": sum(s.kind == "no_target" for s in signals),
         "in_no_window": sum(s.kind == "v1" and not s.window for s in signals),
         "signal_files": files,
@@ -316,6 +377,8 @@ def counts_markdown(report: Mapping[str, Any]) -> str:
             else "**That is not met, so the study stops here as UNDERPOWERED.** "
             "Nothing else is run."
         ),
+        f"- {sum(report['closes_not_evaluated_for_gaps'].values()):,} candle closes "
+        "were not evaluated because a candle was missing (v1's gap rule).",
         "- No result of any trade was computed or kept in this step.",
         "",
     ]
@@ -347,6 +410,14 @@ def counts_markdown(report: Mapping[str, Any]) -> str:
     lines += [f"| {reason} | {count:,} |" for reason, count in sorted(totals.items())]
     lines += [
         "",
+        "CANDLE_MISSING: the close's own candle was not published. GAP_IN_HISTORY: "
+        "a candle is missing in the 200 before it. Per coin: "
+        + ", ".join(
+            f"{coin} {count:,}"
+            for coin, count in report["closes_not_evaluated_for_gaps"].items()
+        )
+        + ".",
+        "",
         f"Signals in neither window (too close to a window's end): "
         f"{report['in_no_window']:,}. Setups v1 skipped for want of a 1.5R to 5R "
         f"level, kept for information: {report['no_target_signals']:,}.",
@@ -366,6 +437,8 @@ Targets = Mapping[str, tuple[Decimal | None, Decimal | None]]
 class Row:
     signal: Signal
     walks: Mapping[str, Walk]
+    skipped: int = 0  # minutes not published while the signal was tracked
+    past: frozenset[str] = frozenset()  # rules whose target the fill was beyond
 
     def r(self, rule: str, times: Decimal = Decimal(1)) -> Decimal:
         return self.walks[rule].r_after_costs(self.signal, times)
@@ -381,18 +454,109 @@ def order(rows: Iterable[Row]) -> list[Row]:
     return sorted(rows, key=key)
 
 
-def walks_for(archive: st.Archive, signal: Signal, targets: Targets) -> dict[str, Walk]:
-    """The signal's exits under each named target, from its 1m candles. For a
-    v1 signal, v1's own tracker is run first and the exit walker must agree."""
-    minutes = list(
-        archive.minutes_from(signal.closed_at + rules.MINUTE, signal.latest_exit())
-    )
+def row_for(archive: st.Archive, signal: Signal, targets: Targets) -> Row:
+    """The signal's exits under each named target, from its published 1m
+    candles. For a v1 signal, v1's own tracker is run first and the exit
+    walker must agree. Also: how many minutes were skipped, and for which
+    rules the fill was already beyond the target (reading 8)."""
+    start, bound = signal.closed_at + rules.MINUTE, signal.latest_exit()
+    minutes = list(archive.minutes_from(start, bound))
+    # If the minutes around the latest time exit were not published, the exit
+    # is at the next one that was (v1: "the first minute at or after").
+    after = next(archive.minutes_from(bound, archive.last), None)
+    if after is not None:
+        minutes.append(after)
     if signal.kind == "v1":
         st.v1_outcome(signal, minutes)
-    return {
+    walks = {
         name: st.walk(signal, minutes, target, first)
         for name, (target, first) in targets.items()
     }
+    past = frozenset(
+        name
+        for name, (target, first) in targets.items()
+        if st.beyond_target(signal, target if first is None else first)
+    )
+    skipped = st.skipped_before_entry(signal, minutes) + max(
+        (walk.missing for walk in walks.values()), default=0
+    )
+    return Row(signal, walks, skipped, past)
+
+
+def walks_for(archive: st.Archive, signal: Signal, targets: Targets) -> dict[str, Walk]:
+    return dict(row_for(archive, signal, targets).walks)
+
+
+def brief(rows: Sequence[Row], name: str) -> dict[str, Any]:
+    """Every main figure of section 5 for one rule on some rows (in entry
+    order), and the average difference from v1 with its plain 95 % range."""
+    found = measures(rows, name)
+    if rows and name != "v1" and "v1" in rows[0].walks:
+        ds = [row.r(name) - row.r("v1") for row in rows]
+        spread = st.plain_range(ds)
+        found["average_d"] = num(st.mean(ds))
+        found["average_d_range"] = spread and [num(spread[0]), num(spread[1])]
+    return found
+
+
+def side_notes(rows: Sequence[Row], names: Sequence[str]) -> dict[str, Any]:
+    """Information only: signals with skipped minutes, and entries that were
+    already beyond a rule's target, each with the main figures without them.
+    The verdict is always on every signal."""
+    clean = [row for row in rows if not row.skipped]
+    return {
+        "signals_with_skipped_minutes": len(rows) - len(clean),
+        "without_skipped_minutes": {name: brief(clean, name) for name in names},
+        "entry_past_target": {
+            name: {
+                "signals": sum(name in row.past for row in rows),
+                "without_them": brief([r for r in rows if name not in r.past], name),
+            }
+            for name in names
+            if name != "v1"
+        },
+    }
+
+
+def notes_markdown(notes: Mapping[str, Any]) -> list[str]:
+    def line(name: str, found: Mapping[str, Any], lead: str = "") -> str:
+        d = ""
+        if "average_d" in found:
+            low, high = found["average_d_range"] or (None, None)
+            d = f"{found['average_d']}R ({show(low)} to {show(high)})"
+        return f"{lead}{rule_line(name, found)} {d} |"
+
+    head = f"{RULE_HEAD} average D against v1 (95% range) |"
+    past = notes["entry_past_target"]
+    return [
+        "## Gaps and entries past a target (for information; no verdict uses these)",
+        "",
+        f"Signals with one or more skipped minutes (not published by the exchange): "
+        f"**{notes['signals_with_skipped_minutes']:,}**.",
+        "",
+        "### Every main figure again, without the signals with skipped minutes",
+        "",
+        head,
+        "|---" * 11 + "|",
+        *[
+            line(name, found)
+            for name, found in notes["without_skipped_minutes"].items()
+        ],
+        "",
+        "### Entries already past a rule's target, and every main figure without them",
+        "",
+        'An entry "past the target" was filled at or beyond the rule\'s target (for '
+        "A, its first target); the target is then filled later at the target, never "
+        "better, which is a loss. v1 has none by rule (it cancels such a signal).",
+        "",
+        f"| entries past the target {head}",
+        "|---" * 12 + "|",
+        *[
+            line(name, found["without_them"], f"| {found['signals']:,} ")
+            for name, found in past.items()
+        ],
+        "",
+    ]
 
 
 def b_name(k: Decimal) -> str:
@@ -526,7 +690,7 @@ def run_development(
             }
             for k in st.B_OPTIONS:
                 targets[b_name(k)] = (st.b_target(signal, k, tick), None)
-            rows.append(Row(signal, walks_for(archive, signal, targets)))
+            rows.append(row_for(archive, signal, targets))
     moves: dict[tuple[str, str], list[Decimal]] = {}
     for row in rows:
         cell = (row.signal.setup, row.signal.timeframe)
@@ -548,8 +712,16 @@ def run_development(
                 )
                 for p in st.C_OPTIONS
             }
-            walks = dict(rows[at].walks) | walks_for(archive, signal, targets)
-            with_c.append(Row(signal, walks))
+            first, more = rows[at], row_for(archive, signal, targets)
+            walks = dict(first.walks) | dict(more.walks)
+            with_c.append(
+                Row(
+                    signal,
+                    walks,
+                    max(first.skipped, more.skipped),
+                    first.past | more.past,
+                )
+            )
             at += 1
     rows = order(with_c)
     b_names = [b_name(k) for k in st.B_OPTIONS]
@@ -569,6 +741,7 @@ def run_development(
         "d_by_percentile": {str(p): tables[p] for p in st.C_OPTIONS},
         "tables": by_group(rows, ["v1", "A", best_b, best_c]),
         "reach": reach_table(rows),
+        "gaps_and_entries_past_target": side_notes(rows, names),
         "reach_note": "Descriptions of the development window ('in past data'); not a forecast.",
     }
     write_report(out, "development", report, development_markdown(report))
@@ -661,6 +834,7 @@ def development_markdown(report: Mapping[str, Any]) -> str:
         "## v1, A and the chosen B and C",
         "",
         *group_tables(report["tables"], ["v1", "A", b, c]),
+        *notes_markdown(report["gaps_and_entries_past_target"]),
         f"## Reach table (in past data, {span('development')}; not a forecast)",
         "",
         "Share of entered signals where price reached the level before the stop and "
@@ -841,7 +1015,7 @@ def run_sealed(
             if signal.kind == "v1":
                 targets["v1"] = (signal.target, None)
                 targets["A"] = (signal.target, st.first_target(signal, tick))
-            row = Row(signal, walks_for(archive, signal, targets))
+            row = row_for(archive, signal, targets)
             (rows if signal.kind == "v1" else extra).append(row)
     rows, extra = order(rows), order(extra)
     if len(rows) < st.MIN_TRIGGERED:
@@ -865,6 +1039,7 @@ def run_sealed(
         "per_setup_d": setup_statements(rows),
         "tables": by_group(rows, names, st.SETUP_MIN),
         "xauusdt": {name: measures(gold, name) for name in names},
+        "gaps_and_entries_past_target": side_notes(rows, names),
         "no_target_information_only": {
             name: measures(extra, name) for name in ("B", "C")
         },
@@ -958,7 +1133,8 @@ def sealed_markdown(report: Mapping[str, Any]) -> str:
             low, high = found[rule]["range"] or (None, None)
             cells.append(f"{found[rule]['average_d']}R ({show(low)} to {show(high)})")
         lines.append(f"| {setup} | {found['n']} | " + " | ".join(cells) + " |")
-    lines += ["", "## For information", "", *group_tables(report["tables"], names)]
+    lines += ["", *notes_markdown(report["gaps_and_entries_past_target"])]
+    lines += ["## For information", "", *group_tables(report["tables"], names)]
     lines += [
         "### XAUUSDT alone (no development data; tested with the other coins' choices)",
         "",

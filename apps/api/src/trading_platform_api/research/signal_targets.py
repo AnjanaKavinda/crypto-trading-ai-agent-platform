@@ -16,9 +16,13 @@ rules. ``walk`` is that exit walker; given v1's own target it must reproduce
 ``rules.track`` exactly, and every stage checks that on every signal.
 
 **Data.** Binance's public, keyless archive of USD-M klines (1m, 15m, 1h, 4h),
-which carry taker-buy volume. A file that is missing, fails its checksum, or
-holds a row that is out of order, impossible or absent (a gap) makes the study
-UNAVAILABLE: nothing is computed from it.
+which carry taker-buy volume. A candle the exchange did not publish is a gap,
+and gaps follow v1's own rules: a setup whose history has one is not
+evaluated at that close, an incomplete prior day, week or 48 hours gives no
+level of that kind, and a missing minute is skipped by the tracker and counted.
+A file that is missing or fails its checksum after a second download, or holds
+a row that is not a possible candle or is out of place, is a data fault: the
+study is UNAVAILABLE and nothing is computed from it.
 
 **Memory.** One coin at a time. Its 15m, 1h and 4h candles are held; its 1m
 candles are read a month at a time and at most three months are kept.
@@ -26,6 +30,7 @@ candles are read a month at a time and at most three months are kept.
 
 from __future__ import annotations
 
+import bisect
 import csv
 import hashlib
 import io
@@ -53,7 +58,7 @@ from trading_platform_api.research import statistics_v2
 STUDY_ID = "practice-signal-targets-v1"
 LABEL = "RESEARCH - practice signals, not validated; no order path"
 PROTOCOL_PATH = Path("docs/research/practice-signal-targets-v1.md")
-PROTOCOL_SHA256 = "6cf35833a232b790d7c9c9bb4c103f93f0289eb6a0387b1183df41830300d677"  # pragma: allowlist secret
+PROTOCOL_SHA256 = "ce2779a207092c0833872d0bd258a0d41848da1c94bcb0256c1995451b140401"  # pragma: allowlist secret
 PREREG = (
     "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
     "issues/516#issuecomment-7888965122"
@@ -144,7 +149,8 @@ Fetch = Callable[[str], bytes | None]
 def download(data: Path, fetch: Fetch, coins: Sequence[str] = COINS) -> dict[str, str]:
     """Every month file the study reads, kept as published, each checked
     against its ``.CHECKSUM``. A file already in the manifest is not fetched
-    again. Returns name -> sha256; a missing file makes the study UNAVAILABLE."""
+    again. A file that is missing or fails its checksum is downloaded once
+    more; if that does not fix it the study is UNAVAILABLE. Returns name -> sha256."""
     data.mkdir(parents=True, exist_ok=True)
     manifest = read_manifest(data)
     for coin in coins:
@@ -154,13 +160,19 @@ def download(data: Path, fetch: Fetch, coins: Sequence[str] = COINS) -> dict[str
                 if name in manifest and (data / name).is_file():
                     continue
                 url = f"{ARCHIVE}/{coin}/{interval}/{name}"
-                body, check = fetch(url), fetch(f"{url}.CHECKSUM")
-                if body is None or check is None:
-                    raise Unavailable(f"{name}: not in the public archive")
-                digest = hashlib.sha256(body).hexdigest()
-                expected = check.decode("utf-8", "replace").split()
-                if not expected or expected[0].lower() != digest:
-                    raise Unavailable(f"{name}: does not match its .CHECKSUM")
+                problem = ""
+                for _ in range(2):  # a fault a second download does not fix stays
+                    body, check = fetch(url), fetch(f"{url}.CHECKSUM")
+                    if body is None or check is None:
+                        problem = "not in the public archive"
+                        continue
+                    digest = hashlib.sha256(body).hexdigest()
+                    expected = check.decode("utf-8", "replace").split()
+                    if expected and expected[0].lower() == digest:
+                        break
+                    problem = "does not match its .CHECKSUM"
+                else:
+                    raise Unavailable(f"{name}: {problem}")
                 (data / name).write_bytes(body)
                 manifest[name] = digest
                 write_manifest(data, manifest)
@@ -220,10 +232,13 @@ class Archive:
         )  # no candle opening at or after this is read
         self.manifest = read_manifest(data)
         self.minutes: OrderedDict[str, list[Bar]] = OrderedDict()
+        # (interval, month) -> the spans [from, to) the exchange did not publish
+        self.gaps: dict[tuple[str, str], list[tuple[datetime, datetime]]] = {}
 
     def month(self, interval: str, month: str) -> list[Bar]:
-        """One month file, complete and in order. A coin's first month may
-        begin at its listing; every later month must begin at its first minute."""
+        """One month file's candles, in order, with its gaps noted in
+        ``self.gaps``. A coin's first month begins at its listing. A row that
+        is not a possible candle, or is out of place, is a data fault."""
         name = file_name(self.coin, interval, month)
         if datetime(int(month[:4]), int(month[5:]), 1, tzinfo=UTC) >= self.last:
             raise TargetsError(f"{name}: this stage may not read that month")
@@ -242,16 +257,28 @@ class Archive:
         if listed:
             start = max(start, utc(first_day(self.coin)))
             bars = [bar for bar in bars if bar.open_time >= start]
-        try:
-            rules.check_bars(bars, interval)
+        step = STEP[interval]
+        if not bars:
+            raise Unavailable(f"{name}: no candle inside")
+        gaps: list[tuple[datetime, datetime]] = []
+        expected = bars[0].open_time if listed else start
+        cuts = [0]  # where each unbroken run of candles begins
+        for index, bar in enumerate(bars):
+            at = bar.open_time
+            if at < expected or at >= after or (at - start) % step:
+                raise Unavailable(f"{name}: a row is out of place at {at.isoformat()}")
+            if at > expected:
+                gaps.append((expected, at))
+                cuts.append(index)
+            expected = at + step
+        if expected < after:
+            gaps.append((expected, after))
+        try:  # v1's own check, on each unbroken run
+            for low, high in zip(cuts, [*cuts[1:], len(bars)], strict=True):
+                rules.check_bars(bars[low:high], interval)
         except PracticeDataError as exc:
             raise Unavailable(f"{name}: {exc}") from None
-        if (
-            not bars
-            or (bars[0].open_time != start and not listed)
-            or bars[-1].open_time != after - STEP[interval]
-        ):
-            raise Unavailable(f"{name}: candles are missing at the start or the end")
+        self.gaps[(interval, month)] = gaps
         return bars
 
     def series(self, interval: str) -> list[Bar]:
@@ -273,20 +300,24 @@ class Archive:
         return self.minutes[month]
 
     def minutes_from(self, start: datetime, end: datetime) -> Iterator[Bar]:
-        """1m candles opening in ``[start, end)``, never at or after 2026-12-01."""
+        """The published 1m candles opening in ``[start, end)``, never at or
+        after the archive's limit. A minute that was not published is absent."""
         end = min(end, self.last)
         at = max(start, utc(first_day(self.coin)))
         while at < end:
             bars = self.month_minutes(f"{at.year:04d}-{at.month:02d}")
-            index = max(0, (at - bars[0].open_time) // MINUTE)
-            for bar in bars[index:]:
+            for bar in bars[bisect.bisect_left(bars, at, key=_opened) :]:
                 if bar.open_time >= end:
                     return
                 yield bar
-            at = bars[-1].open_time + MINUTE
+            at = datetime(at.year + at.month // 12, at.month % 12 + 1, 1, tzinfo=UTC)
 
     def day_minutes(self, start: datetime) -> list[Bar]:
         return list(self.minutes_from(start, start + timedelta(days=1)))
+
+
+def _opened(bar: Bar) -> datetime:
+    return bar.open_time
 
 
 def parse_month(body: bytes, name: str) -> list[Bar]:
@@ -455,15 +486,13 @@ class Levels:
 
     def __init__(self, archive: Archive, quarter: Sequence[Bar]) -> None:
         self.archive, self.quarter = archive, quarter
-        self.first = quarter[0].open_time if quarter else archive.last
         self.days: dict[datetime, rules.Profile | None] = {}
         self.weeks: dict[datetime, rules.Profile | None] = {}
         self.seen: dict[datetime, dict[str, Decimal]] = {}
 
     def _quarters(self, start: datetime, end: datetime) -> Sequence[Bar]:
-        low = max(0, (start - self.first) // STEP["15m"])
-        high = max(0, (end - self.first) // STEP["15m"])
-        return self.quarter[low:high]
+        low = bisect.bisect_left(self.quarter, start, key=_opened)
+        return self.quarter[low : bisect.bisect_left(self.quarter, end, key=_opened)]
 
     def _profile(self, bars: Sequence[Bar], start: datetime, count: int, tf: str):
         try:
@@ -546,9 +575,12 @@ def _plan_without_target(
 
 def tracked(signal: Signal, events: Sequence[rules.Event]) -> Signal:
     """The signal with v1's entry state: no exit price and no R is kept."""
-    window = window_of(signal.closed_at, signal.latest_exit(), signal.coin)
     first = events[0] if events else None
     final = bool(events) and events[-1].state in ("CANCELLED", "CLOSED")
+    ends = signal.latest_exit()
+    if final:  # skipped minutes can move the time exit past its usual latest
+        ends = max(ends, events[-1].at + MINUTE)
+    window = window_of(signal.closed_at, ends, signal.coin)
     if first is None or (first.state == "TRIGGERED" and not final):
         state, reason, at, fill = "OPEN", "", None, None
     elif first.state == "CANCELLED":
@@ -570,11 +602,10 @@ def still_open(
 ) -> bool:
     """v1's one-open-signal rule at an evaluation at ``now``: the earlier
     signal is open unless the closed 1m candles before ``now`` already prove
-    it ended. Decided by v1's tracker on exactly those candles."""
+    it ended. Decided by v1's tracker on exactly those candles, so an end that
+    only a missing minute would have shown is not yet known."""
     if not events or events[-1].state not in ("CANCELLED", "CLOSED"):
         return True
-    if events[-1].at < now - 5 * MINUTE:
-        return False  # proven minutes before; no gap is allowed in the data
     known = rules.track(
         signal.track_plan(), archive.minutes_from(signal.closed_at + MINUTE, now)
     )
@@ -586,7 +617,11 @@ def coin_signals(
 ) -> tuple[list[Signal], dict[str, int]]:
     """v1's evaluation of every candle close of one coin, in time order, as
     the live engine does it: setups S1, S2, S3, each long then short, on the
-    last 200 closed candles, with the levels of the setup candle's open."""
+    last 200 closed candles, with the levels of the setup candle's open.
+
+    Gaps as v1: a close whose candle was not published (CANDLE_MISSING), or
+    whose 200-candle history has a missing candle (GAP_IN_HISTORY), is not
+    evaluated."""
     coin = archive.coin
     quarter = archive.series("15m")
     levels = Levels(archive, quarter)
@@ -603,7 +638,17 @@ def coin_signals(
             closed_at = bar.open_time + step
             if closed_at < start:
                 continue
-            low = max(0, index + 1 - history)
+            if index:  # closes the exchange published no candle for
+                since = max(bars[index - 1].open_time + step, start - step)
+                absent = (bar.open_time - since) // step
+                if absent > 0:
+                    counts["CANDLE_MISSING"] = counts.get("CANDLE_MISSING", 0) + absent
+            # The engine asks for the candles of the last 200 steps, by time.
+            oldest = bar.open_time - (history - 1) * step
+            low = bisect.bisect_left(bars, oldest, 0, index + 1, key=_opened)
+            if (bar.open_time - bars[low].open_time) // step != index - low:
+                counts["GAP_IN_HISTORY"] = counts.get("GAP_IN_HISTORY", 0) + 1
+                continue
             view, mirror = bars[low : index + 1], flipped[low : index + 1]
             try:
                 for setup in rules.SETUPS:
@@ -639,11 +684,9 @@ def coin_signals(
                         ):
                             counts["ALREADY_OPEN"] = counts.get("ALREADY_OPEN", 0) + 1
                             continue
-                        events = rules.track(
+                        events = rules.track(  # stops reading at the final event
                             made.track_plan(),
-                            archive.minutes_from(
-                                closed_at + MINUTE, made.latest_exit()
-                            ),
+                            archive.minutes_from(closed_at + MINUTE, archive.last),
                         )
                         if kind == "v1":
                             last[side] = (made, events)
@@ -696,6 +739,7 @@ class Walk:
     exit_at: datetime
     half_closed: bool
     best: Decimal | None  # farthest favourable price a target could have met
+    missing: int = 0  # minutes not published between the entry and this exit
 
     def r_after_costs(self, signal: Signal, times: Decimal = Decimal(1)) -> Decimal:
         """v1's section 8, on the notional of every fill: the entry in full
@@ -732,7 +776,8 @@ def walk(
     ``first`` is rule A's first target: half is closed there and the stop
     moves to the entry price. In that same minute the second half can only be
     stopped at the entry (when the low is at or below it), never reach the
-    target. ``target`` None is "no target in place" (the favourable move)."""
+    target. ``target`` None is "no target in place" (the favourable move).
+    A minute that was not published is skipped and counted, as in v1."""
     if signal.state != "TRIGGERED" or signal.fill is None or signal.entry_at is None:
         raise TargetsError("only a triggered signal has exits")
     sign = signal.sign
@@ -743,17 +788,19 @@ def walk(
     parts: list[tuple[Decimal, Decimal]] = []
     left, half = Decimal(1), False
     best: Decimal | None = None
+    missing, expected = 0, signal.entry_at
 
     def done(reason: str, at: datetime, price: Decimal) -> Walk:
         parts.append((left, sign * price))
-        return Walk(
-            tuple(parts), reason, at, half, None if best is None else sign * best
-        )
+        far = None if best is None else sign * best
+        return Walk(tuple(parts), reason, at, half, far, missing)
 
     for raw in minutes:
         at = raw.open_time
         if at < signal.entry_at:
             continue
+        missing += (at - expected) // MINUTE  # a skipped minute, as v1 counts it
+        expected = at + MINUTE
         bar = raw if sign == 1 else raw.mirrored()
         if at == signal.entry_at:
             if bar.low <= stop:
@@ -791,9 +838,24 @@ def v1_outcome(signal: Signal, minutes: Sequence[Bar]) -> rules.Event:
         or (mine.reason, mine.exit_at) != (final.reason, final.at)
         or mine.parts != ((Decimal(1), final.price),)
         or mine.r_after_costs(signal) != final.net_r
+        or mine.missing + skipped_before_entry(signal, minutes) != final.missing_minutes
     ):
         raise TargetsError(f"{signal.key}: the exit walker disagrees with v1's tracker")
     return final
+
+
+def skipped_before_entry(signal: Signal, minutes: Sequence[Bar]) -> int:
+    """Minutes not published between the start of tracking and the entry."""
+    assert signal.entry_at is not None
+    start = signal.closed_at + MINUTE
+    seen = sum(start <= bar.open_time < signal.entry_at for bar in minutes)
+    return (signal.entry_at - start) // MINUTE - seen
+
+
+def beyond_target(signal: Signal, aim: Decimal | None) -> bool:
+    """Reading 8: the fill was already at or beyond the rule's (first) target."""
+    assert signal.fill is not None
+    return aim is not None and signal.sign * (signal.fill - aim) >= 0
 
 
 def favourable_move(signal: Signal, free: Walk) -> Decimal:
