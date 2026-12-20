@@ -319,6 +319,21 @@ class PracticeStore:
             )
             return await self._load(session, rows.all())
 
+    async def changed_since(self, since: datetime) -> list[Stored]:
+        """Signals created, or with an event recorded, at or after ``since``."""
+        async with self.sessions() as session:
+            rows = await session.execute(
+                select(signals)
+                .where(
+                    (signals.c.created_at >= since)
+                    | signals.c.signal_id.in_(
+                        select(events.c.signal_id).where(events.c.recorded_at >= since)
+                    )
+                )
+                .order_by(signals.c.created_at, signals.c.signal_id)
+            )
+            return await self._load(session, rows.all())
+
     async def newest(
         self,
         limit: int | None,

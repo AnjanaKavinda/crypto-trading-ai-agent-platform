@@ -45,9 +45,11 @@ from trading_platform_api.persistence import (
     create_async_session_factory,
     load_database_settings,
 )
+from trading_platform_api.practice_alerts import PracticeAlerts, min_stars
 from trading_platform_api.practice_signals_api import (
     attach_practice_signals,
     create_practice_signals_router,
+    s4_items,
 )
 from trading_platform_api.problems import (
     ProblemDetail,
@@ -355,6 +357,10 @@ def create_app(
         if app.state.signal_scheduler is None or session_factory is None:
             app.state.notifications_disabled_reason = "SCHEDULER_NOT_RUNNING"
         else:
+            stars, practice_off = min_stars(os.environ)
+            loop = app.state.practice_loop
+            if loop is None and stars is not None:
+                practice_off = app.state.practice_disabled_reason
             app.state.notifier = Notifier(
                 telegram,
                 TelegramTransport(telegram),
@@ -362,8 +368,14 @@ def create_app(
                 app.state.signal_store,
                 origin=allowed_origin,
                 scheduler=app.state.signal_scheduler,
+                practice=None
+                if loop is None or stars is None
+                else PracticeAlerts(loop.store, stars, lambda: s4_items(app.state)),
+                practice_off=practice_off,
             )
             app.state.signal_scheduler.notifier = app.state.notifier
+            if loop is not None:
+                loop.notifier = app.state.notifier
     if allowed_origin is not None:
         app.add_middleware(
             CORSMiddleware,

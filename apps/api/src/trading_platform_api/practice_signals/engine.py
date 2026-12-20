@@ -207,6 +207,8 @@ class PracticeEngine:
         self.gaps: deque[dict[str, Any]] = deque(maxlen=LOG_SIZE)
         self.last_run: dict[str, Any] | None = None
         self.watching: dict[str, Any] | None = None
+        # Told after each run; what it does never reaches the engine.
+        self.notifier: Any = None
 
     def status(self) -> dict[str, Any]:
         return {
@@ -542,3 +544,8 @@ class PracticeEngine:
             raise
         except Exception:  # noqa: BLE001 - logged; the API keeps running
             LOGGER.exception("practice_signal_run_failed")
+        if self.notifier is not None:
+            try:
+                self.notifier.after_practice()
+            except Exception:  # noqa: BLE001 - logged; the engine goes on
+                LOGGER.exception("practice_signal_notify_failed")

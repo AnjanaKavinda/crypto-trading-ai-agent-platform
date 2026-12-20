@@ -17,9 +17,12 @@ What is sent:
    close (scheduler gap), a failed engine run, stale or unavailable data at a
    scheduled run.
 3. **A daily summary** at a fixed UTC time. A missing summary is the owner's
-   sign that the PC or the API is down.
+   sign that the PC or the API is down; it is sent once the API is back, marked
+   "late" (``owner-answer:practice-signal-telegram``).
+4. **Practice signals** (``practice_alerts.py``): new, entered, closed and
+   cancelled. They are sent beside the messages above and never delay them.
 
-Every message starts with ``RESEARCH — not an order``. Sending runs in the
+Every message starts with a line that says it is not an order. Sending runs in the
 background with a bounded retry; a failure is recorded and never fails or
 delays an engine run. The dispatch record (``notification_dispatches``,
 append-only) claims each message before it is sent. After a crash, a signal or
@@ -34,6 +37,7 @@ type or HTTP status only, and every recorded text is scrubbed of the token.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -50,6 +54,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_platform_api.lineage.tables import notification_dispatches
+from trading_platform_api.practice_alerts import (
+    DIGEST_KEY,
+    LIVE,
+    PRACTICE_PREFIX,
+    S4_PREFIX,
+    PracticeAlerts,
+    digest,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -65,9 +77,13 @@ EARNED_SIDES = frozenset({"BUY", "SELL", "EXIT"})
 SCAN_WINDOW = timedelta(hours=26)
 SCAN_LIMIT = 1000
 SUMMARY_LIMIT = 5000
-# A summary is sent at its time or within this grace (e.g. after a short
-# sleep), never hours later: a missing summary means the system was down.
+# A summary sent later than this after its time says that it is late.
 SUMMARY_GRACE = timedelta(hours=1)
+# A late summary is sent only where summaries were sent before: not when
+# notifications are turned on for the first time.
+SUMMARY_HISTORY = timedelta(days=30)
+PREFIXES = (PREFIX, PRACTICE_PREFIX, S4_PREFIX)
+PRACTICE_PAUSE_SECONDS = 1.0  # Telegram allows about one message a second
 # Unconfirmed sends older than this are not looked at again after a restart.
 RECOVERY_WINDOW = timedelta(days=7)
 RETRY_DELAYS_SECONDS = (10.0, 60.0)
@@ -187,7 +203,14 @@ class TelegramTransport:
 
 
 class Dispatch(Protocol):
-    async def claim(self, key: str, event: str, text: str, at: datetime) -> bool: ...
+    async def claim(
+        self,
+        key: str,
+        event: str,
+        text: str,
+        at: datetime,
+        covers: Collection[str] = (),
+    ) -> bool: ...
 
     async def record(
         self, key: str, event: str, at: datetime, detail: str | None = None
@@ -206,7 +229,16 @@ class DispatchStore:
     def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
         self.sessions = session_factory
 
-    async def claim(self, key: str, event: str, text: str, at: datetime) -> bool:
+    async def claim(
+        self,
+        key: str,
+        event: str,
+        text: str,
+        at: datetime,
+        covers: Collection[str] = (),
+    ) -> bool:
+        """Claim ``key``; with it, in the same transaction, close the keys whose
+        news this message carries (a digest), so none is sent again."""
         async with self.sessions() as session, session.begin():
             result = await session.execute(
                 pg_insert(notification_dispatches)
@@ -214,7 +246,24 @@ class DispatchStore:
                 .on_conflict_do_nothing()
                 .returning(notification_dispatches.c.message_key)
             )
-            return result.first() is not None
+            claimed = result.first() is not None
+            if claimed and covers:
+                await session.execute(
+                    pg_insert(notification_dispatches)
+                    .values(
+                        [
+                            {
+                                "message_key": covered,
+                                "event": "ABANDONED",
+                                "occurred_at": at,
+                                "detail": "IN_DIGEST",
+                            }
+                            for covered in covers
+                        ]
+                    )
+                    .on_conflict_do_nothing()
+                )
+            return claimed
 
     async def record(
         self, key: str, event: str, at: datetime, detail: str | None = None
@@ -331,6 +380,8 @@ def summary_text(
     health: str,
     next_close: datetime | None,
     open_alerts: Iterable[str],
+    late: str = "",
+    practice: str | None = None,
 ) -> str:
     count = f"{total}+" if capped else str(total)
     acting = [
@@ -346,9 +397,9 @@ def summary_text(
     alerts = sorted(open_alerts)
     nxt = "unknown" if next_close is None else _iso(next_close)
     return (
-        f"{PREFIX}\nDaily summary {day}: {head}; scheduler {health}; "
+        f"{PREFIX}\nDaily summary {day}{late}: {head}; scheduler {health}; "
         f"open alerts: {', '.join(ALERT_LABELS[a] for a in alerts) or 'none'}; "
-        f"next close {nxt}."
+        f"next close {nxt}." + (f"\n{practice}" if practice else "")
     )
 
 
@@ -366,6 +417,8 @@ class Notifier:
         *,
         origin: str | None = None,
         scheduler: Any = None,
+        practice: PracticeAlerts | None = None,
+        practice_off: str | None = "PRACTICE_SIGNALS_NOT_RUNNING",
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -375,6 +428,8 @@ class Notifier:
         self.signals = signals
         self.origin = origin
         self.scheduler = scheduler
+        self.practice = practice
+        self.practice_off = None if practice is not None else practice_off
         self.clock = clock
         self.sleep = sleep
         self.incidents: dict[str, datetime] = {}
@@ -383,6 +438,8 @@ class Notifier:
         self.last_failure: str | None = None
         self.last_summary_date: str | None = None
         self._lock = asyncio.Lock()
+        # Its own lock: a slow practice send never delays a signal or an alert.
+        self._practice_lock = asyncio.Lock()
         self._recovered = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -391,7 +448,14 @@ class Notifier:
 
     # -- sending ------------------------------------------------------------
 
-    async def _deliver(self, key: str, text: str, *, repeat: bool = False) -> None:
+    async def _deliver(
+        self,
+        key: str,
+        text: str,
+        *,
+        repeat: bool = False,
+        covers: Collection[str] = (),
+    ) -> None:
         """Claim ``key``, then send with a bounded retry; record the outcome."""
         text = self._scrub(text)
         claimed, sent, failed = (
@@ -399,7 +463,8 @@ class Notifier:
             if repeat
             else ("CLAIMED", "SENT", "FAILED")
         )
-        if not await self.dispatch.claim(key, claimed, text, self.clock()):
+        extra = {"covers": covers} if covers else {}
+        if not await self.dispatch.claim(key, claimed, text, self.clock(), **extra):
             return
         code = "UNKNOWN"
         for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
@@ -441,12 +506,13 @@ class Notifier:
                             )
                         continue
                     text = events.get("CLAIMED") or ""
-                    if key.startswith("summary:") or not text.startswith(PREFIX):
+                    if key.startswith("summary:") or not text.startswith(PREFIXES):
                         await self.dispatch.record(
                             key, "ABANDONED", self.clock(), "UNCONFIRMED_NOT_RESENT"
                         )
                         continue
-                    repeat = PREFIX + REPEAT_MARK + text[len(PREFIX) :]
+                    first, _, rest = text.partition("\n")
+                    repeat = f"{first}{REPEAT_MARK}\n{rest}"
                     await self._deliver(key, repeat, repeat=True)
         finally:
             self._recovered.set()
@@ -562,6 +628,39 @@ class Notifier:
             if key not in done:
                 await self._deliver(key, signal_text(signal, self.origin))
 
+    # -- practice signals ----------------------------------------------------
+
+    def after_practice(self) -> None:
+        """Called by the practice engine after each run, every 5 minutes. A run
+        still sending picks nothing up twice; the next one sees what is new."""
+        if self.practice is None or self._practice_lock.locked():
+            return
+        task = asyncio.get_running_loop().create_task(self.process_practice())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def process_practice(self) -> None:
+        if self.practice is None:
+            return
+        try:
+            await self._recovered.wait()
+            async with self._practice_lock:
+                now = self.clock()
+                found = await self.practice.changes(now)
+                done = await self.dispatch.known([item.key for item in found])
+                new = [item for item in found if item.key not in done]
+                old = [item for item in new if now - item.at > LIVE]
+                if old:
+                    keys = sorted(item.key for item in old)
+                    name = hashlib.sha256("\n".join(keys).encode()).hexdigest()
+                    await self._deliver(DIGEST_KEY + name, digest(old), covers=keys)
+                for item in new:
+                    if item not in old:
+                        await self._deliver(item.key, item.text)
+                        await self.sleep(PRACTICE_PAUSE_SECONDS)
+        except Exception:  # noqa: BLE001 - never reaches the engine
+            LOGGER.exception("notification_practice_failed")
+
     # -- daily summary -------------------------------------------------------
 
     async def run_forever(self) -> None:
@@ -585,11 +684,23 @@ class Notifier:
             await self.sleep(SLEEP_CHUNK_SECONDS)
 
     async def summary_if_due(self) -> bool:
+        """The summary of the latest due time, once; "late" when the PC or the
+        API was down at that time."""
         now = self.clock()
-        day = now.date().isoformat()
         due = datetime.combine(now.date(), self.config.summary_at, UTC)
-        if not due <= now < due + SUMMARY_GRACE or self.last_summary_date == day:
+        if now < due:
+            due -= timedelta(days=1)
+        day = due.date().isoformat()
+        if self.last_summary_date == day:
             return False
+        late = ""
+        if now >= due + SUMMARY_GRACE:
+            earlier = await self.dispatch.since(now - SUMMARY_HISTORY)
+            known = {key for key in earlier if key.startswith("summary:")}
+            if not known or f"summary:{day}" in known:
+                self.last_summary_date = day
+                return False
+            late = f" (late: due {_iso(due)}, sent {_iso(now)})"
         async with self._lock:
             recent = await self.signals.created_since(
                 now - timedelta(days=1), SUMMARY_LIMIT
@@ -612,12 +723,24 @@ class Notifier:
                 health,
                 next_close,
                 self.incidents,
+                late,
+                await self._practice_summary(now),
             )
             await self._deliver(f"summary:{day}", text)
             # Marked only once the summary was claimed and sent (or recorded as
             # failed): a database error before that is retried in the grace.
             self.last_summary_date = day
         return True
+
+    async def _practice_summary(self, now: datetime) -> str | None:
+        """The summary is the owner's sign of life: it goes out without this."""
+        if self.practice is None:
+            return None
+        try:
+            return await self.practice.summary_line(now)
+        except Exception:  # noqa: BLE001 - said in the message
+            LOGGER.exception("notification_practice_summary_failed")
+            return "Practice signals in 24 h: could not be read."
 
     def status(self) -> dict[str, Any]:
         return {
@@ -629,6 +752,11 @@ class Notifier:
             "failed": self.failed,
             "last_failure": self.last_failure,
             "open_alerts": sorted(self.incidents),
+            "practice_signals": {
+                "enabled": self.practice is not None,
+                "reason": self.practice_off,
+                "min_stars": None if self.practice is None else self.practice.stars,
+            },
             "last_summary_date": self.last_summary_date,
             "counts_scope": "IN_MEMORY_SINCE_API_START",
         }

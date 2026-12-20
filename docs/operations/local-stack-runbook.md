@@ -170,7 +170,7 @@ API application log lines are one JSON object each: read `level`, `event` and `d
 | Desk does not open | Docker Desktop is not running, or a service is unhealthy | Start Docker Desktop, then `docker compose up -d --wait` |
 | `migrate` did not exit 0 | Database change failed; the API stays down on purpose | Keep the log. Do not retry with other code or touch the volume. Ask |
 | Password error from postgres after editing `.env` | `.env` no longer matches the existing database | Put the original values back |
-| No Telegram daily summary | PC, Docker or the API was down | Start the stack, then read the status. Missed closes stay recorded as gaps |
+| No Telegram daily summary | PC, Docker or the API was down | Start the stack, then read the status. The missed summary then arrives marked "late". Missed closes stay recorded as gaps |
 | `STALLED`, or `MISSED_CLOSE` gaps | The PC slept or the API was stopped | Nothing to repair: a missed close is never run late. If still `STALLED` after 15 minutes, `docker compose restart api` |
 | `COLLECTION_NOT_ENABLED` | The Spot opt-in or a review reference is missing in `.env` | Restore those settings, then `docker compose up -d` |
 | `RATE_LIMITED`, `PROVIDER_…`, `TIMED_OUT` | Binance is limiting, unreachable or slow | Wait; retries are automatic. Do not refresh by hand in a loop |
