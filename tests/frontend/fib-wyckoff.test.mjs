@@ -125,7 +125,7 @@ test("catalog: two new Price action rows, off by default, existing rows and the 
   const ids = INDICATOR_ROWS.map((row) => row.id);
   assert.deepEqual(ids.slice(ids.indexOf("smc-liquidity"), ids.indexOf("smc-liquidity") + 3), ["smc-liquidity", "auto-fib", "wyckoff"]);
   assert.equal(rowsForSet("beginner").some((row) => ["auto-fib", "wyckoff"].includes(row.id)), false);
-  assert.deepEqual(studySettings("auto-fib", {}), { width: 2, zone: "on", extensions: "off" });
+  assert.deepEqual(studySettings("auto-fib", {}), { width: 2, zone: "on", extensions: "off", swing: "Recent" });
   assert.deepEqual(studySettings("wyckoff", {}), { sensitivity: "normal", phases: "on" });
   for (const list of [DEFAULT_VISIBILITY, shownIndicators(loadPreferences({ getItem: () => null }))]) {
     assert.equal(list.includes("auto-fib") || list.includes("wyckoff"), false, "off by default");
