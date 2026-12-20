@@ -34,7 +34,7 @@ KEY = "practice:"
 DIGEST_KEY = "practice-digest:"
 LIVE = timedelta(minutes=15)
 WINDOW = timedelta(hours=26)
-DIGEST_LINES = 25
+DIGEST_LINES = 20  # the longest lines still fit Telegram's 4096 characters
 
 REASONS = {
     "TARGET": "target reached",

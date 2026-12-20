@@ -43,7 +43,9 @@ from trading_platform_api.practice_alerts import (
     PRACTICE_PREFIX,
     S4_PREFIX,
     PracticeAlerts,
+    digest,
     min_stars,
+    signal_changes,
 )
 from trading_platform_api.practice_signals.document import parse
 from trading_platform_api.practice_signals.rules import Event
@@ -172,15 +174,36 @@ def test_after_downtime_one_digest_and_nothing_twice(fresh_database) -> None:
         n = alerts(store, clock, dispatch, transport)
         await n.recover()
         await n.process_practice()
-        digest, new = transport.sent
-        assert digest.startswith(f"{PRACTICE_PREFIX}{REPEAT_MARK}\nCATCH-UP: 4 ")
-        assert digest.count("•") == 4
-        assert "ETHUSDT" in digest and "the stop was touched before the entry" in digest
+        caught_up, new = transport.sent
+        assert caught_up.startswith(f"{PRACTICE_PREFIX}{REPEAT_MARK}\nCATCH-UP: 4 ")
+        assert caught_up.count("•") == 4
+        assert "ETHUSDT" in caught_up
+        assert "the stop was touched before the entry" in caught_up
         assert "NEW: LONG XRPUSDT" in new
         await n.process_practice()
         assert len(transport.sent) == 2
 
     with_stores(fresh_database, check)
+
+
+def test_the_longest_digest_fits_in_one_telegram_message() -> None:
+    changes = []
+    for n in range(60):
+        item = made(n, stars=5, coin="DOGEUSDT", timeframe="15m")
+        item["side"] = "SHORT"
+        at = BORN + n * MINUTE
+        closed = {
+            "state": "CLOSED",
+            "reason": "TIME_EXIT",
+            "occurred_at": at,
+            "recorded_at": at,
+            "net_r": "-10.08",
+            "missing_minutes": 1440,
+        }
+        changes.append(signal_changes(stored(item, closed))[-1])
+    text = digest(changes)
+    assert "CATCH-UP: 60 " in text and "The latest 20:" in text
+    assert text.count("•") == 20 and len(text) < 4096
 
 
 class Kept:
