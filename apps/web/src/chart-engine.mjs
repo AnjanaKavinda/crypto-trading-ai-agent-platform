@@ -180,6 +180,14 @@ export function createDeskChart(target, { document = globalThis.document, compac
     });
     series = new Map();
     main = next.style === "none" ? null : mainSeriesFor(chart, next.style);
+    // #516 "Show on chart": the Auto scale also takes in the signal's target and stop
+    // (model.autoscalePrices); without them it is the series' own scale, unchanged.
+    main?.applyOptions({ autoscaleInfoProvider: (original) => {
+      const info = original();
+      const extra = (model?.autoscalePrices ?? []).filter(Number.isFinite);
+      if (!info?.priceRange || !extra.length) return info;
+      return { ...info, priceRange: { minValue: Math.min(info.priceRange.minValue, ...extra), maxValue: Math.max(info.priceRange.maxValue, ...extra) } };
+    } });
     chart.subscribeCrosshairMove((param) => {
       // The pointer left the chart: the readout goes back to the pinned candle.
       if (!param?.point) { onCrosshair({ leave: true }); return; }

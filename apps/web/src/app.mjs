@@ -115,6 +115,7 @@ import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
 import { chartSignals } from "./practice-signals.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
 import { drawPracticeBoxes } from "./practice-boxes.mjs";
+import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
 import { drawSignalLevels, levelsSignal, signalLevels } from "./signal-levels.mjs";
 
 // #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
@@ -797,6 +798,11 @@ function numberForPlot(exact) {
 // the snapshot changes.
 const chartView = { key: null, window: null, scale: "auto", width: 0, replayEnd: null };
 const MAIN_CHART = { id: "main", target: () => $("#chart-container"), view: chartView, compact: false };
+// #516 owner-answer:default-zoom-candle-selector: the Single chart opens on the most recent
+// candles ("Show: 50 · 100 · 200 · All", default 100); Reset returns to that view.
+MAIN_CHART.show = loadShow(globalThis.localStorage);
+MAIN_CHART.initialBars = showBars(MAIN_CHART.show);
+MAIN_CHART.resetBars = showBars(MAIN_CHART.show);
 const layoutState = { fullscreen: false };
 let refreshChartMenus = () => {};
 // Set by mountCharts: pane collapse/move actions.
@@ -1601,8 +1607,13 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     overlayModels.map((item) => item.key).join(","), paneModels.map((pane) => `${pane.id}${pane.collapsed ? "-" : ""}:${pane.series.map((s) => s.key).join("+")}`).join("|"),
     // #516: the right strip is not part of the structure: showing or hiding the DOM ladder never rebuilds the chart (it kept resetting the zoom).
     ctx.transparent ? "t" : "", ctx.secondsVisible ? "s" : "", footprintView ? "footprint" : ""].join("#");
-  const sameSnapshot = ctx.lastSnapshot === chartRangeKey(snapshot);
-  ctx.lastSnapshot = chartRangeKey(snapshot);
+  // #516: the main chart keeps the owner's zoom across new data (a refresh or a Futures
+  // re-read is a new snapshot) until the coin, venue or timeframe changes.
+  const viewKey = main ? `${snapshot?.instrument_id ?? ""}|${snapshot?.venue_id ?? ""}|${snapshot?.timeframe ?? ""}` : chartRangeKey(snapshot);
+  const sameSnapshot = ctx.lastSnapshot === viewKey;
+  ctx.lastSnapshot = viewKey;
+  // "Show on chart": the signal's target and stop stay inside the Auto scale on its own chart.
+  if (main && ctx.focusPrices && ctx.focusPrices.key !== `${futures ? snapshot.symbol : ""}|${snapshot.timeframe}`) ctx.focusPrices = null;
   const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
   const priceHeight = layoutState.fullscreen && main
     ? Math.max(280, window.innerHeight - 230 - panesHeight)
@@ -1622,6 +1633,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
     // The boxes' zones sit under the canvas: a see-through background while any is drawn (the layer paints the same colour).
     clearBackground: practiceShown.length > 0,
+    autoscalePrices: main ? ctx.focusPrices?.prices ?? null : null,
     keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip,
     // #707 follow-up: the footprint's readable zoom follows new candles until the user moves it.
     refitOnNewBars: footprintLayer,
@@ -1712,6 +1724,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         svg.append(group);
       }
     }
+    // #780 gap rule: right-end labels end left of the widest titled price-axis tag (e.g. "Mark (research)").
+    const axisTagGap = Math.max(VP_TAG_GAP, ...overlayModels.map((model) => (model.axisTitle ? model.axisTitle.length * 7 + 16 : 0)));
     if (studyShapes.length) {
       const group = svgNode("g", { class: "smc-overlay", "clip-path": clipUrl });
       // #516: right-end hint labels are drawn only where they fit (no overlap); their lines always draw.
@@ -1719,7 +1733,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const fitsRight = (y) => { if (rightLabels.some((taken) => Math.abs(taken - y) < 11)) return false; rightLabels.push(y); return true; };
       let lastPhaseX = -Infinity;
       // Hint labels and lines end left of the widest titled price-axis tag (e.g. "Mark (research)"), never under it.
-      const hintGap = Math.max(VP_TAG_GAP, ...overlayModels.map((model) => (model.axisTitle ? model.axisTitle.length * 7 + 16 : 0)));
+      const hintGap = axisTagGap;
       for (const shape of studyShapes) {
         const x1 = timeX(shape.from);
         const x2raw = timeX(shape.to);
@@ -1832,7 +1846,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         const boxes = drawPracticeBoxes(svg, host.under, practiceShown, boxGeometry);
         // #516 signal levels: at most one signal's (the selected one, else the newest active one on this chart).
         const levelsFor = practice.settings().levels ? levelsSignal(practiceShown, practice.selected?.()) : null;
-        if (levelsFor) drawSignalLevels(svg, host.under, levelsFor, signalLevels(levelsFor, practice.settings()), boxGeometry, boxes);
+        // #516: the R ticks and level labels follow the #780 gap rule (left of the widest axis tag).
+        if (levelsFor) drawSignalLevels(svg, host.under, levelsFor, signalLevels(levelsFor, practice.settings()), { ...boxGeometry, textRight: width - rightStrip - axisTagGap }, boxes);
       }
       if (events) {
         const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };
@@ -2595,8 +2610,13 @@ export async function mountCharts({ desk }) {
     const open = Date.parse(signal.candle_close_time) / 1000 - step;
     const last = Date.parse(futuresState.source.candles.at(-1)?.open_time ?? "") / 1000;
     if (!Number.isFinite(open) || !Number.isFinite(last)) return;
-    const range = { from: open - 40 * step, to: Math.min(last, open + 25 * step) };
+    // #516: the most recent candles of the "Show" choice, widened to keep the signal's candle in view.
+    const first = Date.parse(futuresState.source.candles[0]?.open_time ?? "") / 1000;
+    const range = focusWindow({ signalOpen: open, firstOpen: first, lastOpen: last, step, bars: showBars(MAIN_CHART.show) });
+    if (!range) return;
+    MAIN_CHART.focusPrices = { key: `${signal.coin}|${signal.timeframe}`, prices: [signal.plan?.target, signal.plan?.stop, signal.plan?.entry].map(Number).filter((value) => Number.isFinite(value) && value > 0) };
     MAIN_CHART.focus = { range, until: Date.now() + 3000 };
+    redrawChart();
     MAIN_CHART.host?.focusRange(range);
     // The chart card's top just below the sticky desk header.
     const card = document.querySelector(".chart-card");
@@ -3643,6 +3663,31 @@ export async function mountCharts({ desk }) {
     // A full render (not only the overlay): the chart background follows whether boxes are drawn. Nothing to do while they are off.
     onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); },
     showOnChart: (signal) => showSignalOnChart(signal) });
+  // #516 owner-answer:default-zoom-candle-selector: "Show: 50 · 100 · 200 · All" in the chart's
+  // title row. Display only: the view changes, never the history or what indicators use.
+  const showGroup = document.createElement("div");
+  showGroup.className = "chart-show segmented";
+  showGroup.setAttribute("role", "group");
+  showGroup.setAttribute("aria-label", "Candles shown on the chart");
+  showGroup.append(Object.assign(document.createElement("span"), { className: "chart-show-label", textContent: "Show:" }));
+  const showButtons = SHOW_OPTIONS.map((value) => {
+    const button = Object.assign(document.createElement("button"), { type: "button", textContent: value });
+    button.dataset.control = `chart-show-${value}`;
+    button.title = value === "All" ? "Show every loaded candle (Auto scale)" : `Show the most recent ${value} candles (Auto scale); the history and the indicators are unchanged`;
+    button.addEventListener("click", () => {
+      MAIN_CHART.show = value;
+      saveShow(localStorage, value);
+      MAIN_CHART.initialBars = showBars(value);
+      MAIN_CHART.resetBars = showBars(value);
+      for (const other of showButtons) other.setAttribute("aria-pressed", String(other === button));
+      redrawChart();
+      MAIN_CHART.host?.reset();
+    });
+    button.setAttribute("aria-pressed", String(value === MAIN_CHART.show));
+    return button;
+  });
+  showGroup.append(...showButtons);
+  $(".chart-head #practice-menu")?.before(showGroup);
   refreshChartMenus = () => { refreshToolbar(); refreshOrderFlowDesk(); refreshSignalsPanel(); renderPanelCharts(); practice?.chartChanged?.(); };
   history.addEventListener("change", () => { void loadSnapshot(); });
   cutoff.addEventListener("change", () => { void loadSnapshot(); });

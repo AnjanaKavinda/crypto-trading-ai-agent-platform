@@ -398,8 +398,8 @@ test("signal navigation (owner, 2026-12-19): back to the watching list (button, 
     await page.waitForFunction(() => document.querySelector('#timeframe-pills [data-timeframe="1h"]')?.getAttribute("aria-pressed") === "true");
     await page.waitForSelector(`#chart-container .practice-badge[data-signal-id="${S1}"]`);
     assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem("spot-research.practice-signals.v1"))).boxes, true);
-    const open = (START + 110 * H) / 1000;
-    await page.waitForFunction((from) => document.querySelector("#chart-container")?.dataset.syncedFrom === String(from), open - 40 * 3600);
+    // #516 default zoom: the most recent 100 candles (of the 120 SYNTHETIC ones), which include the signal's candle (110).
+    await page.waitForFunction((from) => document.querySelector("#chart-container")?.dataset.syncedFrom === String(from), (START + 20 * H) / 1000);
     await page.waitForFunction(() => document.querySelector("[data-control=practice-go-chip]")?.hidden === true);
     assert.ok(requests.every((r) => r.method === "GET"), "nothing written");
     assert.deepEqual(errors, []);

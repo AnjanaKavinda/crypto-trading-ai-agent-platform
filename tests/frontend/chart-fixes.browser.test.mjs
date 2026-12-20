@@ -100,7 +100,8 @@ async function openDesk({ preferences, timeframe = "4h", count = 60, hash = "#ch
 }
 const rangeText = (page) => page.locator("#chart-view-range").innerText();
 
-test("F2: the chart fits all candles on first load, also when it was built on another tab", async () => {
+// #516 owner-answer:default-zoom-candle-selector: the first-load fit now shows the most recent 100 candles (the "Show" default).
+test("F2: the chart fits its default view (the most recent 100 candles) on first load, also when it was built on another tab", async () => {
   for (const hash of ["#charts", "#today"]) {
     const { page } = await openDesk({ count: 501, hash });
     try {
@@ -109,9 +110,10 @@ test("F2: the chart fits all candles on first load, also when it was built on an
         await page.locator("#tab-charts").click();
       }
       await page.locator("#chart-container[data-engine] .lw-root canvas").first().waitFor();
-      await page.waitForFunction(() => /^Showing candles 1–501 of 501/.test(document.querySelector("#chart-view-range")?.textContent ?? ""));
+      await page.waitForFunction(() => /^Showing candles 402–501 of 501/.test(document.querySelector("#chart-view-range")?.textContent ?? ""));
       const model = await chartModel(page);
-      assert.equal(await page.locator("#chart-container").getAttribute("data-visible-from"), String(model.bars[0].time), `${hash}: the first candle is on screen`);
+      // (the fit starts half a candle before the first one shown, so the left edge reads the candle before it)
+      assert.ok([model.bars[400].time, model.bars[401].time].map(String).includes(await page.locator("#chart-container").getAttribute("data-visible-from")), `${hash}: the view starts at the 100th-last candle`);
     } finally {
       await page.close();
     }
