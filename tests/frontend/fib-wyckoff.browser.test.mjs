@@ -25,7 +25,17 @@ const CLOSES = [
   103, 106, 109, 112, 115, 117, 118, 116, 114, 112.5, 114, 116, 118, 119,
 ];
 const OVERRIDES = { 25: { low: 99, volume: 180 }, 36: { volume: 150 }, 47: { low: 97.5, volume: 120 }, 52: { volume: 300 }, 57: { volume: 90 } };
-function syntheticSnapshot(instrumentId, symbol) {
+// #516 fix: SYNTHETIC series for the right-edge swing and crowded phases (see the tests at the end).
+const EDGE = {
+  closes: [...Array.from({ length: 389 }, () => 100), 100, 95, 90, 85, 80, 90, 100, 110, 120, 115, 110],
+  overrides: { 100: { low: 50 } },
+};
+const CROWDED = {
+  closes: [...Array.from({ length: 340 }, () => 130), ...CLOSES],
+  overrides: Object.fromEntries(Object.entries(OVERRIDES).map(([index, value]) => [Number(index) + 340, value])),
+};
+function syntheticSnapshot(instrumentId, symbol, series = { closes: CLOSES, overrides: OVERRIDES }) {
+  const { closes: CLOSES, overrides: OVERRIDES } = series;
   const snapshot = createSnapshot({ instrumentId, symbol, timeframe: "1h", count: CLOSES.length });
   snapshot.candles.forEach((candle, index) => {
     const close = CLOSES[index];
@@ -38,7 +48,7 @@ function syntheticSnapshot(instrumentId, symbol) {
 }
 
 // SYNTHETIC OF2 research body for the Futures chart, from the same closes.
-function futuresBody(symbol) {
+function futuresBody(symbol, mark = false) {
   const spot = syntheticSnapshot("BTC-USDT-SPOT", "BTCUSDT").candles;
   const perp = spot.map((candle) => ({ open_time: candle.open_time, close_time: candle.close_time,
     ...Object.fromEntries(["open", "high", "low", "close", "volume"].map((key) => [key, candle.metrics[key].value])) }));
@@ -46,7 +56,7 @@ function futuresBody(symbol) {
     label: "RESEARCH DATA - NOT CURRENT MARKET DATA - NOT AN ORDER", symbol, market: "usdm", research_only: true, temporal_context: "RESEARCH_SNAPSHOT", interval: "1h",
     window: { start: perp[0].open_time, end: perp.at(-1).close_time, limit: 500 }, perp_candles: perp,
     premium_index: perp.map((candle) => ({ ...candle, open: "0.0001", high: "0.0002", low: "0.00005", close: "0.00012", volume: "0" })),
-    funding: [], funding_interval_ms: 8 * 3_600_000, mark_candles: null, mark_unavailable_reason: "MARK_FILE_NOT_FETCHED",
+    funding: [], funding_interval_ms: 8 * 3_600_000, mark_candles: mark ? perp : null, mark_unavailable_reason: mark ? null : "MARK_FILE_NOT_FETCHED",
     provenance: ["klines", "premium", "funding"].map((dataset) => ({ dataset, interval: "1h", venue: "BINANCE-USDM", fetched_at: "2026-12-18T00:00:00Z" })),
     order_flow: { recorded: false, reason: "SYNTHETIC" }, authority: { qualification_authorized: false, approval_authorized: false, execution_authorized: false },
   };
@@ -78,7 +88,7 @@ test.after(async () => {
   server?.close();
 });
 
-async function openDesk({ visible, layout = "single", width = 1440, height = 900, settings = {} }) {
+async function openDesk({ visible, layout = "single", width = 1440, height = 900, settings = {}, series = { closes: CLOSES, overrides: OVERRIDES }, mark = false }) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15_000);
   const errors = [];
@@ -98,15 +108,15 @@ async function openDesk({ visible, layout = "single", width = 1440, height = 900
     if (url.pathname.endsWith("/symbols")) {
       return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
     }
-    if (url.pathname.endsWith("/candles")) return json(syntheticSnapshot("BTC-USDT-SPOT", "BTCUSDT"));
+    if (url.pathname.endsWith("/candles")) return json(syntheticSnapshot("BTC-USDT-SPOT", "BTCUSDT", series));
     if (url.pathname.endsWith("/forward/verdicts")) return json({ items: [] });
-    if (/^\/api\/research\/futures\/[A-Z]+USDT$/.test(url.pathname) && url.searchParams.get("interval") === "1h") return json(futuresBody(url.pathname.split("/").at(-1)));
+    if (/^\/api\/research\/futures\/[A-Z]+USDT$/.test(url.pathname) && url.searchParams.get("interval") === "1h") return json(futuresBody(url.pathname.split("/").at(-1), mark));
     return json({ code: "FORWARD_STRATEGY_NOT_REGISTERED" }, 404);
   });
   await page.routeWebSocket(/stream\.binance\.com/, () => {});
   await page.route(/^https:\/\/f?api\.binance\.com\//, (route) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: "[]" }));
   await page.goto(`${origin}/#charts`);
-  await page.waitForFunction((count) => document.querySelector("#chart-container")?.chartModel?.bars?.length === count, CLOSES.length);
+  await page.waitForFunction((count) => document.querySelector("#chart-container")?.chartModel?.bars?.length === count, series.closes.length);
   return { page, errors };
 }
 
@@ -237,6 +247,67 @@ test("Futures: the same hints draw on the research candles and are listed in the
     assert.deepEqual(drawn.tags.map(([code]) => code), ["SC", "AR", "ST", "Spring", "SOS", "LPS"]);
     assert.ok(drawn.legend.some((text) => /Auto Fibonacci.*last swing/.test(text)), drawn.legend.join(" | "));
     assert.ok(drawn.legend.some((text) => /Wyckoff events \(hints\).*possible accumulation/.test(text)));
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+// What the Auto Fib lines span, and where each drawn phase label sits.
+const geometry = (page) => page.evaluate(() => {
+  const svg = document.querySelector("#chart-container .chart-overlay");
+  return {
+    lines: [...svg.querySelectorAll(".smc-overlay line.auto-fib-level")].map((node) => [Number(node.getAttribute("x1")), Number(node.getAttribute("x2"))]),
+    phaseXs: [...svg.querySelectorAll(".smc-overlay text.wyckoff-phase")].map((node) => Number(node.getAttribute("x"))),
+  };
+});
+
+test("a swing that starts in the last candles still draws every Fib line and price label left of the price tags", async () => {
+  for (const extensions of ["off", "on"]) {
+    const { page, errors } = await openDesk({ visible: ["auto-fib"], width: 1570, series: EDGE, settings: { "auto-fib": { zone: "off", extensions } } });
+    try {
+      const drawn = await hints(page);
+      const percents = ["0.0%", "23.6%", "38.2%", "50.0%", "61.8%", "78.6%", "100.0%", ...(extensions === "on" ? ["127.2%", "161.8%"] : [])];
+      assert.equal(drawn.lines, percents.length, extensions);
+      assert.deepEqual(drawn.levels.map((text) => text.split(" ")[0]), percents, drawn.levels.join(" | "));
+      assert.ok(drawn.maxRight <= drawn.plot - 50, `labels stay left of the price-axis tags (${drawn.maxRight} of ${drawn.plot})`);
+      const { lines } = await geometry(page);
+      assert.ok(lines.every(([x1, x2]) => x2 - x1 >= 80 && x2 <= drawn.plot - 50), JSON.stringify(lines));
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+test("crowded phases: a phase label that would overlap the previous one is skipped; every event label keeps its tooltip", async () => {
+  const { page, errors } = await openDesk({ visible: ["wyckoff"], width: 1570, series: CROWDED });
+  try {
+    const drawn = await hints(page);
+    assert.deepEqual(drawn.tags.map(([code]) => code), ["SC", "AR", "ST", "Spring", "SOS", "LPS"]);
+    assert.ok(drawn.tags.every(([, title]) => /Hint — not validated\.$/.test(title)));
+    const all = ["phase A", "phase B", "phase C", "phase D", "phase E"];
+    assert.equal(drawn.phases[0], "phase A");
+    assert.ok(drawn.phases.length < all.length && drawn.phases.every((text, index) => index === 0 || all.indexOf(text) > all.indexOf(drawn.phases[index - 1])), drawn.phases.join(" | "));
+    const { phaseXs } = await geometry(page);
+    assert.ok(phaseXs.every((x, index) => index === 0 || x - phaseXs[index - 1] >= 50), JSON.stringify(phaseXs));
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("Futures with the mark line: hint labels and lines end left of the wide \"Mark (research)\" price tag", async () => {
+  const { page, errors } = await openDesk({ visible: ["auto-fib"], width: 1570, mark: true });
+  try {
+    await page.locator('#of-market [data-market="futures"]').click();
+    await page.waitForFunction(() => document.querySelector("#symbol-button")?.innerText.includes("PERP")
+      && document.querySelectorAll("#chart-container .smc-overlay line.auto-fib-level").length === 7);
+    const drawn = await hints(page);
+    const clear = "Mark (research)".length * 7 + 16;
+    assert.ok(drawn.maxRight <= drawn.plot - clear + 1, `labels clear the Mark tag (${drawn.maxRight} of ${drawn.plot})`);
+    const { lines } = await geometry(page);
+    assert.ok(lines.every(([, x2]) => x2 <= drawn.plot - clear), JSON.stringify(lines));
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

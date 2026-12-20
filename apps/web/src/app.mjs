@@ -1716,6 +1716,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       // #516: right-end hint labels are drawn only where they fit (no overlap); their lines always draw.
       const rightLabels = [];
       const fitsRight = (y) => { if (rightLabels.some((taken) => Math.abs(taken - y) < 11)) return false; rightLabels.push(y); return true; };
+      let lastPhaseX = -Infinity;
+      // Hint labels and lines end left of the widest titled price-axis tag (e.g. "Mark (research)"), never under it.
+      const hintGap = Math.max(VP_TAG_GAP, ...overlayModels.map((model) => (model.axisTitle ? model.axisTitle.length * 7 + 16 : 0)));
       for (const shape of studyShapes) {
         const x1 = timeX(shape.from);
         const x2raw = timeX(shape.to);
@@ -1728,7 +1731,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           group.append(svgNode("rect", { x: x1, y: Math.min(y1, y2), width: x2 - x1, height: Math.max(1, Math.abs(y2 - y1)), class: `smc-box ${shape.className}` }));
           // #516 hints: an optional box label (Auto Fib zone at the right end, Wyckoff range above its top right).
           if (shape.label && (shape.labelEnd || shape.labelTop)) {
-            const textRight = width - rightStrip - VP_TAG_GAP;
+            const textRight = width - rightStrip - hintGap;
             const y = shape.labelEnd ? Math.max(y1, y2) + 10 : Math.min(y1, y2) - 4;
             if (!shape.labelEnd || fitsRight(y)) {
               const label = svgNode("text", { x: shape.labelEnd ? textRight : x2 - 4, y, class: `hint-label ${shape.className}`, "text-anchor": "end" });
@@ -1740,9 +1743,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           // #516 Auto Fibonacci: the line runs to the right edge of the plot
           // (left of the strips and price tags); its price label sits at the right end.
           const y = g.priceY(shape.price);
-          const textRight = width - rightStrip - VP_TAG_GAP;
-          if (y === null || x1 >= textRight) continue;
-          group.append(svgNode("line", { x1, x2: textRight, y1: y, y2: y, class: `hint-line ${shape.className}` }));
+          const textRight = width - rightStrip - hintGap;
+          if (y === null) continue;
+          // A swing that starts near the right edge still gets a visible line: start it at least 80 px left of the label column.
+          group.append(svgNode("line", { x1: Math.min(x1, textRight - 80), x2: textRight, y1: y, y2: y, class: `hint-line ${shape.className}` }));
           if (!fitsRight(y - 3)) continue;
           const label = svgNode("text", { x: textRight, y: y - 3, class: `hint-label ${shape.className}`, "text-anchor": "end" });
           label.textContent = `${shape.label} ${formatPrice(shape.price)}`;
@@ -1764,6 +1768,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           tag.append(label);
           group.append(tag);
         } else if (shape.kind === "phase") {
+          // Skip a phase label that would overlap the previous one (its event label and tooltip still draw).
+          if (x1 - lastPhaseX < 50) continue;
+          lastPhaseX = x1;
           const label = svgNode("text", { x: x1, y: height - 6, class: `hint-label ${shape.className}`, "text-anchor": "middle" });
           label.textContent = shape.label;
           group.append(label);
