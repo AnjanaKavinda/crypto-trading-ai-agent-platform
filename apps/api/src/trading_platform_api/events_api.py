@@ -24,6 +24,13 @@ live, cached in memory for a few minutes, and always answers 200: a failure is
 ``status: UNAVAILABLE`` with the reason, so it never blocks anything else.
 ``TRADING_PLATFORM_ANNOUNCEMENTS=disabled`` turns the outbound read off.
 
+``GET /api/research/events/fear-greed`` serves today's Crypto Fear & Greed
+Index value and label (alternative.me, keyless; ``owner-answer:fear-greed``),
+read live and cached like the announcements. It always answers 200:
+``AVAILABLE`` with today's value, or ``STALE`` / ``UNAVAILABLE`` with the
+reason and no value. Information only, not a signal.
+``TRADING_PLATFORM_FEAR_GREED=disabled`` turns the outbound read off.
+
 ``GET /api/research/events/reactions`` (PR 3) summarises the forward
 event-reaction log the daily check writes under ``<research root>/events``
 (``research/event_reactions.py``): per event type and market, n, the average
@@ -50,6 +57,7 @@ from trading_platform_api.research import (
     announcements,
     event_calendar,
     event_reactions,
+    fear_greed_today,
 )
 from trading_platform_api.research.announcements import (
     Announcement,
@@ -60,6 +68,10 @@ from trading_platform_api.research.event_calendar import (
     CalendarEvent,
     EventCalendar,
     EventCalendarError,
+)
+from trading_platform_api.research.fear_greed_today import (
+    FearGreedUnavailable,
+    Reading,
 )
 from trading_platform_api.strategy_api import StrategySignalApiError
 
@@ -81,6 +93,13 @@ ANNOUNCEMENTS_FAILURE_TTL_SECONDS = 120.0
 DEFAULT_ANNOUNCEMENTS = 50
 # (expires at, monotonic clock) -> the last read: items or the failure.
 _ANNOUNCEMENTS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+FEAR_GREED_ENV = "TRADING_PLATFORM_FEAR_GREED"
+FEAR_GREED_TTL_SECONDS = 600.0
+FEAR_GREED_FAILURE_TTL_SECONDS = 120.0
+FEAR_GREED_LABEL = "Information only — not a signal; no proven edge"
+# (expires, fetched_at, readings newest first, or the reason and detail)
+_FEAR_GREED_CACHE: dict[str, tuple[float, str, list[Reading] | tuple[str, str]]] = {}
 
 
 EVENTS_FOLDER = "events"
@@ -260,6 +279,87 @@ async def read_announcements() -> dict[str, Any]:
     return result
 
 
+def fear_greed_client() -> httpx.AsyncClient:
+    """Plain client: no auth, no cookies kept between reads, no redirects."""
+    return httpx.AsyncClient(
+        timeout=fear_greed_today.TIMEOUT_SECONDS, follow_redirects=False
+    )
+
+
+async def _fear_greed_read() -> tuple[str, list[Reading] | tuple[str, str]]:
+    """The last read, or a new one when the cached one has expired."""
+    now = time.monotonic()
+    cached = _FEAR_GREED_CACHE.get("latest")
+    if cached is not None and cached[0] > now:
+        return cached[1], cached[2]
+    moment = datetime.now(UTC)
+    found: list[Reading] | tuple[str, str]
+    try:
+        async with fear_greed_client() as client:
+            found = await fear_greed_today.fetch_readings(client, moment)
+        ttl = FEAR_GREED_TTL_SECONDS
+    except FearGreedUnavailable as exc:
+        found = (exc.reason, exc.detail)
+        ttl = FEAR_GREED_FAILURE_TTL_SECONDS
+    _FEAR_GREED_CACHE["latest"] = (now + ttl, _iso(moment), found)
+    return _iso(moment), found
+
+
+def _reading(reading: Reading) -> dict[str, Any]:
+    return {
+        "value": reading.value,
+        "label": reading.label,
+        "day": reading.day.isoformat(),
+        "stamped_at": _iso(reading.stamped_at),
+    }
+
+
+def fear_greed_view(
+    fetched_at: str | None, found: list[Reading] | tuple[str, str], now: datetime
+) -> dict[str, Any]:
+    """Today's value, or no value and the reason (stale, failed or disabled)."""
+    base = {
+        "label": FEAR_GREED_LABEL,
+        "source": {
+            "name": fear_greed_today.SOURCE_LABEL,
+            "endpoint": fear_greed_today.BASE_URL + fear_greed_today.PATH,
+            "keyless": True,
+        },
+        "stale_after_hours": int(fear_greed_today.STALE_AFTER.total_seconds() // 3600),
+        "fetched_at": fetched_at,
+        "as_of": _iso(now),
+        "authority": _AUTHORITY,
+    }
+    empty = {"today": None, "previous": None}
+    if isinstance(found, tuple):
+        reason, detail = found
+        return {
+            **base,
+            **empty,
+            "status": "UNAVAILABLE",
+            "reason": reason,
+            "detail": f"Fear & Greed unavailable — {detail}",
+        }
+    latest = found[0]
+    stale = fear_greed_today.stale_reason(latest, now)
+    if stale is not None:
+        return {
+            **base,
+            **empty,
+            "status": "STALE",
+            "reason": "FEAR_GREED_STALE",
+            "detail": f"Fear & Greed not shown — {stale}",
+        }
+    return {
+        **base,
+        "status": "AVAILABLE",
+        "reason": None,
+        "detail": None,
+        "today": _reading(latest),
+        "previous": _reading(found[1]) if len(found) > 1 else None,
+    }
+
+
 def _reaction_error(detail: str) -> StrategySignalApiError:
     return StrategySignalApiError(
         status=422,
@@ -401,6 +501,20 @@ def create_events_router() -> APIRouter:
         else:
             result = await read_announcements()
             content = {**base, **result, "items": result["items"][:limit]}
+        return JSONResponse(content, headers={"Cache-Control": "no-store"})
+
+    @router.get("/fear-greed")
+    async def fear_greed(request: Request) -> JSONResponse:
+        _local_only(request)
+        if os.environ.get(FEAR_GREED_ENV, "enabled").strip().lower() == "disabled":
+            found: list[Reading] | tuple[str, str] = (
+                "FEAR_GREED_DISABLED",
+                f"{FEAR_GREED_ENV} is disabled; nothing was read.",
+            )
+            content = fear_greed_view(None, found, datetime.now(UTC))
+        else:
+            fetched_at, found = await _fear_greed_read()
+            content = fear_greed_view(fetched_at, found, datetime.now(UTC))
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
     @router.get("/reactions")

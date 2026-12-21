@@ -37,6 +37,7 @@ ORIGINLESS_GET_PATHS = frozenset(
         "/api/research/recorder/days",
         "/api/research/events/upcoming",
         "/api/research/events/announcements",
+        "/api/research/events/fear-greed",
         "/api/research/events/reactions",
         "/api/research/practice-signals",
         "/api/research/practice-signals/track-record",
