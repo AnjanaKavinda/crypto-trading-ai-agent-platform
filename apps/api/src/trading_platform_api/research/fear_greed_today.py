@@ -22,8 +22,9 @@ TIMEOUT_SECONDS = 10.0
 MAX_BYTES = 100_000
 USER_AGENT = "trading-platform-research/1 (read-only fear-greed)"
 LABELS = ("Extreme Fear", "Fear", "Neutral", "Greed", "Extreme Greed")
-# A day's value is stamped at 00:00 UTC. It is stale once the next UTC day is
-# an hour old (the study's 01:00 UTC cut-over) without a newer value.
+# A value belongs to the UTC day of its time stamp. It is stale once the next
+# UTC day is an hour old (the study's 01:00 UTC cut-over) without a newer value,
+# whatever time of day the vendor stamped it.
 STALE_AFTER = timedelta(hours=25)
 FUTURE_SLACK = timedelta(hours=1)
 
@@ -122,7 +123,8 @@ async def fetch_readings(client: httpx.AsyncClient, now: datetime) -> list[Readi
 
 
 def stale_reason(latest: Reading, now: datetime) -> str | None:
-    if now - latest.stamped_at >= STALE_AFTER:
+    day_start = datetime.combine(latest.day, datetime.min.time(), UTC)
+    if now - day_start >= STALE_AFTER:
         return (
             f"the newest value is for {latest.day.isoformat()} UTC; "
             f"today's value has not appeared by {now.strftime('%Y-%m-%d %H:%M')} UTC"

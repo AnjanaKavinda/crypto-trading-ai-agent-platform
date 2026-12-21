@@ -233,6 +233,18 @@ def test_only_in_local_research_mode():
         assert api.get(URL).status_code == 403
 
 
+def test_staleness_follows_the_utc_day_not_the_stamp_time():
+    """A value stamped late in its UTC day is still stale at 01:00 the next day."""
+    late = fear_greed_today.Reading(50, "Neutral", TODAY.replace(hour=20))
+    assert (
+        fear_greed_today.stale_reason(late, TODAY.replace(day=22, hour=0, minute=59))
+        is None
+    )
+    assert (
+        fear_greed_today.stale_reason(late, TODAY.replace(day=22, hour=1)) is not None
+    )
+
+
 def test_parse_accepts_numbers_as_well_as_strings():
     found = fear_greed_today.parse_readings(
         payload((75, "Greed", STAMP - DAY), (80, "Extreme Greed", STAMP)), TODAY
