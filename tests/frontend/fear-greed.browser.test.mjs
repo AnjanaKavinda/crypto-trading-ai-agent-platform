@@ -52,8 +52,9 @@ test.after(async () => {
   server?.close();
 });
 
-async function openDesk({ width = 1570, fearGreed = BODY, status = 200, hash = "today" } = {}) {
+async function openDesk({ width = 1570, fearGreed = BODY, status = 200, hash = "today", market = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
+  if (market) await page.addInitScript((value) => localStorage.setItem("spot-research.desk-market.v1", value), market);
   page.setDefaultTimeout(15_000);
   const errors = [];
   const writes = [];
@@ -198,5 +199,30 @@ test("fail closed: stale / unavailable / off show no number, the reason in the t
     assert.ok([FULL, "F&G 14 · Extreme Fear", "F&G 14"].includes(h.text), h.text);
   } finally {
     await charts.page.close();
+  }
+});
+
+test("Futures mode: the Market mood card stays on Today, first, above the Futures sizing preview; the other Spot-only cards stay hidden (SYNTHETIC sample)", async () => {
+  const { page, errors, writes } = await openDesk({ market: "futures" });
+  try {
+    await page.waitForSelector("#today-mood .mood-gauge");
+    const today = await page.evaluate(() => {
+      const shown = (n) => getComputedStyle(n).display !== "none" && n.getBoundingClientRect().height > 0;
+      return {
+        market: document.body.dataset.market,
+        children: [...document.querySelector("#panel-today").children].map((n) => ({ id: n.id || n.className, shown: shown(n) })),
+        moodTop: document.querySelector("#today-mood").getBoundingClientRect().top,
+        futuresTop: document.querySelector("#panel-today .futures-view").getBoundingClientRect().top,
+      };
+    });
+    assert.equal(today.market, "futures");
+    assert.deepEqual(today.children.filter((c) => c.shown).map((c) => c.id), ["today-mood", "card futures-view"], JSON.stringify(today.children));
+    assert.ok(today.children.filter((c) => !c.shown).length >= 1, "the Spot-only cards stay hidden");
+    assert.ok(today.moodTop < today.futuresTop, "Market mood above the Futures sizing preview");
+    assert.equal(await page.locator("#today-mood .mood-value").textContent(), "14");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
   }
 });
