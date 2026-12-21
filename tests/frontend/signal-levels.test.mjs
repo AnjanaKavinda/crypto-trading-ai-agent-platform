@@ -26,6 +26,8 @@ test("rows: target, levels in the way (farthest first), entry, stop — source, 
     ["Entry", "setup level: prior-day VAL", "45530", "0", "—", "—"],
     ["Stop", "beyond the setup's low", "43672", "−1.0R", "−4.1%", "−10.4"],
   ]);
+  // #516 polish: stored prior-day / prior-week levels are marked "(at signal time)" on the chart; 48h is not.
+  assert.deepEqual(view.rows.map((row) => row.atSignalTime), [true, false, true, true, false]);
   assert.deepEqual(view.ticks.map((tick) => [tick.label, tick.value]), [["1R", 47388], ["2R", 49246], ["3R", 51104]]);
   assert.match(LEVELS_FOOTNOTE, /^\* profit if price reaches the level, after costs \(0\.16% round trip; 0\.20% altcoins, per v1\); funding not included\. Leverage changes the margin, not the profit\.$/);
 });

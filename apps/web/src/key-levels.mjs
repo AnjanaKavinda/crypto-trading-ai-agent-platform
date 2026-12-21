@@ -110,3 +110,29 @@ export function keyLevelsView(body, coin, settings, { firstTime, lastTime, start
   if (leftOut.length) parts.push(`left out — ${leftOut.join("; ")}`);
   return { shapes, prices, reason: status ? null : item.reason ?? null, leftOut, legend: parts.join(" · ") };
 }
+
+// #516 polish: key-level labels never sit on the selected signal's box or badge
+// (the signal-levels rule). A label that would overlap them ends before the box
+// instead; if it does not fit there (or would cover a signal-level label) it is
+// skipped. Lines are left as drawn and may still cross the box.
+// `areas`: the box's and badge's rects; `labels`: the key-level label nodes;
+// `others`: label nodes already placed (signal levels). Returns how many were skipped.
+export function keyLabelsClearOfBox(areas, labels, others = [], gap = 6) {
+  const boxes = [...areas].map((n) => ({ x: Number(n.getAttribute("x")), y: Number(n.getAttribute("y")), width: Number(n.getAttribute("width")), height: Number(n.getAttribute("height")) }))
+    .filter((r) => [r.x, r.y, r.width, r.height].every(Number.isFinite));
+  if (!boxes.length) return 0;
+  const hit = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  const left = Math.min(...boxes.map((r) => r.x)) - gap;
+  const placed = [...others].map((n) => n.getBBox());
+  let skipped = 0;
+  for (const label of labels) {
+    const at = label.getBBox();
+    if (!boxes.some((r) => hit(at, r))) continue;
+    const moved = { x: left - at.width, y: at.y, width: at.width, height: at.height };
+    if (moved.x < 0 || placed.some((r) => hit(moved, r))) { label.remove(); skipped += 1; continue; }
+    label.setAttribute("x", String(left));
+    label.classList.add("key-level-moved");
+    placed.push(moved);
+  }
+  return skipped;
+}

@@ -17,6 +17,9 @@ export const LEVEL_SHORT = Object.freeze({
 });
 // An unknown key is shown as served (underscores as spaces), never guessed.
 export const levelSource = (name) => LEVEL_SHORT[name] ?? (typeof name === "string" && /^[a-z0-9_]{1,40}$/.test(name) ? name.replaceAll("_", " ") : "—");
+// #516: a stored prior-day / prior-week level is the one known when the signal
+// formed; after a day or week rollover the Key levels overlay shows a newer one.
+export const atSignalTime = (name) => typeof name === "string" && /^prior_(day|week)_/.test(name);
 
 export const LEVELS_FOOTNOTE = "* profit if price reaches the level, after costs (0.16% round trip; 0.20% altcoins, per v1); funding not included. Leverage changes the margin, not the profit.";
 export const LEVELS_WHY = "Why this target: the nearest level giving at least 1.5R; nearer levels are 'in the way'. Profit if reached is not a forecast.";
@@ -70,14 +73,14 @@ export function signalLevels(signal, settings) {
   // Profit if price reaches `price`: quantity × move − round-trip cost on the entry notional.
   const usdt = (price) => (quantity === null || cost === null ? null
     : (quantity * sign * (price - entry)) / SCALE - (((quantity * entry) / SCALE) * cost) / (100n * SCALE));
-  const row = (role, source, priceText, className) => {
+  const row = (role, source, priceText, className, name = null) => {
     const price = exact(priceText);
     if (price === null) return null;
     const move = sign * (price - entry);
     const atEntry = role === "Entry";
     const profit = atEntry ? null : usdt(price);
     return {
-      role, source, price: priceText, className,
+      role, source, price: priceText, className, atSignalTime: atSignalTime(name),
       value: Number(priceText),
       r: atEntry ? "0" : `${signed(fixed(ratio(move, riskGap), 1))}R`,
       move: atEntry ? "—" : `${signed(fixed(ratio(move, entry) * 100n, 1))}%`,
@@ -86,11 +89,11 @@ export function signalLevels(signal, settings) {
   };
   const extreme = sign > 0n ? "low" : "high";
   const rows = [
-    row("Target", levelSource(plan.target_level), plan.target, "target"),
+    row("Target", levelSource(plan.target_level), plan.target, "target", plan.target_level),
     ...(Array.isArray(plan.levels_in_the_way) ? plan.levels_in_the_way : [])
-      .map((level) => row("In the way", levelSource(level?.name), level?.price, "way"))
+      .map((level) => row("In the way", levelSource(level?.name), level?.price, "way", level?.name))
       .sort((a, b) => (a && b ? Math.abs(b.value - Number(plan.entry)) - Math.abs(a.value - Number(plan.entry)) : 0)),
-    row("Entry", `setup level: ${levelSource(signal.level?.name)}`, plan.entry, "entry"),
+    row("Entry", `setup level: ${levelSource(signal.level?.name)}`, plan.entry, "entry", signal.level?.name),
     row("Stop", `beyond the setup's ${extreme}`, plan.stop, "stop"),
   ].filter(Boolean);
   // 1R / 2R / 3R, only those up to the target.
@@ -136,7 +139,7 @@ export function drawSignalLevels(svg, under, signal, view, g, boxes) {
     const y = yOf(row.value);
     if (y === null) { hidden += 1; continue; }
     lines.append(g.svgNode("line", { x1: 0, x2, y1: y, y2: y, class: `signal-level-line signal-level-${row.className}` }));
-    const content = `${row.role === "In the way" ? "in the way" : row.role.toUpperCase()} · ${row.source} ${row.price}${row.className === "entry" ? "" : ` · ${row.r} · ${row.move}${row.usdt === "—" ? "" : ` · ${row.usdt} USDT`}`}`;
+    const content = `${row.role === "In the way" ? "in the way" : row.role.toUpperCase()} · ${row.source} ${row.price}${row.atSignalTime ? " (at signal time)" : ""}${row.className === "entry" ? "" : ` · ${row.r} · ${row.move}${row.usdt === "—" ? "" : ` · ${row.usdt} USDT`}`}`;
     const ly = yEntry !== null && y > yEntry ? y + 11 * k : y - 4; // outside the box: above a level over the entry, below one under it
     if (6 + content.length * 6.1 * k > leftOfBox || taken.some((other) => Math.abs(other - ly) < 12 * k)) { hidden += 1; continue; }
     taken.push(ly);
