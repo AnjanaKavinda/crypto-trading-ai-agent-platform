@@ -1526,3 +1526,27 @@ body:not([data-market="futures"]) .futures-view { display: none; }
    118 px "Auto-refresh: off" it replaces, and it grows into free room up to 11rem
    (ellipsis beyond); the full state is in its title. */
 #auto-refresh-toggle[data-futures] { flex: 1 0 7rem; min-width: 0; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* #516 Fear & Greed on the desk: header chip coloured by band; "Market mood" card on Today. */
+.status-chip.chip-fear-greed { color: #94a3b8; border-color: #334155; cursor: help; }
+.status-chip.chip-fear-greed[data-band="extreme-fear"] { color: #fca5a5; border-color: #b91c1c; }
+.status-chip.chip-fear-greed[data-band="fear"] { color: #fdba74; border-color: #c2410c; }
+.status-chip.chip-fear-greed[data-band="neutral"] { color: #fde047; border-color: #a16207; }
+.status-chip.chip-fear-greed[data-band="greed"] { color: #bef264; border-color: #4d7c0f; }
+.status-chip.chip-fear-greed[data-band="extreme-greed"] { color: #4ade80; border-color: #15803d; }
+.today-mood .mood-grid { display: grid; grid-template-columns: 190px 1fr; gap: 1rem; align-items: center; }
+.today-mood .mood-dial { display: flex; flex-direction: column; align-items: center; }
+.today-mood .mood-gauge { width: 180px; height: 110px; }
+.today-mood .mood-needle { stroke: #e2e8f0; stroke-width: 2.5; stroke-linecap: round; }
+.today-mood .mood-hub { fill: #e2e8f0; }
+.today-mood .mood-value { font-size: 26px; font-weight: 700; fill: currentColor; }
+.today-mood .mood-tick { font-size: 9px; fill: #64748b; }
+.today-mood .mood-band { font-size: .78rem; font-weight: 600; }
+.today-mood .mood-line { margin: .2rem 0; }
+.today-mood .mood-info { color: #fbbf24; }
+.today-mood .mood-closed { display: flex; flex-direction: column; align-items: flex-start; gap: .4rem; }
+.today-mood .mood-extreme-fear { color: #fca5a5; }
+.today-mood .mood-fear { color: #fdba74; }
+.today-mood .mood-neutral { color: #fde047; }
+.today-mood .mood-greed { color: #bef264; }
+.today-mood .mood-extreme-greed { color: #4ade80; }
