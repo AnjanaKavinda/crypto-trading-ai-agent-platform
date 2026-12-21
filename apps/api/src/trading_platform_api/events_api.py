@@ -30,6 +30,8 @@ read live and cached like the announcements. It always answers 200:
 ``AVAILABLE`` with today's value, or ``STALE`` / ``UNAVAILABLE`` with the
 reason and no value. Information only, not a signal. ``own_record`` gives the
 length of the daily record the API keeps for the study (``fear_greed_record``).
+``recent`` lists the vendor's last 7 daily values from the same request, marked
+"vendor history — display only": the record and the study never use it.
 ``TRADING_PLATFORM_FEAR_GREED=disabled`` turns the outbound read off.
 
 ``GET /api/research/events/reactions`` (PR 3) summarises the forward
@@ -100,6 +102,8 @@ FEAR_GREED_ENV = "TRADING_PLATFORM_FEAR_GREED"
 FEAR_GREED_TTL_SECONDS = 600.0
 FEAR_GREED_FAILURE_TTL_SECONDS = 120.0
 FEAR_GREED_LABEL = "Information only — not a signal; no proven edge"
+FEAR_GREED_RECENT_DAYS = 7
+FEAR_GREED_RECENT_LABEL = "vendor history — display only"
 # (expires, fetched_at, readings newest first, or the reason and detail)
 _FEAR_GREED_CACHE: dict[str, tuple[float, str, list[Reading] | tuple[str, str]]] = {}
 
@@ -298,7 +302,9 @@ async def _fear_greed_read() -> tuple[str, list[Reading] | tuple[str, str]]:
     found: list[Reading] | tuple[str, str]
     try:
         async with fear_greed_client() as client:
-            found = await fear_greed_today.fetch_readings(client, moment)
+            found = await fear_greed_today.fetch_readings(
+                client, moment, FEAR_GREED_RECENT_DAYS
+            )
         ttl = FEAR_GREED_TTL_SECONDS
     except FearGreedUnavailable as exc:
         found = (exc.reason, exc.detail)
@@ -332,7 +338,8 @@ def fear_greed_view(
         "as_of": _iso(now),
         "authority": _AUTHORITY,
     }
-    empty = {"today": None, "previous": None}
+    recent: dict[str, Any] = {"label": FEAR_GREED_RECENT_LABEL, "items": []}
+    empty = {"today": None, "previous": None, "recent": recent}
     if isinstance(found, tuple):
         reason, detail = found
         return {
@@ -359,6 +366,10 @@ def fear_greed_view(
         "detail": None,
         "today": _reading(latest),
         "previous": _reading(found[1]) if len(found) > 1 else None,
+        "recent": {
+            **recent,
+            "items": [_reading(r) for r in found[:FEAR_GREED_RECENT_DAYS]],
+        },
     }
 
 
