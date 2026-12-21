@@ -113,7 +113,7 @@ import { plainReading } from "./plain-reading.mjs";
 import { boxOnChart, drawSignalBox } from "./signal-box.mjs";
 import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
 import { chartSignals, practiceApi, PracticeError } from "./practice-signals.mjs";
-import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLevelsView, loadKeyLevels, presetText, saveKeyLevels } from "./key-levels.mjs";
+import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLabelsClearOfBox, keyLevelsView, loadKeyLevels, presetText, saveKeyLevels } from "./key-levels.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
 import { drawPracticeBoxes } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
@@ -1917,6 +1917,14 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         const levelsFor = practice.settings().levels ? levelsSignal(practiceShown, practice.selected?.()) : null;
         // #516: the R ticks and level labels follow the #780 gap rule (left of the widest axis tag).
         if (levelsFor) drawSignalLevels(svg, host.under, levelsFor, signalLevels(levelsFor, practice.settings()), { ...boxGeometry, textRight: width - rightStrip - axisTagGap, labelScale: labelScale(ctx.display) }, boxes);
+        // #516 polish: key-level labels end before the selected signal's box and badge (lines may cross it).
+        const boxId = practice.selected?.() ?? levelsFor?.signal_id;
+        const keyLabels = boxId ? [...svg.querySelectorAll(".smc-overlay text.hint-label.key-level")] : [];
+        if (keyLabels.length) {
+          const areas = [...(host.under?.querySelectorAll(`.practice-box[data-signal-id="${boxId}"] rect`) ?? []), ...(boxes?.querySelectorAll(`.practice-badge[data-signal-id="${boxId}"] rect`) ?? [])];
+          const skipped = keyLabelsClearOfBox(areas, keyLabels, svg.querySelectorAll("text.signal-level-label"));
+          svg.querySelector(".smc-overlay")?.setAttribute("data-key-labels-skipped", String(skipped));
+        }
       }
       if (events) {
         const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };

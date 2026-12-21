@@ -165,9 +165,9 @@ test("chart: the newest active signal's stored levels — target, in the way, en
     assert.equal(drawn.groups, 1);
     assert.deepEqual(drawn.lines, ["target", "stop", "entry", "way"]);
     assert.deepEqual(drawn.labels, [
-      "TARGET · last week's high 113 · +2.0R · +1.4% · +12.8 USDT",
+      "TARGET · last week's high 113 (at signal time) · +2.0R · +1.4% · +12.8 USDT",
       "STOP · beyond the setup's low 110.6 · −1.0R · −0.7% · −8.8 USDT",
-      "ENTRY · setup level: prior-day POC 111.4",
+      "ENTRY · setup level: prior-day POC 111.4 (at signal time)",
       "in the way · 48h high 112.2 · +1.0R · +0.7% · +5.6 USDT",
     ]);
     assert.ok(drawn.titles.every((title) => /not a forecast$/.test(title)));

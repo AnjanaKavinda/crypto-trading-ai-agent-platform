@@ -242,6 +242,43 @@ test("fail closed: a stale response or an API without the route draws nothing an
   }
 });
 
+test("polish: key-level labels end before the signal's box and badge (or are skipped); their lines still cross the box", async () => {
+  const { page, errors, writes } = await openDesk({ preferences: PRO(["key-levels"]), practice: { boxes: true } });
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container .practice-badge") && document.querySelectorAll("#chart-container .smc-overlay line.hint-line.key-level").length === 14);
+    await page.waitForTimeout(500);
+    const check = await page.evaluate((id) => {
+      const c = document.querySelector("#chart-container");
+      const svg = c.querySelector(".chart-overlay");
+      const rects = [...c.querySelectorAll(`.chart-under .practice-box[data-signal-id="${id}"] rect`), ...svg.querySelectorAll(`.practice-badge[data-signal-id="${id}"] rect`)]
+        .map((n) => ({ x: Number(n.getAttribute("x")), y: Number(n.getAttribute("y")), width: Number(n.getAttribute("width")), height: Number(n.getAttribute("height")) }));
+      const hit = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+      const labels = [...svg.querySelectorAll(".smc-overlay text.hint-label.key-level")];
+      const boxLeft = Math.min(...rects.map((r) => r.x));
+      const lines = [...svg.querySelectorAll(".smc-overlay line.hint-line.key-level")].map((n) => ({ x1: Number(n.getAttribute("x1")), x2: Number(n.getAttribute("x2")), y: Number(n.getAttribute("y1")) }));
+      const boxTop = Math.min(...rects.slice(0, -1).map((r) => r.y));
+      const boxBottom = Math.max(...rects.slice(0, -1).map((r) => r.y + r.height));
+      return {
+        rects: rects.length,
+        overlapping: labels.filter((n) => rects.some((r) => hit(n.getBBox(), r))).map((n) => n.textContent),
+        moved: labels.filter((n) => n.classList.contains("key-level-moved")).map((n) => [n.textContent, n.getBBox().x + n.getBBox().width <= boxLeft]),
+        crossing: lines.filter((l) => l.y > boxTop && l.y < boxBottom && l.x1 < boxLeft && l.x2 > boxLeft).length,
+        skipped: Number(svg.querySelector(".smc-overlay").dataset.keyLabelsSkipped ?? 0),
+        total: labels.length,
+      };
+    }, S1);
+    assert.ok(check.rects >= 2, JSON.stringify(check));
+    assert.deepEqual(check.overlapping, [], `no key-level label on the box or badge (${JSON.stringify(check)})`);
+    assert.ok(check.moved.length > 0, `labels inside the box's price range moved left of it (${JSON.stringify(check)})`);
+    assert.ok(check.moved.every(([, before]) => before), JSON.stringify(check.moved));
+    assert.ok(check.crossing > 0, "the lines still cross the box");
+    assert.deepEqual(writes, []);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("Large labels apply to key levels; Spot draws them too; the 3-panel layout draws none", async () => {
   const { page, errors } = await openDesk({ preferences: PRO(["key-levels"]), display: { scaleIndicators: false, labels: "Large" } });
   try {
