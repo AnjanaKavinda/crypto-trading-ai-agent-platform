@@ -130,6 +130,8 @@ export const practiceApi = (fetcher) => ({
   },
   trackRecord: () => call(fetcher, "/track-record"),
   watching: () => call(fetcher, "/watching"),
+  // #516 key levels (#790): the engine's own levels for one coin (display only).
+  levels: (coin) => (typeof coin === "string" && COIN.test(coin) ? call(fetcher, `/levels?coin=${coin}`) : Promise.reject(new PracticeError(0, null, "Not a coin."))),
   decide: (id, choice, reason) => {
     if (!validId(id) || !CHOICES.some(([value]) => value === choice)) return Promise.reject(new PracticeError(0, null, "Nothing was recorded."));
     return call(fetcher, `/${id}/decisions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ choice, reason: String(reason ?? "").slice(0, 2000) }) });
