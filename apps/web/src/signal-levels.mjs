@@ -114,6 +114,16 @@ export function sizingWords(view) {
     : { text: `${base} · liquidation ≈ ${z.liquidationPrice} ✓ beyond the stop`, warn: false };
 }
 
+// A level label, full (step 0) or shortened in steps: 1 drops the % move, 2 the
+// source name, 3 shortens "(at signal time)" to "(signal)". The tooltip keeps the full text.
+export function labelText(row, step = 0) {
+  const role = row.role === "In the way" ? "in the way" : row.role.toUpperCase();
+  const at = row.atSignalTime ? (step >= 3 ? " (signal)" : " (at signal time)") : "";
+  const head = step >= 2 ? `${role} ${row.price}${at}` : `${role} · ${row.source} ${row.price}${at}`;
+  if (row.className === "entry") return head;
+  return [head, row.r, step >= 1 ? null : row.move, row.usdt === "—" ? null : `${row.usdt} USDT`].filter(Boolean).join(" · ");
+}
+
 // The chart: lines under the canvas (with the boxes), labels at the left,
 // ending before the signal's box and badge and left of the price-axis tags.
 // `g` is the practice boxes' geometry; `boxes` the group drawPracticeBoxes returned.
@@ -139,12 +149,18 @@ export function drawSignalLevels(svg, under, signal, view, g, boxes) {
     const y = yOf(row.value);
     if (y === null) { hidden += 1; continue; }
     lines.append(g.svgNode("line", { x1: 0, x2, y1: y, y2: y, class: `signal-level-line signal-level-${row.className}` }));
-    const content = `${row.role === "In the way" ? "in the way" : row.role.toUpperCase()} · ${row.source} ${row.price}${row.atSignalTime ? " (at signal time)" : ""}${row.className === "entry" ? "" : ` · ${row.r} · ${row.move}${row.usdt === "—" ? "" : ` · ${row.usdt} USDT`}`}`;
+    const content = labelText(row, 0);
     const ly = yEntry !== null && y > yEntry ? y + 11 * k : y - 4; // outside the box: above a level over the entry, below one under it
-    if (6 + content.length * 6.1 * k > leftOfBox || taken.some((other) => Math.abs(other - ly) < 12 * k)) { hidden += 1; continue; }
+    // #516 label priority: TARGET, STOP and ENTRY always draw, shortened in steps
+    // until they fit before the box; a level in the way is shortened first and
+    // skipped only if even its shortest form does not fit or is crowded.
+    const must = row.className !== "way";
+    const fits = (text) => 6 + text.length * 6.1 * k <= leftOfBox;
+    const shown = [0, 1, 2, 3].map((step) => labelText(row, step)).find(fits) ?? (must ? labelText(row, 3) : null);
+    if (shown === null || (!must && taken.some((other) => Math.abs(other - ly) < 12 * k))) { hidden += 1; continue; }
     taken.push(ly);
-    const text = g.svgNode("text", { x: 6, y: ly, class: `signal-level-label signal-level-${row.className}`, "text-anchor": "start" });
-    text.textContent = content;
+    const text = g.svgNode("text", { x: 6, y: ly, class: `signal-level-label signal-level-${row.className}${shown === content ? "" : " is-short"}`, "text-anchor": "start" });
+    text.textContent = shown;
     const title = g.svgNode("title");
     title.textContent = `${content} — the signal's stored level; profit if reached after costs, not a forecast`;
     text.append(title);
@@ -163,5 +179,14 @@ export function drawSignalLevels(svg, under, signal, view, g, boxes) {
   labels.dataset.hidden = String(hidden);
   zones?.append(lines);
   svg.append(labels);
+  // #516 label priority: key-level, Auto Fib and Wyckoff labels yield to TARGET, STOP and ENTRY (their lines stay).
+  const kept = [...labels.querySelectorAll("text.signal-level-target, text.signal-level-stop, text.signal-level-entry")].map((node) => node.getBBox?.()).filter(Boolean);
+  const hit = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  let yielded = 0;
+  for (const node of svg.querySelectorAll(".smc-overlay text.hint-label, .smc-overlay g[data-hint]")) {
+    const box = node.getBBox?.();
+    if (box && kept.some((other) => hit(box, other))) { node.remove(); yielded += 1; }
+  }
+  labels.dataset.yielded = String(yielded);
   return labels;
 }

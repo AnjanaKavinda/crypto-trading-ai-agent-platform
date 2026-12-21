@@ -76,31 +76,32 @@ const ITEMS = [
     outcome: { result: "CLOSED", reason: "TARGET", at: iso(START + 75 * H), price: "104.8", r_after_costs: "1.95" } }),
 ];
 const PARTS = { level: { points: 2, max: 2, reason: "SYNTHETIC" }, order_flow: { points: 2, max: 2, reason: "SYNTHETIC" }, trend: { points: 0, max: 1, reason: "SYNTHETIC" }, costs: { points: 1, max: 1, reason: "SYNTHETIC" }, event_risk: { points: 1, max: 1, reason: "SYNTHETIC" } };
-const detailBody = (id) => {
-  const base = ITEMS.find((entry) => entry.signal_id === id);
+const detailBody = (id, items = ITEMS) => {
+  const base = items.find((entry) => entry.signal_id === id);
   return { notice: NOTICE, authority: AUTHORITY, signal: { ...base, strength: { stars: base.stars, points: base.points, max_points: 7, parts: PARTS, meaning: "SYNTHETIC" },
     words: { what_is_happening: "SYNTHETIC words.", entry: "SYNTHETIC", stop: "SYNTHETIC", target: "SYNTHETIC", cancelled_if: "SYNTHETIC", time_exit: "SYNTHETIC", levels_not_available: [], not_full_marks: [] },
     sizing: { formula: "SYNTHETIC", stop_percent: "0.7181", round_trip_cost_percent: "0.16", target_percent: "1.4363", account_size: "1000", risk_percent: "1", risk_amount: "10.00", position_size_usdt: "1222.49", position_size_coin: "10.97389587", loss_if_stopped: "-10.00", win_if_target: "+16.33", position_to_account: "1.22", left_out: [], note: "SYNTHETIC" },
     history: [], decisions: [], inputs: { candles: [] } } };
 };
-const listBody = () => ({ notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1", coins: ["BTCUSDT"], engine: { disabled_reason: null, status: "RUNNING", updated_at: iso(START + 119 * H) }, s4_status: "AVAILABLE", complete: true, items: ITEMS });
+const listBody = (items = ITEMS) => ({ notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1", coins: ["BTCUSDT"], engine: { disabled_reason: null, status: "RUNNING", updated_at: iso(START + 119 * H) }, s4_status: "AVAILABLE", complete: true, items });
 const EMPTY = { notice: NOTICE, authority: AUTHORITY, label: "SYNTHETIC", note: "SYNTHETIC", as_of: iso(START + 119 * H), stale: false, unavailable: {}, items: [], by_setup: [], by_stars: [], notes: [] };
 
-async function openDesk({ width = 1570, layout = "single", storage = { boxes: true } } = {}) {
+async function openDesk({ width = 1570, layout = "single", storage = { boxes: true }, items = ITEMS, display = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const errors = [];
   const writes = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(([mode, stored]) => {
+  await page.addInitScript(([mode, stored, shown]) => {
     if (sessionStorage.getItem("seeded")) return;
     localStorage.setItem("spot-research.desk-market.v1", "futures");
     localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: [], volume: false, signals: false }));
     localStorage.setItem("spot-research.desk-selection.v1", JSON.stringify({ instrumentId: "BTC-USDT-SPOT", timeframe: "1h" }));
     localStorage.setItem("spot-research.desk-layout.v1", JSON.stringify({ layout: mode, maximised: null }));
     if (stored) localStorage.setItem("spot-research.practice-signals.v1", stored);
+    if (shown) localStorage.setItem("spot-research.chart-display.v1", shown);
     sessionStorage.setItem("seeded", "1");
-  }, [layout, storage ? JSON.stringify(storage) : null]);
+  }, [layout, storage ? JSON.stringify(storage) : null, display ? JSON.stringify(display) : null]);
   await page.route(`${API}/**`, (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -109,7 +110,7 @@ async function openDesk({ width = 1570, layout = "single", storage = { boxes: tr
     if (url.pathname.startsWith("/api/research/practice-signals")) {
       if (url.pathname.endsWith("/track-record") || url.pathname.endsWith("/watching")) return json(EMPTY);
       const id = url.pathname.split("/").at(-1);
-      return json(id.length === 36 ? detailBody(id) : listBody());
+      return json(id.length === 36 ? detailBody(id, items) : listBody(items));
     }
     if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
     if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
@@ -186,6 +187,33 @@ test("chart: the newest active signal's stored levels — target, in the way, en
     assert.equal((await levels(page)).badges, 2);
     assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem("spot-research.practice-signals.v1"))).levels, false);
     assert.deepEqual(writes, [], "display only: nothing is written");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+// SYNTHETIC: an active LONG at candle 65, so its box starts about 45% of the way across and leaves
+// little room on the left; a prior-week target and a prior-week level in the way (long names with "(at signal time)").
+const S3 = "00000000-0000-4000-8000-000000000003";
+const NARROW = [item(S3, { setup: "S2", setup_name: "Sweep and reclaim", side: "LONG", candle_close_time: iso(START + 66 * H), created_at: iso(START + 66 * H), level: { name: "prior_day_low", price: "106.4" },
+  plan: { entry: "106.5", stop: "105.7", target: "108.1", target_level: "prior_week_high", levels_in_the_way: [{ name: "prior_week_vah", price: "107.3" }], reward_to_risk: "2.00", cancel_price: "105.8" }, stars: 3, points: 5, max_points: 7, status: "TRIGGERED" })];
+
+test("label priority at 1479 px with A+ labels: TARGET, STOP and ENTRY always draw (shortened to fit before the box); the full text stays in the tooltip", async () => {
+  const { page, errors, writes } = await openDesk({ width: 1479, items: NARROW, display: { scaleIndicators: false, labels: "Large" } });
+  try {
+    await page.waitForFunction(() => document.querySelector("#chart-container .signal-levels") && document.querySelector("#chart-container").dataset.labelSize === "large");
+    const drawn = await levels(page);
+    const byRole = (role) => drawn.labels.find((text) => text.startsWith(role));
+    assert.equal(drawn.signal, S3);
+    for (const role of ["TARGET", "STOP", "ENTRY"]) assert.ok(byRole(role), `${role} label drawn (${JSON.stringify(drawn.labels)})`);
+    assert.match(byRole("TARGET"), /^TARGET .*108\.1.*\+2\.0R/, "shortened, but still the price and R");
+    const full = drawn.titles.find((title) => title.startsWith("TARGET · last week's high 108.1 (at signal time) · +2.0R · +1.5%"));
+    assert.ok(full, `full text in the tooltip (${JSON.stringify(drawn.titles)})`);
+    assert.notEqual(byRole("TARGET"), full.split(" — ")[0], "the full label does not fit here: it is shortened, not skipped");
+    assert.ok(drawn.labelRight <= Math.min(drawn.boxLeft, drawn.badgeLeft), `labels end before the box and its badge (${JSON.stringify(drawn)})`);
+    assert.deepEqual(drawn.lines, ["target", "stop", "entry", "way"], "every line still draws");
+    assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
