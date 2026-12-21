@@ -188,6 +188,9 @@ def test_log_lines_carry_a_reason_code_never_a_value(monkeypatch, tmp_path, capl
         if len(ticks) == 2:
             raise asyncio.CancelledError
 
+    # Migration tests run alembic's fileConfig, which disables loggers that already
+    # exist; this test reads the lines, so the module's logger is on for it.
+    monkeypatch.setattr(fear_greed_record.LOGGER, "disabled", False)
     moment = TODAY.replace(hour=4)
     loop = FearGreedRecorder(tmp_path, clock=lambda: moment, sleep=stop_after_two)
     with caplog.at_level(logging.INFO, logger=fear_greed_record.__name__):
