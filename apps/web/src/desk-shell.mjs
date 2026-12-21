@@ -10,6 +10,7 @@ import { afterEachClose } from "./close-rereads.mjs";
 import { TIMEFRAME_SECONDS } from "./research-api.mjs";
 import { mountFuturesSizing } from "./futures-view.mjs";
 import { createDesk } from "./desk-data.mjs";
+import { mountFearGreed } from "./fear-greed.mjs";
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -186,6 +187,8 @@ function init() {
   showMarket(readMarket(storage));
   document.addEventListener("desk:market", () => { void showFreshness(desk); });
   mountFuturesSizing(document);
+  // #516 Fear & Greed: the header chip (every tab) and the Market mood card on Today; display only.
+  mountFearGreed({ document });
   desk.onChange(() => { void showFreshness(desk); });
   selectTab(initialTab, { updateHash: false });
   void showFreshness(desk);

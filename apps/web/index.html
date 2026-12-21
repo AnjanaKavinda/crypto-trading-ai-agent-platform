@@ -21,6 +21,7 @@
       </div>
       <div class="desk-status" role="group" aria-label="Desk status">
         <span id="desk-events" class="status-chip chip-events" role="status" aria-live="polite" data-level="NONE" hidden>Events: reading…</span>
+        <span id="desk-fear-greed" class="status-chip chip-fear-greed" role="status" aria-live="polite" data-band="closed" tabindex="0" hidden>Fear &amp; Greed: reading…</span>
         <span id="desk-mode" class="status-chip chip-mode">Mode: RESEARCH</span>
         <span id="desk-live" class="status-chip chip-live" title="This interface has no order, approval or execution path.">Live trading: OFF</span>
         <span id="desk-futures-badge" class="status-chip chip-futures" hidden>Research only — simulation, no account, live OFF</span>
@@ -33,6 +34,7 @@
     <main class="desk-main">
       <!-- TODAY -->
       <section id="panel-today" class="desk-panel today-panel" role="tabpanel" aria-labelledby="tab-today">
+        <section id="today-mood" class="card today-mood" aria-label="Market mood" data-state="READING"></section>
         <section class="card futures-view" aria-labelledby="futures-sizing-heading">
           <h2 id="futures-sizing-heading" class="card-title">Futures sizing preview · RESEARCH_PROPOSAL</h2>
           <p class="card-note">Simulation only: isolated margin, leverage 1–3×, no account and never an order. Liquidation is approximate (1 ÷ leverage − maintenance rate; fees and funding ignored).</p>
