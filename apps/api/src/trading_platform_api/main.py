@@ -27,6 +27,7 @@ from trading_platform_api.docker_local import (
     load_docker_local_settings,
 )
 from trading_platform_api.events_api import create_events_router
+from trading_platform_api.fear_greed_record import attach_fear_greed_record
 from trading_platform_api.forward_api import ForwardService, create_forward_router
 from trading_platform_api.futures_api import create_futures_router
 from trading_platform_api.futures_refresh import attach_futures_refresh
@@ -260,6 +261,7 @@ def create_app(
                 getattr(started.state, "practice_loop", None),
                 getattr(started.state, "futures_refresher", None),
                 getattr(started.state, "desk_warmer", None),
+                getattr(started.state, "fear_greed_recorder", None),
             )
             if service is not None
         ]
@@ -324,6 +326,7 @@ def create_app(
     attach_practice_signals(app, session_factory)
     attach_futures_refresh(app)
     attach_desk_warmer(app)
+    attach_fear_greed_record(app)
     app.state.signal_scheduler = None
     if os.environ.get(ENABLE_ENV) != "enabled":
         app.state.signal_scheduler_disabled_reason = "SCHEDULER_NOT_ENABLED"

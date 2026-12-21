@@ -28,7 +28,8 @@ live, cached in memory for a few minutes, and always answers 200: a failure is
 Index value and label (alternative.me, keyless; ``owner-answer:fear-greed``),
 read live and cached like the announcements. It always answers 200:
 ``AVAILABLE`` with today's value, or ``STALE`` / ``UNAVAILABLE`` with the
-reason and no value. Information only, not a signal.
+reason and no value. Information only, not a signal. ``own_record`` gives the
+length of the daily record the API keeps for the study (``fear_greed_record``).
 ``TRADING_PLATFORM_FEAR_GREED=disabled`` turns the outbound read off.
 
 ``GET /api/research/events/reactions`` (PR 3) summarises the forward
@@ -52,6 +53,7 @@ import httpx
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
+from trading_platform_api import fear_greed_record
 from trading_platform_api.futures_api import ROOT_ENV
 from trading_platform_api.research import (
     announcements,
@@ -515,6 +517,10 @@ def create_events_router() -> APIRouter:
         else:
             fetched_at, found = await _fear_greed_read()
             content = fear_greed_view(fetched_at, found, datetime.now(UTC))
+        content["own_record"] = fear_greed_record.summary(
+            fear_greed_record.folder(),
+            getattr(request.app.state, "fear_greed_record_disabled_reason", None),
+        )
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
     @router.get("/reactions")
