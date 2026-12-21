@@ -111,7 +111,65 @@ def test_today_value_and_label_are_served_as_information(monkeypatch):
     assert body["source"]["keyless"] is True
     assert set(body["authority"].values()) == {False}
     assert len(seen) == 1 and seen[0].url.host == "api.alternative.me"
-    assert seen[0].url.params["limit"] == "2"
+    assert seen[0].url.params["limit"] == "7"
+
+
+# SYNTHETIC: seven days, newest first (values and labels made up).
+WEEK = [
+    (str(v), label, str(STAMP - i * DAY))
+    for i, (v, label) in enumerate(
+        [
+            (23, "Extreme Fear"),
+            (41, "Fear"),
+            (50, "Neutral"),
+            (60, "Greed"),
+            (80, "Extreme Greed"),
+            (44, "Fear"),
+            (52, "Neutral"),
+        ]
+    )
+]
+
+
+def test_recent_lists_the_vendors_last_7_days_marked_display_only(monkeypatch):
+    seen = serve(monkeypatch, lambda request: httpx.Response(200, json=payload(*WEEK)))
+    at(monkeypatch, TODAY.replace(hour=9))
+    with client() as api:
+        body = api.get(URL).json()
+    assert len(seen) == 1  # the same request as today's value
+    assert body["recent"]["label"] == "vendor history — display only"
+    assert [(i["day"], i["value"], i["label"]) for i in body["recent"]["items"]] == [
+        ("2026-12-21", 23, "Extreme Fear"),
+        ("2026-12-20", 41, "Fear"),
+        ("2026-12-19", 50, "Neutral"),
+        ("2026-12-18", 60, "Greed"),
+        ("2026-12-17", 80, "Extreme Greed"),
+        ("2026-12-16", 44, "Fear"),
+        ("2026-12-15", 52, "Neutral"),
+    ]
+    assert body["today"]["value"] == 23 and body["previous"]["value"] == 41
+
+
+def test_one_bad_value_in_the_week_refuses_the_whole_answer(monkeypatch):
+    week = [*WEEK[:5], ("4.5", "Fear", WEEK[5][2]), WEEK[6]]  # SYNTHETIC bad day 6
+    serve(monkeypatch, lambda request: httpx.Response(200, json=payload(*week)))
+    at(monkeypatch, TODAY.replace(hour=9))
+    with client() as api:
+        body = api.get(URL).json()
+    assert (body["status"], body["reason"]) == (
+        "UNAVAILABLE",
+        "FEAR_GREED_UNEXPECTED_SHAPE",
+    )
+    assert body["today"] is None and body["recent"]["items"] == []
+
+
+def test_a_stale_answer_shows_no_recent_values(monkeypatch):
+    serve(monkeypatch, lambda request: httpx.Response(200, json=payload(*WEEK)))
+    at(monkeypatch, TODAY.replace(day=22, hour=2))
+    with client() as api:
+        body = api.get(URL).json()
+    assert body["status"] == "STALE" and body["recent"]["items"] == []
+    assert body["recent"]["label"] == "vendor history — display only"
 
 
 def test_reads_are_cached(monkeypatch):

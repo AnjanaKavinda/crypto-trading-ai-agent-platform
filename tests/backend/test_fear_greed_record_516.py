@@ -78,9 +78,12 @@ def run(coro):
 def test_stores_todays_value_in_the_format_the_study_reads(monkeypatch, tmp_path):
     data = tmp_path / "fear-greed"
     root = data / "own-record"
-    vendor(monkeypatch, TODAY_AND_YESTERDAY)
+    seen = vendor(monkeypatch, TODAY_AND_YESTERDAY)
     moment = TODAY.replace(hour=1, minute=5)
     assert run(recorder(root, moment).store_today()) == "STORED"
+    assert (
+        seen[0].url.params["limit"] == "2"
+    )  # the desk's 7-day list is not the writer's
     lines = (root / FILE_NAME).read_text("utf-8").splitlines()
     assert [json.loads(line) for line in lines] == [
         {

@@ -2219,6 +2219,11 @@ hour ago (the study's 01:00 UTC cut-over, `stale_after_hours: 25`), or
 does not check: a value outside 0–100 or not whole, an unknown label, a future
 time, two values for one day). `TRADING_PLATFORM_FEAR_GREED=disabled` turns the
 read off. Not a signal: `practice-signal-feargreed-v1` has no verdict.
+`recent` (label `vendor history — display only`) lists the vendor's last 7 daily
+values (value, label, UTC day), newest first, from the same cached request
+(`limit=7`), with the same checks: one value that does not check refuses the
+whole answer, and a `STALE` or `UNAVAILABLE` answer has an empty list. The daily
+record and the study never use it.
 
 **Daily record for the study** (`owner-answer:fear-greed-prereg` follow-on,
 `owner-answer:fear-greed-own-record-mount`). Once per UTC day, from 01:00 UTC,
