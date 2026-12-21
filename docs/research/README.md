@@ -2206,6 +2206,20 @@ specifications, delisting or launch of contracts) that names no pair; else
 `none of yours`. `TRADING_PLATFORM_ANNOUNCEMENTS=disabled` turns the read off.
 News — not evidence.
 
+### Fear & Greed Index today (desk display, information only)
+
+`owner-answer:fear-greed`. `GET /api/research/events/fear-greed` serves today's
+alternative.me Crypto Fear & Greed value (0–100) and the vendor's label, plus
+yesterday's, from the public keyless API (`/fng/?limit=2`). It is cached in memory
+for 10 minutes (2 after a failure) and always answers 200. `status` is
+`AVAILABLE` with `today` (value, label, UTC day), or no value and a reason:
+`STALE` (`FEAR_GREED_STALE`) once the newest value's UTC day ended more than an
+hour ago (the study's 01:00 UTC cut-over, `stale_after_hours: 25`), or
+`UNAVAILABLE` (unreachable, timeout, HTTP error, vendor error, or an answer that
+does not check: a value outside 0–100 or not whole, an unknown label, a future
+time, two values for one day). `TRADING_PLATFORM_FEAR_GREED=disabled` turns the
+read off. Not a signal: `practice-signal-feargreed-v1` has no verdict.
+
 ### Forward event-reaction log (PR 3, descriptive only)
 
 `owner-answer:event-impact-analysis`. The daily check (`daily-check`, folder
