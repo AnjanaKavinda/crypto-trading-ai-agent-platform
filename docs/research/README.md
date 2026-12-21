@@ -2416,3 +2416,26 @@ The question: when the Crypto Fear & Greed Index (alternative.me, `api.alternati
 - **Section 8, the 180-day rule.** `--stage own-record` compares the values we stored day by day (the poll log, and any `own-record/*.jsonl` in the same format) with the vendor's history as it then is: USABLE with at least 180 days stored and at least 99% matching. Only then can a HELPS_ON_VENDOR_HISTORY be used.
 - **Data hygiene.** The history, the poll log and the copies stay in `research-data/fear-greed/` (not committed). Reports hold dates, counts and averages, and name the source. Post only the reports.
 - **Trial ledger.** No stage changes it. Rows F1 and F2 are added by a separate PR when a result exists.
+
+## Order-flow step 0: four read-only diagnostic checks (Lane R, data validation only)
+
+Approved in `owner-answer:step0-diagnostic-checks` on #516, from the review of the step 0 report. They compute **no outcome, score or signal**, and change no step 0 threshold, label, result or report. Each looks at a few days of BTCUSDT and ETHUSDT, downloads those days again into a temporary folder of its own (step 0 deleted its raw files), deletes each raw file as soon as it is read, and writes one `.md` and one `.json` under `report/diagnostics/` in the step 0 data folder. Step 1 stays held until the results are posted.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0-diagnostics --check 1
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0-diagnostics --check 2
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0-diagnostics --check 3
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0-diagnostics --check 4
+```
+
+| Check | What it reads | What it reports | Default days (from step 0's own results) |
+|---|---|---|---|
+| 1 | Source A: `aggTrades` and 1m `klines` | Per minute, the kline's trade count and taker-buy and taker-sell volume against what the aggTrades rows cover (first to last trade id). The timestamp unit of every row (ms or µs) and the minute alignment are checked. Share of minutes matching exactly, and the pattern of each mismatch: edge of minute, skipped trade ids, kline or aggTrades with more trades, volume or taker side only | The first 2 sampled days a coin where step 0's aggTrades-against-klines check did not pass |
+| 2 | Source B: the 24 hourly order-book files | Every backward step of event time: date, hour file, row, the times before and after, the size of the step, the message types, and whether the update ids are still in order | Up to 5 days a coin that step 0 counted a backward file on |
+| 3 | Source B: the 24 hourly order-book files | Per file: when checkpoints and exchange snapshots occur and how many levels they hold, whether the first update follows the file before, whether step 0's reader loses the book at the file boundary, and the share of time the book is known by step 0's reader and if the book carried across files | The first 2 days a coin with every hourly file and the book not known all day |
+| 4 | Source B and our recorder's raw archive (read only) | The two books compared **at the same exchange update id**: best bid and ask, the best 10 levels a side (every price and size), and the totals inside the recorder's ±0.5% band | The recorder days step 0's check d) used |
+
+- The data folder is step 0's (`TRADING_PLATFORM_ORDERFLOW_DATA_DIR`, or `--data`); check 4 reads the recorder archive (`RECORDER_RAW_ARCHIVE_DIR`, or `--recorder-archive`), which must be a separate folder and is never written.
+- `--coins BTCUSDT,ETHUSDT` (the default), `--days 2025-10-09,2025-10-10` to name the days, `--max-days N` to take more or fewer of step 0's days, `--every-ms 1000` (check 4: compare at most once in that many milliseconds).
+- Check 2 lists source B only. A source A backward file (SOLUSDT has one) is not part of these checks.
+- Post each `.md` on #516. The `.json` holds every row; the `.md` shows the first 60 of a long list.
