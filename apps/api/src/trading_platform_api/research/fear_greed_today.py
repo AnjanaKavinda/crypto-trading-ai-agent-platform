@@ -1,6 +1,6 @@
 """Today's Crypto Fear & Greed Index for the desk (#516 ``owner-answer:fear-greed``).
 
-Reads the keyless public alternative.me API (``/fng/?limit=2``) and checks it:
+Reads the keyless public alternative.me API (``/fng/?limit=N``) and checks it:
 each value is a whole number 0-100 with one of the vendor's five labels, and
 its time is a UTC date. Anything else is refused as a whole (no partial answer).
 
@@ -96,11 +96,13 @@ def parse_readings(payload: object, now: datetime) -> list[Reading]:
     return readings
 
 
-async def fetch_readings(client: httpx.AsyncClient, now: datetime) -> list[Reading]:
+async def fetch_readings(
+    client: httpx.AsyncClient, now: datetime, limit: int = 2
+) -> list[Reading]:
     try:
         response = await client.get(
             BASE_URL + PATH,
-            params={"limit": 2, "format": "json"},
+            params={"limit": limit, "format": "json"},
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
         )
     except httpx.TimeoutException as exc:
