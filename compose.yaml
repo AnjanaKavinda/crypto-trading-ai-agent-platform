@@ -76,9 +76,14 @@ services:
       TRADING_PLATFORM_FUTURES_REFRESH_ROOT: /var/lib/trading-platform/futures-refresh
       # #516 signal-boxes-api: study reports (tested expectations), read-only below.
       TRADING_PLATFORM_RESEARCH_REPORTS_DIR: /research-reports
+      # #516 owner-answer:fear-greed-own-record-mount: the daily Fear & Greed record
+      # (append-only) for practice-signal-feargreed-v1's own-record stage.
+      TRADING_PLATFORM_FEAR_GREED_OWN_RECORD_DIR: /fear-greed-own-record
     volumes:
       - ${TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR:-./research-data}:/futures-research:ro
       - ${TRADING_PLATFORM_RESEARCH_REPORTS_HOST_DIR:-./research-output}:/research-reports:ro
+      # The only writable mount: the study's own-record folder.
+      - ${TRADING_PLATFORM_FEAR_GREED_OWN_RECORD_HOST_DIR:-./research-data/fear-greed/own-record}:/fear-greed-own-record
     networks: [proxy, database]
     depends_on:
       migrate:

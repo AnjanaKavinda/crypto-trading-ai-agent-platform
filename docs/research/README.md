@@ -2220,6 +2220,26 @@ does not check: a value outside 0–100 or not whole, an unknown label, a future
 time, two values for one day). `TRADING_PLATFORM_FEAR_GREED=disabled` turns the
 read off. Not a signal: `practice-signal-feargreed-v1` has no verdict.
 
+**Daily record for the study** (`owner-answer:fear-greed-prereg` follow-on,
+`owner-answer:fear-greed-own-record-mount`). Once per UTC day, from 01:00 UTC,
+the API appends one line to `research-data/fear-greed/own-record/desk-daily.jsonl`
+— the folder `--stage own-record` reads — with `fetched_at` (UTC), `latest_day`,
+`value`, the vendor's `label` and `vendor_timestamp`, and `source: api-daily`.
+It is the API's only writable mount (`compose.yaml`:
+`TRADING_PLATFORM_FEAR_GREED_OWN_RECORD_HOST_DIR`, default
+`./research-data/fear-greed/own-record`, seen inside as `/fear-greed-own-record`;
+the rest of `research-data` stays read-only). Append-only: a day already stored is
+skipped, a line is never changed or deleted, and a file that does not read back as
+the study reads it is never appended to. Only today's value, fetched today, is
+stored: after downtime past days are never back-filled. A failed read is tried
+again every 15 minutes that day; the log says why with a code, never a value. It
+runs only in the local dev research stack with `TRADING_PLATFORM_FEAR_GREED_OWN_RECORD_DIR`
+set and the read not disabled. The endpoint's `own_record` gives `status`
+(`RECORDING`, `NOT_RECORDING` with the reason, `OFF`, or `INVALID`), `days_stored`
+as the study counts them, `first_day` and `last_day`. If the API cannot write the
+folder (a Linux host where Docker created it as root), the log says
+`WRITE_FAILED`: create the folder yourself before `docker compose up`.
+
 ### Forward event-reaction log (PR 3, descriptive only)
 
 `owner-answer:event-impact-analysis`. The daily check (`daily-check`, folder
