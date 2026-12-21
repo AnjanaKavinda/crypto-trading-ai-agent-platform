@@ -68,8 +68,10 @@ export function fearGreedView(result) {
   const label = typeof body.label === "string" ? body.label : "Information only — not a signal; no proven edge";
   const own = ownRecord(body);
   const asOf = whenText(today.at);
-  // The "Last 7 days" row only from the endpoint's own history (none served today: hidden).
-  const history = Array.isArray(body.history) ? body.history.map(reading).filter(Boolean).slice(0, 7) : [];
+  // The "Last 7 days" row only from the endpoint's `recent` list (#798); empty list: hidden.
+  const items = body.recent?.items;
+  const history = Array.isArray(items) ? items.map(reading).filter(Boolean).slice(0, 7) : [];
+  const recentLabel = typeof body.recent?.label === "string" && body.recent.label.length <= 80 ? body.recent.label : "vendor history — display only";
   const title = [
     `${source}, today ${today.value} · ${today.label}${previous ? `, yesterday ${previous.value} (${previous.label})` : ""}.`,
     `Bitcoin mood from price, volatility, volume and other inputs. ${label}.`,
@@ -78,7 +80,7 @@ export function fearGreedView(result) {
   return {
     state: "AVAILABLE",
     chip: { text: `Fear & Greed ${today.value} · ${today.label}`, short: [`F&G ${today.value} · ${today.label}`, `F&G ${today.value}`], band: band.id, title },
-    card: { state: "AVAILABLE", today, previous, band, history, source, label, asOf, own, meaning: `What it means: ${band.meaning} But ${NOT_PROVEN}` },
+    card: { state: "AVAILABLE", today, previous, band, history, recentLabel, source, label, asOf, own, meaning: `What it means: ${band.meaning} But ${NOT_PROVEN}` },
   };
 }
 
@@ -139,7 +141,7 @@ export function renderMoodCard(document, card, view) {
     yesterday.append("Yesterday: ", el("strong", String(c.previous.value)), ` (${c.previous.label})`);
     right.append(yesterday);
   }
-  if (c.history.length) right.append(el("p", `Last ${c.history.length} days: ${c.history.map((h) => h.value).join(" · ")}`, "mood-line mood-history"));
+  if (c.history.length) right.append(el("p", `Last ${c.history.length} days: ${c.history.map((h) => h.value).join(" · ")} (${c.recentLabel})`, "mood-line mood-history"));
   right.append(el("p", c.meaning, "mood-line mood-meaning"),
     el("p", `${c.label}.`, "mood-line mood-info"),
     el("p", `Source ${c.source} · Bitcoin only (not gold) · as of ${c.asOf}`, "card-note mood-source"),

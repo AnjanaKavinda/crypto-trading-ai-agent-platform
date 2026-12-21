@@ -36,9 +36,13 @@ test("available: chip with value and the endpoint's label, coloured by band; too
   assert.equal(whenText(Date.parse("2026-12-21T18:45:00Z")), "22 Dec 00:15 Colombo (18:45 UTC)");
 });
 
-test("Last 7 days only from the endpoint's own history", () => {
-  const history = [14, 13, 22, 25, 29, 31, 28].map((value, i) => ({ value, label: "Fear", day: `2026-12-${String(21 - i).padStart(2, "0")}` }));
-  assert.deepEqual(fearGreedView(ok(body({ history }))).card.history.map((h) => h.value), [14, 13, 22, 25, 29, 31, 28]);
+test("Last 7 days only from the endpoint's recent.items (SYNTHETIC); an empty list hides the row", () => {
+  const items = [14, 13, 22, 25, 29, 31, 28].map((value, i) => ({ value, label: "Fear", day: `2026-12-${String(21 - i).padStart(2, "0")}`, stamped_at: null }));
+  const card = fearGreedView(ok(body({ recent: { label: "vendor history — display only", items } }))).card;
+  assert.deepEqual(card.history.map((h) => h.value), [14, 13, 22, 25, 29, 31, 28]);
+  assert.equal(card.recentLabel, "vendor history — display only");
+  assert.deepEqual(fearGreedView(ok(body({ recent: { label: "vendor history — display only", items: [] } }))).card.history, []);
+  assert.deepEqual(fearGreedView(ok(body({ recent: { label: "vendor history — display only", items: [{ value: 140, label: "Fear", day: "2026-12-21" }] } }))).card.history, [], "same per-value checks");
 });
 
 test("fail closed: stale, unavailable, disabled, unreachable or a malformed answer show no number; the reason goes in the tooltip", () => {

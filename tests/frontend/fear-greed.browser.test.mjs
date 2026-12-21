@@ -23,6 +23,7 @@ const BODY = {
   stale_after_hours: 25, fetched_at: "2026-12-21T08:51:36Z", as_of: "2026-12-21T08:51:38Z", authority: AUTHORITY, status: "AVAILABLE", reason: null, detail: null,
   today: { value: 14, label: "Extreme Fear", day: "2026-12-21", stamped_at: "2026-12-21T00:00:00Z" },
   previous: { value: 16, label: "Extreme Fear", day: "2026-12-20", stamped_at: "2026-12-20T00:00:00Z" },
+  recent: { label: "vendor history — display only", items: [] },
   own_record: { status: "RECORDING", reason: null, days_stored: 1, first_day: "2026-12-21", last_day: "2026-12-21" },
 };
 
@@ -153,12 +154,14 @@ test("Market mood card on Today: gauge, yesterday, plain words with 'not proven'
   } finally {
     await page.close();
   }
-  // With served history, the row appears.
-  const history = [14, 16, 22, 25, 29, 31, 28].map((value, i) => ({ value, label: "Fear", day: `2026-12-${String(21 - i).padStart(2, "0")}` }));
-  const withHistory = await openDesk({ fearGreed: { ...BODY, history } });
+  // With the endpoint's `recent` list (#798 shape, SYNTHETIC values), the row appears with 7 values and its label.
+  const items = [14, 16, 22, 25, 29, 31, 28].map((value, i) => ({ value, label: "Fear", day: `2026-12-${String(21 - i).padStart(2, "0")}`, stamped_at: `2026-12-${String(21 - i).padStart(2, "0")}T00:00:00Z` }));
+  const withHistory = await openDesk({ fearGreed: { ...BODY, recent: { label: "vendor history — display only", items } } });
   try {
     await withHistory.page.waitForSelector("#today-mood .mood-history");
-    assert.equal(await withHistory.page.locator("#today-mood .mood-history").textContent(), "Last 7 days: 14 · 16 · 22 · 25 · 29 · 31 · 28");
+    const row = await withHistory.page.locator("#today-mood .mood-history").textContent();
+    assert.equal(row, "Last 7 days: 14 · 16 · 22 · 25 · 29 · 31 · 28 (vendor history — display only)");
+    assert.equal(row.split(":")[1].split("·").length, 7, "7 values");
   } finally {
     await withHistory.page.close();
   }
