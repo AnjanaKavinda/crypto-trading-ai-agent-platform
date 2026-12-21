@@ -88,25 +88,41 @@ const setData = async (page, text) => {
   await page.waitForTimeout(300);
 };
 const FULL = "Fear & Greed 14 · Extreme Fear";
+// The rule, checked in the page (independent of fonts): the chip shows the longest of its forms that
+// keeps the header as tall as it is without the chip (the last form if none does).
+const fitRule = (page, variants) => page.evaluate((forms) => {
+  const chip = document.querySelector("#desk-fear-greed");
+  const head = document.querySelector(".desk-header");
+  const shown = chip.textContent;
+  chip.hidden = true;
+  const without = head.getBoundingClientRect().height;
+  chip.hidden = false;
+  let expected = forms.at(-1);
+  for (const text of forms) { chip.textContent = text; if (head.getBoundingClientRect().height <= without + 0.5) { expected = text; break; } }
+  chip.textContent = shown;
+  return { shown, expected, without, height: head.getBoundingClientRect().height };
+}, variants);
 
 test("header chip: value · band label coloured by band; tooltip with source, Colombo + UTC as-of, yesterday, info-only and own record; never wraps the header at 1479 / 1570 px (shortened in steps, full text kept in the tooltip)", async () => {
-  for (const [width, expected] of [[1479, "F&G 14"], [1570, "F&G 14 · Extreme Fear"], [3200, FULL]]) {
+  for (const width of [1479, 1570, 3200]) {
     const { page, errors, writes, outside } = await openDesk({ width });
     try {
       await setData(page, "Data: VALID · fresh · BTC 4h · as of 13:30");
       const h = await header(page);
-      assert.equal(h.text, expected, `chip text at ${width} px`);
+      const rule = await fitRule(page, [FULL, "F&G 14 · Extreme Fear", "F&G 14"]);
+      assert.equal(rule.shown, rule.expected, `the longest form that does not grow the header at ${width} px (${JSON.stringify(rule)})`);
+      assert.equal(rule.height, rule.without, "the header is as tall as without the chip");
+      if (width === 3200) assert.equal(h.text, FULL, "full text on a wide window");
       assert.equal(h.label, FULL, "the full text for screen readers");
       assert.equal(h.band, "extreme-fear");
       assert.equal(h.colour, "rgb(252, 165, 165)", "extreme fear: red");
       assert.match(h.title, /^alternative\.me Crypto Fear & Greed Index, today 14 · Extreme Fear, yesterday 16 \(Extreme Fear\)\.\n.*Information only — not a signal; no proven edge\.\nAs of 21 Dec 05:30 Colombo \(00:00 UTC\) · updates daily · our own record: 1 day \(study needs 180\)$/);
       assert.equal(h.rows, 1, `the status chips stay on one row at ${width} px`);
-      assert.equal(h.height, 59, `the header does not wrap at ${width} px`);
       // A Data chip long enough to wrap the header by itself: the chip goes back to its full text (it adds no row).
       await setData(page, "Data: STALE · no new candle · BTC 4h · as of 16 Oct 05:30 · SYNTHETIC long chip text for the wrap case");
-      const wrapped = await header(page);
-      assert.equal(wrapped.text, FULL, "full text when the header wraps anyway (or there is room)");
-      assert.equal(wrapped.rows, 1);
+      const after = await fitRule(page, [FULL, "F&G 14 · Extreme Fear", "F&G 14"]);
+      assert.equal(after.shown, after.expected, `re-fitted after the Data chip changed (${JSON.stringify(after)})`);
+      assert.equal(after.height, after.without);
       assert.deepEqual(outside, [], "only the local API is read (never alternative.me)");
       assert.deepEqual(writes, []);
       assert.deepEqual(errors, []);
@@ -158,7 +174,8 @@ test("fail closed: stale / unavailable / off show no number, the reason in the t
     const { page, errors } = await openDesk({ fearGreed: body, status });
     try {
       const h = await header(page);
-      assert.equal(h.text, text);
+      assert.ok([text, text.replace("Fear & Greed", "F&G")].includes(h.text), h.text);
+      assert.equal(h.label, text, "full text for screen readers");
       assert.equal(h.band, "closed");
       assert.match(h.title, reason);
       await page.waitForSelector("#today-mood .mood-reason");
@@ -173,7 +190,9 @@ test("fail closed: stale / unavailable / off show no number, the reason in the t
   }
   const charts = await openDesk({ hash: "charts" });
   try {
-    assert.equal((await header(charts.page)).text, "Fear & Greed 14 · Extreme Fear");
+    const h = await header(charts.page);
+    assert.equal(h.label, FULL);
+    assert.ok([FULL, "F&G 14 · Extreme Fear", "F&G 14"].includes(h.text), h.text);
   } finally {
     await charts.page.close();
   }

@@ -197,7 +197,8 @@ test("before the API is rebuilt: short 'not available yet' lines, no errors, no 
     const reads = requests.filter((request) => request.path.startsWith("/api/research/events/")).length;
     await page.waitForTimeout(2500);
     assert.equal(requests.filter((request) => request.path.startsWith("/api/research/events/")).length, reads, "no retry loop");
-    assert.equal(reads, 3);
+    // The Events panel's three routes (the #516 Fear & Greed chip reads its own route, /events/fear-greed, once).
+    assert.equal(requests.filter((request) => request.path.startsWith("/api/research/events/") && !request.path.startsWith("/api/research/events/fear-greed")).length, 3);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

@@ -153,26 +153,23 @@ export function mountFearGreed({ document, fetcher = globalThis.fetch?.bind(glob
   const chip = document.getElementById("desk-fear-greed");
   const card = document.getElementById("today-mood");
   const status = chip?.parentElement;
-  const tabs = document.getElementById("desk-tabs");
+  const head = chip?.closest(".desk-header");
   let shown = null;
-  // The header must not wrap because of this chip: if it would push the status
-  // chips under the tabs (and they fit beside them without it), the chip is
-  // shortened in steps ("F&G 14 · Extreme Fear", then "F&G 14"); the tooltip
-  // keeps the full text. If the header wraps anyway (long chips), it stays full.
-  const wraps = () => status.getBoundingClientRect().top > tabs.getBoundingClientRect().top + 2;
+  // The header must not grow because of this chip (no extra line or chip row):
+  // the longest form that keeps the header as tall as it is without the chip is
+  // shown ("Fear & Greed 14 · Extreme Fear", "F&G 14 · Extreme Fear", "F&G 14");
+  // the tooltip and the screen-reader label keep the full text.
+  const height = () => head.getBoundingClientRect().height;
   const fit = () => {
-    if (!chip || !shown || !status || !tabs) return;
+    if (!chip || !shown || !status || !head) return;
     const variants = [shown.chip.text, ...(shown.chip.short ?? [])];
     const set = (text) => { if (chip.textContent !== text) chip.textContent = text; };
-    set(variants[0]);
-    if (!wraps()) return;
     chip.hidden = true;
-    const anyway = wraps();
+    const without = height();
     chip.hidden = false;
-    if (anyway) return;
-    for (const text of variants.slice(1)) {
+    for (const text of variants) {
       set(text);
-      if (!wraps()) return;
+      if (height() <= without + 0.5) return;
     }
   };
   const render = (view) => {
