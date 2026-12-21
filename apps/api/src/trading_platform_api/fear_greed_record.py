@@ -147,6 +147,11 @@ class FearGreedRecorder:
         line = json.dumps(line_for(found[0], fetched_at), sort_keys=True) + "\n"
         try:
             self.root.mkdir(parents=True, exist_ok=True)
+            if self.path.is_file() and self.path.stat().st_size:
+                with self.path.open("rb") as existing:
+                    existing.seek(-1, os.SEEK_END)
+                    if existing.read(1) != b"\n":  # a hand-edited last line
+                        line = "\n" + line
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(line)
                 handle.flush()

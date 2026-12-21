@@ -129,6 +129,22 @@ def test_one_line_per_day_and_existing_lines_never_change(monkeypatch, tmp_path)
     assert seen == [] and (tmp_path / FILE_NAME).read_bytes() == after
 
 
+def test_a_last_line_without_newline_stays_its_own_line(monkeypatch, tmp_path):
+    vendor(monkeypatch, TODAY_AND_YESTERDAY)
+    earlier = json.dumps(  # SYNTHETIC line, saved by hand without a final newline
+        {
+            "fetched_at": "2026-12-20T01:02:00+00:00",
+            "latest_day": "2026-12-20",
+            "value": 41,
+        }
+    )
+    (tmp_path / FILE_NAME).write_text(earlier, encoding="utf-8")
+    assert run(recorder(tmp_path, TODAY.replace(hour=2)).store_today()) == "STORED"
+    lines = (tmp_path / FILE_NAME).read_text("utf-8").splitlines()
+    assert lines[0] == earlier and len(lines) == 2
+    assert fear_greed_record.summary(tmp_path)["days_stored"] == 2
+
+
 def test_after_downtime_past_days_are_never_back_filled(monkeypatch, tmp_path):
     # Today's value is not out yet: yesterday's is not stored on a later day.
     vendor(monkeypatch, YESTERDAY_ONLY)
