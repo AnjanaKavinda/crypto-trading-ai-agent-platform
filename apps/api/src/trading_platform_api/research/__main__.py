@@ -29,7 +29,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from trading_platform_api.research import daily_check, orderflow0
+from trading_platform_api.research import (
+    daily_check,
+    orderflow0,
+    orderflow0_diagnostics,
+)
 from trading_platform_api.research.candles import (
     APPROVED_SPOT_SYMBOLS,
     CandleDataError,
@@ -613,6 +617,7 @@ def _parser() -> argparse.ArgumentParser:
     ofi_study.add_argument("--freeze-sha256", help="sealed: the sha256 posted on #516")
 
     orderflow0.add_command(commands)
+    orderflow0_diagnostics.add_command(commands)
 
     puller = commands.add_parser(
         "recorder-pull",
@@ -926,6 +931,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if all(item.ready for item in results) else 1
     if args.command == "orderflow-step0":
         return orderflow0.run_command(args)
+    if args.command == "orderflow-step0-diagnostics":
+        return orderflow0_diagnostics.run_command(args)
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":
