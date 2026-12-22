@@ -1197,6 +1197,301 @@ def test_every_main_figure_is_given_again_without_the_gap_affected_signals() -> 
     assert "deepest run-down" in words and "longest losing run" in words
 
 
+# ---- a 1m row that fails the candle check (clarification of 2026-12-22) -------------
+
+FAILED_AT = T0 + 2 * M  # SYNTHETIC: the minute after the first signal's entry
+
+
+def failed_market(
+    minutes_failing: Sequence[datetime] = (FAILED_AT,),
+) -> dict[str, list[Bar]]:
+    """SYNTHETIC ``market()`` in which some 1m rows are published with more
+    taker-buy volume than volume. Every 15m, 1h and 4h row is itself fine."""
+    bars = dict(market())
+    bad = set(minutes_failing)
+    bars["1m"] = [
+        replace(b, taker_buy=b.volume + 1) if b.open_time in bad else b
+        for b in bars["1m"]
+    ]
+    return bars
+
+
+def served_market(bars: dict[str, list[Bar]]) -> dict[str, bytes]:
+    served: dict[str, bytes] = {}
+    for interval in st.INTERVALS:
+        body = zipped("BTCUSDT", interval, "2026-12", bars[interval])
+        url = f"{st.ARCHIVE}/BTCUSDT/{interval}/BTCUSDT-{interval}-2026-12.zip"
+        served[url] = body
+        served[url + ".CHECKSUM"] = hashlib.sha256(body).hexdigest().encode()
+    return served
+
+
+@pytest.fixture(scope="module")
+def failed_row(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict, dict]:
+    """The SYNTHETIC archive with one failed 1m row, fetched and counted once."""
+    root = tmp_path_factory.mktemp("failed-row")
+    with pytest.MonkeyPatch.context() as patch:
+        shrink(patch)
+        patch.setattr(st, "MIN_TRIGGERED", 0)
+        data, out = root / "data", root / "out"
+        report = run.run_fetch(
+            data, out, COMMIT, served_market(failed_market()).get, lambda: TICKS
+        )
+        counts = run.run_counts(data, out, COMMIT)
+    return root, report, counts
+
+
+def test_a_failed_1m_row_is_listed_and_does_not_stop_the_study(
+    small, failed_row
+) -> None:
+    root, report, _ = failed_row
+    assert report["status"] == "OK" and report["problems"] == []
+    assert report["failed_rows"] == {
+        "BTCUSDT": [
+            {
+                "at": FAILED_AT.isoformat(),
+                "file": "BTCUSDT-1m-2026-12.zip",
+                "check": "taker-buy volume is above the volume",
+                "open": "105",
+                "high": "111",
+                "low": "100",
+                "close": "105",
+                "volume": "10",
+                "taker_buy_volume": "11",
+            }
+        ]
+    }
+    assert report["failed_row_shares"]["BTCUSDT"] == {
+        "failed": 1,
+        "rows_1m": 44_640,
+        "over_the_cap": False,
+    }
+    # The 15m, 1h and 4h candles that hold the minute are treated as missing.
+    assert report["candles_treated_as_missing_for_a_failed_row"] == {
+        "BTCUSDT": {"15m": 1, "1h": 1, "4h": 1}
+    }
+    assert report["candles_checked"] == 31 * (1440 + 96 + 24 + 6) - 4
+    assert report["missing_candles"] == 0  # not an exchange gap: listed apart
+    assert json.loads((root / "data" / "failed-rows.json").read_text("utf-8")) == {
+        "BTCUSDT": [FAILED_AT.isoformat()]
+    }
+    words = (root / "out" / "signal-targets-data.md").read_text("utf-8")
+    assert "**Status: OK.**" in words and "UNAVAILABLE" not in words
+    assert (
+        "## 1m rows that fail the candle check (treated as missing; never repaired)"
+        in words
+    )
+    assert (
+        "| BTCUSDT | 2026-12-16 12:02 | BTCUSDT-1m-2026-12.zip | taker-buy volume is "
+        "above the volume | 105 | 111 | 100 | 105 | 10 | 11 |"
+    ) in words
+    assert "| BTCUSDT | 1 | 44,640 | 1, 1, 1 |" in words
+    assert st.FAILED_ROW_CAP == D("0.0001")
+    text = (REPO / st.PROTOCOL_PATH).read_text("utf-8")
+    assert "## Clarification, 2026-12-22: a 1m row that fails candle sanity" in text
+    assert (
+        "if more than 0.01†% of a coin's 1m rows fail, the study is UNAVAILABLE" in text
+    )
+
+
+def test_the_failed_minute_is_missing_in_every_timeframe_whatever_the_row_says(
+    small, failed_row
+) -> None:
+    root, _, counts = failed_row
+    archive = st.Archive(root / "data", "BTCUSDT")
+    assert archive.failed == [FAILED_AT]
+    minutes = archive.month("1m", "2026-12")
+    assert len(minutes) == 44_639 and FAILED_AT not in {b.open_time for b in minutes}
+    # The published 1h row for 12:00 is itself a possible candle, and is left out.
+    published = {b.open_time: b for b in market()["1h"]}
+    rules.check_bars([published[T0]], "1h")
+    for interval, opened in (("15m", T0), ("1h", T0), ("4h", T0)):
+        series = archive.series(interval)
+        assert opened not in {b.open_time for b in series}, interval
+        assert archive.removed[interval] == [opened]
+        assert len(series) == len(market()[interval]) - 1
+    # Closes not evaluated because of it, counted apart from exchange gaps.
+    not_made = counts["not_made"]["BTCUSDT"]
+    assert "CANDLE_MISSING" not in not_made and "GAP_IN_HISTORY" not in not_made
+    assert not_made["FAILED_ROW_CANDLE"] == 3  # one close in each timeframe
+    # Then the next 198 closes of each timeframe, as far as the month goes:
+    # 198 on 15m, 198 on 1h, and all 92 that remain on 4h.
+    assert not_made["FAILED_ROW_IN_HISTORY"] == 198 + 198 + 92
+    assert counts["closes_not_evaluated_for_failed_rows"] == {
+        "BTCUSDT": {"FAILED_ROW_CANDLE": 3, "FAILED_ROW_IN_HISTORY": 488}
+    }
+    assert counts["closes_not_evaluated_for_gaps"] == {"BTCUSDT": 0}
+    assert counts["failed_rows"]["BTCUSDT"][0]["at"] == FAILED_AT.isoformat()
+    # The first sweep closed before the failed minute and is a signal; the
+    # second, 168 hours later, has the missing candle in its history.
+    found = run.load_signals(root / "out", counts, "BTCUSDT")
+    assert [s.closed_at for s in found if s.kind == "v1" and s.timeframe == "1h"] == [
+        T0
+    ]
+    words = (root / "out" / "signal-targets-counts.md").read_text("utf-8")
+    assert (
+        "1 1m row(s) fail the candle check and are treated as missing; 491 candle closes"
+        in words
+    )
+    assert (
+        "BTCUSDT 2026-12-16 12:02 UTC (taker-buy volume is above the volume)" in words
+    )
+    assert "| FAILED_ROW_IN_HISTORY | 488 |" in words
+
+
+def test_a_span_holding_the_failed_minute_gives_no_level_of_that_kind(
+    small, failed_row
+) -> None:
+    root, _, _ = failed_row
+    archive = st.Archive(root / "data", "BTCUSDT")
+    levels = st.Levels(archive, archive.series("15m"))
+
+    def kinds(*when: int) -> set[str]:
+        opened = datetime(2026, 12, *when, tzinfo=UTC)
+        return {name.rsplit("_", 1)[0] for name in levels.at(opened)}
+
+    every = {"prior_day", "prior_week", "hours48"}
+    assert kinds(16, 12) == every  # before the minute: nothing is touched
+    # The 48 hours before hold the 12:00 15m candle from 12:15 on the 16th...
+    assert kinds(16, 12, 15) == {"prior_day", "prior_week"}
+    assert kinds(18, 12) == {"prior_day", "prior_week"}  # ...up to 12:00 on the 18th
+    assert kinds(18, 12, 15) == every
+    # The 16th is the prior day on the 17th: no prior-day level.
+    assert kinds(17, 12) == {"prior_week"}
+    assert kinds(19, 12) == every
+    # The week of the 14th is the prior week from the 21st to the 27th.
+    assert kinds(22, 12) == {"prior_day", "hours48"}
+    assert kinds(28, 12) == every
+
+
+def test_a_failed_minute_in_tracking_is_skipped_and_counted_on_the_outcome(
+    small, failed_row
+) -> None:
+    root, _, counts = failed_row
+    signal = next(
+        s
+        for s in run.load_signals(root / "out", counts, "BTCUSDT")
+        if s.kind == "v1" and s.timeframe == "1h"
+    )
+    archive = st.Archive(root / "data", "BTCUSDT")
+    path = list(archive.minutes_from(signal.closed_at + M, signal.latest_exit()))
+    final = rules.track(signal.track_plan(), path)[-1]
+    # Entered at 12:01; 12:02 is the failed row; the exit is found at 12:03.
+    assert (final.reason, final.at, final.missing_minutes) == ("TARGET", T0 + 3 * M, 1)
+    row = run.row_for(
+        archive, signal, {"v1": (signal.target, None), "B": (D(107), None)}
+    )
+    assert (row.skipped, row.failed) == (1, 1)
+    assert row.walks["v1"].exit_at == T0 + 3 * M and row.walks["B"].missing == 1
+    notes = run.side_notes([row], ["v1", "B"])
+    assert notes["signals_with_skipped_minutes"] == 1
+    assert notes["signals_with_a_failed_row_minute"] == 1
+    assert notes["without_skipped_minutes"]["B"] == {"n": 0}
+    words = "\n".join(run.notes_markdown(notes))
+    assert "include a 1m row that fails the candle check: **1**" in words
+    # A signal tracked over an exchange gap only is not counted as a failed row.
+    plain = run.row_for(
+        Minutes(without(minutes(ENTRY, CALM, CALM, (102, 106, 101.5, 105)), 3)),
+        sig(),
+        {"v1": (D(105), None)},
+    )
+    assert (plain.skipped, plain.failed) == (1, 0)
+
+
+def test_more_than_one_in_ten_thousand_failed_rows_stops_the_study(
+    small, tmp_path
+) -> None:
+    # SYNTHETIC: 44,640 rows in the month; 0.01 % of them is 4.464.
+    def fetch(count: int, name: str) -> dict[str, Any]:
+        failing = [START + (1000 + 3000 * n) * M for n in range(count)]
+        return run.run_fetch(
+            tmp_path / name,
+            tmp_path / f"{name}-out",
+            COMMIT,
+            served_market(failed_market(failing)).get,
+            lambda: TICKS,
+        )
+
+    four = fetch(4, "four")
+    assert (
+        four["status"] == "OK" and four["failed_row_shares"]["BTCUSDT"]["failed"] == 4
+    )
+    five = fetch(5, "five")
+    assert five["status"] == "UNAVAILABLE"
+    assert five["problems"] == [
+        "BTCUSDT: 5 of 44,640 1m rows fail the candle check, more than 0.01%"
+    ]
+    assert len(five["failed_rows"]["BTCUSDT"]) == 5  # still listed, every one
+    with pytest.raises(st.TargetsError, match="UNAVAILABLE"):
+        run.run_counts(tmp_path / "five", tmp_path / "five-out", COMMIT)
+    # Each kind of failure is named.
+    b = market()["1m"][0]
+    assert (
+        st.failed_check(replace(b, low=D(0)))
+        == "low is not positive or is above the open or the close"
+    )
+    assert (
+        st.failed_check(replace(b, low=b.open + 1))
+        == "low is not positive or is above the open or the close"
+    )
+    assert (
+        st.failed_check(replace(b, high=b.close - 1))
+        == "high is below the open or the close"
+    )
+    assert st.failed_check(replace(b, taker_buy=D(-1))) == "a volume is negative"
+    for broken in (
+        replace(b, low=D(0)),
+        replace(b, high=b.close - 1),
+        replace(b, taker_buy=D(-1)),
+    ):
+        with pytest.raises(rules.PracticeDataError):
+            rules.check_bars(
+                [broken], "1m"
+            )  # v1's own check decides; the name only describes
+
+
+def test_what_still_stops_the_study_and_a_list_that_does_not_match(
+    small, tmp_path, failed_row
+) -> None:
+    # A 15m row that fails the check itself is not covered by the rule.
+    bars = failed_market()
+    bars["15m"] = [
+        replace(b, taker_buy=b.volume + 1) if b.open_time == T0 + H else b
+        for b in bars["15m"]
+    ]
+    report = run.run_fetch(
+        tmp_path / "q",
+        tmp_path / "q-out",
+        COMMIT,
+        served_market(bars).get,
+        lambda: TICKS,
+    )
+    assert report["status"] == "UNAVAILABLE"
+    assert report["problems"] == [
+        "BTCUSDT-15m-2026-12.zip: a 15m candle is not possible"
+    ]
+    # A later stage reads the fetch stage's list, and stops if the file shows otherwise.
+    root, _, _ = failed_row
+    data = tmp_path / "copy"
+    shutil.copytree(root / "data", data)
+    (data / "failed-rows.json").write_text(
+        json.dumps({"BTCUSDT": []}), encoding="utf-8"
+    )
+    with pytest.raises(st.Unavailable, match="not the ones the fetch stage listed"):
+        st.Archive(data, "BTCUSDT").month("1m", "2026-12")
+    (data / "failed-rows.json").unlink()
+    with pytest.raises(st.Unavailable, match="run the fetch stage again"):
+        st.Archive(data, "BTCUSDT")
+    # A data report from before this rule has no list: the counts stage asks for a new fetch.
+    out = tmp_path / "out"
+    shutil.copytree(root / "out", out)
+    stored = json.loads((out / "signal-targets-data.json").read_text("utf-8"))
+    del stored["failed_rows"]
+    (out / "signal-targets-data.json").write_text(json.dumps(stored), encoding="utf-8")
+    with pytest.raises(st.TargetsError, match="run fetch again"):
+        run.run_counts(root / "data", out, COMMIT)
+
+
 # ---- the stages -----------------------------------------------------------------------
 
 

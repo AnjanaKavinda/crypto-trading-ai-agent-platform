@@ -20,9 +20,13 @@ which carry taker-buy volume. A candle the exchange did not publish is a gap,
 and gaps follow v1's own rules: a setup whose history has one is not
 evaluated at that close, an incomplete prior day, week or 48 hours gives no
 level of that kind, and a missing minute is skipped by the tracker and counted.
-A file that is missing or fails its checksum after a second download, or holds
-a row that is not a possible candle or is out of place, is a data fault: the
-study is UNAVAILABLE and nothing is computed from it.
+A 1m row that fails v1's candle check is a failed row (clarification of
+2026-12-22): it is treated as a missing minute, and every 15m, 1h or 4h candle
+that contains it is treated as missing too; it is never repaired or guessed.
+A file that is missing or fails its checksum after a second download, a row
+that is out of place, a 15m, 1h or 4h row that fails the candle check itself,
+or more than 0.01 % of a coin's 1m rows failing, is a data fault: the study is
+UNAVAILABLE and nothing is computed from it.
 
 **Memory.** One coin at a time. Its 15m, 1h and 4h candles are held; its 1m
 candles are read a month at a time and at most three months are kept.
@@ -58,7 +62,7 @@ from trading_platform_api.research import statistics_v2
 STUDY_ID = "practice-signal-targets-v1"
 LABEL = "RESEARCH - practice signals, not validated; no order path"
 PROTOCOL_PATH = Path("docs/research/practice-signal-targets-v1.md")
-PROTOCOL_SHA256 = "ce2779a207092c0833872d0bd258a0d41848da1c94bcb0256c1995451b140401"  # pragma: allowlist secret
+PROTOCOL_SHA256 = "1bca7b6f88965bcce8e8b679eabbdf40620fec92809fd33a433598f9ef34608b"  # pragma: allowlist secret
 PREREG = (
     "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
     "issues/516#issuecomment-7888965122"
@@ -95,6 +99,10 @@ NOT_WORSE_MARGIN = Decimal("-0.10")  # R
 DRAWDOWN_TIMES = Decimal("1.25")
 COST_RUNS = {"x1": Decimal(1), "x1_5": Decimal("1.5")}
 REACH_MIN = 30
+# Clarification of 2026-12-22 (owner-answer:signal-targets-impossible-row):
+FAILED_ROW_CAP = Decimal("0.0001")  # 0.01 % of a coin's 1m rows; more: UNAVAILABLE
+FAILED_ROWS_FILE = "failed-rows.json"  # written by the fetch stage, in the data folder
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 REACH_BUCKETS = tuple(Decimal(x) for x in ("0", "0.5", "1", "1.5", "2", "3", "5"))
 RULES = ("A", "B", "C")
 SIDES = ("LONG", "SHORT")
@@ -202,6 +210,39 @@ def manifest_sha256(manifest: Mapping[str, str]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def failed_check(bar: Bar) -> str:
+    """Which part of v1's candle check (``rules.check_bars``) the row fails."""
+    if not 0 < bar.low <= min(bar.open, bar.close):
+        return "low is not positive or is above the open or the close"
+    if not max(bar.open, bar.close) <= bar.high:
+        return "high is below the open or the close"
+    if bar.taker_buy > bar.volume:
+        return "taker-buy volume is above the volume"
+    return "a volume is negative"
+
+
+def read_failed_rows(data: Path) -> dict[str, list[datetime]]:
+    """The failed 1m rows the fetch stage found, by coin."""
+    try:
+        found = json.loads((data / FAILED_ROWS_FILE).read_text("utf-8"))
+        return {
+            coin: sorted(datetime.fromisoformat(at) for at in times)
+            for coin, times in found.items()
+        }
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        raise Unavailable(
+            f"{FAILED_ROWS_FILE} cannot be read: run the fetch stage again ({exc})"
+        ) from None
+
+
+def write_failed_rows(data: Path, failed: Mapping[str, Sequence[datetime]]) -> None:
+    document = {
+        coin: [at.isoformat() for at in times] for coin, times in failed.items()
+    }
+    text = json.dumps(dict(sorted(document.items())), indent=1) + "\n"
+    (data / FAILED_ROWS_FILE).write_text(text, encoding="utf-8", newline="\n")
+
+
 def read_ticks(data: Path) -> dict[str, Decimal]:
     """Today's price tick per coin, as stored by the fetch stage."""
     try:
@@ -216,7 +257,12 @@ def read_ticks(data: Path) -> dict[str, Decimal]:
 
 class Archive:
     """The coin's candles from the stored month files, each file checked
-    against the manifest before it is read."""
+    against the manifest before it is read.
+
+    ``failed`` is the coin's failed 1m rows (their open times). Left out, they
+    are the ones the fetch stage listed, and every 1m file read must show
+    exactly those. The fetch stage itself passes an empty list and collects
+    what it finds in ``failed_rows``."""
 
     def __init__(
         self,
@@ -224,6 +270,7 @@ class Archive:
         coin: str,
         last: datetime | None = None,
         keep_months: int = 3,
+        failed: Sequence[datetime] | None = None,
     ) -> None:
         self.data, self.coin, self.keep = data, coin, keep_months
         end = utc(LAST_DAY) + timedelta(days=1)
@@ -234,11 +281,44 @@ class Archive:
         self.minutes: OrderedDict[str, list[Bar]] = OrderedDict()
         # (interval, month) -> the spans [from, to) the exchange did not publish
         self.gaps: dict[tuple[str, str], list[tuple[datetime, datetime]]] = {}
+        self.collecting = failed is not None
+        self.failed: list[datetime] = (
+            sorted(failed)
+            if failed is not None
+            else read_failed_rows(data).get(coin, [])
+        )
+        self.failed_rows: list[dict[str, str]] = []  # found while reading 1m files
+        self.rows_1m = 0  # 1m rows as published, failed ones included
+        # interval -> the candles treated as missing because they hold a failed minute
+        self.removed: dict[str, list[datetime]] = {}
+
+    def _sane(self, bars: Sequence[Bar], cuts: Sequence[int], interval: str):
+        """v1's own candle check on each unbroken run; a run that fails is
+        gone through candle by candle. Returns the candles that pass and
+        those that do not."""
+        good: list[Bar] = []
+        bad: list[Bar] = []
+        for low, high in zip(cuts, [*cuts[1:], len(bars)], strict=True):
+            run = bars[low:high]
+            try:
+                rules.check_bars(run, interval)
+                good += run
+            except PracticeDataError:
+                for bar in run:
+                    try:
+                        rules.check_bars([bar], interval)
+                        good.append(bar)
+                    except PracticeDataError:
+                        bad.append(bar)
+        return good, bad
 
     def month(self, interval: str, month: str) -> list[Bar]:
         """One month file's candles, in order, with its gaps noted in
         ``self.gaps``. A coin's first month begins at its listing. A row that
-        is not a possible candle, or is out of place, is a data fault."""
+        is out of place is a data fault. A 1m row that fails v1's candle
+        check is left out (a missing minute), and so is every 15m, 1h or 4h
+        candle that holds such a minute; such a candle failing the check
+        itself is a data fault."""
         name = file_name(self.coin, interval, month)
         if datetime(int(month[:4]), int(month[5:]), 1, tzinfo=UTC) >= self.last:
             raise TargetsError(f"{name}: this stage may not read that month")
@@ -273,13 +353,42 @@ class Archive:
             expected = at + step
         if expected < after:
             gaps.append((expected, after))
-        try:  # v1's own check, on each unbroken run
-            for low, high in zip(cuts, [*cuts[1:], len(bars)], strict=True):
-                rules.check_bars(bars[low:high], interval)
-        except PracticeDataError as exc:
-            raise Unavailable(f"{name}: {exc}") from None
+        good, bad = self._sane(bars, cuts, interval)
         self.gaps[(interval, month)] = gaps
-        return bars
+        if interval != "1m":
+            if bad:
+                raise Unavailable(f"{name}: a {interval} candle is not possible")
+            held = {at - (at - EPOCH) % step for at in self.failed}
+            gone = [bar.open_time for bar in good if bar.open_time in held]
+            if gone:
+                kept = self.removed.setdefault(interval, [])
+                kept += [at for at in gone if at not in kept]
+                kept.sort()
+                good = [bar for bar in good if bar.open_time not in held]
+            return good
+        times = [bar.open_time for bar in bad]
+        if self.collecting:
+            self.rows_1m += len(bars)
+            self.failed_rows += [
+                {
+                    "at": bar.open_time.isoformat(),
+                    "file": name,
+                    "check": failed_check(bar),
+                    "open": _text(bar.open),
+                    "high": _text(bar.high),
+                    "low": _text(bar.low),
+                    "close": _text(bar.close),
+                    "volume": _text(bar.volume),
+                    "taker_buy_volume": _text(bar.taker_buy),
+                }
+                for bar in bad
+            ]
+        elif times != [at for at in self.failed if start <= at < after]:
+            raise Unavailable(
+                f"{name}: its failed rows are not the ones the fetch stage listed:"
+                " run the fetch stage again"
+            )
+        return good
 
     def series(self, interval: str) -> list[Bar]:
         """Every candle of a setup timeframe, warm-up included."""
@@ -621,7 +730,9 @@ def coin_signals(
 
     Gaps as v1: a close whose candle was not published (CANDLE_MISSING), or
     whose 200-candle history has a missing candle (GAP_IN_HISTORY), is not
-    evaluated."""
+    evaluated. The same holds for a candle treated as missing because it holds
+    a failed 1m row; those closes are counted apart (FAILED_ROW_CANDLE,
+    FAILED_ROW_IN_HISTORY)."""
     coin = archive.coin
     quarter = archive.series("15m")
     levels = Levels(archive, quarter)
@@ -634,6 +745,12 @@ def coin_signals(
         flipped = [bar.mirrored() for bar in bars]
         step = STEP[timeframe]
         last: dict[str, tuple[Signal, list[rules.Event]]] = {}
+        gone = archive.removed.get(timeframe, [])  # held a failed 1m row
+
+        def set_aside(first: datetime, until: datetime) -> int:
+            """Candles opening in [first, until) that hold a failed 1m row."""
+            return bisect.bisect_left(gone, until) - bisect.bisect_left(gone, first)
+
         for index, bar in enumerate(bars):
             closed_at = bar.open_time + step
             if closed_at < start:
@@ -641,13 +758,23 @@ def coin_signals(
             if index:  # closes the exchange published no candle for
                 since = max(bars[index - 1].open_time + step, start - step)
                 absent = (bar.open_time - since) // step
-                if absent > 0:
-                    counts["CANDLE_MISSING"] = counts.get("CANDLE_MISSING", 0) + absent
+                failed = set_aside(since, bar.open_time)
+                for reason, n in (
+                    ("CANDLE_MISSING", absent - failed),
+                    ("FAILED_ROW_CANDLE", failed),
+                ):
+                    if n > 0:
+                        counts[reason] = counts.get(reason, 0) + n
             # The engine asks for the candles of the last 200 steps, by time.
             oldest = bar.open_time - (history - 1) * step
             low = bisect.bisect_left(bars, oldest, 0, index + 1, key=_opened)
             if (bar.open_time - bars[low].open_time) // step != index - low:
-                counts["GAP_IN_HISTORY"] = counts.get("GAP_IN_HISTORY", 0) + 1
+                reason = (
+                    "FAILED_ROW_IN_HISTORY"
+                    if set_aside(oldest, bar.open_time)
+                    else "GAP_IN_HISTORY"
+                )
+                counts[reason] = counts.get(reason, 0) + 1
                 continue
             view, mirror = bars[low : index + 1], flipped[low : index + 1]
             try:
