@@ -21,6 +21,8 @@ What is sent:
    "late" (``owner-answer:practice-signal-telegram``).
 4. **Practice signals** (``practice_alerts.py``): new, entered, closed and
    cancelled. They are sent beside the messages above and never delay them.
+   Three or more NEW signals on one candle (same side and timeframe) go out
+   as one group message; it is claimed once and closes its members' keys.
 
 Every message starts with a line that says it is not an order. Sending runs in the
 background with a bounded retry; a failure is recorded and never fails or
@@ -56,11 +58,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from trading_platform_api.lineage.tables import notification_dispatches
 from trading_platform_api.practice_alerts import (
     DIGEST_KEY,
+    GROUP_KEY,
     LIVE,
     PRACTICE_PREFIX,
     S4_PREFIX,
     PracticeAlerts,
     digest,
+    group_texts,
+    groups,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -654,8 +659,27 @@ class Notifier:
                     keys = sorted(item.key for item in old)
                     name = hashlib.sha256("\n".join(keys).encode()).hexdigest()
                     await self._deliver(DIGEST_KEY + name, digest(old), covers=keys)
-                for item in new:
-                    if item not in old:
+                live = [item for item in new if item not in old]
+                grouped: set[str] = set()
+                for members in groups(live):
+                    keys = sorted(item.key for item in members)
+                    grouped.update(keys)
+                    name = (
+                        GROUP_KEY + hashlib.sha256("\n".join(keys).encode()).hexdigest()
+                    )
+                    texts = group_texts(members)
+                    for n, text in enumerate(texts, 1):
+                        # The last part closes the members' keys: after a crash
+                        # mid-way the next run sends the parts not yet claimed.
+                        last = n == len(texts)
+                        await self._deliver(
+                            name if len(texts) == 1 else f"{name}:{n}of{len(texts)}",
+                            text,
+                            covers=keys if last else (),
+                        )
+                        await self.sleep(PRACTICE_PAUSE_SECONDS)
+                for item in live:
+                    if item.key not in grouped:
                         await self._deliver(item.key, item.text)
                         await self.sleep(PRACTICE_PAUSE_SECONDS)
         except Exception:  # noqa: BLE001 - never reaches the engine
