@@ -91,17 +91,20 @@ const setData = async (page, text) => {
 };
 const FULL = "Fear & Greed 14 · Extreme Fear";
 // The rule, checked in the page (independent of fonts): the chip shows the longest of its forms that
-// keeps the header as tall as it is without the chip (the last form if none does).
+// keeps the header as tall as it is without the chip; hidden (null) if none does.
 const fitRule = (page, variants) => page.evaluate((forms) => {
   const chip = document.querySelector("#desk-fear-greed");
   const head = document.querySelector(".desk-header");
-  const shown = chip.textContent;
+  const wasHidden = chip.hidden;
+  const text = chip.textContent;
+  const shown = wasHidden ? null : text;
   chip.hidden = true;
   const without = head.getBoundingClientRect().height;
   chip.hidden = false;
-  let expected = forms.at(-1);
-  for (const text of forms) { chip.textContent = text; if (head.getBoundingClientRect().height <= without + 0.5) { expected = text; break; } }
-  chip.textContent = shown;
+  let expected = null;
+  for (const form of forms) { chip.textContent = form; if (head.getBoundingClientRect().height <= without + 0.5) { expected = form; break; } }
+  chip.textContent = text;
+  chip.hidden = wasHidden;
   return { shown, expected, without, height: head.getBoundingClientRect().height };
 }, variants);
 
@@ -224,5 +227,58 @@ test("Futures mode: the Market mood card stays on Today, first, above the Future
     assert.deepEqual(writes, []);
   } finally {
     await page.close();
+  }
+});
+
+test("1479 px Spot: when even 'F&G 14' would wrap the header, the chip is hidden (header stays one row, the reading stays in the Market mood card) and comes back when there is room; 1570 px: chip visible (SYNTHETIC Data chip texts)", async () => {
+  const { page, errors, writes } = await openDesk({ width: 1479 });
+  try {
+    await setData(page, "Data: VALID · fresh · BTC 4h · as of 13:30");
+    // Measured, not a fixed width: the longest SYNTHETIC Data chip text that still keeps the header
+    // (without the F&G chip) on one row, so no room is left for even "F&G 14".
+    const room = await page.evaluate(() => {
+      const chip = document.querySelector("#desk-fear-greed");
+      const data = document.querySelector("#desk-freshness");
+      const head = document.querySelector(".desk-header");
+      const base = "Data: SYNTHETIC";
+      chip.hidden = true;
+      const oneRow = head.getBoundingClientRect().height;
+      let lo = 0, hi = 400;
+      while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); data.textContent = base + " ".padEnd(mid, "x"); if (head.getBoundingClientRect().height <= oneRow + 0.5) lo = mid; else hi = mid - 1; }
+      data.textContent = base + " ".padEnd(lo, "x");
+      chip.hidden = false;
+      return { oneRow, pad: lo };
+    });
+    assert.ok(room.pad > 0, JSON.stringify(room));
+    await page.waitForTimeout(300);
+    const tight = await fitRule(page, [FULL, "F&G 14 · Extreme Fear", "F&G 14"]);
+    assert.equal(tight.expected, null, `no form fits (${JSON.stringify(tight)})`);
+    assert.equal(tight.shown, null, "the chip is hidden");
+    let h = await header(page);
+    assert.equal(h.rows, 1, "the header stays on one row");
+    assert.equal(h.height, Math.round(room.oneRow));
+    assert.equal(await page.locator("#today-mood .mood-value").textContent(), "14", "the reading stays in the Market mood card");
+    // Room again: the chip comes back.
+    await setData(page, "Data: VALID · fresh · BTC 4h · as of 13:30");
+    const back = await fitRule(page, [FULL, "F&G 14 · Extreme Fear", "F&G 14"]);
+    assert.notEqual(back.shown, null, `the chip returns (${JSON.stringify(back)})`);
+    assert.equal(back.shown, back.expected);
+    h = await header(page);
+    assert.equal(h.rows, 1);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
+  }
+  const wide = await openDesk({ width: 1570 });
+  try {
+    await setData(wide.page, "Data: VALID · fresh · BTC 4h · as of 21 Dec 13:30");
+    const rule = await fitRule(wide.page, [FULL, "F&G 14 · Extreme Fear", "F&G 14"]);
+    assert.notEqual(rule.shown, null, `chip visible at 1570 px (${JSON.stringify(rule)})`);
+    assert.equal(rule.shown, rule.expected);
+    assert.equal((await header(wide.page)).rows, 1);
+    assert.deepEqual(wide.errors, []);
+  } finally {
+    await wide.page.close();
   }
 });
