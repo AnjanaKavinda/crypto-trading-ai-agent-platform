@@ -529,6 +529,8 @@ th { position: sticky; top: 0; background: var(--surface-raised); color: #cfe3ff
 .chip-futures { background: #2a1830; color: #e0a3f0; }
 body[data-market="futures"] .desk-panel > :not(.futures-view):not(.charts-workspace):not(.symbol-dialog):not(.indicators-dialog) { display: none !important; }
 body:not([data-market="futures"]) .futures-view { display: none; }
+/* #516: the Market mood card stays on Today in Futures mode too (first, above the Futures sizing preview). */
+body[data-market="futures"] #panel-today > #today-mood { display: block !important; }
 .futures-sizing-result dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .8rem; margin: .4rem 0; }
 .futures-sizing-result dt { color: var(--muted, #9aa4b2); }
 .futures-sizing-result .skip-flag { color: #f0a35e; font-weight: 700; }
