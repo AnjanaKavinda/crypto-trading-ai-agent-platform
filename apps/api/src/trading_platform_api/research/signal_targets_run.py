@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -560,12 +560,26 @@ Targets = Mapping[str, tuple[Decimal | None, Decimal | None]]
 
 
 @dataclass(frozen=True, slots=True)
+class Maker:
+    """Addendum 1: a triggered signal under the limit-order model."""
+
+    status: str  # FILLED, RAN_WITHOUT_US, CANCELLED or EXPIRED
+    signal: Signal | None = None  # the signal as filled by the limit
+    walks: Mapping[str, Walk] | None = None
+
+    def r(self, rule: str) -> Decimal:
+        assert self.signal is not None and self.walks is not None
+        return self.walks[rule].r_maker(self.signal)
+
+
+@dataclass(frozen=True, slots=True)
 class Row:
     signal: Signal
     walks: Mapping[str, Walk]
     skipped: int = 0  # minutes not published while the signal was tracked
     past: frozenset[str] = frozenset()  # rules whose target the fill was beyond
     failed: int = 0  # of the skipped minutes, those that fail the candle check
+    maker: Maker | None = None  # addendum 1: the same signal with limit orders
 
     def r(self, rule: str, times: Decimal = Decimal(1)) -> Decimal:
         return self.walks[rule].r_after_costs(self.signal, times)
@@ -608,11 +622,15 @@ def order(rows: Iterable[Row]) -> list[Row]:
     return sorted(rows, key=key)
 
 
-def row_for(archive: st.Archive, signal: Signal, targets: Targets) -> Row:
+def row_for(
+    archive: st.Archive, signal: Signal, targets: Targets, tick: Decimal | None = None
+) -> Row:
     """The signal's exits under each named target, from its published 1m
-    candles. For a v1 signal, v1's own tracker is run first and the exit
-    walker must agree. Also: how many minutes were skipped, and for which
-    rules the fill was already beyond the target (reading 8)."""
+    candles. For a v1 signal (and a band signal, which is a v1 plan), v1's
+    own tracker is run first and the exit walker must agree. Also: how many
+    minutes were skipped, and for which rules the fill was already beyond the
+    target (reading 8). With ``tick``, the same targets under addendum 1's
+    limit-order model as well."""
     start, bound = signal.closed_at + rules.MINUTE, signal.latest_exit()
     minutes = list(archive.minutes_from(start, bound))
     # If the minutes around the latest time exit were not published, the exit
@@ -620,7 +638,7 @@ def row_for(archive: st.Archive, signal: Signal, targets: Targets) -> Row:
     after = next(archive.minutes_from(bound, archive.last), None)
     if after is not None:
         minutes.append(after)
-    if signal.kind == "v1":
+    if signal.kind != "no_target":
         st.v1_outcome(signal, minutes)
     walks = {
         name: st.walk(signal, minutes, target, first)
@@ -636,7 +654,22 @@ def row_for(archive: st.Archive, signal: Signal, targets: Targets) -> Row:
     )
     until = max((walk.exit_at for walk in walks.values()), default=start)
     failed = sum(start <= at <= until for at in getattr(archive, "failed", ()))
-    return Row(signal, walks, skipped, past, failed)
+    maker = None
+    if tick is not None:
+        status, at = st.maker_entry(signal, minutes, tick)
+        maker = Maker(status)
+        if status == "FILLED":
+            filled = replace(signal, fill=signal.entry, entry_at=at)
+            through = st.THROUGH_TICKS * tick
+            maker = Maker(
+                status,
+                filled,
+                {
+                    name: st.walk(filled, minutes, target, first, through)
+                    for name, (target, first) in targets.items()
+                },
+            )
+    return Row(signal, walks, skipped, past, failed, maker)
 
 
 def walks_for(archive: st.Archive, signal: Signal, targets: Targets) -> dict[str, Walk]:
@@ -776,6 +809,383 @@ def by_group(rows: Sequence[Row], names: Sequence[str], minimum: int = 0) -> dic
     return table
 
 
+# ---- addendum 1: limit orders and cost bands (information only) -----------------------
+
+ADDENDUM_NOTE = (
+    "Addendum 1 is information only: no verdict, no choice of k or percentile, no "
+    "v2 decision and no ledger row uses it. The limit-order figures are a floor "
+    "(a touch alone never fills), and the limit entry is a different trade: a "
+    "retest after the breakout."
+)
+ADDENDUM_RULES = ("v1", *st.RULES)
+
+
+def rule_targets(
+    signal: Signal, k: Decimal, d: Decimal, tick: Decimal
+) -> dict[str, tuple[Decimal | None, Decimal | None]]:
+    """v1, A, B and C for one signal, with the frozen ``k`` and ``d``."""
+    return {
+        "v1": (signal.target, None),
+        "A": (signal.target, st.first_target(signal, tick)),
+        "B": (st.b_target(signal, k, tick), None),
+        "C": (st.c_target(signal, d, tick), None),
+    }
+
+
+def plain_stat(values: Sequence[Decimal]) -> dict[str, Any]:
+    if not values:
+        return {"n": 0}
+    spread = st.plain_range(values)
+    return {
+        "n": len(values),
+        "average_r": num(st.mean(values)),
+        "average_r_range": spread and [num(spread[0]), num(spread[1])],
+        "win_percent": num(Decimal(100 * sum(v > 0 for v in values)) / len(values), 1),
+    }
+
+
+def model_figures(rows: Sequence[Row], created: int | None = None) -> dict[str, Any]:
+    """Addendum 1's figures for one list of triggered signals: the taker
+    model (the study's own) beside the limit-order model, per rule; how many
+    limits never filled and why; and what the missed trades earned under the
+    taker model, beside the filled ones."""
+    n = len(rows)
+    makers = [row.maker for row in rows]
+    if any(maker is None for maker in makers):
+        raise TargetsError("the limit-order model was not run on these signals")
+    filled = [row for row in rows if row.maker and row.maker.status == "FILLED"]
+    missed = [row for row in rows if row.maker and row.maker.status != "FILLED"]
+
+    def share(count: int, whole: int = n) -> str | None:
+        return num(Decimal(100 * count) / whole, 1) if whole else None
+
+    def reached(found: Sequence[Row]) -> str | None:
+        hit = sum(row.walks["v1"].reason == "TARGET" for row in found)
+        return share(hit, len(found))
+
+    rules_out: dict[str, Any] = {}
+    for rule in ADDENDUM_RULES:
+        taker = [row.r(rule) for row in rows]
+        maker = [row.maker.r(rule) for row in filled if row.maker]
+        cost = [row.walks[rule].cost_share(row.signal) for row in rows]
+        maker_cost = [
+            row.maker.walks[rule].cost_share(row.maker.signal, maker=True)
+            for row in filled
+            if row.maker and row.maker.walks and row.maker.signal
+        ]
+        rules_out[rule] = {
+            "taker": plain_stat(taker)
+            | {
+                "average_cost_percent_of_risk": num(100 * st.mean(cost), 1)
+                if cost
+                else None
+            },
+            "maker": plain_stat(maker)
+            | {
+                "average_r_per_signal_unfilled_as_zero": (
+                    num(sum(maker, Decimal(0)) / n) if n else None
+                ),
+                "average_cost_percent_of_risk": (
+                    num(100 * st.mean(maker_cost), 1) if maker_cost else None
+                ),
+            },
+            "missed_under_taker": plain_stat([row.r(rule) for row in missed]),
+            "filled_under_taker": plain_stat([row.r(rule) for row in filled]),
+        }
+    found: dict[str, Any] = {
+        "triggered": n,
+        "filled": len(filled),
+        "not_filled_percent": share(len(missed)),
+        "not_filled": {
+            status.lower(): share(
+                sum(row.maker.status == status for row in missed if row.maker)
+            )
+            for status in st.NOT_FILLED
+        },
+        "reached_v1_target_under_taker_percent": {
+            "missed": reached(missed),
+            "filled": reached(filled),
+        },
+        "rules": rules_out,
+    }
+    if created is not None:
+        found = {"signals": created, "triggered_percent": share(n, created)} | found
+    return found
+
+
+def band_figures(rows: Sequence[Row], created: Sequence[Signal]) -> dict[str, Any]:
+    """One cost band in one window: counts, both models, and each setup and
+    timeframe that has at least 30 signals."""
+    cells: dict[str, Any] = {}
+    for setup in rules.SETUPS:
+        for timeframe in rules.TIMEFRAMES:
+            inside = [
+                row
+                for row in rows
+                if (row.signal.setup, row.signal.timeframe) == (setup, timeframe)
+            ]
+            cells[f"{setup} {timeframe}"] = (
+                {"n": len(inside), "too_few": True}
+                if len(inside) < st.BAND_CELL_MIN
+                else model_figures(inside)
+            )
+    return model_figures(rows, len(created)) | {"by_setup_and_timeframe": cells}
+
+
+def band_signals(out: Path, coin: str, window: str) -> list[Signal]:
+    """The band signals the bands stage wrote for one coin, checked against
+    that stage's report."""
+    report = read_json(out / f"{PREFIX}-bands.json", "the bands report")
+    path = out / "signals" / "bands" / f"{coin}.json"
+    if not path.is_file() or sha256(path) != report["signal_files"].get(coin):
+        raise TargetsError(f"{coin}: not the band signals the bands stage wrote")
+    found = [Signal.from_json(item) for item in read_json(path, coin)["signals"]]
+    return [s for s in found if s.window == window]
+
+
+def run_bands(data: Path, out: Path, commit: str, say: Say = quiet) -> dict[str, Any]:
+    """Addendum 1, section 2: the signals of the two cost bands, for both
+    windows, kept in files of their own. Like the counts stage, it keeps per
+    signal only whether and where it was entered: no exit and no R. The
+    study's own list and the counts report are not touched."""
+    manifest = st.read_manifest(data)
+    checked = earlier(out, "data", manifest)
+    if "failed_rows" not in checked:
+        raise TargetsError("the data report is from an older version: run fetch again")
+    earlier(out, "counts", manifest)
+    ticks = st.read_ticks(data)
+    stamp = header("band-signals", commit, manifest)
+    files: dict[str, str] = {}
+    not_made: dict[str, dict[str, int]] = {}
+    signals: list[Signal] = []
+    for coin in st.COINS:
+        path = out / "signals" / "bands" / f"{coin}.json"
+        stored = read_json(path, coin) if path.is_file() else {}
+        if {k: stored.get(k) for k in stamp} != stamp:  # resume: redo only if stale
+            say(f"band signals {coin}")
+            found, skipped = st.coin_signals(
+                st.Archive(data, coin), ticks[coin], say, bands=True
+            )
+            stored = stamp | {
+                "coin": coin,
+                "tick": st._text(ticks[coin]),
+                "not_made": dict(sorted(skipped.items())),
+                "signals": [signal.to_json() for signal in found],
+            }
+            write_json(path, stored)
+        files[coin] = sha256(path)
+        not_made[coin] = stored["not_made"]
+        signals += [Signal.from_json(item) for item in stored["signals"]]
+    bands: dict[str, Any] = {}
+    for name, above, up_to in st.BANDS:
+        inside = [s for s in signals if s.kind == f"band {name}"]
+        table = count_table([replace(s, kind="v1") for s in inside])
+        bands[name] = {
+            "costs_above_percent_of_risk": st._text(100 * above),
+            "costs_up_to_percent_of_risk": st._text(100 * up_to),
+            "windows": table,
+            "in_no_window": sum(not s.window for s in inside),
+        }
+    report = header("bands", commit, manifest) | {
+        "status": "OK",
+        "addendum_1": st.ADDENDUM_1,
+        "addendum_1_sha256": st.ADDENDUM_1_SHA256,
+        "note": ADDENDUM_NOTE,
+        "bands": bands,
+        "not_made": not_made,
+        "signal_files": files,
+    }
+    lines = [
+        f"# {st.STUDY_ID}: addendum 1, the cost-band signals (counts only)",
+        "",
+        f"_{st.LABEL}_",
+        "",
+        "## In plain words",
+        "",
+        "- These are setups v1 skips because costs are above 10% of the risk. "
+        "Every other v1 rule is unchanged. They are kept apart from the study's "
+        "list and never affect it.",
+        *[
+            f"- **Costs above {b['costs_above_percent_of_risk']}% and up to "
+            f"{b['costs_up_to_percent_of_risk']}% of risk:** "
+            f"{b['windows']['development']['created']:,} signals in the development "
+            f"window ({b['windows']['development']['triggered']:,} entered) and "
+            f"{b['windows']['sealed']['created']:,} in the sealed window "
+            f"({b['windows']['sealed']['triggered']:,} entered)."
+            for b in bands.values()
+        ],
+        "- No result of any trade was computed or kept in this step. " + ADDENDUM_NOTE,
+        "",
+    ]
+    for name, b in bands.items():
+        for window in st.WINDOWS:
+            for by in ("setup", "timeframe", "coin"):
+                found_rows = b["windows"][window]["by"][by]
+                lines += [
+                    f"## Band {name}%, {window} window, by {by}",
+                    "",
+                    f"| {by} | created | entered |",
+                    "|---|---|---|",
+                    *[
+                        f"| {key} | {row['created']:,} | {row['triggered']:,} |"
+                        for key, row in sorted(found_rows.items())
+                    ],
+                    "",
+                ]
+    lines += [
+        f"Code `{commit}`; data manifest `{report['manifest_sha256']}`; addendum 1 "
+        f"sha256 `{st.ADDENDUM_1_SHA256}`.",
+        "",
+    ]
+    write_report(out, "bands", report, "\n".join(lines))
+    return report
+
+
+def addendum(
+    data: Path,
+    out: Path,
+    window: str,
+    coins: Sequence[str],
+    main: Mapping[str, Sequence[Signal]],
+    created: int,
+    k: Decimal,
+    d: Mapping[str, str],
+    ticks: Mapping[str, Decimal],
+    limit: Any,
+    say: Say,
+) -> dict[str, Any]:
+    """Addendum 1 for one window: the study's triggered signals under both
+    cost models, and each cost band's signals under both. Run after ``k`` and
+    the percentile are fixed; nothing here feeds back into them."""
+    rows: list[Row] = []
+    bands: dict[str, list[Row]] = {name: [] for name, _, _ in st.BANDS}
+    made: dict[str, list[Signal]] = {name: [] for name, _, _ in st.BANDS}
+    for coin in coins:
+        say(f"{window} {coin}: addendum 1 (limit orders, cost bands)")
+        archive, tick = st.Archive(data, coin, last=limit), ticks[coin]
+
+        def both(signal: Signal) -> Row:
+            distance = Decimal(d[f"{signal.setup} {signal.timeframe}"])
+            return row_for(
+                archive, signal, rule_targets(signal, k, distance, tick), tick
+            )
+
+        rows += [both(signal) for signal in main[coin]]
+        for signal in band_signals(out, coin, window):
+            name = signal.kind.removeprefix("band ")
+            made[name].append(signal)
+            if signal.state == "TRIGGERED":
+                bands[name].append(both(signal))
+    return {
+        "note": ADDENDUM_NOTE,
+        "approved": st.ADDENDUM_1,
+        "sha256": st.ADDENDUM_1_SHA256,
+        "maker_fee_percent_per_side": st._text(100 * st.MAKER_FEE),
+        "trade_through_ticks": st.THROUGH_TICKS,
+        "k": str(k),
+        "study_list": model_figures(order(rows), created),
+        "bands": {
+            name: band_figures(order(bands[name]), made[name])
+            for name, _, _ in st.BANDS
+        },
+    }
+
+
+def addendum_markdown(found: Mapping[str, Any]) -> list[str]:
+    def spread(stat: Mapping[str, Any]) -> str:
+        if not stat.get("n"):
+            return "none"
+        low, high = stat["average_r_range"] or (None, None)
+        return f"{stat['average_r']}R ({show(low)} to {show(high)})"
+
+    def model_table(figures: Mapping[str, Any]) -> list[str]:
+        return [
+            "| rule | market orders: average R after costs (95% range) | wins | costs, "
+            "% of risk | limit orders: average R per filled trade (95% range) | per "
+            "signal, unfilled as zero | wins | costs, % of risk | filled |",
+            "|---" * 9 + "|",
+            *[
+                f"| {rule} | {spread(f['taker'])} | {show(f['taker'].get('win_percent'), '%')} | "
+                f"{show(f['taker']['average_cost_percent_of_risk'], '%')} | {spread(f['maker'])} | "
+                f"{show(f['maker']['average_r_per_signal_unfilled_as_zero'], 'R')} | "
+                f"{show(f['maker'].get('win_percent'), '%')} | "
+                f"{show(f['maker']['average_cost_percent_of_risk'], '%')} | {f['maker']['n']:,} |"
+                for rule, f in figures["rules"].items()
+            ],
+            "",
+        ]
+
+    def fills(figures: Mapping[str, Any]) -> str:
+        why = figures["not_filled"]
+        return (
+            f"{figures['triggered']:,} entered under market orders; the limit filled "
+            f"in {figures['filled']:,}. Not filled: {show(figures['not_filled_percent'], '%')} "
+            f"(ran without us {show(why['ran_without_us'], '%')}, cancelled "
+            f"{show(why['cancelled'], '%')}, expired {show(why['expired'], '%')})."
+        )
+
+    main = found["study_list"]
+    reach = main["reached_v1_target_under_taker_percent"]
+    lines = [
+        "## Addendum 1: limit orders and wider cost bands (information only)",
+        "",
+        f"{found['note']} Limit fills need a trade-through of {found['trade_through_ticks']} "
+        f"tick; maker fee {found['maker_fee_percent_per_side']}% a side (an assumption). "
+        "B and C use the k and percentile chosen under the approved market-order model.",
+        "",
+        "### (a) The study's signals with limit orders",
+        "",
+        f"{main['signals']:,} signals, {show(main['triggered_percent'], '%')} triggered. "
+        + fills(main),
+        "",
+        *model_table(main),
+        "**Were the missed trades the winners?** What the trades the limit missed "
+        "earned with market orders, beside the ones it filled:",
+        "",
+        "| rule | missed: average R with market orders (95% range) | wins | filled: "
+        "average R with market orders (95% range) | wins |",
+        "|---|---|---|---|---|",
+        *[
+            f"| {rule} | {spread(f['missed_under_taker'])} | "
+            f"{show(f['missed_under_taker'].get('win_percent'), '%')} | "
+            f"{spread(f['filled_under_taker'])} | "
+            f"{show(f['filled_under_taker'].get('win_percent'), '%')} |"
+            for rule, f in main["rules"].items()
+        ],
+        "",
+        f"Reached the v1 target with market orders: {show(reach['missed'], '%')} of the "
+        f"missed trades, {show(reach['filled'], '%')} of the filled ones.",
+        "",
+        "### (b) Signals v1 skips for cost, by band (kept apart from the study's list)",
+        "",
+        "Live, signals of all bands would compete for the one open slot; this does "
+        "not model that. Band signals have small stops, so one-minute noise weighs more.",
+        "",
+    ]
+    for name, band in found["bands"].items():
+        lines += [
+            f"#### Costs {name}% of risk",
+            "",
+            f"{band['signals']:,} signals. " + fills(band),
+            "",
+            *model_table(band),
+            "| setup and timeframe | rule | signals | market orders: average R (95% "
+            "range) | limit orders: average R per filled trade (95% range) | filled |",
+            "|---|---|---|---|---|---|",
+        ]
+        for where, cell in band["by_setup_and_timeframe"].items():
+            if cell.get("too_few"):
+                lines.append(f"| {where} | all | too few (n={cell['n']}) | | | |")
+                continue
+            lines += [
+                f"| {where} | {rule} | {cell['triggered']:,} | {spread(f['taker'])} | "
+                f"{spread(f['maker'])} | {f['maker']['n']:,} |"
+                for rule, f in cell["rules"].items()
+            ]
+        lines.append("")
+    return lines
+
+
 # ---- stage 2: development -----------------------------------------------------------
 
 
@@ -827,6 +1237,9 @@ def run_development(
     manifest = st.read_manifest(data)
     earlier(out, "data", manifest)
     counts = earlier(out, "counts", manifest)
+    bands = earlier(out, "bands", manifest)  # addendum 1: before any outcome is read
+    if bands.get("addendum_1_sha256") != st.ADDENDUM_1_SHA256:
+        raise TargetsError("the bands report was made under another addendum text")
     ticks = st.read_ticks(data)
     limit = st.utc(st.SEALED[0])
     coins = [coin for coin in st.COINS if coin != st.XAU]
@@ -892,6 +1305,24 @@ def run_development(
     best_c = choose([(n, st.mean([r.r(n) for r in rows])) for n in c_names])
     k = st.B_OPTIONS[b_names.index(best_b)]
     percent = st.C_OPTIONS[c_names.index(best_c)]
+    # Addendum 1, after the choice and with no part in it.
+    extra = addendum(
+        data,
+        out,
+        "development",
+        coins,
+        chosen,
+        sum(
+            s.kind == "v1" and s.window == "development"
+            for coin in coins
+            for s in load_signals(out, counts, coin)
+        ),
+        k,
+        {where: cell["d"] for where, cell in tables[percent].items()},
+        ticks,
+        limit,
+        say,
+    )
     head = header("development", commit, manifest)
     report = head | {
         "status": "OK",
@@ -905,6 +1336,8 @@ def run_development(
         "reach": reach_table(rows),
         "gaps_and_entries_past_target": side_notes(rows, names),
         "reach_note": "Descriptions of the development window ('in past data'); not a forecast.",
+        "bands_report_sha256": sha256(out / f"{PREFIX}-bands.json"),
+        "addendum_1": extra,
     }
     write_report(out, "development", report, development_markdown(report))
     return report
@@ -997,6 +1430,7 @@ def development_markdown(report: Mapping[str, Any]) -> str:
         "",
         *group_tables(report["tables"], ["v1", "A", b, c]),
         *notes_markdown(report["gaps_and_entries_past_target"]),
+        *addendum_markdown(report["addendum_1"]),
         f"## Reach table (in past data, {span('development')}; not a forecast)",
         "",
         "Share of entered signals where price reached the level before the stop and "
@@ -1050,6 +1484,7 @@ def run_freeze(data: Path, out: Path, commit: str) -> tuple[dict[str, Any], str]
         "development_report_sha256": sha256(out / f"{PREFIX}-development.json"),
         "counts_report_sha256": sha256(out / f"{PREFIX}-counts.json"),
         "seed": st.SEED,
+        "addendum_1_sha256": st.ADDENDUM_1_SHA256,
     }
     path = out / f"{PREFIX}-freeze.json"
     if path.is_file() and read_json(path, "the freeze record") != record:
@@ -1150,6 +1585,15 @@ def run_sealed(
         raise TargetsError("the code is not the commit that was frozen")
     if freeze["counts_report_sha256"] != sha256(out / f"{PREFIX}-counts.json"):
         raise TargetsError("the counts report changed after the freeze")
+    if freeze.get("addendum_1_sha256") != st.ADDENDUM_1_SHA256:
+        raise TargetsError("the freeze record does not carry addendum 1's hash")
+    development = earlier(out, "development", manifest)
+    if freeze["development_report_sha256"] != sha256(
+        out / f"{PREFIX}-development.json"
+    ):
+        raise TargetsError("the development report changed after the freeze")
+    if development["bands_report_sha256"] != sha256(out / f"{PREFIX}-bands.json"):
+        raise TargetsError("the bands report changed after the development stage")
     marker = out / MARKER
     try:
         with marker.open("x", encoding="utf-8") as handle:
@@ -1163,12 +1607,18 @@ def run_sealed(
     k, percent = Decimal(freeze["k"]), int(freeze["percentile"])
     rows: list[Row] = []
     extra: list[Row] = []
+    mine: dict[str, list[Signal]] = {}
+    created = 0
     for coin in st.COINS:
         say(f"sealed {coin}")
         archive, tick = st.Archive(data, coin), ticks[coin]
+        mine[coin] = []
         for signal in load_signals(out, counts, coin):
+            created += signal.kind == "v1" and signal.window == "sealed"
             if signal.window != "sealed" or signal.state != "TRIGGERED":
                 continue
+            if signal.kind == "v1":
+                mine[coin].append(signal)
             d = Decimal(freeze["d"][f"{signal.setup} {signal.timeframe}"])
             targets: dict[str, tuple[Decimal | None, Decimal | None]] = {
                 "B": (st.b_target(signal, k, tick), None),
@@ -1184,6 +1634,10 @@ def run_sealed(
         raise TargetsError("fewer sealed signals than the counts stage reported")
     names = ["v1", *st.RULES]
     verdicts = {rule: judge(rows, rule) for rule in st.RULES}
+    # Addendum 1, in the same single read; no verdict uses it.
+    more = addendum(
+        data, out, "sealed", st.COINS, mine, created, k, freeze["d"], ticks, None, say
+    )
     gold = [row for row in rows if row.signal.coin == st.XAU]
     head = header("sealed", commit, manifest)
     report = head | {
@@ -1208,6 +1662,7 @@ def run_sealed(
             name: measures(extra, name) for name in ("B", "C")
         },
         "ledger_note": "Not changed by this run. Rows A, B, C are added in a separate PR.",
+        "addendum_1": more,
     }
     write_report(out, "sealed", report, sealed_markdown(report))
     return report
@@ -1298,6 +1753,7 @@ def sealed_markdown(report: Mapping[str, Any]) -> str:
             cells.append(f"{found[rule]['average_d']}R ({show(low)} to {show(high)})")
         lines.append(f"| {setup} | {found['n']} | " + " | ".join(cells) + " |")
     lines += ["", *notes_markdown(report["gaps_and_entries_past_target"])]
+    lines += addendum_markdown(report["addendum_1"])
     lines += ["## For information", "", *group_tables(report["tables"], names)]
     lines += [
         "### XAUUSDT alone (no development data; tested with the other coins' choices)",

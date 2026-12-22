@@ -561,6 +561,11 @@ def prepared(tmp_path_factory: pytest.TempPathFactory, published) -> Path:
     return root
 
 
+def with_bands(data: Path, out: Path) -> dict[str, Any]:
+    """Addendum 1's bands stage, on a test's own copy."""
+    return run.run_bands(data, out, COMMIT)
+
+
 def copied(prepared: Path, tmp_path: Path) -> tuple[Path, Path]:
     shutil.copytree(prepared, tmp_path / "copy")
     return tmp_path / "copy" / "data", tmp_path / "copy" / "out"
@@ -1492,6 +1497,435 @@ def test_what_still_stops_the_study_and_a_list_that_does_not_match(
         run.run_counts(root / "data", out, COMMIT)
 
 
+# ---- addendum 1: limit orders and cost bands (information only) -----------------------
+
+TICK = D("0.01")
+WAIT = (101.5, 101.8, 101.2, 101.5)  # SYNTHETIC: above the limit, below the target
+
+
+def limit_entry(
+    *rows: Sequence[Any], side: str = "LONG", **change: Any
+) -> tuple[str, Any]:
+    """SYNTHETIC minutes after v1's trigger minute (entry 101, stop 99, target 105)."""
+    shown = [ENTRY, *rows] if side == "LONG" else flip([ENTRY, *rows])
+    return st.maker_entry(sig(side, **change), minutes(*shown), TICK)
+
+
+def test_the_addendum_is_pinned_and_its_numbers_are_its_numbers() -> None:
+    text = (REPO / st.PROTOCOL_PATH).read_text("utf-8")
+    assert st.addendum_sha256(text) == st.ADDENDUM_1_SHA256
+    begin, end = st.ADDENDUM_1_MARKS
+    block = text.split(begin)[1].split(end)[0]
+    assert block.startswith("<!-- claude-question:signal-targets-addendum-1 -->")
+    for words in (
+        "at or below `E` − 1† tick",
+        "inside the same 4-candle† window",
+        "beyond the target by at least 1† tick",
+        "| Maker (entry, targets) | 0.02†% fee, no slippage, every coin |",
+        "**above 10% and up to 20%†**, and **above 20% and up to 30%†**",
+        "at least 30† signals",
+        "**No counted trial and no ledger row.**",
+    ):
+        assert words in block, words
+    assert (st.MAKER_FEE, st.THROUGH_TICKS, st.BAND_CELL_MIN) == (D("0.0002"), 1, 30)
+    assert st.BANDS == (
+        ("10-20", D("0.10"), D("0.20")),
+        ("20-30", D("0.20"), D("0.30")),
+    )
+    # A changed addendum is refused even if the file's own hash were re-pinned.
+    with pytest.raises(st.TargetsError, match="addendum 1 is not in the protocol file"):
+        st.addendum_sha256(text.replace(begin, ""))
+    assert st.addendum_sha256(text.replace("0.02†%", "0.01†%")) != st.ADDENDUM_1_SHA256
+
+
+def test_the_limit_fills_only_on_a_trade_through_after_the_trigger_minute() -> None:
+    # One tick through the entry price: filled, in that minute.
+    assert limit_entry((101.5, 101.8, 100.99, 101.5)) == ("FILLED", T0 + 2 * M)
+    assert limit_entry(WAIT, WAIT, (101.5, 101.8, 100.5, 101.2)) == (
+        "FILLED",
+        T0 + 4 * M,
+    )
+    # A touch of the entry price alone does not fill.
+    touches = [(101.5, 101.8, 101, 101.5)] * 70
+    assert limit_entry(*touches) == ("EXPIRED", None)
+    # The trigger minute itself never fills, even though it trades through.
+    assert st.maker_entry(
+        sig(), minutes((101, 101.5, 100.5, 101), *[WAIT] * 70), TICK
+    ) == ("EXPIRED", None)
+    # The short mirror.
+    assert limit_entry((101.5, 101.8, 100.99, 101.5), side="SHORT") == (
+        "FILLED",
+        T0 + 2 * M,
+    )
+    assert limit_entry(*touches, side="SHORT") == ("EXPIRED", None)
+
+
+def test_the_limit_must_fill_inside_v1s_four_candle_window() -> None:
+    # 15m: the window closes an hour after the signal; the trigger minute is T0 + 1.
+    through = (101.5, 101.8, 100.9, 101.5)
+    assert limit_entry(*[WAIT] * 57, through) == ("FILLED", T0 + 59 * M)
+    assert limit_entry(*[WAIT] * 58, through) == ("EXPIRED", None)
+    # A minute that was not published is skipped; the window is by the clock.
+    path = without(minutes(ENTRY, *[WAIT] * 57, through, through), 59)
+    assert st.maker_entry(sig(), path, TICK) == ("EXPIRED", None)
+    with pytest.raises(st.TargetsError, match="only a triggered signal"):
+        st.maker_entry(sig(state="CANCELLED", entry_at=None, fill=None), [], TICK)
+
+
+def test_price_at_the_target_before_the_fill_ran_without_us() -> None:
+    # The minute opens at or beyond the v1 target: the open is known to come first.
+    assert limit_entry((105, 106, 100.5, 105)) == ("RAN_WITHOUT_US", None)
+    # It reaches the target without trading through the limit.
+    assert limit_entry(WAIT, (101.5, 105, 101.2, 104)) == ("RAN_WITHOUT_US", None)
+    # It opens below the target and trades through the limit: the fill (the
+    # target reached in that minute earns nothing: only the stop can be hit).
+    assert limit_entry((101.5, 106, 100.9, 105)) == ("FILLED", T0 + 2 * M)
+    # In the trigger minute: the target reached, or the stop touched.
+    ran = st.maker_entry(
+        sig(), minutes((101, 105, 100.5, 104), (104, 104, 100, 101)), TICK
+    )
+    assert ran == ("RAN_WITHOUT_US", None)
+    stopped = st.maker_entry(
+        sig(), minutes((101, 101.5, 99, 100), (100, 101, 99.5, 100.5)), TICK
+    )
+    assert stopped == ("CANCELLED", None)
+    # A timeframe candle closed through the level before the fill: cancelled.
+    # SYNTHETIC: a cancel level just above the limit, so no trade-through comes first.
+    low_close = (100.998, 101.5, 100.995, 100.996)
+    rows = [WAIT] * 12 + [low_close] + [WAIT] * 5
+    assert limit_entry(*rows, cancel_price=D("100.997")) == ("CANCELLED", None)
+    assert limit_entry(*rows) == (
+        "EXPIRED",
+        None,
+    )  # v1's level (98.5) was not closed through
+
+
+def test_limit_targets_fill_only_on_a_trade_through_and_pay_the_maker_fee() -> None:
+    signal = sig()  # filled at 101, risk 2, taker side 0.10 %
+    touch = minutes(ENTRY, (101.5, 105, 101.5, 104), (104, 105.01, 103, 105))
+    # Market-order model: the touch at 105 is the exit.
+    taker = st.walk(signal, touch, D(105))
+    assert (taker.exit_at, taker.parts) == (T0 + 2 * M, ((D(1), D(105)),))
+    # Limit model: the touch does not fill; one tick through does, at the target.
+    maker = st.walk(signal, touch, D(105), None, TICK)
+    assert (maker.exit_at, maker.parts, maker.reason) == (
+        T0 + 3 * M,
+        ((D(1), D(105)),),
+        "TARGET",
+    )
+    # Costs: 0.02 % on the entry and on the target fill; no slippage.
+    assert maker.cost_share(signal, maker=True) == D("0.0002") * (101 + 105) / 2
+    assert maker.r_maker(signal) == (4 - D("0.0002") * 206) / 2
+    assert taker.cost_share(signal) == D("0.001") * 206 / 2
+    assert taker.r_after_costs(signal) == 2 - taker.cost_share(signal)
+    assert maker.r_maker(signal) - taker.r_after_costs(signal) == D("0.0008") * 206 / 2
+    # A stop is a market order with v1's slippage, in both models.
+    stopped = st.walk(
+        signal, minutes(ENTRY, (101, 101.5, 98.5, 99)), D(105), None, TICK
+    )
+    assert (
+        stopped.cost_share(signal, maker=True)
+        == (D("0.0002") * 101 + D("0.001") * 99) / 2
+    )
+    assert stopped.r_maker(signal) == -1 - stopped.cost_share(signal, maker=True)
+    # Rule A: the first target is a limit too; the stop moved to entry is a market order.
+    path = minutes(
+        ENTRY,
+        (101.5, 102, 101.5, 102),
+        (102, 102.01, 101.5, 102),
+        (102, 102.5, 101, 101.5),
+    )
+    half = st.walk(signal, path, D(105), D(102), TICK)
+    assert half.parts == (HALF, (D("0.5"), D(101))) and half.exit_at == T0 + 4 * M
+    assert (
+        half.cost_share(signal, maker=True)
+        == (D("0.0002") * 101 + D("0.0002") * 51 + D("0.001") * D("50.5")) / 2
+    )
+    assert st.walk(signal, path, D(105), D(102)).exit_at == T0 + 4 * M
+    assert st.walk(signal, path[:3] + path[3:], D(105), D(102)).half_closed
+    # A time exit is a market order.
+    calm = [(101.5, 101.8, 101.2, 101.5)] * (24 * 15 - 1)
+    timed = st.walk(
+        signal, minutes(ENTRY, *calm, (101.7, 101.9, 101.6, 101.8)), D(105), None, TICK
+    )
+    assert timed.reason == "TIME_EXIT"
+    assert (
+        timed.cost_share(signal, maker=True)
+        == (D("0.0002") * 101 + D("0.001") * D("101.7")) / 2
+    )
+
+
+def test_one_signal_under_both_models_and_the_missed_trades() -> None:
+    targets = run.rule_targets(sig(), D("1.0"), D("1.5"), TICK)  # B: 103, C: 104
+    assert targets == {
+        "v1": (D(105), None),
+        "A": (D(105), D(103)),
+        "B": (D(103), None),
+        "C": (D(104), None),
+    }
+    # SYNTHETIC: price comes back through the entry, then runs through 105.
+    back = minutes(
+        ENTRY,
+        WAIT,
+        (101.5, 101.8, 100.9, 101.2),
+        (101.2, 104.5, 101.1, 104),
+        (104, 106, 103.5, 105.5),
+    )
+    filled = run.row_for(Minutes(back), sig(), targets, TICK)
+    assert (
+        filled.maker.status == "FILLED" and filled.maker.signal.entry_at == T0 + 3 * M
+    )
+    assert filled.maker.signal.fill == D(101)
+    assert filled.maker.walks["B"].exit_at == T0 + 4 * M  # 104.5 trades through 103
+    assert filled.maker.walks["C"].exit_at == T0 + 4 * M
+    assert filled.maker.walks["v1"].exit_at == T0 + 5 * M  # 106 trades through 105
+    assert filled.maker.r("v1") == (4 - D("0.0002") * 206) / 2
+    assert filled.walks["v1"].exit_at == T0 + 5 * M and filled.maker.r("v1") > filled.r(
+        "v1"
+    )
+    # SYNTHETIC: price runs straight to the target and never comes back.
+    away = minutes(ENTRY, (101.5, 103.5, 101.4, 103), (103, 105.5, 102.8, 105))
+    missed = run.row_for(Minutes(away), sig(), targets, TICK)
+    assert (missed.maker.status, missed.maker.walks) == ("RAN_WITHOUT_US", None)
+    assert missed.walks["v1"].reason == "TARGET"  # the market-order trade won
+    # Without a tick the limit model is not run, and the figures say so.
+    assert run.row_for(Minutes(back), sig(), targets).maker is None
+    with pytest.raises(st.TargetsError, match="limit-order model was not run"):
+        run.model_figures([run.row_for(Minutes(back), sig(), targets)])
+    figures = run.model_figures([filled, missed], created=4)
+    assert (figures["signals"], figures["triggered_percent"], figures["triggered"]) == (
+        4,
+        "50.0",
+        2,
+    )
+    assert (figures["filled"], figures["not_filled_percent"]) == (1, "50.0")
+    assert figures["not_filled"] == {
+        "ran_without_us": "50.0",
+        "cancelled": "0.0",
+        "expired": "0.0",
+    }
+    v1 = figures["rules"]["v1"]
+    assert v1["maker"]["n"] == 1 and v1["maker"]["average_r"] == run.num(
+        filled.maker.r("v1")
+    )
+    assert v1["maker"]["average_r_per_signal_unfilled_as_zero"] == run.num(
+        filled.maker.r("v1") / 2
+    )
+    assert v1["taker"]["n"] == 2 and v1["taker"]["win_percent"] == "100.0"
+    assert (
+        v1["taker"]["average_cost_percent_of_risk"] == "10.3"
+    )  # 0.10 % x (101 + 105) / 2
+    assert v1["maker"]["average_cost_percent_of_risk"] == "2.1"
+    # The missed trade beside the filled one, under market orders.
+    assert v1["missed_under_taker"]["average_r"] == run.num(missed.r("v1"))
+    assert v1["filled_under_taker"]["average_r"] == run.num(filled.r("v1"))
+    assert figures["reached_v1_target_under_taker_percent"] == {
+        "missed": "100.0",
+        "filled": "100.0",
+    }
+    assert set(figures["rules"]) == {"v1", "A", "B", "C"}
+    assert run.model_figures([], created=0)["rules"]["v1"]["maker"] == {
+        "n": 0,
+        "average_r_per_signal_unfilled_as_zero": None,
+        "average_cost_percent_of_risk": None,
+    }
+    words = "\n".join(
+        run.addendum_markdown(
+            {
+                "note": run.ADDENDUM_NOTE,
+                "trade_through_ticks": 1,
+                "maker_fee_percent_per_side": "0.02",
+                "study_list": figures,
+                "bands": {},
+            }
+        )
+    )
+    assert (
+        "Not filled: 50.0% (ran without us 50.0%, cancelled 0.0%, expired 0.0%)"
+        in words
+    )
+
+
+def test_cost_bands_at_their_limits_and_v1s_cap_is_always_put_back() -> None:
+    assert [
+        st.band_of(D(x)) for x in ("0.10", "0.1001", "0.20", "0.2001", "0.30", "0.3001")
+    ] == [
+        None,
+        "10-20",
+        "10-20",
+        "20-30",
+        "20-30",
+        None,
+    ]
+    assert rules.T["cost_share_max"] == D("0.10")
+    with st.wider_cost_cap():
+        assert rules.T["cost_share_max"] == D("0.30")
+    assert rules.T["cost_share_max"] == D("0.10")
+    with pytest.raises(RuntimeError), st.wider_cost_cap():
+        raise RuntimeError("SYNTHETIC")
+    assert rules.T["cost_share_max"] == D("0.10")
+
+
+def band_market() -> dict[str, list[Bar]]:
+    """SYNTHETIC ``market()`` whose two sweeps have small stops, so v1 skips
+    both for cost: the first has costs of 11.5 % of risk, the second (with a
+    nearer prior-day high, and a retest after its trigger) 21.2 %."""
+    bars = dict(market())
+    hourly = list(bars["1h"])
+    first, second = ((noon - H - START) // H for noon in SWEEPS)
+    hourly[first] = replace(hourly[first], low=D("99.8"))
+    hourly[second] = replace(
+        hourly[second],
+        open=D("100.5"),
+        high=D("100.5"),
+        low=D("99.95"),
+        close=D("100.4"),
+    )
+    bars["1h"] = hourly
+    day = SWEEPS[1].replace(hour=0) - timedelta(days=1)
+    special = {
+        SWEEPS[1] + M: bar(
+            100.4, 100.6, 100.3, 100.45, SWEEPS[1] + M, 10
+        ),  # v1's trigger
+        SWEEPS[1] + 2 * M: bar(
+            100.45, 100.6, 100.2, 100.5, SWEEPS[1] + 2 * M, 10
+        ),  # the retest
+    }
+    bars["1m"] = [
+        special.get(b.open_time)
+        or (
+            replace(b, open=D(102), high=D("103.5"), close=D(102))
+            if day <= b.open_time < day + timedelta(days=1)
+            else b
+        )
+        for b in bars["1m"]
+    ]
+    return bars
+
+
+@pytest.fixture(scope="module")
+def banded(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict, dict]:
+    """The SYNTHETIC band market fetched, counted and its band signals built once."""
+    root = tmp_path_factory.mktemp("banded")
+    with pytest.MonkeyPatch.context() as patch:
+        shrink(patch)
+        patch.setattr(st, "MIN_TRIGGERED", 0)
+        data, out = root / "data", root / "out"
+        run.run_fetch(
+            data, out, COMMIT, served_market(band_market()).get, lambda: TICKS
+        )
+        counts = run.run_counts(data, out, COMMIT)
+        bands = run.run_bands(data, out, COMMIT)
+    return root, counts, bands
+
+
+def test_band_signals_are_v1_plans_kept_apart_from_the_studys_list(
+    small, banded
+) -> None:
+    root, counts, bands = banded
+    # v1 skips both sweeps for cost: neither is in the study's list.
+    assert counts["not_made"]["BTCUSDT"]["COST_OVER_LIMIT"] == 2
+    main = run.load_signals(root / "out", counts, "BTCUSDT")
+    assert not [s for s in main if s.timeframe == "1h" and s.kind == "v1"]
+    assert not [s for s in main if s.kind.startswith("band")]
+    first = run.band_signals(root / "out", "BTCUSDT", "development")
+    second = run.band_signals(root / "out", "BTCUSDT", "sealed")
+    (a,), (b,) = first, second
+    assert (a.kind, a.setup, a.side, a.closed_at) == ("band 10-20", "S2", "LONG", T0)
+    assert (a.entry, a.stop, a.target) == (D(101), D("99.6"), D("107.72"))
+    assert D("0.10") < a.round_trip / (a.risk / a.entry) <= D("0.20")
+    assert (b.kind, b.closed_at, b.state) == ("band 20-30", SWEEPS[1], "TRIGGERED")
+    assert (b.entry, b.stop, b.target) == (D("100.5"), D("99.74"), D("102.48"))
+    assert D("0.20") < b.round_trip / (b.risk / b.entry) <= D("0.30")
+    # Every other v1 rule held: the target is between 1.5R and 5R.
+    for s in (a, b):
+        assert D("1.5") <= (s.target - s.entry) / s.risk <= 5
+    assert rules.T["cost_share_max"] == D("0.10")
+    # The report: counts only, no result of any trade.
+    assert bands["bands"]["10-20"]["windows"]["development"]["created"] == 1
+    assert bands["bands"]["10-20"]["windows"]["sealed"]["created"] == 0
+    assert bands["bands"]["20-30"]["windows"]["sealed"] == {
+        "created": 1,
+        "triggered": 1,
+        "by": {
+            "setup": {"S2": {"created": 1, "triggered": 1}},
+            "timeframe": {"1h": {"created": 1, "triggered": 1}},
+            "coin": {"BTCUSDT": {"created": 1, "triggered": 1}},
+            "year": {"2026": {"created": 1, "triggered": 1}},
+        },
+    }
+    stored = (root / "out" / "signals" / "bands" / "BTCUSDT.json").read_text("utf-8")
+    words = (root / "out" / "signal-targets-bands.md").read_text("utf-8")
+    for word in ("net_r", "gross_r", '"TARGET"', "TIME_EXIT", "average"):
+        assert word not in stored + words, word
+    assert "**Costs above 20% and up to 30% of risk:**" in words
+    assert "kept apart from the study's" in words
+
+
+def test_a_band_signal_is_tracked_under_both_models(small, banded) -> None:
+    root, _, _ = banded
+    archive = st.Archive(root / "data", "BTCUSDT")
+    (wide,) = run.band_signals(root / "out", "BTCUSDT", "development")
+    (tight,) = run.band_signals(root / "out", "BTCUSDT", "sealed")
+    d = {f"{s} {t}": "1.5" for s in rules.SETUPS for t in rules.TIMEFRAMES}
+
+    def both(signal: st.Signal) -> run.Row:
+        targets = run.rule_targets(
+            signal, D("2.0"), D(d[f"{signal.setup} {signal.timeframe}"]), TICK
+        )
+        return run.row_for(
+            archive, signal, targets, TICK
+        )  # v1's tracker is checked inside
+
+    one, two = both(wide), both(tight)
+    # The first: the trigger minute itself runs to the target; the limit never rests.
+    assert one.maker.status == "RAN_WITHOUT_US" and one.walks["v1"].reason == "TARGET"
+    # The second: triggered at 12:01, the limit filled at 12:02 at the entry price.
+    assert (tight.entry_at, tight.fill) == (SWEEPS[1] + M, D("100.5"))
+    assert (two.maker.status, two.maker.signal.entry_at) == (
+        "FILLED",
+        SWEEPS[1] + 2 * M,
+    )
+    assert two.maker.walks["v1"].parts == ((D(1), D("102.48")),)
+    # Same prices in both models here; only the costs differ.
+    assert two.walks["v1"].parts == two.maker.walks["v1"].parts
+    assert (
+        two.walks["v1"].cost_share(tight)
+        == D("0.0008") * (D("100.5") + D("102.48")) / tight.risk
+    )
+    assert (
+        two.maker.walks["v1"].cost_share(tight, maker=True)
+        == D("0.0002") * (D("100.5") + D("102.48")) / tight.risk
+    )
+    assert round(two.maker.r("v1") - two.r("v1"), 20) == round(
+        D("0.0006") * (D("100.5") + D("102.48")) / tight.risk, 20
+    )
+    figures = run.band_figures([two], [tight])
+    assert (figures["signals"], figures["triggered"], figures["filled"]) == (1, 1, 1)
+    assert figures["rules"]["v1"]["taker"]["average_cost_percent_of_risk"] == "21.4"
+    assert figures["rules"]["v1"]["maker"]["average_cost_percent_of_risk"] == "5.3"
+    # A cell with fewer than 30 signals reads "too few".
+    assert figures["by_setup_and_timeframe"]["S2 1h"] == {"n": 1, "too_few": True}
+    many = run.band_figures([two] * 30, [tight] * 30)
+    assert many["by_setup_and_timeframe"]["S2 1h"]["rules"]["v1"]["maker"]["n"] == 30
+    assert many["by_setup_and_timeframe"]["S1 15m"] == {"n": 0, "too_few": True}
+    words = "\n".join(
+        run.addendum_markdown(
+            {
+                "note": run.ADDENDUM_NOTE,
+                "trade_through_ticks": 1,
+                "maker_fee_percent_per_side": "0.02",
+                "study_list": run.model_figures([], 0),
+                "bands": {"20-30": figures},
+            }
+        )
+    )
+    assert (
+        "#### Costs 20-30% of risk" in words
+        and "| S2 1h | all | too few (n=1) |" in words
+    )
+
+
 # ---- the stages -----------------------------------------------------------------------
 
 
@@ -1532,6 +1966,20 @@ def test_the_stages_run_in_order_and_the_sealed_test_is_read_once(
     assert "the study goes on" in (out / "signal-targets-counts.md").read_text("utf-8")
     # Run again: the stored list is reused, byte for byte.
     assert run.run_counts(data, out, COMMIT)["signal_files"] == counts["signal_files"]
+
+    # Addendum 1: the band signals come first; development refuses without them.
+    with pytest.raises(st.TargetsError, match="bands report"):
+        run.run_development(data, out, COMMIT)
+    before = {p.name: p.read_bytes() for p in (out / "signals").glob("*.json")}
+    bands = with_bands(data, out)
+    assert (
+        bands["status"] == "OK" and bands["addendum_1_sha256"] == st.ADDENDUM_1_SHA256
+    )
+    assert set(bands["bands"]) == {"10-20", "20-30"}
+    # The study's own signal files and counts report are not touched by it.
+    assert {p.name: p.read_bytes() for p in (out / "signals").glob("*.json")} == before
+    assert run.run_counts(data, out, COMMIT)["signal_files"] == counts["signal_files"]
+    assert (out / "signals" / "bands" / "BTCUSDT.json").is_file()
 
     # Step 2: development, with no candle of the sealed window.
     read: list[datetime] = []
@@ -1587,6 +2035,31 @@ def test_the_stages_run_in_order_and_the_sealed_test_is_read_once(
     assert "This is not a verdict" in words and "in past data" in words
     assert "too few (n=" in words
 
+    # Addendum 1 is in the report, after the choice and with no part in it.
+    extra = development["addendum_1"]
+    assert extra["sha256"] == st.ADDENDUM_1_SHA256 and extra["k"] == str(best)
+    assert (extra["maker_fee_percent_per_side"], extra["trade_through_ticks"]) == (
+        "0.02",
+        1,
+    )
+    study = extra["study_list"]
+    assert study["triggered"] == n and set(study["rules"]) == {"v1", "A", "B", "C"}
+    # The market-order figures in it are the study's own.
+    assert (
+        study["rules"]["v1"]["taker"]["average_r"]
+        == development["rules"]["v1"]["average_r"]
+    )
+    assert (
+        study["rules"]["B"]["taker"]["average_r"]
+        == (development["rules"][run.b_name(best)]["average_r"])
+    )
+    assert study["filled"] + round(D(study["not_filled_percent"]) * n / 100) == n
+    assert set(extra["bands"]) == {"10-20", "20-30"}
+    assert (
+        "## Addendum 1: limit orders and wider cost bands (information only)" in words
+    )
+    assert "Were the missed trades the winners?" in words
+
     # Step 3: freeze. Step 4 needs it, the posted sha256 and the same commit.
     with pytest.raises(st.TargetsError, match="freeze"):
         run.run_sealed(data, out, COMMIT, "0" * 64)
@@ -1603,7 +2076,15 @@ def test_the_stages_run_in_order_and_the_sealed_test_is_read_once(
     assert set(record["d"]) == {
         f"{s} {t}" for s in rules.SETUPS for t in rules.TIMEFRAMES
     }
+    assert record["addendum_1_sha256"] == st.ADDENDUM_1_SHA256  # carried in the freeze
     assert run.run_freeze(data, out, COMMIT)[1] == posted  # the same record again
+    # A freeze record without the addendum's hash is refused by the sealed stage.
+    frozen = (out / "signal-targets-freeze.json").read_bytes()
+    older = {k: v for k, v in record.items() if k != "addendum_1_sha256"}
+    older_sha = run.write_json(out / "signal-targets-freeze.json", older)
+    with pytest.raises(st.TargetsError, match="does not carry addendum 1's hash"):
+        run.run_sealed(data, out, COMMIT, older_sha)
+    (out / "signal-targets-freeze.json").write_bytes(frozen)
     with pytest.raises(st.TargetsError, match="different freeze record"):
         run.run_freeze(data, out, "b" * 40)
     with pytest.raises(st.TargetsError, match="not the one whose sha256 was posted"):
@@ -1620,6 +2101,15 @@ def test_the_stages_run_in_order_and_the_sealed_test_is_read_once(
         assert found["verdict"] in ("BETTER", "NOT_WORSE", "NOT_SHOWN"), rule
         assert found["signals"] == sealed["signals"]
     assert "Not changed by this run" in sealed["ledger_note"]
+    # Addendum 1 in the same single read; the verdicts do not use it.
+    more = sealed["addendum_1"]
+    assert more["study_list"]["triggered"] == sealed["signals"]
+    assert (
+        more["study_list"]["rules"]["v1"]["taker"]["average_r"]
+        == sealed["rules"]["v1"]["average_r"]
+    )
+    assert set(more["bands"]) == {"10-20", "20-30"} and more["k"] == sealed["k"]
+    assert "addendum" not in json.dumps(sealed["verdicts"]).lower()
     assert set(sealed["gaps_and_entries_past_target"]["entry_past_target"]) == {
         "A",
         "B",
