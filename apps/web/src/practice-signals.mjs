@@ -54,6 +54,7 @@ export function loadPractice(storage) {
     account: positive(r.account, DEFAULT_PRACTICE.account, 1e12),
     risk: positive(r.risk, DEFAULT_PRACTICE.risk, 100),
     levels: r.levels !== false,
+    profile: r.profile === true,
     leverage: ["1", "2", "3"].includes(r.leverage) ? r.leverage : DEFAULT_PRACTICE.leverage,
     maintenance: decimal(r.maintenance) && Number(r.maintenance) > 0 && Number(r.maintenance) < 100 ? r.maintenance : "",
     filter: {
