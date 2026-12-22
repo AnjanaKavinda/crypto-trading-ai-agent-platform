@@ -115,5 +115,5 @@ export function resultsByGroup(items, groups) {
   };
   const grouped = closed.filter((item) => groups.has(item.signal_id));
   const single = closed.filter((item) => !groups.has(item.signal_id));
-  return `Results by group (closed signals in this list, after costs; information only): ${part("single", single)} · ${part("grouped", grouped)}`;
+  return `Results by group (closed signals loaded, all coins, after costs; information only): ${part("single", single)} · ${part("grouped", grouped)}`;
 }

@@ -75,7 +75,7 @@ const ITEMS = [
 ];
 const PARTS = { level: { points: 2, max: 2, reason: "SYNTHETIC level reason" }, order_flow: { points: 2, max: 2, reason: "SYNTHETIC order-flow reason" }, trend: { points: 0, max: 1, reason: "SYNTHETIC trend reason" }, costs: { points: 1, max: 1, reason: "SYNTHETIC costs reason" }, event_risk: { points: 1, max: 1, reason: "SYNTHETIC event reason" } };
 function listBody({ engineOff = false, items = ITEMS } = {}) {
-  return { notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1", coins: ["BTCUSDT", "ETHUSDT"], engine: { disabled_reason: engineOff ? "PRACTICE_SIGNALS_NOT_ENABLED" : null, status: "RUNNING", updated_at: iso(START + 119 * H) }, s4_status: "AVAILABLE", complete: true, items };
+  return { notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1", coins: items === ITEMS ? ["BTCUSDT", "ETHUSDT"] : [...new Set(items.map((entry) => entry.coin))], engine: { disabled_reason: engineOff ? "PRACTICE_SIGNALS_NOT_ENABLED" : null, status: "RUNNING", updated_at: iso(START + 119 * H) }, s4_status: "AVAILABLE", complete: true, items };
 }
 function detailBody(id, risk, items = ITEMS) {
   const base = items.find((entry) => entry.signal_id === id);
@@ -99,7 +99,7 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
   page.setDefaultTimeout(15_000);
   const errors = [];
   const requests = [];
-  const control = { failReads: false };
+  const control = { failReads: false, failAll: false };
   if (clock !== null) await page.clock.install({ time: clock });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(([chosen, mode, prefs, stored, tf]) => {
@@ -124,7 +124,10 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
       if (url.pathname.endsWith("/watching")) return json(WATCHING);
       const id = url.pathname.split("/").at(-1);
       if (id.length === 36) return json(detailBody(id, url.searchParams.get("risk_percent"), items));
-      return json(listBody({ engineOff: practice === "engine-off", items }));
+      // The API filters by coin (SYNTHETIC stand-in for the server-side filter).
+      const coin = url.searchParams.get("coin");
+      if (control.failAll && !coin) return json({ code: "SYNTHETIC_UNAVAILABLE", detail: "SYNTHETIC: unfiltered read failed" }, 503);
+      return json(listBody({ engineOff: practice === "engine-off", items: coin ? items.filter((entry) => entry.coin === coin) : items }));
     }
     if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
     if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
@@ -456,7 +459,38 @@ test("signal groups and conflicts: a 'Group / conflict' line on each card, the a
 
     await page.waitForSelector(".ps-record-groups");
     assert.equal(await page.locator(".ps-record-groups").textContent(),
-      "Results by group (closed signals in this list, after costs; information only): single 1, avg 1.95 R (too few to judge) · grouped 1, avg -1.09 R (too few to judge)");
+      "Results by group (closed signals loaded, all coins, after costs; information only): single 1, avg 1.95 R (too few to judge) · grouped 1, avg -1.09 R (too few to judge)");
+    assert.deepEqual(requests.filter((r) => r.method !== "GET"), [], "display only: nothing written");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("signal groups and conflicts: a coin filter never hides a real group or conflict (counted from an unfiltered read); if that read fails, none are marked and the panel says so (SYNTHETIC)", async () => {
+  const { page, errors, requests, control } = await openDesk({ items: GROUP_ITEMS });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector(`.ps-card[data-signal-id="${G(3)}"]`);
+    await page.selectOption('#practice-signals [data-filter="coin"]', "SOLUSDT");
+    await page.waitForFunction(() => [...document.querySelectorAll(".ps-card")].every((c) => /SOLUSDT/.test(c.textContent)));
+    await page.waitForSelector(".ps-card-group");
+    const tags = await page.$$eval(".ps-card", (cards) => Object.fromEntries(cards.map((c) => [c.dataset.signalId, c.querySelector(".ps-card-group")?.textContent])));
+    assert.deepEqual(tags, { [G(3)]: "Group / conflict: group of 3 · conflict", [G(4)]: "Group / conflict: conflict" }, "SOL is still in its group of 3 with BTC and ETH");
+    await page.click(`.ps-card[data-signal-id="${G(3)}"]`);
+    await page.waitForSelector('.ps-detail [data-note="group"]');
+    assert.match(await page.locator('.ps-detail [data-note="group"]').textContent(), /3 LONG signals fired on the same 4h candle \(22 Dec 05:30 Colombo\): BTC, ETH, SOL\./);
+    const lists = requests.filter((r) => r.method === "GET" && r.path === "/api/research/practice-signals");
+    assert.ok(lists.some((r) => /coin=SOLUSDT/.test(r.query)) && lists.some((r) => !/coin=/.test(r.query)), "the filtered list and one unfiltered read");
+    // The unfiltered read fails: nothing is marked from the filtered list alone; the reason is shown.
+    await page.selectOption('#practice-signals [data-filter="coin"]', "");
+    await page.waitForFunction(() => [...document.querySelectorAll(".ps-card")].some((c) => !/SOLUSDT/.test(c.textContent)));
+    control.failAll = true;
+    await page.selectOption('#practice-signals [data-filter="coin"]', "SOLUSDT");
+    await page.waitForFunction(() => [...document.querySelectorAll(".ps-card")].every((c) => /SOLUSDT/.test(c.textContent)));
+    await page.waitForSelector('[data-state="groups-unchecked"]');
+    assert.match(await page.locator('[data-state="groups-unchecked"]').textContent(), /could not be checked across all signals .*none are marked/);
+    assert.deepEqual(await page.$$eval(".ps-card-group", (n) => [...new Set(n.map((x) => x.textContent))]), ["Group / conflict: —"]);
     assert.deepEqual(requests.filter((r) => r.method !== "GET"), [], "display only: nothing written");
     assert.deepEqual(errors, []);
   } finally {

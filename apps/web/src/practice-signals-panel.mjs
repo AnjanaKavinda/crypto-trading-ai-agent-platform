@@ -5,7 +5,7 @@
 // only from an explicit Follow / Paper only / Skip click. Never an order.
 import {
   CHOICES, PART_NAMES, PRACTICE_SETUPS, PRACTICE_TIMEFRAMES, ago, chartCoverage, contextCandles, decimal, engineNote, isActive, isS4, labelTone,
-  listItems, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
+  listItems, listQuery, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
 } from "./practice-signals.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 import { readFutures } from "./futures-data.mjs";
@@ -65,10 +65,14 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // A served UTC time shown in Colombo time, the exact UTC in its tooltip.
   const when = (iso) => el("span", localTime(iso, now()) ?? "—", null, { title: utcTitle(iso) });
   const save = (next) => { settings = next; savePractice(storage, settings); };
-  // #516 signal groups and conflicts (display only), worked out from the list read.
+  // #516 signal groups and conflicts (display only), counted from all loaded signals:
+  // when the list is filtered (the API filters coin, timeframe, stars, setup), from an
+  // unfiltered read, so a filter never hides a real group or conflict.
   let grouped = { body: undefined, groups: new Map(), conflicts: new Map() };
+  const groupSource = () => (filtered() ? state.allBody : state.body);
   const grouping = () => {
-    if (grouped.body !== state.body) grouped = { body: state.body, groups: signalGroups(state.body?.items), conflicts: signalConflicts(state.body?.items) };
+    const body = groupSource();
+    if (grouped.body !== body) grouped = { body, groups: signalGroups(body?.items), conflicts: signalConflicts(body?.items) };
     return grouped;
   };
   const groupNotes = (id) => {
@@ -88,7 +92,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const paint = (background) => { if (background && typing()) { pending = true; return; } render(); };
   root.addEventListener("focusout", () => { setTimeout(() => { if (pending && !typing()) { pending = false; render(); } }, 0); });
 
+  function filtered() { return listQuery(settings.filter) !== listQuery({}); }
+  async function loadAll() {
+    if (!filtered()) { state.allBody = null; state.allError = null; return; }
+    try { state.allBody = await api.list({}); state.allError = null; } catch (error) { state.allBody = null; state.allError = error; }
+  }
   async function loadList(background = false) {
+    const all = loadAll();
     try {
       state.body = await api.list(settings.filter);
       state.error = null;
@@ -98,6 +108,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       if (background && state.body) state.listStaleError = error;
       else { state.error = error; state.body = null; }
     }
+    await all;
     paint(background);
     onChange();
   }
@@ -357,6 +368,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
         ? "No active practice signal right now. Most watched levels never become a signal, because of the cost rule."
         : "No practice signal matches these filters yet.", "ps-state", { "data-state": "empty" }));
     }
+    if (filtered() && state.allError) column.append(el("p", `Groups and conflicts could not be checked across all signals (${state.allError.message}); none are marked.`, "ps-warn", { "data-state": "groups-unchecked" }));
     const list = el("div", null, "ps-cards");
     for (const item of items) list.append(card(item), ...(showOnChart ? [showButton(item, "ps-show-chart")] : []));
     column.append(list, watchingBox(), el("p", state.body.notice ?? "", "ps-notice"));
@@ -611,7 +623,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     grid.append(table(["Stars", "Closed", "Won (95% range)", "Avg after costs", ""],
       (state.record.by_stars ?? []).map((row) => { const r = recordRow(row); return [stars(row.stars), String(r.n), r.won, r.average, r.judgement]; })));
     box.append(grid);
-    if (state.body) box.append(el("p", resultsByGroup(state.body.items, grouping().groups), "ps-muted ps-record-groups"));
+    if (groupSource()) box.append(el("p", resultsByGroup(groupSource().items, grouping().groups), "ps-muted ps-record-groups"));
     for (const note of state.record.notes ?? []) box.append(el("p", note, "ps-muted"));
     return box;
   }
