@@ -12,6 +12,11 @@ claims, sends and recovers, exactly as for its other messages.
   this on does not replay the history.
 - **S4 (the gold EMA cross)** is a research signal: the earned-signal message
   already reports its entry. Only its result is added here, without stars.
+- **Groups and conflicts** (``owner-answer:signal-groups-design``). Three or
+  more NEW signals with the same side, timeframe and candle close (any coins)
+  go out as one message that says to treat them as one trade. A NEW signal
+  whose coin and timeframe already has an open (ACTIVE or TRIGGERED) signal
+  the other way says so. Display only: no rule, star or outcome changes.
 
 One-way and read-only: no order, no account, no reply is ever read.
 """
@@ -19,8 +24,8 @@ One-way and read-only: no order, no account, no reply is ever read.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -32,6 +37,10 @@ PRACTICE_PREFIX = "Practice — not validated · not an order"
 S4_PREFIX = "Forward testing — not proven · not an order"
 KEY = "practice:"
 DIGEST_KEY = "practice-digest:"
+GROUP_KEY = "practice-group:"
+GROUP_MIN = 3  # this many NEW signals on one candle are one trade
+# Telegram's limit is 4096 characters; room is kept for "(possible repeat)".
+MESSAGE_LIMIT = 4000
 LIVE = timedelta(minutes=15)
 WINDOW = timedelta(hours=26)
 DIGEST_LINES = 20  # the longest lines still fit Telegram's 4096 characters
@@ -67,6 +76,11 @@ class Change:
     at: datetime  # when it happened; the digest rule is about this
     text: str
     line: str  # the same, as one line of a digest
+    # A NEW signal only: (side, timeframe, candle close), its coin, and its line
+    # in a group message.
+    group: tuple[str, str, datetime] | None = None
+    coin: str = ""
+    member: str = ""
 
 
 def _utc(moment: datetime) -> str:
@@ -104,11 +118,37 @@ def _result(event: Mapping[str, Any]) -> str:
     )
 
 
-def signal_changes(stored: Any) -> list[Change]:
-    """Every event of one S1 to S3 signal, oldest first."""
+_OPPOSITE = {"LONG": "SHORT", "SHORT": "LONG"}
+
+
+def conflict_line(
+    document: Mapping[str, Any], open_sides: Collection[tuple[str, str, str]]
+) -> str | None:
+    """The warning when this coin and timeframe has an open signal the other way."""
+    coin, timeframe = document["coin"], document["timeframe"]
+    other = _OPPOSITE.get(document["side"])
+    if other is None or (coin, timeframe, other) not in open_sides:
+        return None
+    return f"⚠ Conflict: {coin} {timeframe} also has an open {other}."
+
+
+def _member(document: Mapping[str, Any], conflict: str | None) -> str:
+    plan, stars = document["plan"], int(document["strength"]["stars"])
+    return (
+        f"• {document['coin']} · {document['setup']} {document['setup_name']} · "
+        f"{'★' * stars}{'☆' * (5 - stars)} · entry {plan['entry']} · stop "
+        f"{plan['stop']} · target {plan['target']} · R:R {plan['reward_to_risk']}"
+        + (f" · {conflict}" if conflict else "")
+    )
+
+
+def signal_changes(stored: Any, conflict: str | None = None) -> list[Change]:
+    """Every event of one S1 to S3 signal, oldest first. ``conflict`` is added
+    to the NEW message only."""
     document = stored.document
     name, head, plan = document["signal_id"], _head(document), _plan(document)
     created = parse(document["created_at"])
+    close = parse(document["candle_close_time"])
 
     def change(state: str, at: datetime, title: str, detail: str) -> Change:
         return Change(
@@ -118,13 +158,20 @@ def signal_changes(stored: Any) -> list[Change]:
             f"{title}: {head}" + (f" · {detail}" if state in _ENDED else ""),
         )
 
+    new = change(
+        "ACTIVE",
+        created,
+        "NEW",
+        f"Candle close {_utc(close)} · waits for "
+        f"the entry price until {_utc(parse(document['expires_at']))}",
+    )
     found = [
-        change(
-            "ACTIVE",
-            created,
-            "NEW",
-            f"Candle close {_utc(parse(document['candle_close_time']))} · waits for "
-            f"the entry price until {_utc(parse(document['expires_at']))}",
+        replace(
+            new,
+            text=new.text + (f"\n{conflict}" if conflict else ""),
+            group=(document["side"], document["timeframe"], close),
+            coin=document["coin"],
+            member=_member(document, conflict),
         )
     ]
     for event in stored.events:
@@ -166,6 +213,52 @@ def s4_result(item: Mapping[str, Any], now: datetime) -> Change | None:
     return Change(f"{KEY}{item['signal_id']}:CLOSED", now, text, text)
 
 
+def groups(changes: Sequence[Change]) -> list[list[Change]]:
+    """NEW signals sharing side, timeframe and candle close, GROUP_MIN or more."""
+    found: dict[tuple[str, str, datetime], list[Change]] = {}
+    for item in changes:
+        if item.group is not None:
+            found.setdefault(item.group, []).append(item)
+    return [
+        sorted(members, key=lambda item: (item.coin, item.key))
+        for _, members in sorted(found.items(), key=lambda pair: pair[0][::-1])
+        if len(members) >= GROUP_MIN
+    ]
+
+
+def group_texts(members: Sequence[Change]) -> list[str]:
+    """One message for a group; split by whole lines if it would not fit."""
+    side, timeframe, close = members[0].group or ("", "", members[0].at)
+    coins = ", ".join(item.coin for item in members)
+    head = (
+        f"NEW GROUP: {len(members)} {side} {timeframe} signals · candle close "
+        f"{_utc(close)}"
+    )
+    warning = (
+        f"⚠ Group: {len(members)} {side} signals on this candle ({coins}) — they "
+        "move together; treat as one trade."
+    )
+
+    def text(lines: Sequence[str], part: str) -> str:
+        return "\n".join([PRACTICE_PREFIX, head + part, *lines, warning])
+
+    room = MESSAGE_LIMIT - len(text([], " (part 99 of 99)"))
+    parts: list[list[str]] = [[]]
+    used = 0
+    for item in members:
+        line = item.member[: room - 1]  # never longer than one message
+        if parts[-1] and used + 1 + len(line) > room:
+            parts.append([])
+            used = 0
+        parts[-1].append(line)
+        used += 1 + len(line)
+    if len(parts) == 1:
+        return [text(parts[0], "")]
+    return [
+        text(lines, f" (part {n} of {len(parts)})") for n, lines in enumerate(parts, 1)
+    ]
+
+
 def digest(changes: Sequence[Change]) -> str:
     """One message for everything that happened while nothing could be sent."""
     ordered = sorted(changes, key=lambda item: item.at)
@@ -190,6 +283,7 @@ class PracticeAlerts:
         """Changes recorded in the window, oldest first; sent or not."""
         since = now - WINDOW
         found: list[Change] = []
+        open_sides: set[tuple[str, str, str]] | None = None
         for stored in await self.store.changed_since(since):
             if stored.document["strength"]["stars"] < self.stars:
                 continue
@@ -197,9 +291,21 @@ class PracticeAlerts:
                 "ACTIVE": parse(stored.document["created_at"]),
                 **{event["state"]: event["recorded_at"] for event in stored.events},
             }
+            conflict = None
+            if recorded["ACTIVE"] >= since:  # its NEW message is in the window
+                if open_sides is None:  # every open signal, whatever its stars
+                    open_sides = {
+                        (
+                            item.document["coin"],
+                            item.document["timeframe"],
+                            item.document["side"],
+                        )
+                        for item in await self.store.unfinished()
+                    }
+                conflict = conflict_line(stored.document, open_sides)
             found += [
                 item
-                for item in signal_changes(stored)
+                for item in signal_changes(stored, conflict)
                 if recorded[item.key.rpartition(":")[2]] >= since
             ]
         _, items = await self.s4()

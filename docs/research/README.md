@@ -879,6 +879,15 @@ default.** They need the candle-close scheduler above to be enabled.
   - **After downtime** everything found more than 15 minutes late comes as one
     "CATCH-UP" message. The first start after an update does the same for the last
     26 hours.
+  - **Groups** (`owner-answer:signal-groups-design`): when 3 or more NEW signals
+    share side, timeframe and candle close (any coins), they come as one "NEW
+    GROUP" message, one line each (coin, setup, stars, entry, stop, target, R:R),
+    ending "⚠ Group: … they move together; treat as one trade." The star setting
+    applies to each signal first. Entered, closed and cancelled stay one message
+    each. A group too long for one Telegram message is split into parts.
+  - **Conflicts:** a NEW signal says "⚠ Conflict: <coin> <timeframe> also has an
+    open <side>." when that coin and timeframe has an ACTIVE or TRIGGERED signal
+    the other way (whatever its stars).
   - Each event is sent once, also across restarts. After a crash while sending, that
     message comes once more, marked "(possible repeat)".
 

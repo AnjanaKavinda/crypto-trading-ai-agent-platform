@@ -213,6 +213,13 @@ class Kept:
     async def changed_since(self, since: datetime) -> list[Any]:
         return self.items
 
+    async def unfinished(self) -> list[Any]:
+        return [
+            item
+            for item in self.items
+            if not {"CLOSED", "CANCELLED"} & {e["state"] for e in item.events}
+        ]
+
 
 def stored(item: dict[str, Any], *events: dict[str, Any]) -> Any:
     from trading_platform_api.practice_signals.store import Stored
