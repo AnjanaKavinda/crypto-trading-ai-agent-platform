@@ -10,6 +10,8 @@ This package was rebuilt directly from the uploaded **Master Playbook v2.2 DOCX*
 4. `00-master/MASTER-PLAYBOOK-v2.2-COMPLETE.md` when cross-checking or resolving ambiguity
 5. Approved ADRs/contracts created during implementation
 
+**Phase 1 exception:** ADR-0032 and the owner-approved queue (#516) decide Phase 1 order and process; this playbook stays the target spec (`02-guidance/PHASE-1-DELIVERY-NOTE.md`).
+
 ## Important
 
 - The Chat files under `01-specification/` are **full source-derived sections**, not summaries.

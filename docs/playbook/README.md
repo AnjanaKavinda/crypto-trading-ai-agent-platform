@@ -12,6 +12,7 @@ The previous Copilot package contained short summaries (typically about 1–2 KB
 - `00-master/MASTER-PLAYBOOK-v2.2-COMPLETE.md`
 - `01-specification/` — full Chat 1–13 sections
 - `02-guidance/PACKAGE-COMPARISON.md`
+- `02-guidance/PHASE-1-DELIVERY-NOTE.md` — Phase 1 delivery note (ADR-0032): queue-to-playbook map and deferred requirements
 - `03-reference/SOURCE-INTEGRITY.json`
 
 ## Full master size
