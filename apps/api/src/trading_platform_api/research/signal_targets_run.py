@@ -21,6 +21,7 @@ import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
@@ -38,6 +39,7 @@ from trading_platform_api.research.signal_targets import (
 PREFIX = "signal-targets"
 GAPS_SHOWN = 40  # gaps listed per coin and interval in the .md; all are in the .json
 GAP_REASONS = ("CANDLE_MISSING", "GAP_IN_HISTORY")
+FAILED_REASONS = ("FAILED_ROW_CANDLE", "FAILED_ROW_IN_HISTORY")
 MARKER = f"{PREFIX}-sealed.started"
 Say = Callable[[str], None]
 Number = Decimal | None
@@ -160,9 +162,12 @@ def run_fetch(
 ) -> dict[str, Any]:
     """Download every month file, then check every candle of every file and
     report every gap (a candle the exchange did not publish), before any
-    outcome is read. Gaps follow v1's rules in the later stages. A file that is
-    missing or fails its checksum after a second download, or a row that is not
-    a possible candle, makes the status UNAVAILABLE."""
+    outcome is read. Gaps follow v1's rules in the later stages. Every 1m row
+    that fails v1's candle check is listed and treated as a missing minute
+    (never repaired), and the 15m, 1h and 4h candles holding it as missing.
+    UNAVAILABLE: a file that is missing or fails its checksum after a second
+    download, a row out of place, a 15m, 1h or 4h row failing the check
+    itself, or more than 0.01 % of a coin's 1m rows failing."""
     data.mkdir(parents=True, exist_ok=True)
     if not (data / "ticks.json").is_file():
         found = {coin: st._text(tick) for coin, tick in ticks().items()}
@@ -178,9 +183,12 @@ def run_fetch(
     manifest = st.read_manifest(data)
     candles = 0
     gaps: dict[str, dict[str, Any]] = {}
+    failed: dict[str, list[dict[str, str]]] = {}
+    set_aside: dict[str, dict[str, int]] = {}
+    shares: dict[str, dict[str, Any]] = {}
     if not problems:
         for coin in st.COINS:
-            archive = st.Archive(data, coin, keep_months=1)
+            archive = st.Archive(data, coin, keep_months=1, failed=[])
             gaps[coin] = {}
             for interval in st.INTERVALS:
                 spans: list[list[Any]] = []
@@ -200,7 +208,36 @@ def run_fetch(
                     "missing": sum(span[2] for span in spans),
                     "spans": spans,
                 }
+                if interval == "1m":  # known before any other interval is read
+                    archive.failed = sorted(
+                        datetime.fromisoformat(row["at"]) for row in archive.failed_rows
+                    )
+            failed[coin] = archive.failed_rows
+            set_aside[coin] = {
+                i: len(archive.removed.get(i, [])) for i in st.INTERVALS[1:]
+            }
+            over = (
+                Decimal(len(archive.failed_rows)) > st.FAILED_ROW_CAP * archive.rows_1m
+            )
+            shares[coin] = {
+                "failed": len(archive.failed_rows),
+                "rows_1m": archive.rows_1m,
+                "over_the_cap": over,
+            }
+            if over:
+                problems.append(
+                    f"{coin}: {len(archive.failed_rows):,} of {archive.rows_1m:,} 1m rows"
+                    " fail the candle check, more than 0.01%"
+                )
             say(f"checked {coin}")
+        st.write_failed_rows(
+            data,
+            {
+                c: [datetime.fromisoformat(r["at"]) for r in rows]
+                for c, rows in failed.items()
+            },
+        )
+    failed_total = sum(len(rows) for rows in failed.values())
     missing = sum(cell["missing"] for per in gaps.values() for cell in per.values())
     report = header("data", commit, manifest) | {
         "status": "UNAVAILABLE" if problems else "OK",
@@ -209,6 +246,10 @@ def run_fetch(
         "candles_checked": candles,
         "missing_candles": missing,
         "gaps": gaps,
+        "failed_rows": failed,
+        "failed_row_cap": "0.01% of a coin's 1m rows",
+        "failed_row_shares": shares,
+        "candles_treated_as_missing_for_a_failed_row": set_aside,
         "ticks": json.loads((data / "ticks.json").read_text("utf-8")),
         "archive": st.ARCHIVE,
     }
@@ -229,7 +270,7 @@ def run_fetch(
             *[f"- {problem}" for problem in problems],
             "",
         ]
-    elif not missing:
+    elif not missing and not failed_total:
         lines += ["Every file matches its checksum and no candle is missing.", ""]
     else:
         lines += [
@@ -240,6 +281,7 @@ def run_fetch(
             "that kind; a missing minute is skipped by the tracker and counted. "
             "No outcome has been read.",
             "",
+            *failed_rows_markdown(report),
             "## Missing candles per coin and interval",
             "",
             "| coin | " + " | ".join(st.INTERVALS) + " |",
@@ -268,6 +310,47 @@ def run_fetch(
         lines.append("")
     write_report(out, "data", report, "\n".join(lines))
     return report
+
+
+def failed_rows_markdown(report: Mapping[str, Any]) -> list[str]:
+    """Every 1m row that fails v1's candle check, as published."""
+    rows = [
+        (coin, row) for coin, found in report["failed_rows"].items() for row in found
+    ]
+    lines = [
+        "## 1m rows that fail the candle check (treated as missing; never repaired)",
+        "",
+    ]
+    if not rows:
+        return [*lines, "None.", ""]
+    aside = report["candles_treated_as_missing_for_a_failed_row"]
+    lines += [
+        f"**{len(rows):,} row(s).** Each is treated as a missing minute, and the 15m, "
+        "1h and 4h candle that holds it as missing too (clarification of 2026-12-22). "
+        "The study stops only if more than 0.01% of a coin's 1m rows fail.",
+        "",
+        "| coin | minute (UTC) | file | check failed | open | high | low | close | "
+        "volume | taker-buy volume |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+        *[
+            f"| {coin} | {row['at'][:16].replace('T', ' ')} | {row['file']} | "
+            f"{row['check']} | {row['open']} | {row['high']} | {row['low']} | "
+            f"{row['close']} | {row['volume']} | {row['taker_buy_volume']} |"
+            for coin, row in rows
+        ],
+        "",
+        "| coin | failed 1m rows | of 1m rows | 15m, 1h, 4h candles treated as missing |",
+        "|---|---|---|---|",
+        *[
+            f"| {coin} | {share['failed']:,} | {share['rows_1m']:,} | "
+            + ", ".join(str(aside[coin][i]) for i in st.INTERVALS[1:])
+            + " |"
+            for coin, share in report["failed_row_shares"].items()
+            if share["failed"]
+        ],
+        "",
+    ]
+    return lines
 
 
 # ---- stage 1: counts ----------------------------------------------------------------
@@ -313,7 +396,9 @@ def run_counts(data: Path, out: Path, commit: str, say: Say = quiet) -> dict[str
     """Step 1: v1's signal list for both windows; created and triggered
     counts; the 300 / 300 go/no-go. No outcome is computed or kept."""
     manifest = st.read_manifest(data)
-    earlier(out, "data", manifest)
+    checked = earlier(out, "data", manifest)
+    if "failed_rows" not in checked:
+        raise TargetsError("the data report is from an older version: run fetch again")
     ticks = st.read_ticks(data)
     stamp = header("signals", commit, manifest)
     files: dict[str, str] = {}
@@ -345,6 +430,12 @@ def run_counts(data: Path, out: Path, commit: str, say: Say = quiet) -> dict[str
         "closes_not_evaluated_for_gaps": {
             coin: sum(per.get(reason, 0) for reason in GAP_REASONS)
             for coin, per in skipped.items()
+        },
+        "failed_rows": checked["failed_rows"],
+        "closes_not_evaluated_for_failed_rows": {
+            coin: {reason: per.get(reason, 0) for reason in FAILED_REASONS}
+            for coin, per in skipped.items()
+            if any(per.get(reason, 0) for reason in FAILED_REASONS)
         },
         "no_target_signals": sum(s.kind == "no_target" for s in signals),
         "in_no_window": sum(s.kind == "v1" and not s.window for s in signals),
@@ -379,6 +470,10 @@ def counts_markdown(report: Mapping[str, Any]) -> str:
         ),
         f"- {sum(report['closes_not_evaluated_for_gaps'].values()):,} candle closes "
         "were not evaluated because a candle was missing (v1's gap rule).",
+        f"- {sum(len(rows) for rows in report['failed_rows'].values()):,} 1m row(s) "
+        "fail the candle check and are treated as missing; "
+        f"{sum(n for per in report['closes_not_evaluated_for_failed_rows'].values() for n in per.values()):,} "
+        "candle closes were not evaluated because of them.",
         "- No result of any trade was computed or kept in this step.",
         "",
     ]
@@ -410,6 +505,18 @@ def counts_markdown(report: Mapping[str, Any]) -> str:
     lines += [f"| {reason} | {count:,} |" for reason, count in sorted(totals.items())]
     lines += [
         "",
+        "FAILED_ROW_CANDLE: the close's own candle holds a 1m row that fails the "
+        "candle check. FAILED_ROW_IN_HISTORY: such a candle is in the 200 before it. "
+        "Per coin: "
+        + (
+            ", ".join(
+                f"{coin} {sum(per.values()):,}"
+                for coin, per in report["closes_not_evaluated_for_failed_rows"].items()
+            )
+            or "none"
+        )
+        + ".",
+        "",
         "CANDLE_MISSING: the close's own candle was not published. GAP_IN_HISTORY: "
         "a candle is missing in the 200 before it. Per coin: "
         + ", ".join(
@@ -422,10 +529,29 @@ def counts_markdown(report: Mapping[str, Any]) -> str:
         f"{report['in_no_window']:,}. Setups v1 skipped for want of a 1.5R to 5R "
         f"level, kept for information: {report['no_target_signals']:,}.",
         "",
+        *failed_rows_list(report),
         f"Code `{report['code_commit']}`; data manifest `{report['manifest_sha256']}`.",
         "",
     ]
     return "\n".join(lines)
+
+
+def failed_rows_list(report: Mapping[str, Any]) -> list[str]:
+    rows = [
+        (coin, row) for coin, found in report["failed_rows"].items() for row in found
+    ]
+    return [
+        "1m rows that fail the candle check: "
+        + (
+            "; ".join(
+                f"{coin} {row['at'][:16].replace('T', ' ')} UTC ({row['check']})"
+                for coin, row in rows
+            )
+            or "none"
+        )
+        + ".",
+        "",
+    ]
 
 
 # ---- outcomes -----------------------------------------------------------------------
@@ -439,6 +565,7 @@ class Row:
     walks: Mapping[str, Walk]
     skipped: int = 0  # minutes not published while the signal was tracked
     past: frozenset[str] = frozenset()  # rules whose target the fill was beyond
+    failed: int = 0  # of the skipped minutes, those that fail the candle check
 
     def r(self, rule: str, times: Decimal = Decimal(1)) -> Decimal:
         return self.walks[rule].r_after_costs(self.signal, times)
@@ -507,7 +634,9 @@ def row_for(archive: st.Archive, signal: Signal, targets: Targets) -> Row:
     skipped = st.skipped_before_entry(signal, minutes) + max(
         (walk.missing for walk in walks.values()), default=0
     )
-    return Row(signal, walks, skipped, past)
+    until = max((walk.exit_at for walk in walks.values()), default=start)
+    failed = sum(start <= at <= until for at in getattr(archive, "failed", ()))
+    return Row(signal, walks, skipped, past, failed)
 
 
 def walks_for(archive: st.Archive, signal: Signal, targets: Targets) -> dict[str, Walk]:
@@ -533,6 +662,7 @@ def side_notes(rows: Sequence[Row], names: Sequence[str]) -> dict[str, Any]:
     clean = [row for row in rows if not row.skipped]
     return {
         "signals_with_skipped_minutes": len(rows) - len(clean),
+        "signals_with_a_failed_row_minute": sum(bool(row.failed) for row in rows),
         "without_skipped_minutes": {name: brief(clean, name) for name in names},
         "entry_past_target": {
             name: {
@@ -559,7 +689,9 @@ def notes_markdown(notes: Mapping[str, Any]) -> list[str]:
         "## Gaps and entries past a target (for information; no verdict uses these)",
         "",
         f"Signals with one or more skipped minutes (not published by the exchange): "
-        f"**{notes['signals_with_skipped_minutes']:,}**.",
+        f"**{notes['signals_with_skipped_minutes']:,}**. Of these, signals whose "
+        "skipped minutes include a 1m row that fails the candle check: "
+        f"**{notes['signals_with_a_failed_row_minute']:,}**.",
         "",
         "### Every main figure again, without the signals with skipped minutes",
         "",
@@ -747,6 +879,7 @@ def run_development(
                     walks,
                     max(first.skipped, more.skipped),
                     first.past | more.past,
+                    max(first.failed, more.failed),
                 )
             )
             at += 1
