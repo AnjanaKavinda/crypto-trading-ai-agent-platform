@@ -160,7 +160,9 @@ export function mountFearGreed({ document, fetcher = globalThis.fetch?.bind(glob
   // The header must not grow because of this chip (no extra line or chip row):
   // the longest form that keeps the header as tall as it is without the chip is
   // shown ("Fear & Greed 14 · Extreme Fear", "F&G 14 · Extreme Fear", "F&G 14");
-  // the tooltip and the screen-reader label keep the full text.
+  // the tooltip and the screen-reader label keep the full text. If even the shortest
+  // form would grow the header, the chip is hidden (the reading stays in the Market
+  // mood card) and comes back on the next fit that finds room.
   const height = () => head.getBoundingClientRect().height;
   const fit = () => {
     if (!chip || !shown || !status || !head) return;
@@ -173,6 +175,7 @@ export function mountFearGreed({ document, fetcher = globalThis.fetch?.bind(glob
       set(text);
       if (height() <= without + 0.5) return;
     }
+    chip.hidden = true;
   };
   const render = (view) => {
     shown = view;
