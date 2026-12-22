@@ -12,11 +12,15 @@
 //   confirmed by the signal candle, to the signal candle.
 // - Profile: candleVolumeProfile (each candle's volume at its typical price),
 //   PROFILE_ROWS rows; value area = the 70% of volume grown from the POC.
-// - High-volume zones: the rows in the top 20% by volume (ZONE_SHARE of the rows).
+// - High-volume zones: the rows in the top 20% by volume (ZONE_SHARE of the rows),
+//   counting only rows with volume > 0 (an empty row is never a high-volume zone).
 // - Low-volume zones: the rows in the bottom 20% by volume that lie between two
 //   high-volume areas (a high-volume row below and one above).
 // - Adjacent rows of the same kind are merged into one zone. Ties in volume
 //   are broken by the lower row first, so the result is deterministic.
+// - Minimum for zones: at least MIN_ZONE_CANDLES candles in the range and at least
+//   MIN_ZONE_ROWS rows with volume > 0. A shorter range shows POC / VAH / VAL only,
+//   and the card says "range too short for zones".
 import { candleVolumeProfile } from "./chart-series.mjs";
 import { swingPoints } from "./indicator-studies.mjs";
 import { localTime } from "./freshness.mjs";
@@ -25,9 +29,13 @@ export const PROFILE_ROWS = 40;
 export const VALUE_AREA = 0.7;
 export const ZONE_SHARE = 0.2;
 export const SWING_WIDTH = 2;
+export const MIN_ZONE_CANDLES = 10;
+export const MIN_ZONE_ROWS = 10;
+export const ZONES_TOO_SHORT = "range too short for zones";
 export const PROFILE_RULES = "Signal profile (auto FRVP, candle volume): from the latest confirmed swing on the far side of the setup level (same swing rule as Auto Fibonacci / SMC) to the signal candle; "
-  + `each candle's volume at its typical price, ${PROFILE_ROWS} rows. Value area 70% around the POC. High-volume zones: rows in the top 20% by volume; `
-  + "low-volume zones: rows in the bottom 20% lying between two high-volume areas; adjacent rows merged. Display only: not a signal rule, not used in stars.";
+  + `each candle's volume at its typical price, ${PROFILE_ROWS} rows. Value area 70% around the POC. High-volume zones: rows with volume in the top 20% by volume; `
+  + "low-volume zones: rows in the bottom 20% lying between two high-volume areas; adjacent rows merged. "
+  + `Zones need at least ${MIN_ZONE_CANDLES} candles and ${MIN_ZONE_ROWS} rows with volume. Display only: not a signal rule, not used in stars.`;
 export const PROFILE_LEGEND = "high volume = accepted price, stalls/targets · low volume = rejected price, fast moves or sharp turns at the edge";
 export const PROFILE_NOTE = "Information only: not a signal rule, not used in stars; levels from the candles on screen (candle-volume profile).";
 
@@ -54,16 +62,19 @@ export function signalProfile(candles, signal, timeframeMs) {
   const rowSize = profile.bins[0].upper - profile.bins[0].lower;
   const stored = [signal.plan.entry, signal.plan.stop, signal.plan.target, signal.level?.price].filter((text) => price(text) !== null).map((text) => (text.split(".")[1] ?? "").length);
   const decimals = Math.min(8, Math.max(...stored, Math.ceil(-Math.log10(rowSize)) + 1));
-  return { ok: true, from: swing.index, to, swing, profile, zones: profileZones(profile), rowSize, decimals,
+  const zones = to - swing.index + 1 >= MIN_ZONE_CANDLES ? profileZones(profile) : null;
+  return { ok: true, from: swing.index, to, swing, profile, zones: zones ?? [], zonesTooShort: zones === null, rowSize, decimals,
     swingTime: candles[swing.index].source.open_time, signalTime: candles[to].source.open_time };
 }
 
-// High- and low-volume zones (see the rules at the top), lowest price first.
-export function profileZones(profile) {
+// High- and low-volume zones (see the rules at the top), lowest price first; null when
+// fewer than minRows rows have volume (too short a range for zones).
+export function profileZones(profile, { minRows = MIN_ZONE_ROWS } = {}) {
   const bins = profile.bins;
   const count = Math.max(1, Math.round(bins.length * ZONE_SHARE));
   const ranked = bins.map((bin, index) => ({ volume: bin.volume, index }));
-  const high = new Set([...ranked].sort((a, b) => b.volume - a.volume || a.index - b.index).slice(0, count).map((row) => row.index));
+  if (ranked.filter((row) => row.volume > 0).length < minRows) return null;
+  const high = new Set(ranked.filter((row) => row.volume > 0).sort((a, b) => b.volume - a.volume || a.index - b.index).slice(0, count).map((row) => row.index));
   const highRows = [...high];
   const low = new Set([...ranked].sort((a, b) => a.volume - b.volume || a.index - b.index).slice(0, count).map((row) => row.index)
     .filter((index) => !high.has(index) && highRows.some((h) => h < index) && highRows.some((h) => h > index)));
@@ -112,7 +123,7 @@ export function profileRows(signal, sp, levelName = (name) => name) {
 
 export function profileRangeText(sp, now = Date.now()) {
   const f = (v) => formatProfilePrice(v, sp.decimals);
-  return `Range: swing ${sp.swing.type} ${localTime(sp.swingTime, now)} → signal candle ${localTime(sp.signalTime, now)} (Colombo) · POC ${f(sp.profile.pocLine)} · VAH ${f(sp.profile.vah)} · VAL ${f(sp.profile.val)}`;
+  return `Range: swing ${sp.swing.type} ${localTime(sp.swingTime, now)} → signal candle ${localTime(sp.signalTime, now)} (Colombo) · POC ${f(sp.profile.pocLine)} · VAH ${f(sp.profile.vah)} · VAL ${f(sp.profile.val)}${sp.zonesTooShort ? ` · ${ZONES_TOO_SHORT}` : ""}`;
 }
 
 // ---- the chart ----

@@ -246,3 +246,30 @@ test("card: 'Volume around this signal' places entry, stop, target and the level
     await page.close();
   }
 });
+
+// SYNTHETIC short range: an active LONG on candle 105, three candles after the peak at 102.
+const SHORT_ITEMS = [item(S1, { ...ITEMS[0], candle_close_time: iso(START + 106 * H), created_at: iso(START + 106 * H), level: { name: "prior_day_poc", price: "112.0" },
+  plan: { entry: "112.2", stop: "111.5", target: "116.0", target_level: "prior_week_high", levels_in_the_way: [], reward_to_risk: "5.43", cancel_price: "111.6" } })];
+
+test("short range (4 candles): POC/VAH/VAL only, no zones on the chart, and the card says 'range too short for zones'", async () => {
+  const { page, errors, writes } = await openDesk({ items: SHORT_ITEMS, storage: { boxes: true, profile: true } });
+  try {
+    await page.waitForSelector("#chart-container .signal-profile-labels");
+    const drawn = await profile(page);
+    assert.deepEqual([drawn.from, drawn.to], ["102", "105"]);
+    assert.deepEqual(drawn.lines, ["signal-profile-poc", "signal-profile-vah", "signal-profile-val"]);
+    assert.deepEqual(drawn.zones, [], "no high- or low-volume zones");
+    assert.ok(drawn.texts.every((t) => /\(signal profile\)$/.test(t)), JSON.stringify(drawn.texts));
+    await page.click("#of-tab-practice");
+    await page.click(`.ps-card[data-signal-id="${S1}"]`);
+    await page.waitForSelector('[data-control="practice-signal-profile"][data-state="ok"]');
+    const range = await page.textContent(".ps-profile-range");
+    assert.match(range, / · range too short for zones$/);
+    const where = await page.$$eval('[data-control="practice-signal-profile"] tbody td:last-child', (cells) => cells.map((c) => c.textContent));
+    assert.ok(where.length === 3 && where.every((t) => !/zone/.test(t)), JSON.stringify(where));
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
+  }
+});

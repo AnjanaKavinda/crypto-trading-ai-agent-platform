@@ -3,7 +3,7 @@
 // market data, not real signals or results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { profileRows, profileZones, signalProfile, whereIs } from "../../apps/web/src/signal-profile.mjs";
+import { MIN_ZONE_ROWS, profileRangeText, profileRows, profileZones, signalProfile, whereIs } from "../../apps/web/src/signal-profile.mjs";
 
 const H = 3_600_000;
 const T0 = Date.parse("2026-12-01T00:00:00Z");
@@ -45,7 +45,7 @@ const profileOf = (volumes, extra = {}) => ({ rows: volumes.length, bins: volume
 test("zones: top 20% rows are high-volume; bottom 20% rows between two high-volume areas are low-volume; adjacent rows merged", () => {
   // 10 rows → 2 per kind. High: rows 8 (10) and 2 (9). Bottom: row 3 (0) and row 1 (1, beats row 7 on the tie by the lower row);
   // row 1 has no high-volume row below it, so only row 3 is a low-volume zone.
-  assert.deepEqual(profileZones(profileOf([5, 1, 9, 0, 8, 2, 7, 1, 10, 3])),
+  assert.deepEqual(profileZones(profileOf([5, 1, 9, 0, 8, 2, 7, 1, 10, 3]), { minRows: 1 }),
     [{ kind: "high", lower: 2, upper: 3 }, { kind: "low", lower: 3, upper: 4 }, { kind: "high", lower: 8, upper: 9 }]);
   // 20 rows → 4 per kind: high rows 2,3 and 15,16 merge into two zones; low rows 8,9,10 merge into one (row 0 is not between).
   const volumes = [0, 5, 20, 21, 6, 7, 8, 6, 1, 1, 1, 6, 7, 8, 6, 22, 23, 5, 6, 7];
@@ -63,4 +63,22 @@ test("card words: value area, inside a zone, at the edge of a zone; entry, stop,
   const rows = profileRows({ plan: { entry: "9.5", stop: "1", target: "20", levels_in_the_way: [{ name: "prior_day_poc", price: "16" }] } }, sp, (name) => name.replaceAll("_", " "));
   assert.deepEqual(rows.map((row) => [row.role, row.price, row.zone]),
     [["Entry", "9.5", "low"], ["Stop", "1", null], ["Target", "20", null], ["In the way · prior day poc", "16", "high"]]);
+});
+
+test("short ranges: empty rows are never high-volume zones, low-volume zones never sit in empty space at the edges, and too few candles or rows give no zones", () => {
+  // 40 rows (SYNTHETIC), volume only in rows 5–16: the high-volume rows all have volume; the empty rows
+  // at both edges (the bottom 20% by volume) are not between two high-volume areas, so no low-volume zone.
+  const volumes = Array.from({ length: 40 }, (_, i) => (i >= 5 && i <= 16 ? [3, 9, 4, 8, 2, 7, 5, 9, 3, 6, 8, 4][i - 5] : 0));
+  const zones = profileZones(profileOf(volumes));
+  assert.ok(zones.length > 0 && zones.every((zone) => zone.kind === "high"), JSON.stringify(zones));
+  assert.ok(zones.every((zone) => zone.lower >= 5 && zone.upper <= 17), "every high-volume zone lies on rows with volume");
+  // Fewer than MIN_ZONE_ROWS rows with volume: no zones at all (before the fix, empty rows filled the top 20%).
+  assert.equal(MIN_ZONE_ROWS, 10);
+  assert.equal(profileZones(profileOf(Array.from({ length: 40 }, (_, i) => (i % 8 === 0 ? 5 : 0)))), null);
+  // A 4-candle range (swing high at index 9, signal candle 12): POC / VAH / VAL only, and the card says so.
+  const sp = signalProfile(series(HIGHS), signal({ level: { name: "x", price: "107" }, plan: { entry: "107.5", stop: "106.5", target: "112" }, candle_close_time: iso(T0 + 13 * H) }), H);
+  assert.deepEqual([sp.ok, sp.from, sp.to, sp.zonesTooShort, sp.zones.length], [true, 9, 12, true, 0]);
+  assert.match(profileRangeText(sp), / · VAL [\d.]+ · range too short for zones$/);
+  assert.ok(Number.isFinite(sp.profile.pocLine) && sp.profile.vah > sp.profile.val);
+  assert.equal(whereIs(107.5, sp).zone, null);
 });
