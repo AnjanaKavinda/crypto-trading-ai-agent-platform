@@ -5,11 +5,12 @@
 // only from an explicit Follow / Paper only / Skip click. Never an order.
 import {
   CHOICES, PART_NAMES, PRACTICE_SETUPS, PRACTICE_TIMEFRAMES, ago, chartCoverage, contextCandles, decimal, engineNote, isActive, isS4, labelTone,
-  listItems, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
+  listItems, listQuery, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
 } from "./practice-signals.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 import { readFutures } from "./futures-data.mjs";
 import { LEVELS_FOOTNOTE, LEVELS_WHY, signalLevels, sizingWords } from "./signal-levels.mjs";
+import { conflictNote, groupNote, groupTag, resultsByGroup, signalConflicts, signalGroups } from "./signal-groups.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 // U2 (owner-answer:desk-live-updates): everything in the panel is read again a
@@ -64,6 +65,24 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // A served UTC time shown in Colombo time, the exact UTC in its tooltip.
   const when = (iso) => el("span", localTime(iso, now()) ?? "—", null, { title: utcTitle(iso) });
   const save = (next) => { settings = next; savePractice(storage, settings); };
+  // #516 signal groups and conflicts (display only), counted from all loaded signals:
+  // when the list is filtered (the API filters coin, timeframe, stars, setup), from an
+  // unfiltered read, so a filter never hides a real group or conflict.
+  let grouped = { body: undefined, groups: new Map(), conflicts: new Map() };
+  const groupSource = () => (filtered() ? state.allBody : state.body);
+  const grouping = () => {
+    const body = groupSource();
+    if (grouped.body !== body) grouped = { body, groups: signalGroups(body?.items), conflicts: signalConflicts(body?.items) };
+    return grouped;
+  };
+  const groupNotes = (id) => {
+    const { groups, conflicts } = grouping();
+    const notes = [];
+    const box = (note, tone) => { const n = el("div", null, `ps-group-note ps-group-note-${tone}`, { "data-note": tone }); n.append(el("b", note.title)); for (const line of note.lines) n.append(el("p", line)); return n; };
+    if (groups.has(id)) notes.push(box(groupNote(groups.get(id)), "group"));
+    if (conflicts.has(id)) notes.push(box(conflictNote(conflicts.get(id)), "conflict"));
+    return notes;
+  };
 
   // ---- loading ----
   // A background re-read never redraws under the owner's cursor (a field in the panel
@@ -73,7 +92,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const paint = (background) => { if (background && typing()) { pending = true; return; } render(); };
   root.addEventListener("focusout", () => { setTimeout(() => { if (pending && !typing()) { pending = false; render(); } }, 0); });
 
+  function filtered() { return listQuery(settings.filter) !== listQuery({}); }
+  async function loadAll() {
+    if (!filtered()) { state.allBody = null; state.allError = null; return; }
+    try { state.allBody = await api.list({}); state.allError = null; } catch (error) { state.allBody = null; state.allError = error; }
+  }
   async function loadList(background = false) {
+    const all = loadAll();
     try {
       state.body = await api.list(settings.filter);
       state.error = null;
@@ -83,6 +108,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       if (background && state.body) state.listStaleError = error;
       else { state.error = error; state.body = null; }
     }
+    await all;
     paint(background);
     onChange();
   }
@@ -244,6 +270,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     foot.append(label(item.label), el("span", isActive(item) ? statusText(item.status) : outcomeText(item) ?? statusText(item.status), "ps-muted"), el("span", null, "ps-grow"), el("span", ago(item.created_at, now()), "ps-muted"));
     box.append(head, el("span", `${item.setup} · ${item.setup_name}`, "ps-card-setup"), grid, foot);
     if (item.decision) box.append(el("span", `My decision: ${choiceText(item.decision.choice)}`, "ps-card-decision"));
+    { const { groups, conflicts } = grouping(); const tag = groupTag(item.signal_id, groups, conflicts); box.append(el("span", `Group / conflict: ${tag}`, `ps-card-group${tag === "—" ? " ps-muted" : ""}`, { "data-group": tag })); }
     box.addEventListener("click", () => (item.signal_id === state.selected ? deselect() : open(item.signal_id)));
     return box;
   }
@@ -341,6 +368,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
         ? "No active practice signal right now. Most watched levels never become a signal, because of the cost rule."
         : "No practice signal matches these filters yet.", "ps-state", { "data-state": "empty" }));
     }
+    if (filtered() && state.allError) column.append(el("p", `Groups and conflicts could not be checked across all signals (${state.allError.message}); none are marked.`, "ps-warn", { "data-state": "groups-unchecked" }));
     const list = el("div", null, "ps-cards");
     for (const item of items) list.append(card(item), ...(showOnChart ? [showButton(item, "ps-show-chart")] : []));
     column.append(list, watchingBox(), el("p", state.body.notice ?? "", "ps-notice"));
@@ -426,7 +454,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (showOnChart) head.append(showButton(s, "ps-show-chart ps-show-chart-detail"));
     const closed = el("p", `${s.side} · ${statusText(s.status)}${s.outcome ? ` · ${outcomeText(s)}` : ""} · signal candle closed `, "ps-muted");
     closed.append(when(s.candle_close_time), " (Colombo)");
-    middle.append(head, closed);
+    middle.append(head, closed, ...groupNotes(s.signal_id));
     if (state.detailStaleError) middle.append(el("p", `Not up to date: the last re-read failed (${state.detailStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
     if (isS4(s)) {
       middle.append(el("p", s.stars_note ?? "Not scored.", "ps-muted"),
@@ -595,6 +623,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     grid.append(table(["Stars", "Closed", "Won (95% range)", "Avg after costs", ""],
       (state.record.by_stars ?? []).map((row) => { const r = recordRow(row); return [stars(row.stars), String(r.n), r.won, r.average, r.judgement]; })));
     box.append(grid);
+    if (groupSource()) box.append(el("p", resultsByGroup(groupSource().items, grouping().groups), "ps-muted ps-record-groups"));
     for (const note of state.record.notes ?? []) box.append(el("p", note, "ps-muted"));
     return box;
   }

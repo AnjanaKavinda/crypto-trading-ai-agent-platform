@@ -1552,3 +1552,12 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .today-mood .mood-neutral { color: #fde047; }
 .today-mood .mood-greed { color: #bef264; }
 .today-mood .mood-extreme-greed { color: #4ade80; }
+
+/* #516 signal groups and conflicts (display only). */
+.ps-card-group { font-size: 11px; color: #fbbf24; }
+.ps-group-note { border: 1px solid; border-radius: .45rem; padding: .5rem .7rem; margin: .4rem 0; }
+.ps-group-note p { margin: .2rem 0 0; }
+.ps-group-note-group { border-color: #b45309; background: rgba(120, 53, 15, .25); }
+.ps-group-note-group b { color: #fbbf24; }
+.ps-group-note-conflict { border-color: #b91c1c; background: rgba(127, 29, 29, .25); }
+.ps-group-note-conflict b { color: #f87171; }
