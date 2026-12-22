@@ -179,4 +179,112 @@ Approved by the owner on 2026-12-22 ([`owner-answer:signal-targets-impossible-ro
 - Closes not evaluated because of a failed row are counted apart from those caused by an exchange gap (`FAILED_ROW_CANDLE`, `FAILED_ROW_IN_HISTORY`), per coin, in the counts report. The development and sealed reports give the number of signals whose skipped minutes include a failed row; those signals are among the "signals with skipped minutes", whose main figures are given again without them.
 
 ---
+
+## Addendum 1, 2026-12-22: limit orders and wider cost bands (information only)
+
+Approved by the owner **as written** on 2026-12-22 ([`owner-answer:signal-targets-addendum-1`](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7952692046), "signal-targets addendum 1 approved"), before the development and sealed stages ran. The text between the two marks below is the approved comment ([`claude-question:signal-targets-addendum-1`](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7952293837)), unedited. The code pins the sha256 of exactly that text, and the freeze record carries it.
+
+<!-- addendum-1: begin -->
+<!-- claude-question:signal-targets-addendum-1 -->
+## Addendum 1 to `practice-signal-targets-v1` (approved by the owner as written, 2026-12-22)
+
+**Status: APPROVED TEXT, as written; see `owner-answer:signal-targets-addendum-1`. This comment is now fixed. It was approved before the development and sealed stages ran** (counts was the latest stage run; no outcome existed). Basis: `owner-answer:cost-and-frvp-plan` (issuecomment-7951812056). **Information only: no verdict, no choice of `k` or percentile, no v2 decision and no ledger row of the study changes.** Every number I chose is marked †. No data was read.
+
+### Plain-words summary for the owner
+- **(a) Limit orders.** The study will also show what the same signals would have earned if you entered and took profit with limit orders (cheaper) instead of market orders, and how many trades you would have missed because the limit never filled.
+- **(b) Wider cost limit.** It will also show what signals with costs of 10–20% and 20–30% of risk would have done, which today's rule skips.
+- **One thing you should know about (a).** Today's entry is a stop order: you buy when price breaks above the entry. A limit order cannot do that; a buy limit above the market fills at once as a market order. So the limit version has to **wait for price to break through and then come back to the entry price**. It is the same price, later, and only if price returns.
+- **What to expect.** Limit orders will cut costs by more than half on winning trades. But the trades that never come back are mostly the ones that ran straight to the target, so the missed trades will tend to be the winners. The earlier sweep study showed exactly this. The wider cost bands will most likely look worse, since more of each trade goes to costs.
+- **No counted trial is added,** provided nothing here is ever used to choose a rule or support a claim. One consequence to accept: after this, the 2025–2026 results for limit orders and wider caps will have been seen, so a later real test of either would need new forward data.
+
+### 1. (a) Limit-order (maker) cost model
+**Signals:** exactly the study's v1 list. Nothing about which signals exist changes.
+
+**Entry (long; shorts mirror).**
+- The v1 trigger is unchanged: price reaches the entry price `E` inside v1's 4-candle entry window, with v1's cancel rules before that.
+- From the minute **after** the trigger minute, a buy limit rests at `E`. It is **filled in the first 1m candle whose low is at or below `E` − 1† tick**, at price `E`.
+- It must fill inside the same 4-candle† window, counted from the signal as in v1. Otherwise the signal is **not filled**.
+- Before the fill, v1's cancel rules still apply (a close through the level, the stop touched, an open beyond the target). If price reaches the v1 target before the fill, the signal is **not filled** and is marked "ran without us".
+- In the fill minute only the stop can be hit, as in v1. The 24-candle time exit counts from the fill.
+
+**Exits.**
+- **Target: maker.** A resting limit at the target, filled only in a 1m candle that trades **beyond the target by at least 1† tick**, at the target price. A touch alone does not fill.
+- **Stop: taker,** as v1, with v1's slippage. **Time exit: taker,** as v1.
+- **Rule A:** the first target is a maker limit with the same trade-through rule; the stop moved to entry is a taker stop.
+- Worse-case rules inside a minute are v1's and the study's, unchanged.
+
+**Costs per side.**
+| Fill | Cost |
+|---|---|
+| Maker (entry, targets) | 0.02†% fee, no slippage, every coin |
+| Taker (stop, time exit) | half of v1's round trip: 0.08% (BTC, ETH), 0.10% (others) |
+
+The 0.02% maker fee is an assumption: I have not opened Binance's live fee table, and XAUUSDT may differ.
+
+**1m klines, not aggTrades. Why:** the study is built on klines; aggTrades for ten coins over five years is a very large download; and the 2024+ aggTrades are reserved for the order-flow study. With klines the order of events inside a minute is unknown, which is why the fill is taken only from the minute after the trigger and only on a trade-through. That is the cautious side.
+
+**Reported, development and sealed, for v1 and for A, B, C** (B and C with the `k` and percentile chosen under the approved taker model; the maker results play no part in that choice):
+- signals; share triggered; **share not filled**, split into "ran without us", cancelled, and expired;
+- average R after costs per filled trade, and per signal counting an unfilled one as zero; win share; average cost as a share of risk;
+- **the missed trades:** what each earned under the taker model (average R, win share, share that reached the v1 target), beside the same figures for the filled trades. This is the "were the missed trades winners" answer;
+- the taker-model figures beside all of these.
+
+### 2. (b) Cost-cap sensitivity
+- **Two extra bands,** by v1's own cost measure (taker round trip ÷ risk): **above 10% and up to 20%†**, and **above 20% and up to 30%†**. Every other v1 rule is unchanged: setups, levels, entry, stop, target between 1.5R and 5R, cancel, time exit.
+- **Kept apart from the study's list.** Band signals never enter the main v1 list and never affect its one-open-signal rule, so every approved result is untouched. Inside each band, v1's one-open-signal rule applies among that band's own signals†.
+- **Stated difference from a live wider cap:** live, signals of all bands would compete for the one open slot. This test does not model that.
+- **Reported per band, development and sealed:** counts; then, under the taker model and under the maker model of section 1, for v1 and for A, B, C with the same frozen `k` and percentile: average R after costs with a plain 95% range, win share, average cost as a share of risk. By setup and timeframe where a cell has at least 30† signals, else "too few".
+
+### 3. What this cannot answer fairly
+1. **Queue position is unknown.** A resting limit fills at a touch only if it is near the front of the queue. Requiring a trade-through counts no touch-only fill. Touch-only fills are the good ones (price turns exactly there), so the maker result is a **floor**: the truth lies between it and the taker result, and the data cannot say where.
+2. **The limit entry is a different trade,** a retest after the breakout, not v1's breakout entry. Same price, later time, fewer trades.
+3. **Inside a minute the order of prints is unknown,** as in the main study.
+4. **Partial fills, post-only rejections and cancel delays are not modelled.**
+5. **The maker fee is assumed,** and fee tiers change.
+6. **Band signals have small stops** (roughly 0.5–1.6% of price), so one-minute noise and the worse-case rules weigh more on them than on the main list.
+7. **Everything already listed in the pre-registration** (funding left out, today's tick sizes, history not the live engine).
+
+### 4. Counting and what it may be used for
+- **No counted trial and no ledger row.** These are descriptions with no verdict, like the study's other information tables. The study's three rows (A, B, C) and its level of 5% / 65 are unchanged.
+- **Condition:** nothing in this addendum may be used to choose a rule, to change practice signals, or to support a claim. If a limit-order version or a wider cost cap is ever wanted, it needs its own pre-registration and a counted trial.
+- **Consequence, stated now:** that later test could not use 2022–2026 as unseen data, because this addendum will have shown its results. It would have to be a forward test.
+- If the owner prefers these counted (stricter), it would add rows and raise N; say so and I will redraft.
+
+### 5. Stages
+- **Development stage:** everything above on 2022–2024, after `k` and the percentile are chosen under the approved rules.
+- **Freeze:** unchanged in content; the freeze record also carries this addendum's hash.
+- **Sealed stage:** everything above on 2025–2026, in the same single read. No second read.
+
+### Decisions (answered 2026-12-22)
+1. Approved as written, including every † number.
+2. The entry mechanism in section 1 is accepted.
+3. No counted trial, on the condition and with the consequence in section 4.
+
+---
+_Prepared by Claude (research and statistics review). No code, no data read, no run, no ledger rows. The approval is the owner's, recorded in `owner-answer:signal-targets-addendum-1`._
+
+
+---
+_Generated by [Claude Code](https://claude.ai/code)_
+<!-- addendum-1: end -->
+
+### How the build reads the addendum
+
+Each is the stricter or more literal reading. None changes a † number, and nothing here touches a verdict, the choice of `k` or the percentile, or the study's signal list.
+
+1. **The trigger.** A signal is triggered exactly when v1's tracker enters it; that minute is the trigger minute. The limit rests from the next published minute. In the trigger minute itself, if the stop is touched the signal is cancelled, and otherwise if price is at or beyond the v1 target it "ran without us".
+2. **Inside one later minute** the only print whose place is known is the open. A minute that opens at or beyond the v1 target has run without us. Otherwise a minute whose low is at or below the entry price less one tick is the fill, at the entry price, and in that minute only the stop can be hit (v1's rule). Otherwise a minute that reaches the v1 target has run without us. A timeframe candle that closed through the level before the fill cancels, as in v1.
+3. **The window.** The fill minute must open before the close of the fourth candle after the signal, as v1's entry must. Otherwise the signal is "expired".
+4. **One fill per signal.** Whether and when the limit fills is the same for v1, A, B and C; "ran without us" is always judged by the v1 target.
+5. **Exits.** A target, and rule A's first target, fills only in a minute that trades beyond it by at least one tick, at the target price. The stop, the stop moved to the entry (rule A) and the time exit are market orders with v1's fills. The 24-candle time exit counts from the limit's fill.
+6. **Costs.** Maker: 0.02% of the notional of the entry and of each target fill. Taker: half of v1's round trip on the notional of a stop or time-exit fill. "Costs as a share of risk" is a trade's costs divided by its risk, averaged over trades.
+7. **"Per signal, counting an unfilled one as zero"** is over the signals v1 triggered.
+8. **The missed trades.** For each rule: what the trades the limit did not fill earned under the market-order model, beside the same for the trades it filled. "Reached the v1 target" is v1's own market-order exit at the target.
+9. **Band signals.** v1's own plan maker is asked again for a setup it skipped for cost, with the cap at 30% of risk and nothing else changed; a plan with costs above 10% and up to 20%, or above 20% and up to 30%, of risk is a signal of that band. A band has its own one-open-signal rule per coin, timeframe and side, decided by v1's tracker. Band signals are built by a stage of their own (`bands`), kept in files of their own, and never read by the study's stages for anything but this addendum. Like the counts stage, `bands` keeps no exit and no R.
+10. **B and C in a band** use the frozen `k` and the same `d` per setup and timeframe as the study's list.
+11. **A cell of a band** (setup and timeframe) is shown when it has at least 30 signals that v1 triggered.
+12. **Windows, gaps and failed rows** are the study's: a band signal belongs to a window as a study signal does; development covers the nine crypto coins, sealed all ten.
+13. **Freeze and sealed.** The freeze record carries `addendum_1_sha256`. The sealed stage refuses a freeze record without it, and computes the addendum in its one read.
+
+---
 _Prepared by Claude under owner direction (ADR-0032). Research only: nothing here is validated._

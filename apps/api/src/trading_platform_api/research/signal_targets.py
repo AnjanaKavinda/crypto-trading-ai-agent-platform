@@ -43,6 +43,7 @@ import random
 import zipfile
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
@@ -62,7 +63,7 @@ from trading_platform_api.research import statistics_v2
 STUDY_ID = "practice-signal-targets-v1"
 LABEL = "RESEARCH - practice signals, not validated; no order path"
 PROTOCOL_PATH = Path("docs/research/practice-signal-targets-v1.md")
-PROTOCOL_SHA256 = "1bca7b6f88965bcce8e8b679eabbdf40620fec92809fd33a433598f9ef34608b"  # pragma: allowlist secret
+PROTOCOL_SHA256 = "7bfc087d37c9fd63bc13b59cfa5aaaaa6def323dd4912a84d1298c07c7623a0f"  # pragma: allowlist secret
 PREREG = (
     "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
     "issues/516#issuecomment-7888965122"
@@ -103,6 +104,20 @@ REACH_MIN = 30
 FAILED_ROW_CAP = Decimal("0.0001")  # 0.01 % of a coin's 1m rows; more: UNAVAILABLE
 FAILED_ROWS_FILE = "failed-rows.json"  # written by the fetch stage, in the data folder
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# Addendum 1 (owner-answer:signal-targets-addendum-1): information only.
+ADDENDUM_1 = (
+    "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
+    "issues/516#issuecomment-7952293837"
+)
+ADDENDUM_1_SHA256 = "1e7d88fe3853afdf11104064dfd2c75f88bfaf8c0513c763052be1208836c242"  # pragma: allowlist secret
+ADDENDUM_1_MARKS = ("<!-- addendum-1: begin -->\n", "\n<!-- addendum-1: end -->")
+MAKER_FEE = Decimal("0.0002")  # 0.02 % a side, no slippage, every coin (an assumption)
+THROUGH_TICKS = 1  # a limit fills only if price trades through it by this many ticks
+BANDS = (  # v1's own cost measure (taker round trip / risk): above, up to
+    ("10-20", Decimal("0.10"), Decimal("0.20")),
+    ("20-30", Decimal("0.20"), Decimal("0.30")),
+)
+BAND_CELL_MIN = 30  # signals for a setup-and-timeframe cell of a band
 REACH_BUCKETS = tuple(Decimal(x) for x in ("0", "0.5", "1", "1.5", "2", "3", "5"))
 RULES = ("A", "B", "C")
 SIDES = ("LONG", "SHORT")
@@ -140,13 +155,25 @@ def file_name(coin: str, interval: str, month: str) -> str:
 
 
 def check_protocol(repo: Path) -> None:
-    """The approved text is the one this code was written for."""
+    """The approved text is the one this code was written for, and the
+    addendum inside it is the approved addendum."""
     try:
         text = (repo / PROTOCOL_PATH).read_bytes().replace(b"\r\n", b"\n")
     except OSError as exc:
         raise TargetsError(f"the protocol file cannot be read: {exc}") from exc
     if hashlib.sha256(text).hexdigest() != PROTOCOL_SHA256:
         raise TargetsError("PROTOCOL_CHANGED: not the approved text")
+    if addendum_sha256(text.decode("utf-8")) != ADDENDUM_1_SHA256:
+        raise TargetsError("PROTOCOL_CHANGED: not the approved addendum 1")
+
+
+def addendum_sha256(text: str) -> str:
+    """The sha256 of addendum 1 as it stands in the protocol file."""
+    begin, end = ADDENDUM_1_MARKS
+    if text.count(begin) != 1 or text.count(end) != 1:
+        raise TargetsError("PROTOCOL_CHANGED: addendum 1 is not in the protocol file")
+    body = text.split(begin)[1].split(end)[0]
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 # ---- the archive --------------------------------------------------------------------
@@ -656,8 +683,8 @@ def _signal(
         found.atr,
         plan.entry,
         plan.stop,
-        plan.target if kind == "v1" else None,
-        rules.real_name(plan.target_name, plan.side) if kind == "v1" else "",
+        plan.target if kind != "no_target" else None,
+        rules.real_name(plan.target_name, plan.side) if kind != "no_target" else "",
         tuple((rules.real_name(n, plan.side), p) for n, p in plan.in_the_way),
         plan.cancel_price,
         plan.round_trip,
@@ -680,6 +707,25 @@ def _plan_without_target(
         coin, side, found, {"prior_week_high": found.high + reach}, tick
     )
     return None if isinstance(plan, str) else plan
+
+
+@contextmanager
+def wider_cost_cap() -> Iterator[None]:
+    """v1's own plan maker, asked with the cost cap at the top of the widest
+    band and nothing else changed. v1's cap is put back whatever happens."""
+    kept = T["cost_share_max"]
+    T["cost_share_max"] = BANDS[-1][2]
+    try:
+        yield
+    finally:
+        T["cost_share_max"] = kept
+
+
+def band_of(cost_share: Decimal) -> str | None:
+    """Above 10 % and up to 20 %, or above 20 % and up to 30 %, of risk."""
+    return next(
+        (name for name, above, up_to in BANDS if above < cost_share <= up_to), None
+    )
 
 
 def tracked(signal: Signal, events: Sequence[rules.Event]) -> Signal:
@@ -722,7 +768,10 @@ def still_open(
 
 
 def coin_signals(
-    archive: Archive, tick: Decimal, progress: Callable[[str], None] = lambda _: None
+    archive: Archive,
+    tick: Decimal,
+    progress: Callable[[str], None] = lambda _: None,
+    bands: bool = False,
 ) -> tuple[list[Signal], dict[str, int]]:
     """v1's evaluation of every candle close of one coin, in time order, as
     the live engine does it: setups S1, S2, S3, each long then short, on the
@@ -732,7 +781,14 @@ def coin_signals(
     whose 200-candle history has a missing candle (GAP_IN_HISTORY), is not
     evaluated. The same holds for a candle treated as missing because it holds
     a failed 1m row; those closes are counted apart (FAILED_ROW_CANDLE,
-    FAILED_ROW_IN_HISTORY)."""
+    FAILED_ROW_IN_HISTORY).
+
+    With ``bands`` (addendum 1) the study's list is not built at all. Only
+    the setups v1 skips for cost are looked at: v1's plan maker is asked again
+    with the cap at 30 % of risk and nothing else changed, and a plan whose
+    costs are above 10 % of risk becomes a signal of its band ("band 10-20",
+    "band 20-30"), with v1's one-open-signal rule among that band's own
+    signals. Band signals never meet the study's list."""
     coin = archive.coin
     quarter = archive.series("15m")
     levels = Levels(archive, quarter)
@@ -744,7 +800,7 @@ def coin_signals(
         bars = quarter if timeframe == "15m" else archive.series(timeframe)
         flipped = [bar.mirrored() for bar in bars]
         step = STEP[timeframe]
-        last: dict[str, tuple[Signal, list[rules.Event]]] = {}
+        last: dict[Any, tuple[Signal, list[rules.Event]]] = {}
         gone = archive.removed.get(timeframe, [])  # held a failed 1m row
 
         def set_aside(first: datetime, until: datetime) -> int:
@@ -792,6 +848,36 @@ def coin_signals(
                             continue
                         plan = rules.make_plan(coin, side, found, seen, tick)
                         kind = "v1"
+                        if bands:
+                            if plan != "COST_OVER_LIMIT":
+                                continue  # the study's own list, or no target
+                            with wider_cost_cap():
+                                plan = rules.make_plan(coin, side, found, seen, tick)
+                            if isinstance(plan, str):
+                                name = f"BAND_{plan}"
+                                counts[name] = counts.get(name, 0) + 1
+                                continue
+                            band = band_of(plan.cost_share)
+                            if band is None:  # cannot be: v1 skipped it for cost
+                                raise TargetsError("a skipped plan is under v1's cap")
+                            made = _signal(
+                                f"band {band}", coin, timeframe, closed_at, found, plan
+                            )
+                            slot = (band, side)
+                            earlier = last.get(slot)
+                            if earlier is not None and still_open(
+                                *earlier, closed_at, archive
+                            ):
+                                name = f"BAND_{band}_ALREADY_OPEN"
+                                counts[name] = counts.get(name, 0) + 1
+                                continue
+                            events = rules.track(
+                                made.track_plan(),
+                                archive.minutes_from(closed_at + MINUTE, archive.last),
+                            )
+                            last[slot] = (made, events)
+                            signals.append(tracked(made, events))
+                            continue
                         if plan == "NO_TARGET_LEVEL":
                             counts[plan] = counts.get(plan, 0) + 1
                             kind = "no_target"
@@ -884,6 +970,32 @@ class Walk:
         )
         return (gross - times * signal.round_trip / 2 * notional) / signal.risk
 
+    def cost_share(self, signal: Signal, maker: bool = False) -> Decimal:
+        """Costs as a share of risk. Taker model: v1's round trip on every
+        fill. Maker model (addendum 1): the entry and every target fill pay
+        the maker fee with no slippage; a stop or a time exit pays the taker
+        side (half of v1's round trip)."""
+        assert signal.fill is not None
+        taker = signal.round_trip / 2
+        total = (MAKER_FEE if maker else taker) * abs(signal.fill)
+        for number, (share, price) in enumerate(self.parts):
+            at_target = number < len(self.parts) - 1 or self.reason == "TARGET"
+            rate = MAKER_FEE if maker and at_target else taker
+            total += rate * share * abs(price)
+        return total / signal.risk
+
+    def r_maker(self, signal: Signal) -> Decimal:
+        """R after costs under the maker model; ``signal`` is the maker fill."""
+        assert signal.fill is not None
+        gross = sum(
+            (
+                share * signal.sign * (price - signal.fill)
+                for share, price in self.parts
+            ),
+            Decimal(0),
+        )
+        return gross / signal.risk - self.cost_share(signal, maker=True)
+
     def minutes_in_trade(self, signal: Signal) -> int:
         assert signal.entry_at is not None
         return (self.exit_at - signal.entry_at) // MINUTE
@@ -894,6 +1006,7 @@ def walk(
     minutes: Iterable[Bar],
     target: Decimal | None,
     first: Decimal | None = None,
+    through: Decimal = Decimal(0),
 ) -> Walk:
     """The exits after v1's entry, on 1m candles from the entry minute, with
     v1's worse-case fills: in the entry minute only the stop can be hit; then,
@@ -904,7 +1017,11 @@ def walk(
     moves to the entry price. In that same minute the second half can only be
     stopped at the entry (when the low is at or below it), never reach the
     target. ``target`` None is "no target in place" (the favourable move).
-    A minute that was not published is skipped and counted, as in v1."""
+    A minute that was not published is skipped and counted, as in v1.
+
+    ``through`` (addendum 1, the maker model): a target, and rule A's first
+    target, is a resting limit that fills only when price trades beyond it by
+    at least this much; the fill is still at the target price."""
     if signal.state != "TRIGGERED" or signal.fill is None or signal.entry_at is None:
         raise TargetsError("only a triggered signal has exits")
     sign = signal.sign
@@ -938,17 +1055,79 @@ def walk(
         if bar.low <= stop:
             return done("STOP", at, min(stop, bar.open))
         best = bar.high if best is None else max(best, bar.high)
-        if half_at is not None and not half and bar.high >= half_at:
+        if half_at is not None and not half and bar.high >= half_at + through:
             parts.append((Decimal("0.5"), sign * half_at))
             left, half, stop = Decimal("0.5"), True, entry
             if bar.low <= entry:
                 return done("STOP", at, entry)
             continue
-        if aim is not None and bar.high >= aim:
+        if aim is not None and bar.high >= aim + through:
             return done("TARGET", at, aim)
     raise TargetsError(
         f"{signal.coin} {signal.closed_at.isoformat()}: the 1m candles end before the exit"
     )
+
+
+NOT_FILLED = ("RAN_WITHOUT_US", "CANCELLED", "EXPIRED")
+
+
+def maker_entry(
+    signal: Signal, minutes: Iterable[Bar], tick: Decimal
+) -> tuple[str, datetime | None]:
+    """Addendum 1, section 1: the limit-order entry of a signal v1 triggered.
+
+    From the minute after v1's trigger minute a limit rests at the entry
+    price. It is FILLED, at the entry price, in the first 1m candle that
+    trades through it by at least one tick, inside v1's 4-candle window. Until
+    then v1's cancel rules still apply: the stop touched or a timeframe candle
+    closed through the level is CANCELLED; price at the v1 target is
+    RAN_WITHOUT_US; the window ending first is EXPIRED. Inside one minute the
+    open is the only print whose place is known: a minute that opens at or
+    beyond the target has run without us; otherwise a minute that trades
+    through the limit is a fill."""
+    if signal.state != "TRIGGERED" or signal.entry_at is None or signal.target is None:
+        raise TargetsError("only a triggered signal with a target has a limit entry")
+    sign, step = signal.sign, STEP[signal.timeframe]
+    entry, stop = sign * signal.entry, sign * signal.stop
+    target, cancel = sign * signal.target, sign * signal.cancel_price
+    expires = signal.closed_at + int(T["entry_candles"]) * step
+    limit = entry - THROUGH_TICKS * tick
+    last: Bar | None = None
+
+    def candle_of(moment: datetime) -> int:
+        return (moment - signal.closed_at) // step
+
+    for raw in minutes:
+        at = raw.open_time
+        if at < signal.entry_at:
+            continue
+        bar = raw if sign == 1 else raw.mirrored()
+        if (
+            last is not None
+            and candle_of(last.open_time) != candle_of(at)
+            and last.close < cancel
+        ):
+            return "CANCELLED", None
+        if at == signal.entry_at:  # v1's trigger minute: the limit is not there yet
+            if bar.low <= stop:
+                return "CANCELLED", None
+            if bar.high >= target:
+                return "RAN_WITHOUT_US", None
+        else:
+            if at >= expires:
+                return "EXPIRED", None
+            if bar.open >= target:
+                return "RAN_WITHOUT_US", None
+            if bar.low <= limit:
+                return "FILLED", at
+            if bar.high >= target:
+                return "RAN_WITHOUT_US", None
+        last = bar
+    if last is not None and last.close < cancel:
+        ends = last.open_time + MINUTE
+        if (ends - signal.closed_at) % step == timedelta(0):
+            return "CANCELLED", None
+    return "EXPIRED", None
 
 
 def v1_outcome(signal: Signal, minutes: Sequence[Bar]) -> rules.Event:

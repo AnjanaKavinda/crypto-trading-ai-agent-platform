@@ -429,12 +429,12 @@ def _parser() -> argparse.ArgumentParser:
     signal_targets = commands.add_parser(
         "signal-targets",
         help="practice-signal-targets-v1: nearer-target rules A, B, C against v1"
-        " on v1's own signal list (fetch, counts, development, freeze, sealed).",
+        " on v1's own signal list (fetch, counts, bands, development, freeze, sealed).",
     )
     signal_targets.add_argument(
         "--stage",
         required=True,
-        choices=("fetch", "counts", "development", "freeze", "sealed"),
+        choices=("fetch", "counts", "bands", "development", "freeze", "sealed"),
     )
     signal_targets.add_argument(
         "--data", type=Path, default=Path("research-data/signal-targets")
@@ -1501,6 +1501,8 @@ def run_signal_targets_command(args: argparse.Namespace) -> int:
             ]
         elif args.stage == "counts":
             status = stages.run_counts(args.data, args.out, commit, say)["status"]
+        elif args.stage == "bands":
+            stages.run_bands(args.data, args.out, commit, say)
         elif args.stage == "development":
             stages.run_development(args.data, args.out, commit, say)
         elif args.stage == "freeze":
