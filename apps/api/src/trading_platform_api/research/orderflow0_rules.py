@@ -25,7 +25,7 @@ from pathlib import Path
 
 STUDY_ID = "futures-orderflow-full-v1"
 PREREG_PATH = Path("docs/research/data/orderflow-full-v1-prereg.md")
-PREREG_SHA256 = "dd6cc88197290347ba2f0a23175095c5507f582a6930477e5aaadb59a100352e"  # pragma: allowlist secret
+PREREG_SHA256 = "19e38f7b9bf3c40f86b3b6cf80c5cbf8ffffb08976ffe9e6d49aa52c152d09d1"  # pragma: allowlist secret
 THRESHOLDS_SHA256 = "0a4bd31be4851effec7e09680844bc534217ac6f9692d54291f1163596ef2ef2"  # pragma: allowlist secret
 
 THRESHOLDS: dict[str, str] = {
@@ -133,7 +133,8 @@ READINGS = (
     " text sets no limit); the share of seconds with a known book is reported.",
     "a) Order for 'timestamps never go backwards': bookDepth in file order;"
     " aggTrades by aggregate id; klines by open time; B in published order, on the"
-    " event time of update messages. Any backward file gives the coin STOP.",
+    " event time of update messages. A backward file makes its day invalid"
+    " (Clarification 3; before it, the coin got STOP).",
     "a) B crossed seconds are counted on whole seconds, out of 86,400 a day. Each"
     " B day starts without a book until its first checkpoint or snapshot.",
     "a) Gap causes: 'vendor_listed' overlaps an outage hour the vendor lists;"
@@ -145,7 +146,7 @@ READINGS = (
     " has no outcome in the text: STOP.",
     "c) B's book is read at the whole second of each bookDepth timestamp, summed"
     " outward from B's mid. A far band (2-5%) missed with B higher has no outcome"
-    " in the text: STOP. One day with B lower in a far band gives B LIMITED.",
+    " in the text: information only (Clarification 3; before it, STOP). One day with B lower in a far band gives B LIMITED.",
     "d) 'The recorder passes its own quality check (#706)' is read as: the day's"
     " summary verifies and its USD-M book for the coin has no GAP snapshot."
     " Fewer than 3 such days: STOP.",
@@ -182,6 +183,13 @@ def check_rules(path: Path = PREREG_PATH) -> None:
         or str(B_SAMPLE_EVERY) != C2_CONSTANTS["b_sample_every_days"]
     ):
         raise Step0Error("SAMPLE_RULE_CHANGED: not Clarification 2's approved rule")
+    if (
+        thresholds_sha256(C3_CONSTANTS) != C3_SHA256
+        or DAY_TOTALS_TOLERANCE != T["agg_kline_tolerance"]
+        or D_MATCHED_BY != "update_id"
+        or STUDY_SOURCES != ("A",)
+    ):
+        raise Step0Error("CLARIFICATION_3_CHANGED: not the approved rules")
     try:
         text = path.read_bytes().replace(b"\r\n", b"\n")
     except OSError:
@@ -529,6 +537,94 @@ def b_run_days(coin: str) -> list[date]:
 def is_provisional(label: str) -> bool:
     """1d: PASS and LIMITED from the sample are provisional; FAIL is final."""
     return label in (PASS, LIMITED)
+
+
+# ---- Clarification 3 (2026-12-22) ---------------------------------------------------
+#
+# ``claude-question:full-orderflow-clarification-3`` (#516, issuecomment-7952853426),
+# approved as written, with source B option 1, in
+# ``owner-answer:full-orderflow-clarification-3`` (issuecomment-7959285689) and
+# appended to the committed text. Written after step 0's validation data was
+# seen; it says so. No threshold that was missed is changed.
+
+C3_SOURCE = (
+    "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
+    "issues/516#issuecomment-7952853426"
+)
+C3_CONSTANTS: dict[str, str] = {
+    "day_totals_tolerance": "0.001",  # 2: the already approved 0.1 %
+    "d_matched_by": "update_id",  # 3: the same exchange update id, not the second
+    "study_sources": "A",  # 6: source B is dropped from this study
+}
+C3_SHA256 = "5e016db5e90cfb124826e562bd2b8caec2b81e50d4041dcefe367512d7b7e599"  # pragma: allowlist secret
+DAY_TOTALS_TOLERANCE = Decimal(C3_CONSTANTS["day_totals_tolerance"])
+D_MATCHED_BY = C3_CONSTANTS["d_matched_by"]
+STUDY_SOURCES: tuple[str, ...] = tuple(C3_CONSTANTS["study_sources"])
+NOT_CHECKED = "NOT_CHECKED"  # 3: a coin with no qualifying recorder day
+BACKWARD_DAY = "a) a backward file (Clarification 3: the day is invalid)"
+DAY_TOTALS_DAY = "b) day totals of aggTrades against klines (Clarification 3)"
+C3_NOTE = (
+    "Clarification 3 (2026-12-22, written after step 0's validation data was"
+    " seen): a backward file makes its day invalid for that coin and source;"
+    " check b)'s minute-level test is withdrawn and replaced by day totals at"
+    " 0.1%, run on every day in step 1 before any outcome; check d) matches the"
+    " two books at the same exchange update id; check c)'s 1% results stand;"
+    " source B is dropped from this study and stays the reference of step 0."
+)
+C3_READINGS = (
+    "1) A day with a backward file is invalid for that coin and source. This"
+    " replaces the earlier reading that any backward file gives the coin STOP.",
+    "2) The minute-level check of aggTrades against klines sets no label and"
+    " makes no day invalid any more; its counts are still shown. A sampled day it"
+    " had marked invalid is valid again unless the day-total check fails it. Day"
+    " totals: the aggTrades volume against the summed 1m kline volume, and the"
+    " same for taker-buy volume, each within 0.1%. Step 0's stored results hold"
+    " no day totals, so the check first applies in step 1, on every day of source"
+    " A's windows; a day checked by the current code carries it already.",
+    "3) Check d) is judged only on comparisons made at the same exchange update"
+    " id: day results of that kind, or else diagnostic check 4's (the same"
+    " comparison), judged day by day where only each day's summary was kept."
+    " Comparisons matched by the second are shown for information. A size"
+    " threshold missed gives LIMITED, with the measure named. A coin with no such"
+    " day is not checked and sets no label; fewer than 3 days is still STOP. If"
+    " no coin is checked, d) has not run and source B is at best LIMITED.",
+    "5) A far band (2% to 5%) missed with source B the higher one is recorded for"
+    " information and sets no label. The 1% results stand as computed.",
+    "6) Source B is dropped from this study: its nine cells are not run in steps"
+    " 1 to 4, and its open labels no longer hold the report back. Its use as the"
+    " reference of checks c) and d) stands.",
+)
+
+
+def day_totals_agree(
+    agg_volume: int, kline_volume: int, agg_taker_buy: int, kline_taker_buy: int
+) -> bool:
+    """Clarification 3, 2: both day totals within the approved 0.1 %."""
+    return within(agg_volume, kline_volume, DAY_TOTALS_TOLERANCE) and within(
+        agg_taker_buy, kline_taker_buy, DAY_TOTALS_TOLERANCE
+    )
+
+
+def sources_for_step(step: int) -> tuple[str, ...]:
+    """Step 0 validates both sources. From step 1 on only the study's sources
+    run: source B's nine cells are not run (Clarification 3, 6)."""
+    return ("A", "B") if step == 0 else STUDY_SOURCES
+
+
+def d_coin_label(days: int, best: str, sizes_missed: Sequence[str]) -> str:
+    """Clarification 3, 3: one coin's label for check d)."""
+    if days == 0:
+        return NOT_CHECKED
+    if days < T["recorder_days_min"]:
+        return STOP
+    return worst([best, LIMITED]) if sizes_missed else best
+
+
+def d_label(coin_labels: Iterable[str]) -> str:
+    """The label of d) for source B: the worst among the coins checked; with
+    no coin checked, d) has not run and the label is LIMITED."""
+    checked = [label for label in coin_labels if label != NOT_CHECKED]
+    return worst(checked) if checked else LIMITED
 
 
 # ---- worker -> coin assignment ----------------------------------------------------

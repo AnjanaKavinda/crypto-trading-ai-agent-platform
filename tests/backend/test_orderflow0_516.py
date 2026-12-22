@@ -494,6 +494,9 @@ def test_a_clean_day_of_source_a(tmp_path: Path) -> None:
     assert result["depth"]["snapshots"] == result["depth"]["sane"] == 24
     assert result["depth"]["cumulative"] == 24
     assert result["depth"]["spacing"] == {"3600": 23}
+    totals = result["agg_kline"].pop("day_totals")
+    assert totals["passes"] and totals["agg_volume"] == totals["kline_volume"] > 0
+    assert totals["agg_taker_buy"] == totals["kline_taker_buy"] > 0
     assert result["agg_kline"] == {
         "minutes": 1440,
         "volume_agrees": 1440,
@@ -881,28 +884,8 @@ def files_of(root: Path) -> dict[str, tuple[str, int]]:
     }
 
 
-def test_ground_truth_against_our_recorder_reads_only(tmp_path: Path) -> None:
-    archive = recorder_archive(tmp_path / "rec")
-    before = files_of(archive)
-    bids = {str(Decimal("100") - i * Decimal("0.1")): "1" for i in range(12)}
-    asks = {str(Decimal("100.1") + i * Decimal("0.1")): "1" for i in range(12)}
-    fake = Fake()
-    for hour in range(24):
-        name = sources.vendor_name("orderbook", COIN, REC_DAY, hour)
-        fake.files[name] = parquet(
-            book_hour(hour, REC_START, bids=bids, asks=asks), BOOK_TYPES
-        )
-    result = one(fake, tmp_path / "data", "D", REC_DAY, archive=archive)
-    assert result["recorder_seconds"] >= 86_399
-    assert result["best_equal"] == result["matched_seconds"] >= 86_399
-    assert set(result["differences"]) == {
-        "top10 bid",
-        "top10 ask",
-        "band bid",
-        "band ask",
-    }
-    assert all(set(h) == {"0"} for h in result["differences"].values())
-    assert files_of(archive) == before
+# Job D against our recorder (matched at the same exchange update id since
+# Clarification 3) is tested in test_orderflow0_clar3_516.py.
 
 
 def test_best_prices_may_match_in_the_adjacent_second() -> None:
@@ -1014,8 +997,9 @@ def stored(root: Path, source: str, coin: str, day: date, **change: Any) -> None
             base["bands_c1"] = c1_result(differences=zero)
     else:
         sizes = ("top10 bid", "top10 ask", "band bid", "band ask")
-        base |= {
-            "matched_seconds": 1000,
+        base |= {  # Clarification 3: matched at the same exchange update id
+            "matched_by": "update_id",
+            "best_compared": 1000,
             "best_equal": 1000,
             "differences": {name: {"0": 1000} for name in sizes},
         }
@@ -1127,12 +1111,17 @@ def test_invalid_days_move_the_window_label(small: Path) -> None:
     assert outcome(small, "A")[0] == "FAIL"
 
 
-def test_a_kline_failure_makes_the_day_invalid_for_both(small: Path) -> None:
+def test_the_minute_level_kline_check_no_longer_makes_a_day_invalid(
+    small: Path,
+) -> None:
+    # Clarification 3, 2: the minute-level check is withdrawn; its count is kept.
     check = {"minutes": 1440, "volume_agrees": 1, "price_inside": 1440, "passes": False}
     stored(small, "A", COIN, DAY, agg_kline=check)
     report = step0.build_report(small, COMMIT)["sources"]
-    assert list(report["A"][COIN]["invalid_days"]) == ["2025-07-01"]
-    assert list(report["B"][COIN]["invalid_days"]) == ["2025-07-01"]
+    assert report["A"][COIN]["invalid_days"] == {}
+    assert report["B"][COIN]["invalid_days"] == {}
+    assert report["A"][COIN]["agg_kline"]["days_failed"] == 1
+    assert report["A"][COIN]["agg_kline"]["minute_check_withdrawn"] is True
 
 
 def test_the_one_percent_band_decides_for_source_a(small: Path) -> None:
@@ -1167,8 +1156,9 @@ def test_the_one_percent_band_decides_for_source_a(small: Path) -> None:
 def test_far_bands_limit_or_stop_source_b(small: Path) -> None:
     stored(small, "B", COIN, DAY, bands_c1=c1_result(far_missed_b_lower=[-5]))
     assert outcome(small, "B")[1]["c"] == "LIMITED"
+    # Clarification 3, 5: a far band missed with B the higher one sets no label.
     stored(small, "B", COIN, DAY, bands_c1=c1_result(far_missed_other=[5]))
-    assert outcome(small, "B")[1]["c"] == "STOP"
+    assert outcome(small, "B")[1]["c"] == "PASS"
 
 
 def test_source_b_trades_label_and_undefined_results_stop(small: Path) -> None:
@@ -1203,12 +1193,14 @@ def test_ground_truth_labels_apply_to_every_coin(small: Path) -> None:
     assert set(report["outcomes"]["A"].values()) == {"PASS"}
 
 
-def test_too_few_recorder_days_or_a_size_miss_stop(small: Path) -> None:
+def test_too_few_recorder_days_stop_and_a_size_miss_limits(small: Path) -> None:
     wide = {"top10 bid": {"500": 1000}, "top10 ask": {"0": 1000}}
     wide |= {"band bid": {"0": 1000}, "band ask": {"0": 1000}}
     for n in (12, 13, 14):
         stored(small, "D", COIN, date(2026, 12, n), differences=wide)
-    assert outcome(small, "B")[1]["d"] == "STOP"
+    assert outcome(small, "B")[1]["d"] == "LIMITED"  # Clarification 3, 3
+    truth = step0.build_report(small, COMMIT)["ground_truth"]["coins"][COIN]
+    assert truth["reasons"] == ["sizes differ (LIMITED): top10 bid"]
     for n in (12, 13, 14):
         stored(small, "D", COIN, date(2026, 12, n))
     assert outcome(small, "B")[1]["d"] == "PASS"
@@ -1216,9 +1208,15 @@ def test_too_few_recorder_days_or_a_size_miss_stop(small: Path) -> None:
     assert outcome(small, "B")[1]["d"] == "STOP"
 
 
-def test_backward_files_stop_and_uncovered_coins_are_dropped(small: Path) -> None:
+def test_a_backward_file_costs_its_day_and_uncovered_coins_are_dropped(
+    small: Path,
+) -> None:
+    # Clarification 3, 1: the day is invalid for that coin and source; no stop.
     stored(small, "A", COIN, DAY, backward_files=1)
-    assert outcome(small, "A")[0] == "STOP"
+    assert outcome(small, "A")[0] == "LIMITED"  # 9 of 10 days in one window
+    entry = step0.build_report(small, COMMIT)["sources"]
+    assert entry["A"][COIN]["invalid_days"] == {"2025-07-01": rules.BACKWARD_DAY}
+    assert entry["B"][COIN]["invalid_days"] == {}
     coverage = json.loads((small / "coverage.json").read_text("utf-8"))
     coverage["coins"]["XAUUSDT"]["b_first_day"] = None
     sources.write_json(small / "coverage.json", coverage)
@@ -1522,9 +1520,10 @@ def test_a_not_comparable_coin_leaves_source_a_at_best_limited(small: Path) -> N
     assert c1["status"] == "COMPARABLE" and c1["comparable_days"] == 1
     assert entry["labels"]["c"] == "PASS" and entry["limitation"] is None
     assert c1["label_b"] == "PASS" and c1["limitation_b"] is None
-    # A far band missed on a day that could be compared still limits or stops B.
+    # Clarification 3, 5: a far band missed with B the higher one is information.
     stored(small, "B", COIN, DAY, bands_c1=c1_result(far_missed_other=[5]))
-    assert c1_of(small)[1]["label_b"] == "STOP"
+    assert c1_of(small)[1]["label_b"] == "PASS"
+    assert c1_of(small)[1]["far_band_missed_b_higher_days"] == ["2025-07-01"]
 
 
 def test_the_recorder_corroborates_fails_or_cannot_run(small: Path) -> None:
@@ -2187,7 +2186,11 @@ def test_resume_keeps_finished_days_and_uses_only_sample_days(small: Path) -> No
     jobs.result_path(small, "B", COIN, date(2025, 7, 26)).unlink()
     report = step0.build_report(small, COMMIT)
     assert report["sources"]["B"][COIN]["labels"]["a"] == "INCOMPLETE"
-    assert report["needs_review"] == ["B BTCUSDT"]
+    # Clarification 3, 6: source B is dropped from the study, so its open label
+    # is listed and no longer holds the report back.
+    assert report["needs_review"] == []
+    held = report["clarification_3"]["source_b_open_labels_not_holding_the_report"]
+    assert held == ["B BTCUSDT"]
 
 
 def test_the_report_states_the_code_commit_of_each_source(small: Path) -> None:

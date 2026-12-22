@@ -257,6 +257,35 @@ def price_inside(minutes: Minutes, klines: Klines) -> int:
     return inside
 
 
+def day_totals(trades: Trades, klines: Klines) -> dict[str, Any]:
+    """Clarification 3, 2: the day's aggTrades volume against the summed 1m
+    kline volume, and the same for taker-buy volume; both within 0.1 %."""
+    m = trades.minutes
+    agg_volume, agg_buy = sum(m.buy) + sum(m.sell), sum(m.buy)
+    kline_volume = sum(kline.volume for kline in klines.at.values())
+    kline_buy = sum(kline.taker_buy for kline in klines.at.values())
+    return {
+        "agg_volume": agg_volume,
+        "kline_volume": kline_volume,
+        "agg_taker_buy": agg_buy,
+        "kline_taker_buy": kline_buy,
+        "passes": rules.day_totals_agree(agg_volume, kline_volume, agg_buy, kline_buy),
+    }
+
+
+def step1_day_check(trades: Trades, klines: Klines, backward_files: int) -> list[str]:
+    """Step 1's day validation for source A (Clarification 3, 1 and 2), to be
+    run on every day of its windows before any outcome: the reasons the day is
+    invalid, or none. A backward file makes the day invalid; so do day totals
+    outside 0.1 %."""
+    reasons = []
+    if backward_files:
+        reasons.append(rules.BACKWARD_DAY)
+    if not day_totals(trades, klines)["passes"]:
+        reasons.append(rules.DAY_TOTALS_DAY)
+    return reasons
+
+
 def agg_against_klines(trades: Trades, klines: Klines) -> dict[str, Any]:
     m, agree = trades.minutes, 0
     for minute in range(MINUTES):
@@ -274,6 +303,9 @@ def agg_against_klines(trades: Trades, klines: Klines) -> dict[str, Any]:
         "price_inside": inside,
         "passes": share(agree, MINUTES) >= T["agg_kline_minutes_min"]
         and share(inside, MINUTES) >= T["price_inside_kline_minutes_min"],
+        # Clarification 3: the minute-level "passes" above is withdrawn (kept
+        # as a count only); the day totals replace it.
+        "day_totals": day_totals(trades, klines),
     }
 
 
@@ -987,16 +1019,55 @@ def job_b(context: Context, tmp: Path, coin: str, day: date) -> dict[str, Any]:
     return result
 
 
+D_EVERY_MS = 1000  # at most one comparison per second of event time
+
+
+class _Fetched:
+    """The vendor, with every file it hands out noted for the manifest."""
+
+    def __init__(self, vendor: Vendor) -> None:
+        self.vendor, self.files = vendor, HourFiles("orderbook")
+
+    def fetch(self, *where: Any) -> Downloaded:
+        file = self.vendor.fetch(*where)
+        self.files.files.append(file)
+        return file
+
+
 def job_d(context: Context, tmp: Path, coin: str, day: date) -> dict[str, Any]:
+    """Section 11 d), as Clarification 3 sets it: source B's book against our
+    recorder's **at the same exchange update id**. The comparison is the one
+    diagnostic check 4 made; its code is used, not copied."""
+    # Imported here: that module builds on this one.
+    from trading_platform_api.research import orderflow0_diagnostics as diagnostics
+
     assert context.vendor is not None and context.archive is not None
-    truth = GroundTruth(replay_recorder(context.archive, coin, day))
-    book = run_book(context.vendor, tmp, coin, day, truth.second)
-    _finish(context, "D", coin, day, [], [book.files])
+    vendor = _Fetched(context.vendor)
+    found = diagnostics.check4_day(
+        vendor,  # type: ignore[arg-type]
+        context.archive,
+        tmp,
+        coin,
+        day,
+        D_EVERY_MS,
+    )
+    _finish(context, "D", coin, day, [], [vendor.files])
+    best = found["identical"]["best"]
     return {
-        **truth.summary(),
-        "book": book.summary(),
-        "download_seconds": sum(f.seconds for f in book.files.files),
-        "bytes": sum(f.bytes for f in book.files.files),
+        "matched_by": rules.D_MATCHED_BY,
+        "same_update_id": found["same_update_id"],
+        "compared": found["compared"],
+        "best_equal": best["equal"],
+        "best_compared": best["compared"],
+        "differences": {
+            name.removesuffix(" sum"): histogram
+            for name, histogram in found["histograms"].items()
+        },
+        "recorder_states": found["recorder_states"],
+        "source_b_states": found["source_b_states"],
+        "missing_files": vendor.files.missing,
+        "download_seconds": sum(f.seconds for f in vendor.files.files),
+        "bytes": sum(f.bytes for f in vendor.files.files),
     }
 
 

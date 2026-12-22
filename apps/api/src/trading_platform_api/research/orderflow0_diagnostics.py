@@ -1066,6 +1066,11 @@ def check4_day(
             for name, (n, total) in equal.items()
         },
         "size_differences": {name: rules.describe(h) for name, h in histograms.items()},
+        # The counts behind them, so that days can be pooled (Clarification 3, d).
+        "histograms": {
+            name: {str(step): n for step, n in sorted(h.items())}
+            for name, h in histograms.items()
+        },
         "examples": examples,
     }
 

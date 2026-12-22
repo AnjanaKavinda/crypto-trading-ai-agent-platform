@@ -127,13 +127,23 @@ def _counts(parts: Iterable[Mapping[str, int]]) -> dict[str, int]:
 
 
 def invalid_days(a: Results, b: Results) -> tuple[dict[date, str], dict[date, str]]:
-    """Days invalid for A and for B, with the first reason, over checks a) to c)."""
+    """Days invalid for A and for B, with the first reason, over checks a) to c).
+
+    Clarification 3: a day with a backward file is invalid for that coin and
+    source. The minute-level check of aggTrades against klines makes no day
+    invalid any more; a day whose result carries day totals is invalid when
+    they are outside 0.1 % (step 0's stored results carry none: step 1 applies
+    the day totals to every day)."""
     for_a = {d: "a) " + ", ".join(r["reasons"]) for d, r in a.items() if not r["valid"]}
     for_b = {d: "a) " + ", ".join(r["reasons"]) for d, r in b.items() if not r["valid"]}
+    for found, invalid in ((a, for_a), (b, for_b)):
+        for day, result in found.items():
+            if result["backward_files"]:
+                invalid.setdefault(day, rules.BACKWARD_DAY)
     for day, result in a.items():
-        if result["agg_kline"] is not None and not result["agg_kline"]["passes"]:
-            for_a.setdefault(day, "b) aggTrades against klines")
-            for_b.setdefault(day, "b) aggTrades against klines")
+        totals = (result["agg_kline"] or {}).get("day_totals")
+        if totals is not None and not totals["passes"]:
+            for_a.setdefault(day, rules.DAY_TOTALS_DAY)
     for day, result in b.items():
         # Clarification 1, 2d: only on a comparable day, and only when B passed a).
         bands = result.get("bands_c1")
@@ -270,42 +280,135 @@ def official_trades(coin: str, b: Results) -> dict[str, Any]:
     }
 
 
+D_SIZES = ("top10 bid", "top10 ask", "band bid", "band ask")
+CHECK_4 = Path("report") / "diagnostics" / "check4-recorder-same-update-id.json"
+
+
+def same_id_days(root: Path, coin: str) -> tuple[list[dict[str, Any]], str, int]:
+    """Clarification 3, 3: the coin's comparisons made at the same exchange
+    update id, one entry a day. Day results of that kind come first; without
+    any, diagnostic check 4's days (the same comparison, on the days it read).
+    Also: where they came from, and how many day results were matched by the
+    second (the withdrawn way; shown, never judged)."""
+    results = load_results(root, "D", coin)
+    by_id = {
+        day: r
+        for day, r in results.items()
+        if r.get("matched_by") == rules.D_MATCHED_BY
+    }
+    by_second = len(results) - len(by_id)
+    if by_id:
+        days = [
+            {
+                "day": day.isoformat(),
+                "best_equal": r["best_equal"],
+                "best_compared": r["best_compared"],
+                "histograms": {n: r["differences"].get(n, {}) for n in D_SIZES},
+            }
+            for day, r in sorted(by_id.items())
+        ]
+        return days, "step 0 day results", by_second
+    path = root / CHECK_4
+    if not path.is_file():
+        return [], "none", by_second
+    try:
+        found = json.loads(path.read_text("utf-8"))["days"]
+        days = []
+        for entry in found:
+            if entry["coin"] != coin or not entry["compared"]:
+                continue
+            best = entry["identical"]["best"]
+            day: dict[str, Any] = {
+                "day": entry["day"],
+                "best_equal": best["equal"],
+                "best_compared": best["compared"],
+            }
+            if "histograms" in entry:
+                day["histograms"] = {
+                    n: entry["histograms"].get(f"{n} sum", {}) for n in D_SIZES
+                }
+            else:  # an earlier check 4 kept each day's summary only
+                day["agrees"] = {
+                    n: bool(entry["size_differences"][f"{n} sum"]["agrees"])
+                    for n in D_SIZES
+                }
+                day["summary"] = {
+                    n: entry["size_differences"][f"{n} sum"] for n in D_SIZES
+                }
+            days.append(day)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Step0Error(f"diagnostic check 4's result cannot be read: {exc}") from None
+    return days, "diagnostic check 4", by_second
+
+
 def ground_truth(root: Path) -> dict[str, Any]:
-    """Section 11 d): per coin, and the label that applies to B for all coins."""
+    """Section 11 d) as Clarification 3 sets it: per coin, at the same
+    exchange update id, and the label that applies to B for all coins."""
     coins: dict[str, Any] = {}
     for coin in rules.RECORDER_COINS:
-        results = load_results(root, "D", coin)
-        matched = _total(results.values(), "matched_seconds")
-        equal = _total(results.values(), "best_equal")
-        names = ("top10 bid", "top10 ask", "band bid", "band ask")
-        sizes = {
-            name: rules.merge(r["differences"].get(name, {}) for r in results.values())
-            for name in names
-        }
+        days, origin, by_second = same_id_days(root, coin)
+        compared = sum(day["best_compared"] for day in days)
+        equal = sum(day["best_equal"] for day in days)
+        pooled = all("histograms" in day for day in days)
+        if pooled:
+            merged = {
+                n: rules.merge(day["histograms"][n] for day in days) for n in D_SIZES
+            }
+            missed = [n for n, h in merged.items() if not rules.sizes_agree(h)]
+            sizes: dict[str, Any] = {n: rules.describe(h) for n, h in merged.items()}
+        else:  # judged day by day: every day must meet the size thresholds
+            missed = [
+                n
+                for n in D_SIZES
+                if not all(
+                    day["agrees"][n]
+                    if "agrees" in day
+                    else rules.sizes_agree(rules.merge([day["histograms"][n]]))
+                    for day in days
+                )
+            ]
+            sizes = {
+                n: {
+                    "by_day": {
+                        day["day"]: day["summary"][n]
+                        if "summary" in day
+                        else rules.describe(rules.merge([day["histograms"][n]]))
+                        for day in days
+                    },
+                    "agrees": n not in missed,
+                }
+                for n in D_SIZES
+            }
+        best = rules.bbo_label(equal, compared) if compared else STOP
+        label = rules.d_coin_label(len(days), best, missed)
         reasons = []
-        if len(results) < T["recorder_days_min"]:
-            best = label = STOP
-            reasons.append(f"{len(results)} recorder days, 3 needed")
-        else:
-            best = label = rules.bbo_label(equal, matched)
-            missed = [n for n, sizes_ in sizes.items() if not rules.sizes_agree(sizes_)]
-            if missed:
-                label = rules.worst([label, STOP])
-                reasons.append("sizes differ: " + ", ".join(missed))
+        if label == rules.NOT_CHECKED:
+            reasons.append("no recorder day compared at the same update id")
+        elif len(days) < T["recorder_days_min"]:
+            reasons.append(f"{len(days)} recorder days, 3 needed")
+        elif missed:
+            reasons.append("sizes differ (LIMITED): " + ", ".join(missed))
         coins[coin] = {
-            "days": [day.isoformat() for day in results],
-            "matched_seconds": matched,
+            "days": [day["day"] for day in days],
+            "matched_by": rules.D_MATCHED_BY,
+            "from": origin,
+            "compared": compared,
             "best_equal": equal,
-            "best_label": best,
-            "sizes": {name: rules.describe(sizes_) for name, sizes_ in sizes.items()},
+            "best_label": best if days else rules.NOT_CHECKED,
+            "sizes": sizes,
+            "sizes_pooled_over_days": pooled,
+            "days_matched_by_the_second_not_judged": by_second,
             "label": label,
             "reasons": reasons,
         }
     failed = sum(entry["best_label"] == FAIL for entry in coins.values())
+    checked = [c for c, entry in coins.items() if entry["label"] != rules.NOT_CHECKED]
     return {
         "coins": coins,
+        "checked_coins": checked,
+        "has_run": bool(checked),
         "drops_source_b": failed >= T["bbo_fail_coins_drop_source"],
-        "label": rules.worst(entry["label"] for entry in coins.values()),
+        "label": rules.d_label(entry["label"] for entry in coins.values()),
     }
 
 
@@ -430,8 +533,8 @@ def cross_source_c1(
             label_b, limitation_b = LIMITED, rules.B_LIMITATION
         if any(x["far_missed_b_lower"] for x in judged.values()):
             label_b = LIMITED
-        if any(x["far_missed_other"] for x in judged.values()):
-            label_b = STOP
+        # Clarification 3, 5: a far band missed with B the higher one is
+        # recorded for information and sets no label.
         if rules.coin_comparable(len(counted), len(sampled)):
             bad = share(len(for_a), len(counted)) > T["a_invalid_sample_days_max"]
             label_a = FAIL if bad else PASS
@@ -455,6 +558,9 @@ def cross_source_c1(
         "limitation_b": limitation_b,
         "recorder_note": rules.RECORDER_NOTE if second == "recorder" else None,
         "results_before_clarification_1": [d.isoformat() for d in old],
+        "far_band_missed_b_higher_days": sorted(
+            d.isoformat() for d, x in judged.items() if x["far_missed_other"]
+        ),
         "sampled_days": len(sampled),
         "comparable_days": len(counted),
         "comparable_days_share": str(round(share(len(counted), len(sampled)), 6)),
@@ -642,7 +748,7 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
         if covers(coverage, "A", coin):
             table, label = window_table("A", coin, a, bad_a)
             backward = _total(a.values(), "backward_files")
-            labels = {"a": rules.worst([label, STOP]) if backward else label}
+            labels = {"a": label}  # Clarification 3: a backward file costs its day
             before_c1 = [
                 d.isoformat() for d, r in a.items() if "implied_price" not in r
             ]
@@ -666,6 +772,13 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
                 "agg_kline": {
                     "days": len(checked),
                     "days_failed": sum(not c["passes"] for c in checked),
+                    "minute_check_withdrawn": True,  # Clarification 3, 2
+                    "days_with_day_totals": sum("day_totals" in c for c in checked),
+                    "days_failing_day_totals": sum(
+                        not c["day_totals"]["passes"]
+                        for c in checked
+                        if "day_totals" in c
+                    ),
                     "minutes": _total(checked, "minutes"),
                     "volume_agrees": _total(checked, "volume_agrees"),
                     "price_inside": _total(checked, "price_inside"),
@@ -687,7 +800,7 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
             backward = _total(b.values(), "backward_files")
             trades = official_trades(coin, b)
             labels = {
-                "a": rules.worst([label, STOP]) if backward else label,
+                "a": label,  # Clarification 3: a backward file costs its day
                 "b": trades["label"],
                 "c": restated["label_b"],
                 "d": FAIL if truth["drops_source_b"] else truth["label"],
@@ -735,12 +848,29 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
         source: sum(entry["outcome"] in (PASS, LIMITED) for entry in coins.values())
         for source, coins in sources.items()
     }
-    open_coins = [
-        f"{source} {coin}"
+    # Clarification 3, 6: source B is dropped from the study, so only source
+    # A's open labels hold the report back; source B's are listed beside them.
+    every_open = [
+        (source, f"{source} {coin}")
         for source, coins in sources.items()
         for coin, entry in coins.items()
         if entry["outcome"] in (STOP, INCOMPLETE)
     ]
+    open_coins = [name for source, name in every_open if source in rules.STUDY_SOURCES]
+    reference_open = [
+        n for source, n in every_open if source not in rules.STUDY_SOURCES
+    ]
+
+    def days_with(source: str, reason: str) -> dict[str, list[str]]:
+        found = {
+            coin: sorted(
+                d for d, why in entry.get("invalid_days", {}).items() if why == reason
+            )
+            for coin, entry in sources[source].items()
+        }
+        return {coin: days for coin, days in found.items() if days}
+
+    final = {coin: entry["outcome"] for coin, entry in sources["A"].items()}
     manifests = {
         path.stem: file_sha256(path)
         for path in sorted((root / "manifest").glob("*.jsonl"))
@@ -770,6 +900,35 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
             "readings": list(rules.C1_READINGS),
             "recorder": recorder,
             "recorder_note": rules.RECORDER_NOTE,
+        },
+        "clarification_3": {
+            "source": rules.C3_SOURCE,
+            "note": rules.C3_NOTE,
+            "constants": rules.C3_CONSTANTS,
+            "constants_sha256": rules.C3_SHA256,
+            "readings": list(rules.C3_READINGS),
+            "study_sources": list(rules.STUDY_SOURCES),
+            "source_b": "dropped from this study: its nine cells are not run in"
+            " steps 1 to 4; it stays the reference of step 0's checks c) and d)",
+            "source_b_open_labels_not_holding_the_report": reference_open,
+            "final_labels_source_a": final,
+            "usable_coins_source_a": sorted(
+                coin for coin, label in final.items() if label in (PASS, LIMITED)
+            ),
+            "dropped_coins_source_a": sorted(
+                coin for coin, label in final.items() if label in (FAIL, DROPPED)
+            ),
+            "days_invalid_for_a_backward_file": {
+                source: days_with(source, rules.BACKWARD_DAY) for source in sources
+            },
+            "days_invalid_for_day_totals": days_with("A", rules.DAY_TOTALS_DAY),
+            "sampled_days_the_minute_check_had_failed": {
+                coin: entry["agg_kline"]["days_failed"]
+                for coin, entry in sources["A"].items()
+                if "agg_kline" in entry and entry["agg_kline"]["days_failed"]
+            },
+            "day_totals_in_step_1": "run on every day of source A's windows,"
+            " before any outcome (orderflow0_jobs.step1_day_check)",
         },
         "clarification_2": {
             "source": rules.C2_SOURCE,
@@ -879,6 +1038,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         ),
     )
     lines += [f"Source B: {report['clarification_2']['note']}", ""]
+    lines += clarification_3_markdown(report)
     lines += [
         f"Usable coins: {report['usable_coins']} (at least 6 needed a source).",
         "",
@@ -1044,17 +1204,33 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         "",
     ]
     lines += _table(
-        ["Coin", "Days", "Best bid and ask equal", "Top 10 and band sizes", "Label"],
+        [
+            "Coin",
+            "Days (matched at the same update id)",
+            "From",
+            "Best bid and ask equal",
+            "Top 10 and band sizes",
+            "Days matched by the second (not judged)",
+            "Label",
+        ],
         (
             [
                 coin,
                 ", ".join(e["days"]) or "none",
-                _percent(e["best_equal"], e["matched_seconds"]),
+                e["from"],
+                _percent(e["best_equal"], e["compared"]) if e["compared"] else "",
                 "; ".join(
                     f"{n}: median {s['median_difference']}, within 10%"
                     f" {s['share_within_10pct']}"
+                    if e["sizes_pooled_over_days"]
+                    else f"{n}: "
+                    + ("meets" if s["agrees"] else "misses")
+                    + " the thresholds on every day"
                     for n, s in e["sizes"].items()
-                ),
+                )
+                if e["days"]
+                else "",
+                e["days_matched_by_the_second_not_judged"],
                 "; ".join([e["label"], *e["reasons"]]),
             ]
             for coin, e in report["ground_truth"]["coins"].items()
@@ -1144,6 +1320,79 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     lines += clarification_markdown(report, a, b)
     lines += clarification_2_markdown(report, b)
     return "\n".join(lines)
+
+
+def clarification_3_markdown(report: Mapping[str, Any]) -> list[str]:
+    c3 = report["clarification_3"]
+    final = c3["final_labels_source_a"]
+    a = report["sources"]["A"]
+    lines = [
+        "## Final labels after Clarification 3 (source A; source B is dropped"
+        " from this study)",
+        "",
+        c3["note"],
+        "",
+    ]
+    lines += _table(
+        ["Coin", "Source A", "Labels", "What stands beside it"],
+        (
+            [
+                coin,
+                label,
+                " ".join(f"{k}:{v}" for k, v in a[coin].get("labels", {}).items()),
+                a[coin].get("limitation") or "",
+            ]
+            for coin, label in final.items()
+        ),
+    )
+    usable = c3["usable_coins_source_a"]
+    lines += [
+        f"- **Usable coins: {len(usable)}** ({', '.join(usable) or 'none'}); at"
+        " least 6 are needed. Dropped: "
+        f"{', '.join(c3['dropped_coins_source_a']) or 'none'}.",
+        "- Days invalid for a backward file: "
+        + (
+            "; ".join(
+                f"{source} {coin} {_ranges(days)}"
+                for source, coins in c3["days_invalid_for_a_backward_file"].items()
+                for coin, days in coins.items()
+            )
+            or "none"
+        )
+        + ".",
+        "- Check b): the minute-level check is withdrawn. Sampled days it had"
+        " failed, valid again unless the day totals fail them: "
+        + (
+            ", ".join(
+                f"{coin} {n}"
+                for coin, n in c3["sampled_days_the_minute_check_had_failed"].items()
+            )
+            or "none"
+        )
+        + ". Day totals: "
+        + c3["day_totals_in_step_1"]
+        + ". Days failing them among days already carrying them: "
+        + (
+            "; ".join(
+                f"{coin} {_ranges(days)}"
+                for coin, days in c3["days_invalid_for_day_totals"].items()
+            )
+            or "none"
+        )
+        + ".",
+        "- Check d): matched at the same exchange update id. Coins checked: "
+        f"{', '.join(report['ground_truth']['checked_coins']) or 'none'}; label"
+        f" {report['ground_truth']['label']}"
+        + ("" if report["ground_truth"]["has_run"] else " (d) has not run)")
+        + ".",
+        f"- Source B: {c3['source_b']}. Its labels still open, which no longer"
+        " hold the report back: "
+        f"{', '.join(c3['source_b_open_labels_not_holding_the_report']) or 'none'}.",
+        "",
+        *[f"- {text}" for text in c3["readings"]],
+        "",
+    ]
+    return lines
 
 
 def clarification_2_markdown(
@@ -1512,5 +1761,13 @@ def run_command(args: argparse.Namespace) -> int:
     for source, outcomes in report["outcomes"].items():
         print(f"{source}: " + ", ".join(f"{c} {o}" for c, o in outcomes.items()))
     print(f"needs review: {', '.join(report['needs_review']) or 'nothing'}")
+    c3 = report["clarification_3"]
+    usable = c3["usable_coins_source_a"]
+    print(
+        "final labels after Clarification 3 (source A; source B is dropped from"
+        " the study): "
+        + ", ".join(f"{c} {o}" for c, o in c3["final_labels_source_a"].items())
+    )
+    print(f"usable coins: {len(usable)} ({', '.join(usable) or 'none'}); 6 needed")
     print(f"wrote report/{path.name} and .md in the data folder; sha256 {digest}")
     return 0
