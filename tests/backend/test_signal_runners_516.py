@@ -181,12 +181,9 @@ def test_the_volatility_figure_and_its_top_third() -> None:
     assert not sr.top_third(D(133), before)  # a tie counts against: 67 at or above
 
 
-def test_daily_candles_and_the_run_of_closed_candles() -> None:
+def test_the_run_of_closed_candles() -> None:
     day = datetime(2024, 3, 1, tzinfo=UTC)
     four = candles(list(range(100, 118)), day, H4)  # three days
-    daily = sr.daily_bars(four[:11] + four[12:])  # the second day lacks a candle
-    assert [bar.open_time for bar in daily] == [day, day + timedelta(days=2)]
-    assert (daily[0].open, daily[0].close, daily[0].high) == (D(100), D(105), D(106))
     opens = [bar.open_time for bar in four]
     at = day + timedelta(
         hours=30
@@ -200,6 +197,52 @@ def test_daily_candles_and_the_run_of_closed_candles() -> None:
     # The last closed candle itself is missing: nothing can be said.
     missing = four[:6] + four[7:]
     assert sr.closed_run(missing, [b.open_time for b in missing], H4, at) == []
+
+
+def test_a_trend_on_2022_01_01_uses_500_candles_of_indicator_history(
+    monkeypatch: Any,
+) -> None:
+    # SYNTHETIC: the study's own 4h candles start on 2021-11-01 (366 by the
+    # new year); the earlier ones, from 2021-10-01, are indicator history. The
+    # 1D candles start on 2020-08-01.
+    new_year = datetime(2022, 1, 1, tzinfo=UTC)
+    own_start = datetime(2021, 11, 1, tzinfo=UTC)
+    own = candles([100] * 400, own_start, H4)
+    earlier = candles([100] * 186, datetime(2021, 10, 1, tzinfo=UTC), H4)
+    daily = candles([100] * 530, datetime(2020, 8, 1, tzinfo=UTC), timedelta(days=1))
+    quarter = candles([100] * 4, new_year, rules.STEP["15m"])
+    hourly = candles([100] * 4, new_year, rules.STEP["1h"])
+    held = Held({"15m": quarter, "1h": hourly, "4h": own})
+    seen: list[list[Bar]] = []
+    monkeypatch.setattr(rules, "trend", lambda bars: seen.append(list(bars)) or "FLAT")
+
+    full = sr.CoinData(held, [], [], earlier, daily)  # type: ignore[arg-type]
+    full.trend("4h", new_year)
+    full.trend("1d", new_year)
+    four, days = seen
+    assert len(four) == 500 == int(rules.T["trend_candles"])
+    assert four[0].open_time == datetime(2021, 10, 9, 16, tzinfo=UTC)
+    assert four[-1].open_time == new_year - H4  # the last candle closed by then
+    assert len(days) == 500 and days[0].open_time == datetime(2020, 8, 19, tzinfo=UTC)
+    assert days[-1].open_time == datetime(2021, 12, 31, tzinfo=UTC)
+    # Without the earlier candles the 4h trend would rest on 366.
+    seen.clear()
+    sr.CoinData(held, [], [], (), daily).trend("4h", new_year)  # type: ignore[arg-type]
+    assert len(seen[0]) == 366
+    # A coin listed later uses all it has, as v1 does: 40 daily candles here.
+    seen.clear()
+    listed_late = daily[478:518]  # 2021-11-22 to 2021-12-31
+    sr.CoinData(held, [], [], earlier[-10:], listed_late).trend("1d", new_year)  # type: ignore[arg-type]
+    assert len(seen[0]) == 40
+    # The earlier candles are history only: the study's own series is unchanged,
+    # and they may not overlap it.
+    assert full.bars["4h"] == own and "1d" not in full.bars
+    with pytest.raises(sr.RunnersError, match="overlap"):
+        sr.with_earlier(own[:3], own)
+    # Bitcoin's direction gets the same history: 500 candles for its EMA 50.
+    bitcoin = sr.with_earlier(earlier, own)
+    run = sr.closed_run(bitcoin, [b.open_time for b in bitcoin], H4, new_year)
+    assert len(run) == 500 and run[0].open_time == datetime(2021, 10, 9, 16, tzinfo=UTC)
 
 
 class Held:
@@ -217,17 +260,24 @@ def coin_data(
     four: list[Bar] | None = None,
     bitcoin: list[Bar] | None = None,
     funding: list[tuple[datetime, Decimal]] | None = None,
+    daily: list[Bar] | None = None,
 ) -> sr.CoinData:
-    """SYNTHETIC: 300 rising 1h candles ending at T0 and 600 rising 4h candles
-    (100 days), so both trends are UP, unless given otherwise."""
-    step = rules.STEP["1h"]
+    """SYNTHETIC: 300 rising 1h candles ending at T0, 600 rising 4h candles and
+    600 rising 1D candles, so both trends are UP, unless given otherwise."""
+    step, day = rules.STEP["1h"], timedelta(days=1)
     hourly = hourly or candles(
         [100 + i * D("0.1") for i in range(300)], T0 - 300 * step, step
     )
     four = four or candles([50 + i * D("0.1") for i in range(600)], T0 - 600 * H4, H4)
+    if daily is None:
+        daily = candles(
+            [50 + i * D("0.1") for i in range(600)], T0.replace(hour=0) - 600 * day, day
+        )
     quarter = candles([100] * 4, T0 - timedelta(hours=1), rules.STEP["15m"])
     held = Held({"15m": quarter, "1h": hourly, "4h": four})
-    return sr.CoinData(held, bitcoin if bitcoin is not None else four, funding or [])  # type: ignore[arg-type]
+    return sr.CoinData(  # type: ignore[arg-type]
+        held, bitcoin if bitcoin is not None else four, funding or [], (), daily
+    )
 
 
 def signal(side: str = "LONG", **change: Any) -> st.Signal:
@@ -240,16 +290,19 @@ def test_feature_1_is_v1s_own_trend_point() -> None:
     assert rising.features(signal())[1] == "earned"
     assert rising.features(signal("SHORT"))[1] == "not"  # trading against the 4h trend
     # Too little history for the 1D trend (under 50 daily candles): no point.
-    short = coin_data(four=candles([50 + i for i in range(200)], T0 - 200 * H4, H4))
+    day, midnight = timedelta(days=1), T0.replace(hour=0)
+    short = coin_data(
+        daily=candles([50 + i for i in range(40)], midnight - 40 * day, day)
+    )
     assert short.trend("4h", T0) == "UP" and short.trend("1d", T0) == "UNKNOWN"
     assert short.features(signal())[1] == "not"
     # The 1D trend against the trade: no point, though the 4h trend is with it.
-    closes = [300 - i * D("0.4") for i in range(540)] + [
-        84 + i * D("0.5") for i in range(60)
-    ]
-    turned = coin_data(four=candles(closes, T0 - 600 * H4, H4))
+    falling = candles([900 - i for i in range(600)], midnight - 600 * day, day)
+    turned = coin_data(daily=falling)
     assert (turned.trend("4h", T0), turned.trend("1d", T0)) == ("UP", "DOWN")
     assert turned.features(signal())[1] == "not"
+    # Today's 1D candle has not closed: it is not used.
+    assert turned.trend_bars["1d"][-1].open_time == midnight - day
 
 
 def test_feature_2_is_bitcoins_last_closed_4h_candle_against_its_ema_50() -> None:
@@ -676,6 +729,29 @@ def funding_zip(rows: list[tuple[datetime, str]]) -> bytes:
     return buffer.getvalue()
 
 
+def served_history() -> dict[str, bytes]:
+    """SYNTHETIC trend history: the 4h candles of the month before the study's
+    own, and the 1D candles of its month. Earlier months are not published."""
+    served: dict[str, bytes] = {}
+    november = tt.steady("4h", datetime(2026, 11, 1, tzinfo=UTC), tt.START, 100, 110)
+    december = [bar for bar in tt.market()["1d"] if bar.open_time >= tt.START]
+    for interval, month, bars in (
+        ("4h", "2026-11", november),
+        ("1d", "2026-12", december),
+    ):
+        body = tt.zipped("BTCUSDT", interval, month, bars)
+        url = f"{sr.HISTORY_ARCHIVE}/BTCUSDT/{interval}/BTCUSDT-{interval}-{month}.zip"
+        served[url] = body
+        served[url + ".CHECKSUM"] = (
+            f"{hashlib.sha256(body).hexdigest()}  x.zip\n".encode()
+        )
+    return served
+
+
+def served_all() -> dict[str, bytes]:
+    return served_funding() | served_history()
+
+
 def served_funding() -> dict[str, bytes]:
     start = datetime(2026, 12, 1, tzinfo=UTC)
     rows = [(start + timedelta(hours=8 * i), "-0.0001") for i in range(93)]
@@ -700,7 +776,7 @@ def study(tmp_path_factory: Any, published: dict[str, bytes]) -> Iterator[Path]:
     run.run_development(data, out, COMMIT)
     _, posted = run.run_freeze(data, out, COMMIT)
     run.run_sealed(data, out, COMMIT, posted)
-    sr.run_fetch(data, root / "out", COMMIT, served_funding().get)
+    sr.run_fetch(data, root / "out", out, COMMIT, served_all().get)
     yield root
     patch.undo()
 
@@ -757,6 +833,74 @@ def test_funding_files_are_checked_kept_apart_and_not_fetched_twice(
     (copy / sr.FUNDING_FOLDER / "BTCUSDT-fundingRate-2026-12.zip").write_bytes(b"x")
     with pytest.raises(st.Unavailable, match="not the file the fetch stage stored"):
         sr.read_funding(copy, "BTCUSDT")
+
+
+def test_the_trend_history_is_fetched_and_the_targets_files_stay_unchanged(
+    study: Path, tmp_path: Path
+) -> None:
+    data, out, targets = copy_of(study, tmp_path)
+    report = json.loads((out / "signal-runners-fetch.json").read_text("utf-8"))
+    kept = sr.kept_files(data, targets)
+    # The signal list, the v1 results and the targets manifest: the same
+    # sha256 after the fetch as before it.
+    assert report["targets_files_unchanged"] == kept
+    assert set(kept) == {
+        "manifest.json",
+        "BTCUSDT.json",
+        "signal-targets-v1-outcomes-development.json",
+        "signal-targets-v1-outcomes-sealed.json",
+    }
+    assert not any("1d" in name or "2026-11" in name for name in st.read_manifest(data))
+    assert report["trend_history_files"] == 2
+    manifest = sr.read_history_manifest(data)
+    assert manifest["BTCUSDT-4h-2021-10.zip"] == sr.NOT_LISTED  # before its first file
+    assert manifest["BTCUSDT-1d-2020-08.zip"] == sr.NOT_LISTED
+    four = sr.read_history(data, "BTCUSDT", "4h")
+    assert len(four) == 180 and four[-1].open_time == tt.START - H4  # November only
+    daily = sr.read_history(data, "BTCUSDT", "1d")
+    assert daily[0].open_time == tt.START and len(daily) == 31
+    # No history file of a month at or after a stage's limit is opened.
+    assert sr.read_history(data, "BTCUSDT", "1d", tt.START) == []
+    assert (
+        len(sr.read_history(data, "BTCUSDT", "1d", tt.START + timedelta(days=20))) == 20
+    )
+    # Fetched once: a second fetch asks for nothing, not even the absent months.
+    asked: list[str] = []
+
+    def none(url: str) -> bytes | None:
+        asked.append(url)
+        return None
+
+    sr.download_history(data, none, ("BTCUSDT",))
+    assert asked == []
+    # A month missing after the coin's first file is a fault.
+    served = served_history()
+    del served[next(url for url in served if url.endswith("1d-2026-12.zip"))]
+    fresh = tmp_path / "fresh"
+    with pytest.raises(
+        st.Unavailable, match="1d-2026-12.zip: not in the public archive"
+    ):
+        sr.download_history(fresh, {**served, **later_month()}.get, ("BTCUSDT",))
+
+    # A targets-study file that changes during the fetch stops the run.
+    def tampering(url: str) -> bytes | None:
+        (targets / "signals" / "BTCUSDT.json").write_text("{}")
+        return served_all().get(url)
+
+    shutil.rmtree(data / sr.HISTORY_FOLDER)
+    with pytest.raises(sr.RunnersError, match="targets-study file changed"):
+        sr.run_fetch(data, out, targets, COMMIT, tampering)
+
+
+def later_month() -> dict[str, bytes]:
+    """SYNTHETIC: a 1D file for 2026-11, so that 2026-12 is after the first."""
+    bars = tt.steady("1d", datetime(2026, 11, 1, tzinfo=UTC), tt.START, 100, 110)
+    body = tt.zipped("BTCUSDT", "1d", "2026-11", bars)
+    url = f"{sr.HISTORY_ARCHIVE}/BTCUSDT/1d/BTCUSDT-1d-2026-11.zip"
+    return {
+        url: body,
+        url + ".CHECKSUM": f"{hashlib.sha256(body).hexdigest()}  x\n".encode(),
+    }
 
 
 def test_exploration_reads_development_only_and_uses_the_targets_results(

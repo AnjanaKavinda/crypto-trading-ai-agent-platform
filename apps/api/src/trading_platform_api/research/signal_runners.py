@@ -17,7 +17,14 @@ that can only stop the study (step 3), and the rules of the one forward test
 (step 4) as functions. Every number is a pinned constant: a change stops the
 run. Nothing here chooses, tunes or redefines a feature after step 1.
 
-**Stages** (``signal-runners --stage ...``): ``fetch`` (funding rates),
+**Earlier candles are indicator history only.** The trend and Bitcoin
+features use up to the last 500 closed candles, as v1 does, so 4h candles from
+2021-10-01 and 1D candles from 2020-08-01 are fetched for them. No signal,
+trade or outcome exists before 2022: the signal list and the outcomes are the
+targets study's files, and the fetch stage proves they are unchanged.
+
+**Stages** (``signal-runners --stage ...``): ``fetch`` (funding rates and
+the trend history),
 ``explore`` (2022-2024 only; no 2025+ candle is read), ``freeze``, ``gate``
 (once, with the posted freeze sha256).
 """
@@ -52,7 +59,7 @@ from trading_platform_api.research.signal_targets import (
 STUDY_ID = "practice-signal-runners-v1"
 LABEL = "RESEARCH - practice signals, not validated; no order path"
 PROTOCOL_PATH = Path("docs/research/practice-signal-runners-v1.md")
-PROTOCOL_SHA256 = "63cdb0fad059feee647e89cf402db28987915f2cd26dc79d501ff68f9ba303c7"  # pragma: allowlist secret
+PROTOCOL_SHA256 = "914a042611b15568a9fc12faf910ce90ecdfa1c0ca6ad4369163b7d0ec192caf"  # pragma: allowlist secret
 PREREG = (
     "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
     "issues/516#issuecomment-7978287320"
@@ -67,6 +74,14 @@ FUNDING_ARCHIVE = "https://data.binance.vision/data/futures/um/monthly/fundingRa
 FUNDING_FOLDER = "funding"
 FUNDING_MANIFEST = "funding-manifest.json"
 FUNDING_FROM = "2021-12"  # a settlement before the first development close
+# Indicator history for features 1 and 2 (claude-note:pr820-readings, #516,
+# issuecomment-8000418006): 500 candles before 2022-01-01 reach back to
+# 2021-10-09 (4h) and 2020-08-19 (1D). A coin listed later uses all it has.
+HISTORY_ARCHIVE = st.ARCHIVE
+HISTORY_FOLDER = "trend-history"
+HISTORY_MANIFEST = "trend-history-manifest.json"
+HISTORY_FROM = {"4h": "2021-10", "1d": "2020-08"}
+NOT_LISTED = "not listed yet"  # a month before the coin's first published file
 # The code whose sha256 the freeze records: the forward test must be produced
 # by these files unchanged, however far the repository has moved by then.
 FROZEN_FILES = (
@@ -262,28 +277,131 @@ def read_funding(
     return found
 
 
-# ---- section 2: the eight features ---------------------------------------------------
+# ---- trend history: earlier 4h candles and 1D candles ---------------------------------
 
 
-def daily_bars(four_hour: Sequence[Bar]) -> list[Bar]:
-    """1D candles of the UTC days whose six 4h candles are all there."""
-    days: dict[datetime, list[Bar]] = {}
-    for bar in four_hour:
-        start = bar.open_time.replace(hour=0, minute=0, second=0, microsecond=0)
-        days.setdefault(start, []).append(bar)
-    return [
-        Bar(
-            day,
-            bars[0].open,
-            max(bar.high for bar in bars),
-            min(bar.low for bar in bars),
-            bars[-1].close,
-            sum((bar.volume for bar in bars), Decimal(0)),
-            sum((bar.taker_buy for bar in bars), Decimal(0)),
-        )
-        for day, bars in sorted(days.items())
-        if len(bars) == 6
+def _months_from(first: str, last: str) -> list[str]:
+    year, month = int(first[:4]), int(first[5:])
+    found = []
+    while f"{year:04d}-{month:02d}" <= last:
+        found.append(f"{year:04d}-{month:02d}")
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return found
+
+
+def history_months(coin: str, interval: str) -> list[str]:
+    """The month files of indicator history: 4h, the months before the
+    targets study's own first month; 1D, every month to its last (it holds
+    no 1D candles)."""
+    own = st.months(coin)
+    if interval == "4h":
+        return [m for m in _months_from(HISTORY_FROM["4h"], own[-1]) if m < own[0]]
+    return _months_from(HISTORY_FROM["1d"], own[-1])
+
+
+def read_history_manifest(data: Path) -> dict[str, str]:
+    path = data / HISTORY_FOLDER / HISTORY_MANIFEST
+    if not path.is_file():
+        return {}
+    try:
+        found = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RunnersError(f"the trend-history manifest cannot be read: {exc}") from exc
+    return {str(name): str(digest) for name, digest in found.items()}
+
+
+def download_history(data: Path, fetch: Fetch, coins: Sequence[str]) -> dict[str, str]:
+    """The earlier 4h candles and the 1D candles, kept as published, each
+    checked against its ``.CHECKSUM`` (one more download on a fault, then
+    UNAVAILABLE). A month before the coin's first published file is recorded
+    as "not listed yet": the coin uses all it has, as v1 does. After its
+    first file a missing month is a fault. Returns name -> sha256."""
+    folder = data / HISTORY_FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    manifest = read_history_manifest(data)
+    for coin in coins:
+        for interval in HISTORY_FROM:
+            listed = False
+            for month in history_months(coin, interval):
+                name = st.file_name(coin, interval, month)
+                if manifest.get(name) == NOT_LISTED:
+                    continue
+                if name in manifest and (folder / name).is_file():
+                    listed = True
+                    continue
+                url = f"{HISTORY_ARCHIVE}/{coin}/{interval}/{name}"
+                problem = ""
+                body: bytes | None = None
+                for _ in range(2):
+                    body, check = fetch(url), fetch(f"{url}.CHECKSUM")
+                    if body is None or check is None:
+                        problem = "not in the public archive"
+                        continue
+                    digest = hashlib.sha256(body).hexdigest()
+                    expected = check.decode("utf-8", "replace").split()
+                    if expected and expected[0].lower() == digest:
+                        break
+                    problem = "does not match its .CHECKSUM"
+                else:
+                    if problem != "not in the public archive" or listed:
+                        raise Unavailable(f"{name}: {problem}")
+                    digest, body = NOT_LISTED, None
+                if body is not None:
+                    (folder / name).write_bytes(body)
+                    listed = True
+                manifest[name] = digest
+                text = json.dumps(dict(sorted(manifest.items())), indent=1) + "\n"
+                (folder / HISTORY_MANIFEST).write_text(text, "utf-8", newline="\n")
+    return manifest
+
+
+def read_history(
+    data: Path, coin: str, interval: str, last: datetime | None = None
+) -> list[Bar]:
+    """The coin's indicator-history candles in order, from the stored files,
+    each checked against the manifest. No file of a month at or after
+    ``last`` is opened, and no candle opening at or after it is kept."""
+    manifest = read_history_manifest(data)
+    bars: list[Bar] = []
+    for month in history_months(coin, interval):
+        if (
+            last is not None
+            and datetime(int(month[:4]), int(month[5:]), 1, tzinfo=UTC) >= last
+        ):
+            break
+        name = st.file_name(coin, interval, month)
+        if manifest.get(name) == NOT_LISTED:
+            continue
+        try:
+            body = (data / HISTORY_FOLDER / name).read_bytes()
+        except OSError:
+            raise Unavailable(f"{name}: not on disk; run the fetch stage") from None
+        if hashlib.sha256(body).hexdigest() != manifest.get(name):
+            raise Unavailable(f"{name}: not the file the fetch stage stored")
+        bars += st.parse_month(body, name)
+    for before, bar in zip(bars, bars[1:], strict=False):
+        if bar.open_time <= before.open_time:
+            raise Unavailable(f"{coin} {interval}: history candles are out of order")
+    try:
+        for bar in bars:
+            rules.check_bars([bar], interval)
+    except rules.PracticeDataError as exc:
+        raise Unavailable(f"{coin} {interval}: {exc}") from None
+    return [bar for bar in bars if last is None or bar.open_time < last]
+
+
+def kept_files(data: Path, targets_out: Path) -> dict[str, str]:
+    """sha256 of the targets study's files this study rests on: its manifest,
+    its signal lists and its v1 results. They must never change here."""
+    paths = [
+        data / "manifest.json",
+        *sorted((targets_out / "signals").glob("*.json")),
+        *sorted(targets_out.glob(f"{stages.PREFIX}-v1-outcomes-*.json")),
     ]
+    return {path.name: stages.sha256(path) for path in paths if path.is_file()}
+
+
+# ---- section 2: the eight features ---------------------------------------------------
 
 
 def closed_run(
@@ -350,21 +468,40 @@ def group_bin(others: int) -> str:
     return FEATURES[8][1][0 if others == 0 else 1 if others <= 2 else 2]
 
 
+def with_earlier(earlier: Sequence[Bar], bars: Sequence[Bar]) -> list[Bar]:
+    """The archive's candles with the indicator history before them."""
+    if earlier and bars and earlier[-1].open_time >= bars[0].open_time:
+        raise RunnersError("the earlier candles overlap the study's own")
+    return [*earlier, *bars]
+
+
 class CoinData:
     """One coin's candles and funding, and Bitcoin's 4h candles, for the
-    features of its signals. Nothing at or after the archive's limit."""
+    features of its signals. Nothing at or after the archive's limit.
+
+    ``earlier`` (4h candles before the archive's first) and ``daily`` (1D
+    candles) are indicator history for the trend only; ``bitcoin`` is
+    Bitcoin's 4h candles with the same earlier history."""
 
     def __init__(
         self,
         archive: st.Archive,
         bitcoin: Sequence[Bar],
         funding: Sequence[tuple[datetime, Decimal]],
+        earlier: Sequence[Bar] = (),
+        daily: Sequence[Bar] = (),
     ) -> None:
         self.archive = archive
         self.bars = {tf: archive.series(tf) for tf in rules.TIMEFRAMES}
-        self.bars["1d"] = daily_bars(self.bars["4h"])
         self.opens = {
             tf: [bar.open_time for bar in bars] for tf, bars in self.bars.items()
+        }
+        self.trend_bars = {
+            "4h": with_earlier(earlier, self.bars["4h"]),
+            "1d": list(daily),
+        }
+        self.trend_opens = {
+            tf: [bar.open_time for bar in bars] for tf, bars in self.trend_bars.items()
         }
         self.volatility = {
             tf: volatility_series(self.bars[tf], STEP[tf]) for tf in rules.TIMEFRAMES
@@ -381,7 +518,7 @@ class CoinData:
         key = (timeframe, closed_at - (closed_at - st.EPOCH) % step)
         if key not in self._trends:
             run = closed_run(
-                self.bars[timeframe], self.opens[timeframe], step, closed_at
+                self.trend_bars[timeframe], self.trend_opens[timeframe], step, closed_at
             )
             self._trends[key] = rules.trend(run)
         return self._trends[key]
@@ -939,19 +1076,36 @@ def write_report(out: Path, stage: str, report: Mapping[str, Any], text: str) ->
     return digest
 
 
-def run_fetch(data: Path, out: Path, commit: str, fetch: Fetch) -> dict[str, Any]:
-    """The funding-rate files of all ten coins. The klines are the targets
-    study's, already in the data folder."""
+def run_fetch(
+    data: Path, out: Path, targets_out: Path, commit: str, fetch: Fetch
+) -> dict[str, Any]:
+    """The funding-rate files and the trend history of all ten coins. The
+    study's klines are the targets study's, already in the data folder; its
+    manifest, signal lists and v1 results must be the same after as before."""
     manifest = st.read_manifest(data)
+    before = kept_files(data, targets_out)
     found = download_funding(data, fetch, st.COINS)
+    history = download_history(data, fetch, st.COINS)
+    if kept_files(data, targets_out) != before:
+        raise RunnersError("a targets-study file changed during the fetch: stop")
     report = header("fetch", commit, manifest) | {
         "status": "OK",
         "funding_files": len(found),
         "funding_manifest_sha256": st.manifest_sha256(found),
+        "trend_history_files": sum(v != NOT_LISTED for v in history.values()),
+        "trend_history_months_before_listing": sorted(
+            name for name, value in history.items() if value == NOT_LISTED
+        ),
+        "trend_history_manifest_sha256": st.manifest_sha256(history),
+        "targets_files_unchanged": before,
     }
-    write_report(
-        out, "fetch", report, f"# {STUDY_ID}: funding files\n\n{len(found)} files.\n"
+    text = (
+        f"# {STUDY_ID}: funding files and trend history\n\n{len(found)} funding"
+        f" files; {report['trend_history_files']} trend-history files (earlier 4h"
+        " and 1D candles: indicator history only). The targets study's manifest,"
+        " signal lists and v1 results are unchanged.\n"
     )
+    write_report(out, "fetch", report, text)
     return report
 
 
@@ -973,13 +1127,26 @@ def window_trades(
     }
     groups = group_sizes([signal for found in lists.values() for signal in found])
     stored = stored_outcomes(targets_out, window)
-    bitcoin = st.Archive(data, "BTCUSDT", last=limit).series("4h")
+    kept = kept_files(data, targets_out)
+    # Indicator history only: no signal, trade or outcome comes from it.
+    bitcoin = with_earlier(
+        read_history(data, "BTCUSDT", "4h", limit),
+        st.Archive(data, "BTCUSDT", last=limit).series("4h"),
+    )
     trades: list[Trade] = []
     for coin in coins:
         say(f"{window} {coin}: {len(lists[coin])} signals")
         archive = st.Archive(data, coin, last=limit)
-        held = CoinData(archive, bitcoin, read_funding(data, coin, limit))
+        held = CoinData(
+            archive,
+            bitcoin,
+            read_funding(data, coin, limit),
+            read_history(data, coin, "4h", limit),
+            read_history(data, coin, "1d", limit),
+        )
         trades += coin_trades(held, lists[coin], groups, stored)
+    if kept_files(data, targets_out) != kept:
+        raise RunnersError("a targets-study file changed during the run: stop")
     return trades
 
 
@@ -1303,7 +1470,7 @@ def run_command(args: Any) -> int:
         st.check_protocol(repo)
         stopped = False
         if args.stage == "fetch":
-            run_fetch(data, out, commit, http_get)
+            run_fetch(data, out, upstream, commit, http_get)
         elif args.stage == "explore":
             report = run_explore(data, out, upstream, commit, repo, say)
             stopped = report["recipe"]["status"] != "SCORE"
