@@ -10,7 +10,7 @@ import {
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 import { readFutures } from "./futures-data.mjs";
 import { LEVELS_FOOTNOTE, LEVELS_WHY, levelSource, signalLevels, sizingWords } from "./signal-levels.mjs";
-import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, profileRangeText, profileRows } from "./signal-profile.mjs";
+import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, RANGE_MAX_HOURS, RANGE_MIN_HOURS, profileRangeText, profileRows } from "./signal-profile.mjs";
 import { conflictNote, groupNote, groupTag, resultsByGroup, signalConflicts, signalGroups } from "./signal-groups.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -749,6 +749,24 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     renderChip();
   }
 
+  // #516 owner-answer:signal-profile-range: the signal profile's range limits (remembered in this browser).
+  function profileRange() {
+    const row = el("div", null, "ps-menu-row ps-menu-profile-range", { role: "group", "aria-label": "Signal profile range", title: "The swing-to-signal range is extended back to at least this, and limited to at most this, before the signal." });
+    const pick = (name, text, choices, value, label, key) => {
+      const box = el("label", `${text} `);
+      const select = el("select", null, null, { "data-control": `practice-profile-${name}`, "aria-label": `Signal profile range: ${text}` });
+      for (const hours of choices) { const option = el("option", label(hours), null, { value: String(hours) }); option.selected = value === hours; select.append(option); }
+      select.addEventListener("change", () => { save({ ...settings, [key]: Number(select.value) }); render(); onChange(); });
+      box.append(select);
+      return box;
+    };
+    row.append(document.createTextNode("Profile range "),
+      pick("min", "at least", RANGE_MIN_HOURS, settings.profileMinHours, (h) => `${h} hours`, "profileMinHours"),
+      document.createTextNode(" "),
+      pick("max", "at most", RANGE_MAX_HOURS, settings.profileMaxHours, (h) => ({ 72: "3 days", 168: "1 week", 336: "2 weeks" })[h], "profileMaxHours"));
+    return row;
+  }
+
   // ---- the chart menu: "Signals on chart" (boxes OFF by default) ----
   function renderMenu() {
     if (!menu) return;
@@ -785,6 +803,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       check("closed", "Show closed signals (faded)", settings.closed, (on) => ({ ...settings, closed: on })),
       check("levels", "Show signal levels", settings.levels, (on) => ({ ...settings, levels: on })),
       check("profile", "Show signal profile (auto FRVP)", settings.profile, (on) => ({ ...settings, profile: on })),
+      profileRange(),
       minimum, setups,
       el("p", settings.boxes && state.body && !coverage.evaluated && coverage.text ? coverage.text : "Single chart, the signal's own coin and timeframe. Click a badge to open the signal. Practice signals, not orders.", "card-note"),
     );

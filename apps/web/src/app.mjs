@@ -119,7 +119,7 @@ import { drawPracticeBoxes } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
 import { labelScale, loadDisplay, saveDisplay } from "./chart-view-settings.mjs";
 import { drawSignalLevels, levelsSignal, signalLevels } from "./signal-levels.mjs";
-import { drawSignalProfile, signalProfile } from "./signal-profile.mjs";
+import { drawSignalProfile, profileLimits, signalProfile } from "./signal-profile.mjs";
 
 // #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
 export const ORDERFLOW_EXTRAS = { value: loadExtras(globalThis.localStorage), set(next) { this.value = { ...this.value, ...next }; saveExtras(globalThis.localStorage, this.value); } };
@@ -1927,7 +1927,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         if (levelsFor) drawSignalLevels(svg, host.under, levelsFor, signalLevels(levelsFor, practice.settings()), { ...boxGeometry, textRight: width - rightStrip - axisTagGap, labelScale: labelScale(ctx.display) }, boxes);
         // #516 signal profile (auto FRVP, OFF by default): one signal's (the selected one, else the newest on this chart), after its levels so its labels yield to them.
         const profileOf = practice.settings().profile ? levelsSignal(practiceShown, practice.selected?.()) : null;
-        const profiled = profileOf ? signalProfile(validated, profileOf, timeframeMs) : null;
+        const profiled = profileOf ? signalProfile(validated, profileOf, timeframeMs, profileLimits(practice.settings())) : null;
         if (profiled?.ok) drawSignalProfile(svg, host.under, profileOf, profiled, { ...boxGeometry, xOfIndex, textRight: width - rightStrip - axisTagGap });
         // #516 polish: key-level labels end before the selected signal's box and badge (lines may cross it).
         const boxId = practice.selected?.() ?? levelsFor?.signal_id;
@@ -3757,7 +3757,7 @@ export async function mountCharts({ desk }) {
     profileFor: (signal) => {
       const source = MAIN_CHART.profileSource;
       if (!source?.futures || signal?.market !== "usdm" || source.symbol !== signal.coin || source.timeframe !== signal.timeframe) return null;
-      return signalProfile(source.candles, signal, source.timeframeMs);
+      return signalProfile(source.candles, signal, source.timeframeMs, profileLimits(practice?.settings()));
     } });
   // #516 owner-answer:default-zoom-candle-selector: "Show: 50 · 100 · 200 · All" in the chart's
   // title row. Display only: the view changes, never the history or what indicators use.
