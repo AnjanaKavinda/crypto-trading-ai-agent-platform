@@ -306,6 +306,15 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
 
   return {
     markers: (chart) => markersOn ? eventMarkers(data(), chart) : [],
+    // #516 chart views: read and set the existing Event markers toggle (as its button does).
+    markersOn: () => markersOn,
+    setMarkers: (on) => {
+      if (markersOn === Boolean(on)) return;
+      markersOn = Boolean(on);
+      try { storage?.setItem(MARKERS_KEY, markersOn ? "on" : "off"); } catch { /* storage unavailable: the choice lasts this page */ }
+      renderToggle();
+      onMarkers();
+    },
     chartChanged: (chart) => {
       const same = state.chart && chart && state.chart.symbol === chart.symbol && state.chart.futures === chart.futures && state.chart.gold === chart.gold;
       if (same) return;
@@ -320,7 +329,8 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
 // dashed lines with a tag at the time axis; hovering or focusing the tag
 // shows its lines. Only markers inside the plot are drawn.
 export function drawEventMarkers(svg, markers, g) {
-  const group = g.svgNode("g", { class: "event-markers", "clip-path": g.clipUrl });
+  // #516 chart views: g.ticks (Clean / Standard) draws a small tick at the bottom; the full-height line shows on hover.
+  const group = g.svgNode("g", { class: `event-markers${g.ticks ? " is-ticks" : ""}`, "clip-path": g.clipUrl });
   let drawn = 0;
   g.tipHost.querySelector(".event-tip")?.setAttribute("hidden", "");
   const tipFor = () => {
@@ -341,11 +351,16 @@ export function drawEventMarkers(svg, markers, g) {
     const item = g.svgNode("g", { class: `event-marker event-marker-${marker.kind}`, "data-event-id": marker.id });
     item.append(g.svgNode("line", { x1: x, x2: x, y1: 0, y2: g.height - 16, class: "event-line" }));
     const tag = g.svgNode("g", { class: "event-tag", tabindex: "0", role: "img", "aria-label": marker.lines.join(". ") });
-    const width = 8 + marker.tag.length * 7;
-    tag.append(g.svgNode("rect", { x: x - width / 2, y: g.height - 16, width, height: 14, rx: 2 }));
-    const label = g.svgNode("text", { x, y: g.height - 5, "text-anchor": "middle" });
-    label.textContent = marker.tag;
-    tag.append(label);
+    if (g.ticks) {
+      tag.append(g.svgNode("rect", { x: x - 4, y: g.height - 12, width: 8, height: 10, class: "event-tick-hit" }));
+      tag.append(g.svgNode("line", { x1: x, x2: x, y1: g.height - 10, y2: g.height - 3, class: "event-tick" }));
+    } else {
+      const width = 8 + marker.tag.length * 7;
+      tag.append(g.svgNode("rect", { x: x - width / 2, y: g.height - 16, width, height: 14, rx: 2 }));
+      const label = g.svgNode("text", { x, y: g.height - 5, "text-anchor": "middle" });
+      label.textContent = marker.tag;
+      tag.append(label);
+    }
     const show = () => {
       const tip = tipFor();
       tip.replaceChildren(...marker.lines.map((line, index) => {
@@ -366,7 +381,7 @@ export function drawEventMarkers(svg, markers, g) {
     item.append(tag);
     group.append(item);
   }
-  if (drawn) {
+  if (drawn && !g.ticks) {
     const note = g.svgNode("text", { x: 6, y: g.height - 22, class: "event-markers-note" });
     note.textContent = MARKERS_NOTE;
     group.append(note);
