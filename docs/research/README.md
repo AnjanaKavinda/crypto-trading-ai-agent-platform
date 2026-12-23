@@ -2031,6 +2031,22 @@ TRADING_PLATFORM_CRYPTOHFTDATA_API_KEY=
 .venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage run --source B --worker 1 --pairs balanced
 ```
 
+**Clarification 3 (2026-12-22)**, [approved](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7952853426) with source B option 1 and appended to the committed text (hash re-pinned; the earlier bytes are unchanged). It was written after step 0's validation data was seen and changes no missed threshold. Its rules are pinned constants in `orderflow0_rules.py`:
+
+- A backward file makes that day invalid for that coin and source; it is no longer a coin-level STOP.
+- Check b): the minute-level check of aggTrades against klines is withdrawn (its counts are still shown). Day totals of volume and taker-buy volume, each within 0.1%, replace it. Step 0's stored results hold no day totals, so the check first applies in step 1, on every day of source A's windows before any outcome: step 1's day validation calls `orderflow0_jobs.step1_day_check`.
+- Check d): source B's book against our recorder's at the same exchange update id (thresholds unchanged). The report judges only such comparisons: `--source D` day results from this code, or else diagnostic check 4's stored result. Day results matched by the second are shown and not judged. A size threshold missed gives LIMITED; a coin with no such day is not checked; with no coin checked, d) has not run.
+- Check c): the ±1% results stand; a far band missed with source B the higher one is information only.
+- Source B is dropped from this study: its nine cells are not run in steps 1 to 4 (`rules.sources_for_step`). It stays the reference of step 0's checks c) and d), and its open labels no longer hold the report back.
+
+Re-run only the report on the results already stored (no download, no data read again):
+
+```
+.venv\Scripts\python -m trading_platform_api.research orderflow-step0 --stage report
+```
+
+The report's section "Final labels after Clarification 3" gives source A's label per coin and the usable-coin count.
+
 Repeat for workers 2 to 5. Then run `--source D`, `--source R` and `--stage report` as before, once source A and source B have finished.
 
 **Which coins a worker reads (`--pairs`)** changes the workload only: results are stored per source, coin and day, and no rule, day list or label reads the assignment.
