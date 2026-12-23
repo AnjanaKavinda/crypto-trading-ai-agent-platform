@@ -2473,3 +2473,51 @@ Approved in `owner-answer:step0-diagnostic-checks` on #516, from the review of t
 - `--coins BTCUSDT,ETHUSDT` (the default), `--days 2025-10-09,2025-10-10` to name the days, `--max-days N` to take more or fewer of step 0's days, `--every-ms 1000` (check 4: compare at most once in that many milliseconds).
 - Check 2 lists source B only. A source A backward file (SOLUSDT has one) is not part of these checks.
 - Post each `.md` on #516. The `.json` holds every row; the `.md` shows the first 60 of a long list.
+
+## Full order flow, step 1: reduce and counts (`futures-orderflow-full-v1`, Lane R)
+
+Built from the ten-point list of the [go note](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7978267092): source A only, the seven usable coins (BTC, ETH, SOL, BNB, XRP, DOGE, XAU), Clarification 3 applied. **No outcome is computed:** no next-bar return, regression, trade or equity, and nothing after a signal is read. No sealed-window day is downloaded; one is refused before any request. Every number is a pinned constant in `orderflow1.py`; a change stops the run.
+
+What it does:
+
+- **Reduce** reads the calibration and development days only (2024-04-01 to 2025-06-30; XAUUSDT 2026-01-05 to 2026-07-31), one raw day at a time: download, checksum, reduce, manifest line, delete. Each day gets the day-total check (aggTrades against summed 1m klines, volume and taker-buy volume, each within 0.1%) and step 0's size and implied-price checks. A day is also invalid when it is excluded by rule (2025-04-19 to 2025-05-19; only its klines are read) or when the reviewed step 0 report lists it. The report is found by its sha256 in the data folder's `report` folder and must be there.
+- **Counts** reads the reduced days only: bar scores `A1`, `A2` and `TFI` per coin and timeframe (15m, 1h, 4h, 1d); calibration mean, standard deviation and nearest-rank percentiles; development signal counts for the 12 cells, long and short, by coin; the cost-rule counts (2 x ATR14 at least 1.6% of price for BTC and ETH, 2.0% for the others) and their dates; the trading cells (at least 200 passing signals on at least 60 dates), `k`, and the test level 5% / (50 + `k`).
+
+Commands (operator, on the owner's PC; the data folder is step 0's, `TRADING_PLATFORM_ORDERFLOW_DATA_DIR` or `--data`):
+
+**1. Measure first:** two days of one coin, to see seconds and memory a day.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step1 --stage reduce --coins BTCUSDT --max-days 2
+```
+
+**2. The full pass,** four workers, each in its own window. A stopped worker resumes where it stopped when the same command is run again.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step1 --stage reduce --worker 1
+.venv\Scripts\python -m trading_platform_api.research orderflow-step1 --stage reduce --worker 2
+.venv\Scripts\python -m trading_platform_api.research orderflow-step1 --stage reduce --worker 3
+.venv\Scripts\python -m trading_platform_api.research orderflow-step1 --stage reduce --worker 4
+```
+
+Workers: 1 BTC+XAU, 2 ETH+DOGE, 3 SOL+XRP, 4 BNB. The pairing splits the workload only; `--coins` can name coins instead.
+
+**3. The counts,** once every worker has finished (it refuses while a day is missing):
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step1 --stage counts
+```
+
+It writes `report/step1-<sha>.json` and `.md` in the data folder and prints the trading cells, `k` and the report's sha256. Post the `.md` on #516. The reduced per-day files stay on the PC.
+
+Expected run time and memory:
+
+- **Time:** about 4 to 5 hours on four workers by the go note's arithmetic from step 0's measured seconds a coin-day (2,944 coin-days in all); allow half a day. The counts stage reads local files only and should take minutes.
+- **Memory:** one day of one coin at a time, read as step 0's source A job read it, so about what a step 0 source A worker used. Neither figure has been measured for step 1: the two-day run above gives the real seconds, and Task Manager the memory.
+
+Stop conditions:
+
+- **The run stops itself (fail closed)** on: a changed rule or approved text; the reviewed step 0 report missing or different; less than 20 GB free; a raw file left in the temporary folder; a file layout it does not expect; repeated throttling by the archive. Fix the cause and run the same command again.
+- **A missing or failed file is not a stop:** after one re-download the day is recorded invalid and the run goes on.
+- **Stop it by hand and report** if it is still running after one day, or if memory keeps growing.
+- **The counts stage refuses** while any calibration or development day of any of the seven coins is not reduced.

@@ -430,7 +430,7 @@ def test_identity_check_refusal_writes_nothing(tmp_path: Path) -> None:
     out = tmp_path / "out"
     ideas = write_ideas(tmp_path / "ideas.json", [("burst", "base")])
     pre_study = tmp_path / "pre-study-ledger.jsonl"
-    pre_study.write_text("".join(st_ledger_lines()[:-11]))  # before Track A's rows
+    pre_study.write_text("".join(st_ledger_lines()[:-15]))  # before Track A's rows
     with pytest.raises(StudyError, match="IF1 report is not the recorded one"):
         ofs.run_sandbox(
             tmp_path / "data",
@@ -489,10 +489,10 @@ def test_ideas_cap_ledger_and_first_idea_file(tmp_path: Path) -> None:
     assert [(i.feature, i.exit) for i in first] == [(f, "base") for f in ofs.FEATURES]
     # The shipped ledger now holds Track A's own six rows (closed,
     # claude-note:orderflow-a-close), so a new screen on it is refused.
-    with pytest.raises(StudyError, match="43 trials outside this study and 6 of it"):
+    with pytest.raises(StudyError, match="47 trials outside this study and 6 of it"):
         ofs.trials_outside()
     pre_study = tmp_path / "pre-study-ledger.jsonl"
-    pre_study.write_text("".join(st_ledger_lines()[:-11]))  # before Track A's rows
+    pre_study.write_text("".join(st_ledger_lines()[:-15]))  # before Track A's rows
     assert ofs.trials_outside(pre_study) == 38
     log = [
         {"name": f"x-{i}", "key": key, "code_commit": COMMIT}
@@ -508,7 +508,7 @@ def test_ideas_cap_ledger_and_first_idea_file(tmp_path: Path) -> None:
         ofs.load_ideas(write_ideas(tmp_path / "b.json", [("taker_1", "base")]))
     ledger = tmp_path / "ledger.jsonl"
     lines = st_ledger_lines()
-    ledger.write_text("".join(lines[:-12]))  # one trial fewer, no Track A row
+    ledger.write_text("".join(lines[:-16]))  # one trial fewer, no Track A row
     with pytest.raises(StudyError, match="needs 38"):
         ofs.trials_outside(ledger)
 

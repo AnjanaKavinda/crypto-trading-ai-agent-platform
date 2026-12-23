@@ -100,6 +100,8 @@ def pre_study_ledger(folder: Path) -> Path:
             "futures-sweep-reclaim-v1",
             "futures-crowded-positioning-v1",
             "futures-level-failed-aggression-v1",
+            "futures-ofi-l1-v1",
+            "practice-signal-targets-v1",
         )
     ]
     path = folder / "pre-study-ledger.jsonl"
@@ -111,11 +113,11 @@ def test_trials_are_ledger_plus_screened_ideas(tmp_path: Path) -> None:
     # The shipped ledger holds this study's 10 screened ideas (#711 close) and,
     # after them, Track A's 6 (claude-note:orderflow-a-close): N = 44.
     shipped, _ = trial_ledger.load()
-    assert sm.ledger_trials(record(ideas_screened=10)) == 49
+    assert sm.ledger_trials(record(ideas_screened=10)) == 53
     with pytest.raises(StudyError, match="not the record's 3"):
         sm.ledger_trials(record())
     rows, _ = trial_ledger.load(pre_study_ledger(tmp_path))
-    assert len(rows) == len(shipped) - 21
+    assert len(rows) == len(shipped) - 25
     assert (
         sm.ledger_trials(record(), pre_study_ledger(tmp_path))
         == trial_ledger.trial_count(rows) + 3

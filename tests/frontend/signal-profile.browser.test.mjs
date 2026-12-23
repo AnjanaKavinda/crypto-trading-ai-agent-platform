@@ -178,7 +178,7 @@ test("chart: 'Show signal profile (auto FRVP)' off by default; on, the profile f
     await menu(page, "practice-profile", true);
     await page.waitForSelector("#chart-container .signal-profile-labels");
     const drawn = await profile(page);
-    assert.deepEqual([drawn.from, drawn.to], ["102", "114"], "range: the swing high (candle 102) to the signal candle (114)");
+    assert.deepEqual([drawn.from, drawn.to], ["67", "114"], "range: swing high (candle 102) to the signal candle (114) is 13 hours, extended back to 48 hours");
     assert.ok(drawn.bins > 0);
     assert.deepEqual(drawn.lines, ["signal-profile-poc", "signal-profile-vah", "signal-profile-val"]);
     assert.ok(drawn.zones.includes("signal-profile-zone-high"), JSON.stringify(drawn.zones));
@@ -235,7 +235,7 @@ test("card: 'Volume around this signal' places entry, stop, target and the level
       };
     });
     assert.equal(card.head, "Volume around this signal");
-    assert.match(card.range, /^Range: swing high .+ → signal candle .+ \(Colombo\) · POC [\d.]+ · VAH [\d.]+ · VAL [\d.]+$/);
+    assert.match(card.range, /^Range: swing high .+ → signal candle .+ \(Colombo\) · range extended to 48 hours · POC [\d.]+ · VAH [\d.]+ · VAL [\d.]+$/);
     assert.deepEqual(card.rows.map((r) => r.slice(0, 2)), [["Entry", "106.0"], ["Stop", "105.2"], ["Target", "113.5"], ["In the way · 48h high", "112.0"]]);
     assert.ok(card.rows.every((r) => /(inside the value area|outside the value area)/.test(r[2])), JSON.stringify(card.rows));
     assert.ok(card.text.includes("high volume = accepted price, stalls/targets · ■ low volume = rejected price, fast moves or sharp turns at the edge"));
@@ -251,22 +251,62 @@ test("card: 'Volume around this signal' places entry, stop, target and the level
 const SHORT_ITEMS = [item(S1, { ...ITEMS[0], candle_close_time: iso(START + 106 * H), created_at: iso(START + 106 * H), level: { name: "prior_day_poc", price: "112.0" },
   plan: { entry: "112.2", stop: "111.5", target: "116.0", target_level: "prior_week_high", levels_in_the_way: [], reward_to_risk: "5.43", cancel_price: "111.6" } })];
 
-test("short range (4 candles): POC/VAH/VAL only, no zones on the chart, and the card says 'range too short for zones'", async () => {
+test("short range (4 candles): extended back to 48 hours, zones show, and the card says 'range extended to 48 hours'; the limits are menu settings, remembered", async () => {
   const { page, errors, writes } = await openDesk({ items: SHORT_ITEMS, storage: { boxes: true, profile: true } });
   try {
     await page.waitForSelector("#chart-container .signal-profile-labels");
     const drawn = await profile(page);
-    assert.deepEqual([drawn.from, drawn.to], ["102", "105"]);
+    assert.deepEqual([drawn.from, drawn.to], ["58", "105"]);
     assert.deepEqual(drawn.lines, ["signal-profile-poc", "signal-profile-vah", "signal-profile-val"]);
-    assert.deepEqual(drawn.zones, [], "no high- or low-volume zones");
-    assert.ok(drawn.texts.every((t) => /\(signal profile\)$/.test(t)), JSON.stringify(drawn.texts));
+    assert.ok(drawn.zones.includes("signal-profile-zone-high"), JSON.stringify(drawn.zones));
     await page.click("#of-tab-practice");
     await page.click(`.ps-card[data-signal-id="${S1}"]`);
     await page.waitForSelector('[data-control="practice-signal-profile"][data-state="ok"]');
     const range = await page.textContent(".ps-profile-range");
-    assert.match(range, / · range too short for zones$/);
+    assert.match(range, /\(Colombo\) · range extended to 48 hours · POC /);
+    assert.doesNotMatch(range, /range too short for zones/);
     const where = await page.$$eval('[data-control="practice-signal-profile"] tbody td:last-child', (cells) => cells.map((c) => c.textContent));
-    assert.ok(where.length === 3 && where.every((t) => !/zone/.test(t)), JSON.stringify(where));
+    assert.equal(where.length, 3, JSON.stringify(where));
+    // The two limits in "Signals on chart": defaults 48 hours and 1 week; "at least 24 hours" redraws and is remembered.
+    await page.locator("#practice-menu > summary").click();
+    assert.equal(await page.locator('[data-control="practice-profile-min"]').inputValue(), "48");
+    assert.equal(await page.locator('[data-control="practice-profile-max"]').inputValue(), "168");
+    assert.deepEqual(await page.$$eval('[data-control="practice-profile-max"] option', (o) => o.map((n) => n.textContent)), ["3 days", "1 week", "2 weeks"]);
+    await page.selectOption('[data-control="practice-profile-min"]', "24");
+    await page.locator("#practice-menu > summary").click();
+    await page.waitForFunction(() => document.querySelector("#chart-container .signal-profile-shapes")?.dataset.from === "82");
+    await page.waitForFunction(() => / · range extended to 24 hours · /.test(document.querySelector(".ps-profile-range")?.textContent ?? ""));
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("spot-research.practice-signals.v1")));
+    assert.deepEqual([saved.profileMinHours, saved.profileMaxHours], [24, 168]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("practice page: the honest line with the targets-study link; the v2 card line only on a signal marked practice-signals-v2", async () => {
+  // SYNTHETIC: the same signal marked v2, and a second (v1) one.
+  const V2 = "00000000-0000-4000-8000-000000000009";
+  const items = [item(S1, { ...ITEMS[0] }), item(V2, { ...ITEMS[0], signal_id: V2, rules_version: "practice-signals-v2", candle_close_time: iso(START + 114 * H), created_at: iso(START + 114 * H) })];
+  const { page, errors, writes } = await openDesk({ items });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector(`.ps-card[data-signal-id="${V2}"]`);
+    const line = await page.locator('[data-control="practice-honest-line"]');
+    assert.equal(await line.count(), 1);
+    assert.equal((await line.textContent()).trim(), "In past data (2025–2026, 3,631 signals), these signals lost about 0.07R a trade after costs. The targets study result");
+    assert.equal(await line.locator("a").getAttribute("href"), "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7977530954");
+    const v2 = "Target rule chosen for comfort. Not shown to earn more than v1.";
+    assert.equal(await page.textContent(`.ps-card[data-signal-id="${V2}"] [data-control="practice-v2-line"]`), v2);
+    assert.equal(await page.locator(`.ps-card[data-signal-id="${S1}"] [data-control="practice-v2-line"]`).count(), 0, "v1: nothing");
+    await page.click(`.ps-card[data-signal-id="${V2}"]`);
+    await page.waitForSelector('.ps-detail .ps-v2-note [data-control="practice-v2-line"]');
+    assert.equal(await page.textContent('.ps-detail .ps-v2-note'), v2);
+    await page.click(`.ps-card[data-signal-id="${S1}"]`);
+    await page.waitForFunction((id) => document.querySelector(".ps-detail .ps-title") && document.querySelector(`.ps-card[data-signal-id="${id}"]`)?.getAttribute("aria-pressed") === "true", S1);
+    await page.waitForSelector(".ps-detail .ps-plan");
+    assert.equal(await page.locator(".ps-detail .ps-v2-note").count(), 0, "v1 detail: nothing");
     assert.deepEqual(errors, []);
     assert.deepEqual(writes, []);
   } finally {

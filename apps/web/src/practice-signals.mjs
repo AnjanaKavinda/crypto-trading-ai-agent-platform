@@ -55,6 +55,9 @@ export function loadPractice(storage) {
     risk: positive(r.risk, DEFAULT_PRACTICE.risk, 100),
     levels: r.levels !== false,
     profile: r.profile === true,
+    // #516 owner-answer:signal-profile-range: the profile range limits (hours), defaults 48 hours and 1 week.
+    profileMinHours: [24, 48, 72, 96].includes(r.profileMinHours) ? r.profileMinHours : 48,
+    profileMaxHours: [72, 168, 336].includes(r.profileMaxHours) ? r.profileMaxHours : 168,
     leverage: ["1", "2", "3"].includes(r.leverage) ? r.leverage : DEFAULT_PRACTICE.leverage,
     maintenance: decimal(r.maintenance) && Number(r.maintenance) > 0 && Number(r.maintenance) < 100 ? r.maintenance : "",
     filter: {

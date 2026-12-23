@@ -33,6 +33,7 @@ from trading_platform_api.research import (
     daily_check,
     orderflow0,
     orderflow0_diagnostics,
+    orderflow1,
 )
 from trading_platform_api.research.candles import (
     APPROVED_SPOT_SYMBOLS,
@@ -618,6 +619,7 @@ def _parser() -> argparse.ArgumentParser:
 
     orderflow0.add_command(commands)
     orderflow0_diagnostics.add_command(commands)
+    orderflow1.add_command(commands)
 
     puller = commands.add_parser(
         "recorder-pull",
@@ -933,6 +935,8 @@ def main(argv: list[str] | None = None) -> int:
         return orderflow0.run_command(args)
     if args.command == "orderflow-step0-diagnostics":
         return orderflow0_diagnostics.run_command(args)
+    if args.command == "orderflow-step1":
+        return orderflow1.run_command(args)
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":
