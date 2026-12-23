@@ -2566,3 +2566,27 @@ Expected run time and memory (estimates; nothing has been run):
 - **Report:** about one to one and a half hours on one core, almost all of it the 122,000 bootstrap resamples of each of the 12 regressions (timed at about 7 minutes a cell, 3 for the daily cells, on synthetic data of the study's size). Memory well under 1 GB.
 
 Rules from the first development result on: no change of rule, threshold, date, coin or cost; no coin dropped or added; no worker stopped because of what another showed. A failed worker is re-run on the same frozen rules.
+
+## Signal runners (`practice-signal-runners-v1`, Lane R)
+
+Approved text with the build's readings: [`practice-signal-runners-v1.md`](practice-signal-runners-v1.md) (hash pinned in `signal_runners.py`). Question: can the v1 trades that run to the far target be told apart when the signal appears? Research only; no order path. One counted trial; no ledger row is written by the code.
+
+It reuses the targets study as it stands: its data folder (the klines), its stored v1 signal list, and its code for each trade's exit and R after costs, which must equal the v1 result that study stored.
+
+Stages (`signal-runners --stage ...`; `--data` is the targets study's data folder, `--targets-out` its output folder, `--out` this study's):
+
+1. **`fetch`:** the funding-rate month files of the ten coins, and the trend history: 4h candles from 2021-10-01 and the exchange's 1D candles from 2020-08-01, so the trend and Bitcoin-direction features rest on up to 500 closed candles, as v1's do. A coin listed later uses all it has. Each file is checked against its checksum; these files have manifests of their own. The earlier candles are indicator history only: no signal, trade or outcome exists before 2022. The stage checks that the targets study's manifest, signal lists and v1 results have the same sha256 after as before, and lists them in its report.
+2. **`explore`** (2022-01-01 to 2024-12-31; no 2025+ candle or funding row is opened): the eight fixed features of every v1 signal; per feature and bin, by year and overall: entered trades, runner, stop and time-out shares, average R after costs with a plain 95% range. Then the recipe of section 4: which features qualify, their order, and the one score. Information only.
+3. **`freeze`:** the chosen features and bins, the text's hash, the code commit and the sha256 of the code files that make signals, features, outcomes and tests. It prints the record's sha256. **Post it on #516 at once:** the forward test counts only data after the day it is posted. If nothing qualified, the record says so and the study stops (NOT_SHOWN).
+4. **`gate --freeze-sha256 <sha256>`** (2025-01-01 to 2026-11-30, once): the frozen score on a window that has been seen before. It can only stop the study.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research signal-runners --stage fetch
+.venv\Scripts\python -m trading_platform_api.research signal-runners --stage explore
+.venv\Scripts\python -m trading_platform_api.research signal-runners --stage freeze
+.venv\Scripts\python -m trading_platform_api.research signal-runners --stage gate --freeze-sha256 <sha256>
+```
+
+Add `--data`, `--targets-out` and `--out` if the targets study was not run with its default folders. Reports are `signal-runners-<stage>.json` and `.md` in `--out`.
+
+The rules of the forward test (section 6: the start day, when the one test may run, T1 to T3 and the verdict) are functions in the same frozen file, with tests. Not built yet, and to be separate files so the frozen ones are not touched: the reader that downloads and replays the months after the freeze, part 2's three tables, and the rule C figures.
