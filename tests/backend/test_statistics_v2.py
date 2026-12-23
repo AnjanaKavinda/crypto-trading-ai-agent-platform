@@ -176,10 +176,15 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_forty_nine_versions() -> None:
+def test_shipped_ledger_counts_fifty_three_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 52 and t.trial_count(rows) == 49
-    assert len(digest) == 64
+    assert len(rows) == 56 and t.trial_count(rows) == 53
+    assert (
+        digest
+        == (
+            "eff99b0fd7a04c4bed1bedd2a713a202fc473e72cbc2ff03e3b7f3bb4d164d1a"  # pragma: allowlist secret
+        )
+    )
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
     assert no_count == {"C9", "C2-S5", "R1"}
     before_if1 = rows[:18]
@@ -282,7 +287,7 @@ def test_shipped_ledger_counts_forty_nine_versions() -> None:
     assert t.trial_count(rows[:47]) == 44
     # claude-note:ledger-rows-48-52 on #516: sweep-and-reclaim A, B, C (FAIL on
     # development), CP-F (UNAVAILABLE, closed) and LFA (UNDERPOWERED).
-    latest = rows[47:]
+    latest = rows[47:52]
     assert [(row.strategy_id, row.verdict) for row in latest] == [
         ("sweep-reclaim-a", "FAIL"),
         ("sweep-reclaim-b", "FAIL"),
@@ -298,12 +303,35 @@ def test_shipped_ledger_counts_forty_nine_versions() -> None:
         "futures-level-failed-aggression-v1",
     ]
     assert all(row.counts_toward_n for row in latest)
-    assert t.line_sha256(rows[-1].line()) == (
+    assert t.line_sha256(rows[51].line()) == (
         "7a8216208ceb44f475aca1600c25a85a9932a5ce493ee8dd10c57c5109e24092"
     )
-    assert t.require(t.LEDGER_PATH, 49)["ledger_n"] == 49
-    with pytest.raises(t.LedgerError, match="expects at least 50"):
-        t.require(t.LEDGER_PATH, 50)
+    assert t.trial_count(rows[:52]) == 49
+    # claude-note:signal-targets-verdict on #516 (issuecomment-7977530954):
+    # row 53 H1-L1 (NOT_CONFIRMED, as drafted on 2026-12-18), then
+    # practice-signal-targets-v1 rules A, B, C (each NOT_WORSE). N 49 -> 50 -> 53.
+    newest = rows[52:]
+    assert [(r.seq, r.strategy_id, r.verdict) for r in newest] == [
+        (53, "ofi-l1", "NOT_CONFIRMED"),
+        (54, "targets-a", "NOT_WORSE"),
+        (55, "targets-b", "NOT_WORSE"),
+        (56, "targets-c", "NOT_WORSE"),
+    ]
+    assert [r.protocol_id for r in newest] == [
+        "futures-ofi-l1-v1",
+        *["practice-signal-targets-v1"] * 3,
+    ]
+    assert all(r.counts_toward_n for r in newest)
+    assert t.trial_count(rows[:53]) == 50
+    assert (
+        t.line_sha256(rows[-1].line())
+        == (
+            "400c8d77a6359369a6990d44c3538c9cf46630b5a2ef88f23170a2cd28f5406e"  # pragma: allowlist secret
+        )
+    )
+    assert t.require(t.LEDGER_PATH, 53)["ledger_n"] == 53
+    with pytest.raises(t.LedgerError, match="expects at least 54"):
+        t.require(t.LEDGER_PATH, 54)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -314,7 +342,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 49  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 53  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]
