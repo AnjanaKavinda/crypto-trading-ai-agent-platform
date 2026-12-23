@@ -2523,3 +2523,46 @@ Stop conditions:
 - **A missing or failed file is not a stop:** after one re-download the day is recorded invalid and the run goes on.
 - **Stop it by hand and report** if it is still running after one day, or if memory keeps growing.
 - **The counts stage refuses** while any calibration or development day of any of the seven coins is not reduced.
+
+## Full order flow, steps 2 and 3: the freeze and the development run (`futures-orderflow-full-v1`, Lane R)
+
+Built from the [final build list](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7993308847) under the owner's freeze approval; the pre-registration with Clarifications 1 to 4 and the [freeze note](https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7992636817) govern. Source A only, seven coins, `k` = 11, level 5% / 61. **No sealed-window day is read:** every download is refused unless its day is a development day (2024-07-01 to 2025-06-30; XAUUSDT 2026-04-01 to 2026-07-31). Code: `orderflow23.py`, command `orderflow-step23`.
+
+- **Freeze (step 2).** Writes the freeze record to the data folder's `report` folder and prints its sha256. It refuses a modified source tree, a different text hash, a missing or different step 1 report, or reduced days whose calibration figures are not the report's. It holds no outcome.
+- **Development, per worker (step 3).** Refuses without `--freeze-sha256` (the value posted on #516), and when the code, the text or a pinned number changed since the freeze. For each coin of the pair it first downloads the development prices one day at a time (1m klines, 1h mark, open interest; download, checksum, reduce, manifest line, delete), then the funding rates, then computes that coin's 12 cells and writes `report/step3-<coin>.md`. A coin's tables are per USDT of notional and are not a verdict.
+- **Report (step 3).** Only when all seven coins are in: each trading cell's 1,000 USDT book and its development gate (at least 100 trades; pooled net per trade above zero at 1x and 1.5x costs), every figure by coin, side and month, the signals skipped, the predictive part of all 12 cells, the open-interest change at signals, and A3 1d's table under "information only — no verdict, not counted in k, cannot be promoted". The report opens with the coverage section.
+- **How the text was read** is listed in the freeze record and in the report (`READINGS` in the code).
+
+Commands (operator, on the owner's PC; the data folder is the one of steps 0 and 1):
+
+**1. Freeze.** Post the printed sha256 on #516 before anything else runs.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step23 --stage freeze
+```
+
+**2. Workers,** each in its own window, with the posted sha256. A stopped worker resumes on the same command.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step23 --stage development --freeze-sha256 <sha256> --worker 1
+.venv\Scripts\python -m trading_platform_api.research orderflow-step23 --stage development --freeze-sha256 <sha256> --worker 2
+.venv\Scripts\python -m trading_platform_api.research orderflow-step23 --stage development --freeze-sha256 <sha256> --worker 3
+.venv\Scripts\python -m trading_platform_api.research orderflow-step23 --stage development --freeze-sha256 <sha256> --worker 4
+```
+
+Workers: 1 BTC+ETH, 2 SOL+BNB, 3 XRP+DOGE, 4 XAU. Adding `--max-days 2` downloads two days a coin and stops, to measure; no trade is computed on part of a window.
+
+**3. The pooled report,** once all four workers have finished:
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research orderflow-step23 --stage report --freeze-sha256 <sha256>
+```
+
+It writes `report/step3-<sha>.json` and `.md` and prints each trading cell's gate result and the report's sha256. Post the `.md` on #516. Per-day and per-coin result files stay on the PC.
+
+Expected run time and memory (estimates; nothing has been run):
+
+- **Workers:** three small files a coin-day (2,312 coin-days), so about one to two hours a worker, set by the downloads. Memory is one coin at a time: its 15 months of reduced days and a year of 1m prices, an estimated 0.5 GB a worker.
+- **Report:** about one to one and a half hours on one core, almost all of it the 122,000 bootstrap resamples of each of the 12 regressions (timed at about 7 minutes a cell, 3 for the daily cells, on synthetic data of the study's size). Memory well under 1 GB.
+
+Rules from the first development result on: no change of rule, threshold, date, coin or cost; no coin dropped or added; no worker stopped because of what another showed. A failed worker is re-run on the same frozen rules.
