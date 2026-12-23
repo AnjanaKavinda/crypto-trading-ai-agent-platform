@@ -1,4 +1,8 @@
-"""Practice signals v1: the live engine (public, keyless klines only).
+"""Practice signals: the live engine (public, keyless klines only).
+
+New signals follow the current rules version, ``CURRENT`` (practice-signals-v2
+since #516's v2 switch-over); a stored signal is tracked from its own stored
+plan, so a v1 signal already open finishes under v1.
 
 Runs inside the API when ``TRADING_PLATFORM_PRACTICE_SIGNALS`` is ``enabled`` in
 local research mode. It evaluates each setup timeframe once after its candle
@@ -20,7 +24,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from trading_platform_api.practice_signals import document, rules
+from trading_platform_api.practice_signals import document, rules, rules_v2
 from trading_platform_api.practice_signals.rules import (
     COINS,
     MINUTE,
@@ -50,6 +54,7 @@ RETRY_SECONDS = (2.0, 10.0)
 NOT_READY_SECONDS = 5.0
 NOT_READY_TRIES = 4
 LOG_SIZE = 200
+CURRENT = rules_v2.VERSION
 # Today's forming levels are read last and within this time: they are only shown.
 FORMING_SECONDS = 60.0
 
@@ -199,7 +204,11 @@ class PracticeEngine:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         calendar: Callable[[], EventCalendar] = load_calendar,
         coins: Sequence[str] = COINS,
+        rules_version: str = CURRENT,
     ) -> None:
+        if rules_version not in (rules.RULES_VERSION, rules_v2.VERSION):
+            raise ValueError(f"unknown rules version {rules_version}")
+        self.rules_version = rules_version
         self.store, self.source = store, source
         self.clock, self.sleep, self.calendar = clock, sleep, calendar
         self.coins = tuple(coins)
@@ -333,7 +342,11 @@ class PracticeEngine:
                 if found is None:
                     continue
                 tick = await self.source.tick(coin)
-                plan = rules.make_plan(coin, side, found, view, tick)
+                plan = (
+                    rules_v2.make_plan(coin, side, found, view, tick, timeframe)
+                    if self.rules_version == rules_v2.VERSION
+                    else rules.make_plan(coin, side, found, view, tick)
+                )
                 if isinstance(plan, str):
                     counts[plan] = counts.get(plan, 0) + 1
                     continue
@@ -368,6 +381,7 @@ class PracticeEngine:
                         **digests,
                         **context["digests"],
                     },
+                    rules_version=self.rules_version,
                 )
                 name = await self.store.add_signal(made)
                 counts[name] = counts.get(name, 0) + 1

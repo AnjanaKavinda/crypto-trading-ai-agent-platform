@@ -109,7 +109,7 @@ def test_each_event_is_sent_once_also_across_a_restart(fresh_database) -> None:
         await n.process_practice()
         assert transport.sent == [
             f"{PRACTICE_PREFIX}\n"
-            "NEW: LONG BTCUSDT 1h · S1 Failed selling/buying at a level · ★★★★☆\n"
+            "NEW: LONG BTCUSDT 1h · S1 Failed selling/buying at a level · ★★★★☆ · v1\n"
             + transport.sent[0].split("\n")[2]
             + "\nEntry 100 · stop 98 · target 104\n"
             "Reward to risk 2 before costs · costs are 8% of the risk"

@@ -80,7 +80,7 @@ def test_three_or_more_new_signals_on_one_candle_are_one_message() -> None:
         "LINKUSDT, SOLUSDT, XRPUSDT) — they move together; treat as one trade."
     )
     assert lines[2] == (
-        "• ADAUSDT · S1 Failed selling/buying at a level · ★★☆☆☆ · entry 100 · "
+        "• ADAUSDT · S1 Failed selling/buying at a level · v1 · ★★☆☆☆ · entry 100 · "
         "stop 98 · target 104 · R:R 2"
     )
     assert len(lines) == 2 + 6 + 1

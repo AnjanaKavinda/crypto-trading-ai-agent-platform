@@ -39,6 +39,8 @@ from trading_platform_api.practice_signals.document import number
 from trading_platform_api.practice_signals.key_levels import FORMING_LABEL, uses
 from trading_platform_api.practice_signals.rules import Bar
 
+V1 = rules.RULES_VERSION
+
 LEVELS_URL = f"{URL}/levels"
 NOW = NOON + timedelta(seconds=25)
 TODAY = NOON.replace(hour=0)
@@ -87,7 +89,8 @@ def test_the_signals_are_byte_identical_to_before() -> None:
         if missing == "prior day":
             data["1m"].pop()
         kept = FakeStore()
-        worker, _ = practice(FakeSource(data), NOW, kept)
+        # v1 is still byte-identical (the v2 switch-over changes no v1 rule).
+        worker, _ = practice(FakeSource(data), NOW, kept, rules_version=V1)
         asyncio.run(worker._track_now())
         asyncio.run(worker.run(NOON - M))
         stored = {key: item.document for key, item in kept.items.items()}

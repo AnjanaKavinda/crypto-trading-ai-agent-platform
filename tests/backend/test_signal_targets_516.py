@@ -792,7 +792,11 @@ def test_the_signal_list_is_the_live_v1_engines(small, prepared) -> None:
             at = sweep + hour * H
             now = at + timedelta(seconds=25)
             live = engine.PracticeEngine(
-                kept, Source(market()), clock=lambda now=now: now, coins=("BTCUSDT",)
+                kept,
+                Source(market()),
+                clock=lambda now=now: now,
+                coins=("BTCUSDT",),
+                rules_version=rules.RULES_VERSION,  # the study replays v1
             )
             asyncio.run(live.evaluate("BTCUSDT", "1h", at))
     assert len(kept.items) == 2

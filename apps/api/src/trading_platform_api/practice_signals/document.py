@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid5
 
-from trading_platform_api.practice_signals import rules
+from trading_platform_api.practice_signals import rules, rules_v2
 from trading_platform_api.practice_signals.rules import (
     LABEL,
     LEVEL_NAMES,
@@ -55,10 +55,22 @@ def digest(document: Mapping[str, Any]) -> str:
 
 
 def signal_id(
-    setup: str, coin: str, timeframe: str, side: str, closed_at: datetime
+    setup: str,
+    coin: str,
+    timeframe: str,
+    side: str,
+    closed_at: datetime,
+    version: str = rules.RULES_VERSION,
 ) -> str:
-    key = "|".join((rules.RULES_VERSION, setup, coin, timeframe, side, iso(closed_at)))
+    key = "|".join((version, setup, coin, timeframe, side, iso(closed_at)))
     return str(uuid5(NAMESPACE, key))
+
+
+# The rules versions a stored signal may carry, and each one's sha256.
+VERSIONS = {
+    rules.RULES_VERSION: rules.RULES_SHA256,
+    rules_v2.VERSION: rules_v2.RULES_SHA256,
+}
 
 
 def duration(candles: int, timeframe: str) -> str:
@@ -106,14 +118,24 @@ def words(
     hold = duration(int(T["hold_candles"]), timeframe)
     above, under = ("above", "below") if long else ("below", "above")
     extreme = "low" if long else "high"
-    target = LEVEL_NAMES[real_name(plan.target_name, plan.side)]
+    if plan.target_name == rules_v2.TARGET_NAME:
+        target_text = (
+            f"{number(plan.target)}, rule C: {plan.reward_to_risk:.2f} times the risk"
+            " (how far past signals of this setup and timeframe usually went),"
+            " before costs"
+        )
+    else:
+        target = LEVEL_NAMES[real_name(plan.target_name, plan.side)]
+        target_text = (
+            f"{number(plan.target)}, {target}"
+            f" ({plan.reward_to_risk:.1f} times the risk, before costs)"
+        )
     return {
         "what_is_happening": _happened(found, long, level),
         "entry": f"Only if price reaches {number(plan.entry)}, {above} the setup",
         "stop": f"{number(plan.stop)}, {under} the setup's {extreme}"
         f" ({plan.stop_share * 100:.1f}% away)",
-        "target": f"{number(plan.target)}, {target}"
-        f" ({plan.reward_to_risk:.1f} times the risk, before costs)",
+        "target": target_text,
         "cancelled_if": f"a {timeframe} candle closes {under}"
         f" {number(plan.cancel_price)} before entry, price touches the stop first,"
         f" or {wait} pass without entry",
@@ -152,18 +174,26 @@ def build(
     trends: Mapping[str, str],
     tick: Decimal,
     sources: Mapping[str, Any],
+    rules_version: str = rules.RULES_VERSION,
 ) -> dict[str, Any]:
-    """``bars`` and ``levels`` in real prices; ``found`` may be mirrored."""
+    """``bars`` and ``levels`` in real prices; ``found`` may be mirrored.
+    A v1 document is exactly as before; a v2 one also carries its target rule
+    and the two notes."""
     sign = 1 if plan.side == "LONG" else -1
     first_minute = created_at.replace(second=0, microsecond=0)
     if first_minute < created_at:
         first_minute += MINUTE
     move = abs(plan.target - plan.entry) / plan.entry
-    return {
-        "signal_id": signal_id(found.setup, coin, timeframe, plan.side, closed_at),
+    by_rule_c = plan.target_name == rules_v2.TARGET_NAME
+    if by_rule_c != (rules_version == rules_v2.VERSION):
+        raise ValueError("the plan's target does not match the rules version")
+    made: dict[str, Any] = {
+        "signal_id": signal_id(
+            found.setup, coin, timeframe, plan.side, closed_at, rules_version
+        ),
         "label": LABEL,
-        "rules_version": rules.RULES_VERSION,
-        "rules_sha256": rules.RULES_SHA256,
+        "rules_version": rules_version,
+        "rules_sha256": VERSIONS[rules_version],
         "setup": found.setup,
         "setup_name": rules.SETUPS[found.setup],
         "coin": coin,
@@ -182,7 +212,9 @@ def build(
             "entry": number(plan.entry),
             "stop": number(plan.stop),
             "target": number(plan.target),
-            "target_level": real_name(plan.target_name, plan.side),
+            "target_level": plan.target_name
+            if by_rule_c
+            else real_name(plan.target_name, plan.side),
             "reward_to_risk": rounded(plan.reward_to_risk, 2),
             "stop_percent": rounded(plan.stop_share * 100),
             "target_percent": rounded(move * 100),
@@ -214,6 +246,16 @@ def build(
             **sources,
         },
     }
+    if by_rule_c:
+        made["target_note"] = rules_v2.COMFORT_NOTE
+        made["break_even_note"] = rules_v2.BREAK_EVEN_NOTE
+        made["plan"]["target_rule"] = {
+            "rule": "C",
+            "d": rules_v2.D_TEXT[f"{found.setup} {timeframe}"],
+            "percentile": rules_v2.RULES["target_percentile"],
+            "targets_freeze_sha256": rules_v2.TARGETS_FREEZE_SHA256,
+        }
+    return made
 
 
 def track_plan(document: Mapping[str, Any]) -> Track:

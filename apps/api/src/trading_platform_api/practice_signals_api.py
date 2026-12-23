@@ -6,7 +6,9 @@
   parts, plain words, plan, cancel condition and sizing;
 - ``POST /api/research/practice-signals/{id}/decisions``: Follow, Paper only or
   Skip, accepted only before the outcome is known;
-- ``GET  /api/research/practice-signals/track-record``: per setup and star level;
+- ``GET  /api/research/practice-signals/track-record``: per setup and star level,
+  for one rules version (``rules_version``, default the current one; each
+  version has its own record);
 - ``GET  /api/research/practice-signals/watching``: levels near the price. Display
   only: not signals, not stored, never in the track record;
 - ``GET  /api/research/practice-signals/levels``: the engine's key levels per coin
@@ -32,14 +34,16 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from trading_platform_api.practice_signals import rules
+from trading_platform_api.practice_signals import rules, rules_v2
 from trading_platform_api.practice_signals.document import (
+    VERSIONS,
     iso,
     number,
     rounded,
     sizing,
 )
 from trading_platform_api.practice_signals.engine import (
+    CURRENT,
     ENABLE_ENV,
     BinanceKlines,
     PracticeEngine,
@@ -173,8 +177,14 @@ def summary(stored: Stored) -> dict[str, Any]:
         "costs",
         "levels_not_available",
     )
+    notes: dict[str, Any] = {
+        name: document[name]
+        for name in ("target_note", "break_even_note")
+        if name in document
+    }
     return {
         **{name: document[name] for name in names},
+        **notes,
         "stars": document["strength"]["stars"],
         "points": document["strength"]["points"],
         "max_points": document["strength"]["max_points"],
@@ -475,8 +485,8 @@ def create_practice_signals_router() -> APIRouter:
             )
             reason = getattr(request.app.state, "practice_disabled_reason", None)
             return {
-                "rules_version": rules.RULES_VERSION,
-                "rules_sha256": rules.RULES_SHA256,
+                "rules_version": CURRENT,
+                "rules_sha256": VERSIONS[CURRENT],
                 "coins": list(rules.COINS),
                 "engine": {"disabled_reason": reason, **found.status()},
                 "s4_status": s4_status,
@@ -491,15 +501,17 @@ def create_practice_signals_router() -> APIRouter:
         request: Request,
         coin: str | None = Query(default=None),
         timeframe: str | None = Query(default=None),
+        rules_version: str = Query(default=CURRENT),
     ) -> JSONResponse:
         _one_of("coin", coin, rules.COINS)
         _one_of("timeframe", timeframe, (*rules.TIMEFRAMES, "1d"))
+        _one_of("rules_version", rules_version, tuple(VERSIONS))
         found = engine(request)
 
         async def run() -> dict[str, Any]:
             rows = await found.store.newest(
                 None,
-                rules_version=rules.RULES_VERSION,
+                rules_version=rules_version,
                 coin=coin,
                 timeframe=timeframe,
             )
@@ -512,7 +524,20 @@ def create_practice_signals_router() -> APIRouter:
                 and timeframe in (None, item["timeframe"])
             ]
             record["by_setup"].append(s4_record(s4_status, extra))
-            return {"rules_version": rules.RULES_VERSION, **record}
+            return {
+                "rules_version": rules_version,
+                "current_rules_version": CURRENT,
+                "rules_versions": sorted(VERSIONS, reverse=True),
+                **(
+                    {
+                        "target_note": rules_v2.COMFORT_NOTE,
+                        "break_even_note": rules_v2.BREAK_EVEN_NOTE,
+                    }
+                    if rules_version == rules_v2.VERSION
+                    else {}
+                ),
+                **record,
+            }
 
         return await respond(run())
 

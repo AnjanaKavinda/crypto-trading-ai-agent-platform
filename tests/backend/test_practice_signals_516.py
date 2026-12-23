@@ -625,7 +625,7 @@ class FakeStore:
         self.items: dict[str, store.Stored] = {}
 
     async def add_signal(self, item: dict[str, Any]) -> str:
-        names = ("rules_version", "coin", "timeframe", "side")
+        names = ("coin", "timeframe", "side")  # across rules versions
         same = [
             s
             for s in self.items.values()
@@ -689,7 +689,11 @@ class FakeStore:
 
 
 def practice(
-    source: Any, now: datetime, kept: Any = None, coins: Sequence[str] = ("BTCUSDT",)
+    source: Any,
+    now: datetime,
+    kept: Any = None,
+    coins: Sequence[str] = ("BTCUSDT",),
+    rules_version: str = engine.CURRENT,
 ) -> tuple[engine.PracticeEngine, list[datetime]]:
     clock = [now]
 
@@ -702,6 +706,7 @@ def practice(
         clock=lambda: clock[0],
         sleep=sleep,
         coins=coins,
+        rules_version=rules_version,
     )
     return made_engine, clock
 

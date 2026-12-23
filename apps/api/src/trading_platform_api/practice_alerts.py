@@ -91,11 +91,17 @@ def _r(value: str | None) -> str:
     return "not known" if value is None else f"{Decimal(value):+.2f} R"
 
 
+def _version(document: Mapping[str, Any]) -> str:
+    """The rules version, short: "v1", "v2"."""
+    return str(document["rules_version"]).rpartition("-")[2]
+
+
 def _head(document: Mapping[str, Any]) -> str:
     stars = int(document["strength"]["stars"])
     return (
         f"{document['side']} {document['coin']} {document['timeframe']} · "
         f"{document['setup']} {document['setup_name']} · {'★' * stars}{'☆' * (5 - stars)}"
+        f" · {_version(document)}"
     )
 
 
@@ -105,6 +111,11 @@ def _plan(document: Mapping[str, Any]) -> str:
         f"Entry {plan['entry']} · stop {plan['stop']} · target {plan['target']}\n"
         f"Reward to risk {plan['reward_to_risk']} before costs · costs are "
         f"{Decimal(costs['share_of_risk_percent']):.0f}% of the risk"
+        + "".join(
+            f"\n{document[name]}"
+            for name in ("target_note", "break_even_note")
+            if document.get(name)
+        )
     )
 
 
@@ -136,7 +147,7 @@ def _member(document: Mapping[str, Any], conflict: str | None) -> str:
     plan, stars = document["plan"], int(document["strength"]["stars"])
     return (
         f"• {document['coin']} · {document['setup']} {document['setup_name']} · "
-        f"{'★' * stars}{'☆' * (5 - stars)} · entry {plan['entry']} · stop "
+        f"{_version(document)} · {'★' * stars}{'☆' * (5 - stars)} · entry {plan['entry']} · stop "
         f"{plan['stop']} · target {plan['target']} · R:R {plan['reward_to_risk']}"
         + (f" · {conflict}" if conflict else "")
     )
