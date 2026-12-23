@@ -2,7 +2,7 @@
 
 Built from the ten-point list of ``claude-review:full-orderflow-step0-final``
 (issuecomment-7978267092) and the approved text (sections 4, 5, 6, 9, 10, 12
-and 14; Clarifications 1 and 3). Source A only, the seven usable coins.
+and 14; Clarifications 1, 3 and 4). Source A only, the seven usable coins.
 
 Two stages:
 
@@ -53,7 +53,18 @@ GO_SOURCE = (
     "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
     "issues/516#issuecomment-7978267092"
 )
+# Clarification 4 (2026-12-23): ``claude-question:full-orderflow-clarification-4``
+# (issuecomment-7981141688), approved as written in
+# ``owner-answer:full-orderflow-clarification-4`` (issuecomment-7981224880) and
+# appended to the committed text. A bar is valid with at least 80% of its
+# expected snapshots, at least 99.5% of those present passing both step 0
+# checks, and not on an invalid day; failing snapshots are left out of its scores.
+C4_SOURCE = (
+    "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/"
+    "issues/516#issuecomment-7981141688"
+)
 SOURCE = "S1"  # the folder of the reduced days: results/S1/<coin>/<day>.json
+REDUCE_VERSION = 2  # 2: Clarification 4 (sums over the passing snapshots only)
 
 # Every number below is the approved text's (section in the comment). They are
 # pinned: ``check`` refuses to run when one differs.
@@ -66,7 +77,10 @@ STEP1_CONSTANTS: dict[str, str] = {
     "timeframes": "15m,1h,4h,1d",  # 3
     "band_percent": "1",  # 5: Bid1 and Ask1
     "snapshot_spacing_seconds": "30",  # 5, as measured in step 0
-    "bar_snapshots_min": "0.8",  # 5
+    "bar_snapshots_min": "0.8",  # 5: presence
+    # Clarification 4: the share step 0 already applies to a day (section 11 a
+    # and Clarification 1b); no new number
+    "bar_passing_snapshots_min": "0.995",
     "single_long_percentile": "90",  # 6: A1, A2
     "single_short_percentile": "10",
     "joint_long_percentile": "80",  # 6: A3 (A1 and TFI)
@@ -80,7 +94,7 @@ STEP1_CONSTANTS: dict[str, str] = {
     "n_base": "50",  # 10
     "test_level": "0.05",  # 10: 5% / (50 + k)
 }
-STEP1_SHA256 = "497ea9d500f89d558e039ad1a07d15046cb15362fb2a33a1d47e3832831d507a"  # pragma: allowlist secret
+STEP1_SHA256 = "f898e03b25660d481b29a574cf5c68a71ccef263ecd6b2284da02a4ada7d9096"  # pragma: allowlist secret
 S1 = STEP1_CONSTANTS
 COINS: tuple[str, ...] = tuple(S1["coins"].split(","))
 STEP0_REPORT_SHA256 = S1["step0_report_sha256"]
@@ -103,10 +117,9 @@ PRECISION = 34
 
 # Why a bar is not valid, in the order they are tested.
 DAY_INVALID = "the day is invalid"
-BAD_SIZE = "a snapshot fails the size check"
-BAD_PRICE = "a snapshot fails the implied-price check"
-TOO_FEW = "fewer than 80% of the expected snapshots"
-BAR_REASONS = (DAY_INVALID, BAD_SIZE, BAD_PRICE, TOO_FEW)
+TOO_FEW = "fewer than 80% of the expected snapshots"  # the presence rule
+QUALITY = "fewer than 99.5% of its snapshots pass both step 0 checks"
+BAR_REASONS = (DAY_INVALID, TOO_FEW, QUALITY)
 
 READINGS = (
     "Days. Calibration and development only (the coin's own windows). A day of"
@@ -117,18 +130,21 @@ READINGS = (
     " implied-price check below 99.5% of the day's snapshots, or the day totals"
     " outside 0.1%. On a rule-excluded day only the klines are read (prices for"
     " ATR); its day totals are not run.",
-    "Valid bar. The day is valid, the bar holds at least 80% of the snapshots"
-    " expected at 30 seconds, and every snapshot in it passes step 0's two"
-    " per-snapshot checks: sizes (positive, each band at least the one inside"
-    " it) and the implied price of Clarification 1b. My reading of 'every"
-    " snapshot passes the sanity checks of step 0': both checks. Bars lost to"
-    " each are counted separately, so the reading can be reviewed before the"
-    " freeze.",
-    "Scores. Bid1 and Ask1 are bookDepth's -1% and +1% rows. A1 uses their"
-    " notional (quote value), A2 their depth (coin units) with the bar's"
-    " aggressive sell volume added back to bids and buy volume to asks. TFI is"
-    " (buy - sell) / total; a bar without a trade has no TFI and gives no A3"
-    " signal.",
+    "Valid bar (Clarification 4). The day is valid; the bar holds at least 80%"
+    " of the snapshots expected at 30 seconds (presence); and at least 99.5% of"
+    " the snapshots present pass both of step 0's per-snapshot checks: sizes"
+    " (positive, each band at least the one inside it) and the implied price of"
+    " Clarification 1b (quality). The rules are tested in that order: day,"
+    " presence, quality; a bar is counted under the first it misses. For a bar"
+    " lost to quality the report also says whether the size check alone, the"
+    " implied-price check alone, or only the two together fall below 99.5%.",
+    "Scores. Bid1 and Ask1 are bookDepth's -1% and +1% rows. A snapshot that"
+    " fails either check is left out: A1 and the bar averages of Bid1 and Ask1"
+    " are over the passing snapshots, and A2 uses the bar's first and last"
+    " passing snapshot (Clarification 4). A1 uses notional (quote value), A2"
+    " depth (coin units) with the bar's aggressive sell volume added back to"
+    " bids and buy volume to asks. TFI is (buy - sell) / total; a bar without a"
+    " trade has no TFI and gives no A3 signal.",
     "Calibration. Mean, standard deviation (sample, n - 1) and nearest-rank"
     " percentiles (rank = ceil(p x n / 100)) over the coin's valid calibration"
     " bars, per timeframe and score.",
@@ -140,10 +156,11 @@ READINGS = (
     " (the repository's indicators.atr_wilder arithmetic) over the coin's bars"
     " built from 1m klines, from its first calibration day; a bar with a minute"
     " missing restarts it. Prices are used on invalid days too (they are not"
-    " book data). My reading: the share is taken on the signal bar's close,"
-    " since nothing after the signal may be read; a signal with no ATR yet does"
-    " not pass and is counted.",
-    "Dates. A signal's date is the UTC day of its bar. A cell's signals and"
+    " book data). As Clarification 4 records, the skip decision uses 2 x ATR14"
+    " (through the signal bar) over the signal bar's close, here and in the"
+    " trading test; a signal with no ATR yet does not pass and is counted.",
+    "Dates. A signal's date is the UTC day containing its bar's open"
+    " (Clarification 4). A cell's signals and"
     " dates are pooled over the coins, XAUUSDT on its own window's dates.",
     "Trading cells. At least 200 development signals passing the cost check on"
     " at least 60 distinct dates. k is their number; the test level is"
@@ -162,6 +179,10 @@ def check() -> None:
     if (
         constants_sha256() != STEP1_SHA256
         or tuple(S1["timeframes"].split(",")) != tuple(TIMEFRAMES)
+        # Clarification 4 adds no number: the bar's share is step 0's day share.
+        or Decimal(S1["bar_passing_snapshots_min"]) != T["bookdepth_sane_snapshots_min"]
+        or Decimal(S1["bar_passing_snapshots_min"])
+        != rules.C1["implied_price_snapshots_min"]
         or any(coin not in rules.COINS for coin in COINS)
         or rules.sources_for_step(1) != ("A",)
         or sorted(c for pair in WORKERS for c in pair) != sorted(COINS)
@@ -292,13 +313,15 @@ def snapshot_checks(
 
 def empty_bin() -> dict[str, Any]:
     return {
-        "n": 0,  # snapshots
+        "n": 0,  # snapshots present
+        "bad": 0,  # of them, failing the size or the implied-price check
         "bad_size": 0,
         "bad_price": 0,
-        "a1": "0",  # sum over snapshots of (Bid1 - Ask1) / (Bid1 + Ask1), notional
-        "first": None,  # [Bid1, Ask1] in coin units at the first snapshot
+        # Clarification 4: everything below is over the passing snapshots only
+        "a1": "0",  # sum of (Bid1 - Ask1) / (Bid1 + Ask1), notional
+        "first": None,  # [Bid1, Ask1] in coin units at the first passing snapshot
         "last": None,
-        "bid": 0,  # sum of Bid1 over the snapshots, coin units
+        "bid": 0,  # sum of Bid1, coin units
         "ask": 0,
         "buy": 0,  # aggressive buy volume, coin units
         "sell": 0,
@@ -326,13 +349,14 @@ def reduce_bins(
             entry["n"] += 1
             entry["bad_size"] += not sizes
             entry["bad_price"] += not price
-            if not sizes:
-                continue  # the bar is invalid; nothing of this snapshot is used
+            if not (sizes and price):
+                entry["bad"] += 1
+                continue  # Clarification 4: left out of the bar's scores
+            # Both checks passed, so both notionals are positive.
             (bid, bid_value), (ask, ask_value) = bands[-1], bands[1]
-            if bid_value + ask_value > 0:
-                sums[index] += Decimal(bid_value - ask_value) / Decimal(
-                    bid_value + ask_value
-                )
+            sums[index] += Decimal(bid_value - ask_value) / Decimal(
+                bid_value + ask_value
+            )
             if entry["first"] is None:
                 entry["first"] = [bid, ask]
             entry["last"] = [bid, ask]
@@ -400,6 +424,7 @@ def reduce_day(
     bins, outside = reduce_bins(depth, trades, prices)
     jobs._finish(context, SOURCE, coin, day, list(binance.files.items()), [])
     return {
+        "reduce_version": REDUCE_VERSION,
         "valid": not reasons,
         "reasons": reasons,
         "excluded_by_rule": excluded,
@@ -436,6 +461,9 @@ class Bar:
     a2: Decimal | None = None
     tfi: Decimal | None = None
     ohlc: tuple[int, int, int, int] | None = None  # None: a minute is missing
+    left_out: int = 0  # a valid bar's snapshots left out of its scores
+    size_alone: bool = False  # lost to quality: the size check alone is below
+    price_alone: bool = False  # lost to quality: the implied price alone is below
 
     @property
     def valid(self) -> bool:
@@ -451,6 +479,11 @@ def enough_snapshots(found: int, bins: int) -> bool:
     return Decimal(found) >= Decimal(S1["bar_snapshots_min"]) * expected_snapshots(bins)
 
 
+def enough_pass(passing: int, present: int) -> bool:
+    """Clarification 4: at least 99.5% of the snapshots present pass."""
+    return Decimal(passing) >= Decimal(S1["bar_passing_snapshots_min"]) * present
+
+
 def make_bar(
     day: date, index: int, parts: Sequence[Mapping[str, Any]], ok: bool
 ) -> Bar:
@@ -464,19 +497,27 @@ def make_bar(
             min(p[2] for p in priced),
             priced[-1][3],
         )
-    found = sum(part["n"] for part in parts)
-    why = None
+    present = sum(part["n"] for part in parts)
+    left_out = sum(part["bad"] for part in parts)
+    found = present - left_out  # the passing snapshots: the scores use only these
     if not ok:
-        why = DAY_INVALID
-    elif any(part["bad_size"] for part in parts):
-        why = BAD_SIZE
-    elif any(part["bad_price"] for part in parts):
-        why = BAD_PRICE
-    elif not enough_snapshots(found, len(parts)):
-        why = TOO_FEW
-    if why is not None:
-        return Bar(day, index, why, ohlc=ohlc)
-    held = [part for part in parts if part["n"]]
+        return Bar(day, index, DAY_INVALID, ohlc=ohlc)
+    if not enough_snapshots(present, len(parts)):
+        return Bar(day, index, TOO_FEW, ohlc=ohlc)
+    if not enough_pass(found, present):
+        return Bar(
+            day,
+            index,
+            QUALITY,
+            ohlc=ohlc,
+            size_alone=not enough_pass(
+                present - sum(part["bad_size"] for part in parts), present
+            ),
+            price_alone=not enough_pass(
+                present - sum(part["bad_price"] for part in parts), present
+            ),
+        )
+    held = [part for part in parts if part["first"] is not None]
     buy = sum(part["buy"] for part in parts)
     sell = sum(part["sell"] for part in parts)
     bid, ask = sum(p["bid"] for p in parts), sum(p["ask"] for p in parts)
@@ -488,7 +529,7 @@ def make_bar(
         net = (last[0] - first[0] + sell) - (last[1] - first[1] + buy)
         a2 = Decimal(net) * found / Decimal(bid + ask)
         tfi = Decimal(buy - sell) / Decimal(buy + sell) if buy + sell else None
-    return Bar(day, index, None, a1, a2, tfi, ohlc)
+    return Bar(day, index, None, a1, a2, tfi, ohlc, left_out)
 
 
 def build_bars(
@@ -499,6 +540,11 @@ def build_bars(
 ) -> list[Bar]:
     bars = []
     for day in days:
+        if results[day].get("reduce_version") != REDUCE_VERSION:
+            raise Step0Error(
+                f"REDUCED_BEFORE_CLARIFICATION_4: {day} was reduced by earlier code;"
+                " remove the results/S1 folder and reduce again"
+            )
         parts = results[day]["bins"]
         if len(parts) != BINS:
             raise Step0Error(f"a reduced day does not hold {BINS} bins: {day}")
@@ -705,9 +751,24 @@ def coin_counts(
                 name: {
                     "bars": len(found),
                     "valid": sum(b.valid for b in found),
-                    "not_valid": {
-                        why: sum(b.why == why for b in found) for why in BAR_REASONS
+                    # Clarification 4, section 4
+                    "lost_to_invalid_days": sum(b.why == DAY_INVALID for b in found),
+                    "lost_to_presence": sum(b.why == TOO_FEW for b in found),
+                    "lost_to_quality": {
+                        "bars": sum(b.why == QUALITY for b in found),
+                        "size_check_alone_below": sum(b.size_alone for b in found),
+                        "implied_price_alone_below": sum(b.price_alone for b in found),
+                        "only_the_two_together": sum(
+                            b.why == QUALITY and not (b.size_alone or b.price_alone)
+                            for b in found
+                        ),
                     },
+                    "valid_with_snapshots_left_out": sum(
+                        b.valid and b.left_out > 0 for b in found
+                    ),
+                    "snapshots_left_out_of_valid_bars": sum(
+                        b.left_out for b in found if b.valid
+                    ),
                     "valid_without_a_trade": sum(
                         b.valid and b.tfi is None for b in found
                     ),
@@ -845,6 +906,8 @@ def build_report(root: Path, commit: str) -> dict[str, Any]:
         "readings": list(READINGS),
         "provenance": {
             "go_note": GO_SOURCE,
+            "clarification_4": C4_SOURCE,
+            "reduce_version": REDUCE_VERSION,
             "code_commit": commit,
             "reduced_by_commits": sorted(commits),
             "one_commit": commits <= {commit},
@@ -928,7 +991,20 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     ]
     lines += ["", "## Bars", ""]
     lines += _table(
-        ["Coin", "Timeframe", "Window", "Bars", "Valid", *BAR_REASONS, "No trade"],
+        [
+            "Coin",
+            "Timeframe",
+            "Window",
+            "Bars",
+            "Valid",
+            "Lost to invalid days",
+            "Lost to presence (80%)",
+            "Lost to quality (99.5%)",
+            "of which size alone / implied price alone / only together",
+            "Valid bars with snapshots left out",
+            "Snapshots left out",
+            "No trade",
+        ],
         (
             [
                 coin,
@@ -936,7 +1012,14 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 name,
                 b["bars"],
                 b["valid"],
-                *(b["not_valid"][why] for why in BAR_REASONS),
+                b["lost_to_invalid_days"],
+                b["lost_to_presence"],
+                b["lost_to_quality"]["bars"],
+                f"{b['lost_to_quality']['size_check_alone_below']} /"
+                f" {b['lost_to_quality']['implied_price_alone_below']} /"
+                f" {b['lost_to_quality']['only_the_two_together']}",
+                b["valid_with_snapshots_left_out"],
+                b["snapshots_left_out_of_valid_bars"],
                 b["valid_without_a_trade"],
             ]
             for coin, entry in coins.items()
@@ -1055,6 +1138,13 @@ def run_reduce(args: argparse.Namespace, root: Path, commit: str) -> int:
         if coin not in COINS:
             raise Step0Error(f"NOT_A_STEP1_COIN: {coin} is not usable for source A")
     load_step0(root)  # the reviewed report must be there before any download
+    for coin in coins:  # a day reduced by earlier code would be skipped as done
+        for day, found in step0.load_results(root, SOURCE, coin).items():
+            if found.get("reduce_version") != REDUCE_VERSION:
+                raise Step0Error(
+                    f"REDUCED_BEFORE_CLARIFICATION_4: {coin} {day} was reduced by"
+                    " earlier code; remove the results/S1 folder and reduce again"
+                )
     context = jobs.Context(root, Http(), commit)
     for coin in coins:
         days = step1_days(coin)

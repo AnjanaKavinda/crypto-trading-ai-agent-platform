@@ -25,7 +25,7 @@ from pathlib import Path
 
 STUDY_ID = "futures-orderflow-full-v1"
 PREREG_PATH = Path("docs/research/data/orderflow-full-v1-prereg.md")
-PREREG_SHA256 = "19e38f7b9bf3c40f86b3b6cf80c5cbf8ffffb08976ffe9e6d49aa52c152d09d1"  # pragma: allowlist secret
+PREREG_SHA256 = "c05bf2422acd9b0178f57c45056750f9e26da7f300d6a6370cd0b21dba923f46"  # pragma: allowlist secret
 THRESHOLDS_SHA256 = "0a4bd31be4851effec7e09680844bc534217ac6f9692d54291f1163596ef2ef2"  # pragma: allowlist secret
 
 THRESHOLDS: dict[str, str] = {
