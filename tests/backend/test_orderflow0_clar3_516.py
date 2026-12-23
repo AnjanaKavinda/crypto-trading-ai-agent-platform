@@ -56,8 +56,7 @@ def test_the_rules_are_pinned_constants_and_a_change_fails_closed(
 
 
 def test_the_clarification_is_appended_and_the_earlier_text_is_unchanged() -> None:
-    root = Path(step0.__file__).resolve().parents[5]
-    text = (root / rules.PREREG_PATH).read_bytes()
+    text = (s0.REPO / rules.PREREG_PATH).read_bytes().replace(b"\r\n", b"\n")
     assert hashlib.sha256(text).hexdigest() == rules.PREREG_SHA256
     at = text.index(b"\n# Clarification 3, 2026-12-22\n")
     assert at == BYTES_BEFORE_C3
