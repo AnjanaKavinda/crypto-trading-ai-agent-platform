@@ -119,6 +119,7 @@ import { drawPracticeBoxes } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
 import { labelScale, loadDisplay, saveDisplay } from "./chart-view-settings.mjs";
 import { drawSignalLevels, levelsSignal, signalLevels } from "./signal-levels.mjs";
+import { drawSignalProfile, signalProfile } from "./signal-profile.mjs";
 
 // #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
 export const ORDERFLOW_EXTRAS = { value: loadExtras(globalThis.localStorage), set(next) { this.value = { ...this.value, ...next }; saveExtras(globalThis.localStorage, this.value); } };
@@ -1655,6 +1656,13 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const practiceShown = main && futures && practice?.settings().boxes && document.querySelector("#charts-workspace")?.dataset.layout !== "panels"
     ? chartSignals(practice.body(), { market: "usdm", symbol: snapshot.symbol, timeframe: snapshot.timeframe }, practice.settings()) : [];
   if (main) ctx.practiceDrawn = practiceShown.length > 0;
+  // #516 signal profile: the signal card works it out from the main chart's validated candles (no request).
+  if (main) {
+    const source = { futures: Boolean(futures), symbol: snapshot.symbol, timeframe: snapshot.timeframe, candles: validated, timeframeMs: (intervalSeconds(snapshot.timeframe) ?? 3600) * 1000 };
+    const key = [source.futures, source.symbol, source.timeframe, validated.length, validated.at(-1)?.source.open_time].join("|");
+    ctx.profileSource = source;
+    if (ctx.profileKey !== key) { ctx.profileKey = key; practice?.profileChanged?.(); }
+  }
   // #516 fit-to-price: the drawn signal's entry, stop, target and levels in the way stay inside the Auto scale.
   const scaleSignal = main && practiceShown.length ? levelsSignal(practiceShown, practice?.selected?.()) : null;
   const signalScalePrices = scaleSignal ? [scaleSignal.plan.entry, scaleSignal.plan.stop, scaleSignal.plan.target, ...(scaleSignal.plan.levels_in_the_way ?? []).map((level) => level?.price)]
@@ -1917,6 +1925,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         const levelsFor = practice.settings().levels ? levelsSignal(practiceShown, practice.selected?.()) : null;
         // #516: the R ticks and level labels follow the #780 gap rule (left of the widest axis tag).
         if (levelsFor) drawSignalLevels(svg, host.under, levelsFor, signalLevels(levelsFor, practice.settings()), { ...boxGeometry, textRight: width - rightStrip - axisTagGap, labelScale: labelScale(ctx.display) }, boxes);
+        // #516 signal profile (auto FRVP, OFF by default): one signal's (the selected one, else the newest on this chart), after its levels so its labels yield to them.
+        const profileOf = practice.settings().profile ? levelsSignal(practiceShown, practice.selected?.()) : null;
+        const profiled = profileOf ? signalProfile(validated, profileOf, timeframeMs) : null;
+        if (profiled?.ok) drawSignalProfile(svg, host.under, profileOf, profiled, { ...boxGeometry, xOfIndex, textRight: width - rightStrip - axisTagGap });
         // #516 polish: key-level labels end before the selected signal's box and badge (lines may cross it).
         const boxId = practice.selected?.() ?? levelsFor?.signal_id;
         const keyLabels = boxId ? [...svg.querySelectorAll(".smc-overlay text.hint-label.key-level")] : [];
@@ -3740,7 +3752,13 @@ export async function mountCharts({ desk }) {
     chart: () => (futuresView() ? { market: "usdm", symbol: futuresSymbol(), timeframe: chartTimeframe() } : { market: "spot", symbol: snapshot?.symbol ?? "", timeframe: chartTimeframe() }),
     // A full render (not only the overlay): the chart background follows whether boxes are drawn. Nothing to do while they are off.
     onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); },
-    showOnChart: (signal) => showSignalOnChart(signal) });
+    showOnChart: (signal) => showSignalOnChart(signal),
+    // #516 signal profile for the card: only when the main chart shows the signal's own Futures coin and timeframe.
+    profileFor: (signal) => {
+      const source = MAIN_CHART.profileSource;
+      if (!source?.futures || signal?.market !== "usdm" || source.symbol !== signal.coin || source.timeframe !== signal.timeframe) return null;
+      return signalProfile(source.candles, signal, source.timeframeMs);
+    } });
   // #516 owner-answer:default-zoom-candle-selector: "Show: 50 · 100 · 200 · All" in the chart's
   // title row. Display only: the view changes, never the history or what indicators use.
   const showGroup = document.createElement("div");

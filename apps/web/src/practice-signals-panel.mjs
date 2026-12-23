@@ -9,7 +9,8 @@ import {
 } from "./practice-signals.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 import { readFutures } from "./futures-data.mjs";
-import { LEVELS_FOOTNOTE, LEVELS_WHY, signalLevels, sizingWords } from "./signal-levels.mjs";
+import { LEVELS_FOOTNOTE, LEVELS_WHY, levelSource, signalLevels, sizingWords } from "./signal-levels.mjs";
+import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, profileRangeText, profileRows } from "./signal-profile.mjs";
 import { conflictNote, groupNote, groupTag, resultsByGroup, signalConflicts, signalGroups } from "./signal-groups.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -34,7 +35,7 @@ export function byNearness(items) {
 }
 
 // showOnChart(signal): the chart switches to the signal's coin and timeframe (owner, 2026-12-19).
-export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind(globalThis), storage = globalThis.localStorage, chart = () => null, onChange = () => {}, now = () => Date.now(), liveOn = () => false, showOnChart = null }) {
+export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind(globalThis), storage = globalThis.localStorage, chart = () => null, onChange = () => {}, now = () => Date.now(), liveOn = () => false, showOnChart = null, profileFor = () => null }) {
   const root = document.getElementById("practice-signals");
   const menu = document.getElementById("practice-menu-panel");
   if (!root) return null;
@@ -475,7 +476,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (words.time_exit) plain.append(el("p", `Time exit: ${words.time_exit}.`, "ps-muted"));
     for (const reason of words.not_full_marks ?? []) plain.append(el("p", reason, "ps-warn"));
     for (const note of words.levels_not_available ?? []) plain.append(el("p", note, "ps-muted"));
-    middle.append(plain, levelsSection(s));
+    middle.append(plain, levelsSection(s), profileSection(s));
 
     // Strength: the five parts with their reasons.
     const strength = el("div", null, "ps-box ps-strength");
@@ -551,6 +552,39 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     decision.append(el("p", "The outcome is tracked for every signal, followed or not, so your choices can be compared with the signals.", "ps-muted"));
     side.append(strength, sizing, decision);
     return [middle, side];
+  }
+
+  // #516 signal profile (owner-answer:signal-profile-design): where the signal's entry,
+  // stop, target and levels in the way sit against the auto FRVP around it, worked out
+  // from the candles on the chart (profileFor). Information only: never changes the signal.
+  function profileSection(s) {
+    const box = el("section", null, "ps-box ps-profile", { "aria-label": "Volume around this signal", "data-control": "practice-signal-profile" });
+    box.append(el("h4", "Volume around this signal"));
+    const sp = isS4(s) ? null : profileFor(s);
+    if (!sp?.ok) {
+      box.append(el("p", sp?.reason ?? "Open this signal on the Single chart (Futures, its own coin and timeframe): the profile is worked out from the candles on screen.", "ps-muted", { "data-state": "unavailable" }));
+    } else {
+      box.dataset.state = "ok";
+      box.append(el("p", profileRangeText(sp, now()), "ps-muted ps-profile-range", { title: PROFILE_RULES }));
+      const table = el("table", null, "ps-table ps-profile-table");
+      const head = el("tr");
+      for (const name of ["Level", "Price", "Where it sits"]) head.append(el("th", name, null, { scope: "col" }));
+      const thead = el("thead");
+      thead.append(head);
+      const body = el("tbody");
+      for (const row of profileRows(s, sp, levelSource)) {
+        const tr = el("tr", null, row.zone ? `ps-profile-${row.zone}` : null);
+        tr.append(el("td", row.role), el("td", row.price, "ps-num"), el("td", row.text));
+        body.append(tr);
+      }
+      table.append(thead, body);
+      const legend = el("p", null, "ps-profile-legend");
+      const [high, low] = PROFILE_LEGEND.split(" · ");
+      legend.append(el("span", `■ ${high}`, "ps-profile-key-high"), document.createTextNode(" · "), el("span", `■ ${low}`, "ps-profile-key-low"));
+      box.append(table, legend);
+    }
+    box.append(el("p", PROFILE_NOTE, "ps-muted", { title: PROFILE_RULES }));
+    return box;
   }
 
   // #516 signal levels: the signal's own stored levels as a table, sized with the
@@ -736,6 +770,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       check("active", "Show active signals", settings.active, (on) => ({ ...settings, active: on })),
       check("closed", "Show closed signals (faded)", settings.closed, (on) => ({ ...settings, closed: on })),
       check("levels", "Show signal levels", settings.levels, (on) => ({ ...settings, levels: on })),
+      check("profile", "Show signal profile (auto FRVP)", settings.profile, (on) => ({ ...settings, profile: on })),
       minimum, setups,
       el("p", settings.boxes && state.body && !coverage.evaluated && coverage.text ? coverage.text : "Single chart, the signal's own coin and timeframe. Click a badge to open the signal. Practice signals, not orders.", "card-note"),
     );
@@ -802,6 +837,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   return {
     refresh,
     chartChanged,
+    // #516 signal profile: the chart's candles changed; redraw only the card's profile section.
+    profileChanged: () => { if (state.detail) root.querySelector('[data-control="practice-signal-profile"]')?.replaceWith(profileSection(state.detail)); },
     body: () => state.body,
     settings: () => settings,
     selected: () => state.selected,

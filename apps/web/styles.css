@@ -1561,3 +1561,24 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .ps-group-note-group b { color: #fbbf24; }
 .ps-group-note-conflict { border-color: #b91c1c; background: rgba(127, 29, 29, .25); }
 .ps-group-note-conflict b { color: #f87171; }
+
+/* #516 signal profile (auto FRVP around a signal, owner-answer:signal-profile-design): display only. */
+.signal-profile-range { fill: #2dd4bf; fill-opacity: 0.04; stroke: #2dd4bf; stroke-opacity: 0.35; stroke-dasharray: 4 4; }
+.signal-profile-bin { fill: #0891b2; fill-opacity: 0.35; }
+.signal-profile-bin.is-value-area { fill-opacity: 0.5; }
+.signal-profile-bin.is-poc { fill: #f472b6; fill-opacity: 0.6; }
+.signal-profile-zone-high { fill: #f59e0b; fill-opacity: 0.12; }
+.signal-profile-zone-low { fill: #a78bfa; fill-opacity: 0.13; }
+.signal-profile-line { stroke: #e2e8f0; stroke-opacity: 0.8; stroke-dasharray: 4 3; stroke-width: 1; }
+.signal-profile-line.signal-profile-poc { stroke: #f472b6; stroke-dasharray: none; }
+.signal-profile-label { font: 10px "JetBrains Mono", ui-monospace, monospace; fill: #e2e8f0; paint-order: stroke; stroke: #070b12; stroke-width: 3px; stroke-linejoin: round; }
+.signal-profile-label-poc { fill: #f472b6; }
+.signal-profile-label-high { fill: #fbbf24; }
+.signal-profile-label-low { fill: #c4b5fd; }
+#chart-container[data-label-size="large"] .signal-profile-label { font-size: 13px; }
+.ps-profile-table td:last-child { white-space: normal; }
+.ps-profile-high td:last-child { color: #fbbf24; }
+.ps-profile-low td:last-child { color: #c4b5fd; }
+.ps-profile-legend { font-size: 11px; margin: 6px 0 0; }
+.ps-profile-key-high { color: #fbbf24; }
+.ps-profile-key-low { color: #c4b5fd; }
