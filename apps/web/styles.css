@@ -1582,3 +1582,8 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .ps-profile-legend { font-size: 11px; margin: 6px 0 0; }
 .ps-profile-key-high { color: #fbbf24; }
 .ps-profile-key-low { color: #c4b5fd; }
+
+/* #516 owner-answer:targets-followups-and-runners-study: the honest line and the v2 card line. */
+.ps-honest { margin: 0 0 6px; font-size: 12px; }
+.ps-card .ps-v2-line { display: block; font-size: 11px; }
+.ps-v2-note { margin: 4px 0; }

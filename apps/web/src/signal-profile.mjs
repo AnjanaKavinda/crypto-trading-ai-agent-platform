@@ -21,6 +21,10 @@
 // - Minimum for zones: at least MIN_ZONE_CANDLES candles in the range and at least
 //   MIN_ZONE_ROWS rows with volume > 0. A shorter range shows POC / VAH / VAL only,
 //   and the card says "range too short for zones".
+// - #516 owner-answer:targets-followups-and-runners-study item 7: a swing-to-signal
+//   range shorter than MIN_RANGE_CANDLES (20) is extended back to 20 candles (to the
+//   first loaded candle if fewer are on screen), and the card says "range extended to
+//   N candles". The zone minimums above stay.
 import { candleVolumeProfile } from "./chart-series.mjs";
 import { swingPoints } from "./indicator-studies.mjs";
 import { localTime } from "./freshness.mjs";
@@ -32,10 +36,11 @@ export const SWING_WIDTH = 2;
 export const MIN_ZONE_CANDLES = 10;
 export const MIN_ZONE_ROWS = 10;
 export const ZONES_TOO_SHORT = "range too short for zones";
+export const MIN_RANGE_CANDLES = 20;
 export const PROFILE_RULES = "Signal profile (auto FRVP, candle volume): from the latest confirmed swing on the far side of the setup level (same swing rule as Auto Fibonacci / SMC) to the signal candle; "
   + `each candle's volume at its typical price, ${PROFILE_ROWS} rows. Value area 70% around the POC. High-volume zones: rows with volume in the top 20% by volume; `
   + "low-volume zones: rows in the bottom 20% lying between two high-volume areas; adjacent rows merged. "
-  + `Zones need at least ${MIN_ZONE_CANDLES} candles and ${MIN_ZONE_ROWS} rows with volume. Display only: not a signal rule, not used in stars.`;
+  + `A range shorter than ${MIN_RANGE_CANDLES} candles is extended back to ${MIN_RANGE_CANDLES}. Zones need at least ${MIN_ZONE_CANDLES} candles and ${MIN_ZONE_ROWS} rows with volume. Display only: not a signal rule, not used in stars.`;
 export const PROFILE_LEGEND = "high volume = accepted price, stalls/targets · low volume = rejected price, fast moves or sharp turns at the edge";
 export const PROFILE_NOTE = "Information only: not a signal rule, not used in stars; levels from the candles on screen (candle-volume profile).";
 
@@ -56,14 +61,16 @@ export function signalProfile(candles, signal, timeframeMs) {
     .filter((s) => (long ? s.type === "high" && s.price > level : s.type === "low" && s.price < level))
     .at(-1);
   if (!swing) return { ok: false, reason: `No confirmed swing ${long ? "high above" : "low below"} the setup level in the candles on screen.` };
-  const profile = candleVolumeProfile(candles.slice(swing.index, to + 1), { rows: PROFILE_ROWS, valueArea: VALUE_AREA });
+  const from = to - swing.index + 1 < MIN_RANGE_CANDLES ? Math.max(0, to - MIN_RANGE_CANDLES + 1) : swing.index;
+  const profile = candleVolumeProfile(candles.slice(from, to + 1), { rows: PROFILE_ROWS, valueArea: VALUE_AREA });
   if (!profile) return { ok: false, reason: "No usable volume in the profile range." };
   // Prices are shown with the most decimals of the signal's own prices, and enough to tell one profile row from the next.
   const rowSize = profile.bins[0].upper - profile.bins[0].lower;
   const stored = [signal.plan.entry, signal.plan.stop, signal.plan.target, signal.level?.price].filter((text) => price(text) !== null).map((text) => (text.split(".")[1] ?? "").length);
   const decimals = Math.min(8, Math.max(...stored, Math.ceil(-Math.log10(rowSize)) + 1));
-  const zones = to - swing.index + 1 >= MIN_ZONE_CANDLES ? profileZones(profile) : null;
-  return { ok: true, from: swing.index, to, swing, profile, zones: zones ?? [], zonesTooShort: zones === null, rowSize, decimals,
+  const zones = to - from + 1 >= MIN_ZONE_CANDLES ? profileZones(profile) : null;
+  return { ok: true, from, to, swing, profile, zones: zones ?? [], zonesTooShort: zones === null, rowSize, decimals,
+    extended: from < swing.index ? to - from + 1 : null, fromTime: candles[from].source.open_time,
     swingTime: candles[swing.index].source.open_time, signalTime: candles[to].source.open_time };
 }
 
@@ -123,7 +130,7 @@ export function profileRows(signal, sp, levelName = (name) => name) {
 
 export function profileRangeText(sp, now = Date.now()) {
   const f = (v) => formatProfilePrice(v, sp.decimals);
-  return `Range: swing ${sp.swing.type} ${localTime(sp.swingTime, now)} → signal candle ${localTime(sp.signalTime, now)} (Colombo) · POC ${f(sp.profile.pocLine)} · VAH ${f(sp.profile.vah)} · VAL ${f(sp.profile.val)}${sp.zonesTooShort ? ` · ${ZONES_TOO_SHORT}` : ""}`;
+  return `Range: swing ${sp.swing.type} ${localTime(sp.swingTime, now)} → signal candle ${localTime(sp.signalTime, now)} (Colombo)${sp.extended ? ` · range extended to ${sp.extended} candles (from ${localTime(sp.fromTime, now)})` : ""} · POC ${f(sp.profile.pocLine)} · VAH ${f(sp.profile.vah)} · VAL ${f(sp.profile.val)}${sp.zonesTooShort ? ` · ${ZONES_TOO_SHORT}` : ""}`;
 }
 
 // ---- the chart ----

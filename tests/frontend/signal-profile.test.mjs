@@ -25,11 +25,12 @@ test("range: the latest confirmed swing on the far side of the setup level, to t
   const sp = signalProfile(candles, signal({ candle_close_time: iso(T0 + 21 * H) }), H);
   assert.equal(sp.ok, true);
   assert.deepEqual([sp.swing.type, sp.swing.index, sp.swing.price], ["high", 9, 112]);
-  assert.deepEqual([sp.from, sp.to], [9, 20]);
+  // A 12-candle swing-to-signal range is extended back to 20 candles (owner item 7).
+  assert.deepEqual([sp.from, sp.to, sp.extended], [1, 20, 20]);
   assert.equal(sp.profile.rows, 40);
   // SHORT: a swing low below the level (index 17, low 97) is the far side.
   const short = signalProfile(candles, signal({ side: "SHORT", level: { name: "prior_day_high", price: "101" }, plan: { entry: "100.5", stop: "102", target: "95" }, candle_close_time: iso(T0 + 21 * H) }), H);
-  assert.deepEqual([short.swing.type, short.swing.index, short.from, short.to], ["low", 17, 17, 20]);
+  assert.deepEqual([short.swing.type, short.swing.index, short.from, short.to], ["low", 17, 1, 20]);
 });
 
 test("range: fail closed, with a reason, when the candle or a far-side swing is missing", () => {
@@ -75,10 +76,14 @@ test("short ranges: empty rows are never high-volume zones, low-volume zones nev
   // Fewer than MIN_ZONE_ROWS rows with volume: no zones at all (before the fix, empty rows filled the top 20%).
   assert.equal(MIN_ZONE_ROWS, 10);
   assert.equal(profileZones(profileOf(Array.from({ length: 40 }, (_, i) => (i % 8 === 0 ? 5 : 0)))), null);
-  // A 4-candle range (swing high at index 9, signal candle 12): POC / VAH / VAL only, and the card says so.
+  // A 4-candle range (swing high at index 9, signal candle 12) with only 13 candles loaded: extended back to the
+  // first candle (13 candles), and the card says so.
   const sp = signalProfile(series(HIGHS), signal({ level: { name: "x", price: "107" }, plan: { entry: "107.5", stop: "106.5", target: "112" }, candle_close_time: iso(T0 + 13 * H) }), H);
-  assert.deepEqual([sp.ok, sp.from, sp.to, sp.zonesTooShort, sp.zones.length], [true, 9, 12, true, 0]);
-  assert.match(profileRangeText(sp), / · VAL [\d.]+ · range too short for zones$/);
+  assert.deepEqual([sp.ok, sp.swing.index, sp.from, sp.to, sp.extended], [true, 9, 0, 12, 13]);
+  assert.match(profileRangeText(sp), / · range extended to 13 candles \(from .+\) · POC /);
+  // Too few rows with volume still give no zones, and the card says so.
+  const thin = { ...sp, zones: [], zonesTooShort: true };
+  assert.match(profileRangeText(thin), / · VAL [\d.]+ · range too short for zones$/);
   assert.ok(Number.isFinite(sp.profile.pocLine) && sp.profile.vah > sp.profile.val);
-  assert.equal(whereIs(107.5, sp).zone, null);
+  assert.equal(whereIs(107.5, thin).zone, null);
 });
