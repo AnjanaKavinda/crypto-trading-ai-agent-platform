@@ -3,7 +3,7 @@
 // market data, not real signals or results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MIN_ZONE_ROWS, profileLimits, profileRangeText, profileRows, profileZones, signalProfile, whereIs } from "../../apps/web/src/signal-profile.mjs";
+import { MIN_ZONE_ROWS, profileLimits, profileRangeText, profileRows, profileZones, rangeNote, signalProfile, whereIs } from "../../apps/web/src/signal-profile.mjs";
 
 const H = 3_600_000;
 const T0 = Date.parse("2026-12-01T00:00:00Z");
@@ -118,4 +118,24 @@ test("range limits are settings: other choices apply; unknown values fall back t
   const long = signalProfile(spike(300, 200), at(299), H, custom);
   assert.deepEqual([long.from, long.applied], [228, "limited"]);
   assert.match(profileRangeText(long), / · range limited to the last 3 days · /);
+});
+
+test("signal profile: 'only N hours loaded' only when no earlier candle is loaded (SYNTHETIC candles)", () => {
+  // SYNTHETIC 1h candles, a swing high 6 hours before the end; 'hours' = how many are loaded, 'gap' = missing indexes.
+  const make = (hours, gap = []) => Array.from({ length: hours }, (_, i) => i).filter((i) => !gap.includes(i)).map((i) => candle(i, i === hours - 6 ? 120 : 105 + (i % 5) / 10, 10 + (i % 7)));
+  const signalFor = (candles) => ({ side: "LONG", candle_close_time: new Date(Date.parse(candles.at(-1).source.open_time) + H).toISOString(), level: { price: "110" }, plan: { entry: "111", stop: "99", target: "130" } });
+  // Only 30 hours loaded: extended, and says so.
+  const few = make(30);
+  const a = signalProfile(few, signalFor(few), H, { minHours: 48, maxHours: 168 });
+  assert.equal(a.applied, "extended");
+  assert.equal(a.from, 0);
+  assert.equal(a.loadedHours, 30);
+  assert.match(rangeNote(a), /\(only 30 hours loaded\)/);
+  // 60 hours loaded but the 48-hour start falls in a gap: earlier candles are loaded, so no "only … loaded".
+  const gapped = make(60, [12, 13]);
+  const b = signalProfile(gapped, signalFor(gapped), H, { minHours: 48, maxHours: 168 });
+  assert.equal(b.applied, "extended");
+  assert.ok(b.from > 0);
+  assert.equal(b.loadedHours, null);
+  assert.equal(rangeNote(b), " · range extended to 48 hours");
 });

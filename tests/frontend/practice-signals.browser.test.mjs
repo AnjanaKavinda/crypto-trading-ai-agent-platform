@@ -94,7 +94,7 @@ const WATCHING = { notice: NOTICE, authority: AUTHORITY, label: "Watching: no tr
   { coin: "ETHUSDT", level_name: "prior_day_poc", level_text: "yesterday's busiest price (POC)", level_price: "1441.5", price: "1432.8", distance_percent: "0.6", distance_atr_1h: "0.7", price_is: "BELOW", could_set_up: "SHORT" },
 ] };
 
-async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null, timeframe = "1h", items = ITEMS } = {}) {
+async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null, timeframe = "1h", items = ITEMS, recordV2 = RECORD, recordDelay = {} } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const errors = [];
@@ -111,16 +111,18 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
     if (stored) localStorage.setItem("spot-research.practice-signals.v1", stored);
     sessionStorage.setItem("seeded", "1");
   }, [market, layout, JSON.stringify({ mode: "pro", visible: [], volume: false, signals: false }), storage ? JSON.stringify(storage) : null, timeframe]);
-  await page.route(`${API}/**`, (route) => {
+  await page.route(`${API}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
     if (url.pathname.startsWith("/api/research/practice-signals")) {
+      // SYNTHETIC delay per track-record version ("v1" / "v2"), for the switch race.
+      if (url.pathname.endsWith("/track-record")) { const wait = recordDelay[url.searchParams.get("rules_version") === "practice-signals-v1" ? "v1" : "v2"]; if (wait) await new Promise((done) => setTimeout(done, wait)); }
       requests.push({ method: request.method(), path: url.pathname, query: url.search, body: request.postData() });
       if (practice === "not-served") return json({ code: "LOCAL_HOST_REQUIRED", detail: "SYNTHETIC: unknown route" }, 421);
       if (control.failReads && request.method() === "GET") return json({ code: "SYNTHETIC_UNAVAILABLE", detail: "SYNTHETIC: read failed" }, 503);
       if (request.method() === "POST") return json({ notice: NOTICE, authority: AUTHORITY, signal_id: S1, decision: { choice: JSON.parse(request.postData()).choice, reason: "", decided_at: iso(START + 119 * H) } }, 201);
-      if (url.pathname.endsWith("/track-record")) return json(RECORD);
+      if (url.pathname.endsWith("/track-record")) return json(url.searchParams.get("rules_version") === "practice-signals-v1" ? RECORD : recordV2);
       if (url.pathname.endsWith("/watching")) return json(WATCHING);
       const id = url.pathname.split("/").at(-1);
       if (id.length === 36) return json(detailBody(id, url.searchParams.get("risk_percent"), items));
@@ -492,6 +494,63 @@ test("signal groups and conflicts: a coin filter never hides a real group or con
     assert.match(await page.locator('[data-state="groups-unchecked"]').textContent(), /could not be checked across all signals .*none are marked/);
     assert.deepEqual(await page.$$eval(".ps-card-group", (n) => [...new Set(n.map((x) => x.textContent))]), ["Group / conflict: —"]);
     assert.deepEqual(requests.filter((r) => r.method !== "GET"), [], "display only: nothing written");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("track record: a v1 / v2 switch (default v2, served by default); v2 empty says so; v1 asks for rules_version=practice-signals-v1", async () => {
+  // SYNTHETIC: v2 has no closed signal yet (zeros), v1 has RECORD.
+  const zero = (setup, setup_name) => ({ setup, setup_name, label: "Practice — not validated", n: 0, needed: 30, judgement: "too few to judge", win_percent: null, win_percent_range: null, average_r_after_costs: null, signals: 0, cancelled: 0, open: 0 });
+  const recordV2 = { ...RECORD, rules_version: "practice-signals-v2", by_setup: [{ ...zero("S1", "Failed selling/buying at a level"), signals: 3, open: 2, cancelled: 1 }, zero("S2", "Sweep and reclaim"),
+    { ...zero("S4", "SYNTHETIC research signal"), n: 4, signals: 5, open: 1 }] };
+  const { page, errors, requests } = await openDesk({ recordV2 });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector('[data-control="practice-record-empty"]');
+    assert.equal(await page.textContent('[data-control="practice-record-v2"]'), "v2 (comfort targets, since 23 Dec)");
+    assert.equal(await page.textContent('[data-control="practice-record-v1"]'), "v1 (original targets)");
+    assert.equal(await page.getAttribute('[data-control="practice-record-v2"]', "aria-pressed"), "true");
+    assert.equal(await page.textContent('[data-control="practice-record-empty"]'), "No v2 signals closed yet");
+    // The message sits above the tables, which stay: S4 and v2's open and cancelled counts.
+    assert.equal(await page.locator(".ps-record-grid").count(), 1, "tables kept");
+    assert.ok(await page.$eval('[data-control="practice-record-empty"]', (node) => Boolean(node.compareDocumentPosition(document.querySelector(".ps-record-grid")) & Node.DOCUMENT_POSITION_FOLLOWING)), "message above the tables");
+    const rows = await page.$$eval(".ps-record-grid table:first-child tbody tr", (trs) => trs.map((tr) => [...tr.cells].slice(0, 5).map((td) => td.textContent)));
+    assert.deepEqual(rows.map((r) => [r[0], r[2], r[3], r[4]]), [["S1 Failed selling/buying at a level", "3", "2", "1"], ["S2 Sweep and reclaim", "0", "0", "0"], ["S4 SYNTHETIC research signal", "5", "1", "0"]]);
+    assert.deepEqual(requests.filter((r) => r.path.endsWith("/track-record")).map((r) => r.query), [""], "v2 is the server's default");
+    await page.click('[data-control="practice-record-v1"]');
+    await page.waitForSelector(".ps-record-grid td");
+    assert.equal(await page.getAttribute('[data-control="practice-record-v1"]', "aria-pressed"), "true");
+    assert.equal(await page.locator('[data-control="practice-record-empty"]').count(), 0);
+    assert.match(await page.textContent(".ps-record-grid"), /S2 Sweep and reclaim/);
+    assert.equal(requests.filter((r) => r.path.endsWith("/track-record")).at(-1).query, "?rules_version=practice-signals-v1");
+    assert.equal(requests.filter((r) => r.method !== "GET").length, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("track record: switching v1 → v2 fast, a late v1 reply is dropped and never shown under v2 (SYNTHETIC delays)", async () => {
+  const zero = (setup, setup_name) => ({ setup, setup_name, label: "Practice — not validated", n: 0, needed: 30, judgement: "too few to judge", win_percent: null, win_percent_range: null, average_r_after_costs: null, signals: 0, cancelled: 0, open: 0 });
+  const recordV2 = { ...RECORD, rules_version: "practice-signals-v2", by_setup: [zero("S1", "Failed selling/buying at a level"), zero("S2", "Sweep and reclaim")] };
+  const { page, errors, requests } = await openDesk({ recordV2, recordDelay: { v1: 1500 } });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector('[data-control="practice-record-empty"]');
+    await page.click('[data-control="practice-record-v1"]');
+    await page.click('[data-control="practice-record-v2"]');
+    await page.waitForSelector('[data-control="practice-record-empty"]');
+    // Let the slow v1 reply land, then redraw the panel (opening a signal) so anything stored would show.
+    await new Promise((done) => setTimeout(done, 2200));
+    await page.click(`.ps-card[data-signal-id="${S1}"]`);
+    await page.waitForSelector(".ps-detail .ps-title");
+    assert.equal(requests.filter((r) => r.query === "?rules_version=practice-signals-v1").length, 1, "v1 was asked for");
+    assert.equal(await page.getAttribute('[data-control="practice-record-v2"]', "aria-pressed"), "true");
+    assert.equal(await page.locator('[data-control="practice-record-empty"]').count(), 1, "still v2");
+    const signals = await page.$$eval(".ps-record-grid table:first-child tbody tr", (trs) => trs.map((tr) => tr.cells[2].textContent));
+    assert.deepEqual(signals, ["0", "0"], "v2 figures, not v1's 9 and 33");
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

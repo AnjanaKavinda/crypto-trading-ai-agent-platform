@@ -85,7 +85,8 @@ export function signalProfile(candles, signal, timeframeMs, limits = RANGE_DEFAU
   let applied = null;
   if (close - openAt(from) < minHours * HOUR) { from = firstFrom(close - minHours * HOUR); applied = "extended"; }
   else if (close - openAt(from) > maxHours * HOUR) { from = firstFrom(close - maxHours * HOUR); applied = "limited"; }
-  const short = applied === "extended" && openAt(from) > close - minHours * HOUR ? Math.round((close - openAt(from)) / HOUR) : null;
+  // "only N hours loaded" only when the candles on screen start inside the limit (none earlier is loaded).
+  const short = applied === "extended" && from === 0 && openAt(from) > close - minHours * HOUR ? Math.round((close - openAt(from)) / HOUR) : null;
   const profile = candleVolumeProfile(candles.slice(from, to + 1), { rows: PROFILE_ROWS, valueArea: VALUE_AREA });
   if (!profile) return { ok: false, reason: "No usable volume in the profile range." };
   // Prices are shown with the most decimals of the signal's own prices, and enough to tell one profile row from the next.

@@ -1587,3 +1587,8 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .ps-honest { margin: 0 0 6px; font-size: 12px; }
 .ps-card .ps-v2-line { display: block; font-size: 11px; }
 .ps-v2-note { margin: 4px 0; }
+/* #516 v2 desk: version tag on each practice card, track-record version switch. */
+.ps-version-tag { font-size: 10px; line-height: 1; padding: 2px 4px; border: 1px solid var(--border-strong); border-radius: 3px; opacity: .85; }
+.ps-record-switch { display: flex; gap: 4px; margin: 2px 0 6px; flex-wrap: wrap; }
+.ps-record-switch button { font-size: 11px; padding: 2px 8px; }
+.ps-record-switch button[aria-pressed="true"] { font-weight: 600; outline: 1px solid currentColor; }
