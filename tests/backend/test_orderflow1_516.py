@@ -30,6 +30,9 @@ UNIT = 10**8  # prices and sizes are integers of 1e-8
 CAL = (date(2025, 7, 1), date(2025, 7, 10))  # SYNTHETIC windows: 10 and 80 days
 DEV = (date(2025, 7, 11), date(2025, 9, 28))
 SEALED = (date(2025, 9, 29), date(2025, 10, 31))
+# The committed text as pinned before Clarification 4.
+PREREG_BEFORE_C4 = "19e38f7b9bf3c40f86b3b6cf80c5cbf8ffffb08976ffe9e6d49aa52c152d09d1"  # pragma: allowlist secret
+BYTES_BEFORE_C4 = 46055
 
 
 @pytest.fixture
@@ -191,10 +194,22 @@ def test_the_per_snapshot_checks_are_step_0s(windows: None, tmp_path: Path) -> N
         == sum(b["n"] - b["bad_price"] for b in result["bins"])
     )
     assert (result["bins"][0]["bad_size"], result["bins"][1]["bad_price"]) == (1, 1)
+    assert [b["bad"] for b in result["bins"][:3]] == [1, 1, 0]
+    # Clarification 4: a failing snapshot is left out of the sums.
+    assert result["bins"][0]["bid"] == 29 * 10 * UNIT
+    assert result["reduce_version"] == s1.REDUCE_VERSION
     bars = s1.build_bars([DAY], {DAY: result}, {}, 1)
-    assert [bar.why for bar in bars[:3]] == [s1.BAD_SIZE, s1.BAD_PRICE, None]
+    assert [bar.why for bar in bars[:3]] == [s1.QUALITY, s1.QUALITY, None]
+    assert (bars[0].size_alone, bars[0].price_alone) == (True, False)
+    assert (bars[1].size_alone, bars[1].price_alone) == (False, True)
     hour = s1.build_bars([DAY], {DAY: result}, {}, 4)
-    assert hour[0].why == s1.BAD_SIZE and hour[1].valid  # one snapshot costs the bar
+    assert hour[0].why == s1.QUALITY and hour[1].valid  # 118 of 120: 98.3%
+    four = s1.build_bars([DAY], {DAY: result}, {}, 16)[0]
+    assert four.valid and four.left_out == 2  # 478 of 480: 99.58%
+    whole = s1.build_bars([DAY], {DAY: result}, {}, 96)[0]
+    assert whole.valid and whole.left_out == 2
+    # The two left out change nothing here: every passing snapshot is the same.
+    assert whole.a2 == Decimal("-72") and four.a2 == Decimal("-12")
 
 
 def test_day_totals_at_their_boundary_make_the_day_invalid(
@@ -262,21 +277,26 @@ def a_bin(
     buy: int = 2,
     sell: int = 2,
     width: str = "0.4",
+    bad: int = 0,
     **change: Any,
 ) -> dict[str, Any]:
-    """One SYNTHETIC quarter-hour bin: ``snapshots`` clean snapshots whose A1
-    term is ``ratio``; prices open and close at 100 and reach 100 +/- width."""
+    """One SYNTHETIC quarter-hour bin as ``reduce`` stores it: ``snapshots``
+    present, of which ``bad`` fail a check (the size check unless ``change``
+    says otherwise) and are left out; each passing one has the A1 term
+    ``ratio``. Prices open and close at 100 and reach 100 +/- width."""
     high = int((Decimal(100) + Decimal(width)) * UNIT)
     low = int((Decimal(100) - Decimal(width)) * UNIT)
+    passing = snapshots - bad
     made = {
         "n": snapshots,
-        "bad_size": 0,
+        "bad": bad,
+        "bad_size": bad,
         "bad_price": 0,
-        "a1": str(Decimal(ratio) * snapshots),
-        "first": [first[0] * UNIT, first[1] * UNIT] if snapshots else None,
-        "last": [last[0] * UNIT, last[1] * UNIT] if snapshots else None,
-        "bid": 10 * UNIT * snapshots,
-        "ask": 10 * UNIT * snapshots,
+        "a1": str(Decimal(ratio) * passing),
+        "first": [first[0] * UNIT, first[1] * UNIT] if passing else None,
+        "last": [last[0] * UNIT, last[1] * UNIT] if passing else None,
+        "bid": 10 * UNIT * passing,
+        "ask": 10 * UNIT * passing,
         "buy": buy * UNIT,
         "sell": sell * UNIT,
         "ohlc": [100 * UNIT, high, low, 100 * UNIT, 15],
@@ -298,13 +318,98 @@ def test_a_bar_needs_80_percent_of_its_snapshots() -> None:
 
 def test_why_a_bar_is_not_valid_and_what_it_keeps() -> None:
     assert s1.make_bar(DAY, 0, [a_bin()], False).why == s1.DAY_INVALID
-    assert s1.make_bar(DAY, 0, [a_bin(bad_size=1)], True).why == s1.BAD_SIZE
-    assert s1.make_bar(DAY, 0, [a_bin(bad_price=1)], True).why == s1.BAD_PRICE
+    # The rules are tested in order: the day, presence, then quality.
+    assert s1.make_bar(DAY, 0, [a_bin(23, bad=1)], False).why == s1.DAY_INVALID
+    assert s1.make_bar(DAY, 0, [a_bin(23, bad=1)], True).why == s1.TOO_FEW
+    assert s1.make_bar(DAY, 0, [a_bin(24, bad=1)], True).why == s1.QUALITY
     invalid = s1.make_bar(DAY, 0, [a_bin()], False)
     assert invalid.a1 is None and invalid.ohlc is not None  # prices stay, for ATR
     short = a_bin(ohlc=[100 * UNIT, 101 * UNIT, 99 * UNIT, 100 * UNIT, 14])
     assert s1.make_bar(DAY, 0, [short], True).ohlc is None  # a minute is missing
     assert s1.make_bar(DAY, 0, [a_bin(ohlc=None)], True).ohlc is None
+
+
+# ---- Clarification 4: 99.5% of the snapshots present pass both checks ---------------
+
+
+def bar_of(bins: int, failing: int, **first_bin: Any) -> s1.Bar:
+    """A SYNTHETIC full bar whose first quarter-hour holds the failing snapshots."""
+    parts = [a_bin(bad=failing, **first_bin), *[a_bin() for _ in range(bins - 1)]]
+    return s1.make_bar(DAY, 0, parts, True)
+
+
+def test_15m_and_1h_bars_still_lose_to_one_failing_snapshot() -> None:
+    assert bar_of(1, 0).valid and bar_of(4, 0).valid
+    assert bar_of(1, 1).why == s1.QUALITY  # 29 of 30: 96.7%
+    assert bar_of(4, 1).why == s1.QUALITY  # 119 of 120: 99.17%
+
+
+def test_a_4h_bar_at_the_99_5_percent_boundary() -> None:
+    assert s1.enough_pass(478, 480) and not s1.enough_pass(477, 480)
+    two = bar_of(16, 2)  # 478 of 480: 99.58%
+    assert two.valid and two.left_out == 2
+    three = bar_of(16, 3)  # 477 of 480: 99.375%
+    assert three.why == s1.QUALITY and three.a1 is None
+    assert (three.size_alone, three.price_alone) == (True, False)
+    # The share is of the snapshots present: 398 of 400 is exactly 99.5%.
+    present = [a_bin(25, bad=2), *[a_bin(25) for _ in range(15)]]
+    assert s1.make_bar(DAY, 0, present, True).valid
+    present[1] = a_bin(24)  # 397 of 399: 99.499%
+    assert s1.make_bar(DAY, 0, present, True).why == s1.QUALITY
+
+
+def test_a_1d_bar_at_the_99_5_percent_boundary() -> None:
+    assert s1.enough_pass(2866, 2880) and not s1.enough_pass(2865, 2880)
+    fourteen = bar_of(96, 14)  # 2,866 of 2,880: 99.51%
+    assert fourteen.valid and fourteen.left_out == 14
+    fifteen = bar_of(96, 15)  # 2,865 of 2,880: 99.48%
+    assert fifteen.why == s1.QUALITY
+    # Size and implied-price failures count together, each snapshot once.
+    mixed = bar_of(96, 15, bad_size=8, bad_price=8)  # one snapshot fails both
+    assert mixed.why == s1.QUALITY
+    assert (mixed.size_alone, mixed.price_alone) == (False, False)  # only together
+    price = bar_of(96, 15, bad_size=0, bad_price=15)
+    assert (price.size_alone, price.price_alone) == (False, True)
+
+
+def test_failing_snapshots_are_left_out_of_the_scores() -> None:
+    # SYNTHETIC 4h bar, 480 snapshots, 2 failing in its first quarter-hour. The
+    # reduce stores sums over the passing snapshots only, so the bar's scores
+    # are those of the 478: A1 terms 0.2 on 28 and 0.1 on 450.
+    first = a_bin(30, "0.2", bad=2, first=(11, 10), last=(12, 10), buy=3, sell=1)
+    rest = [a_bin(30, "0.1", first=(12, 10), last=(12, 10)) for _ in range(14)]
+    last = a_bin(30, "0.1", first=(12, 10), last=(15, 9), buy=0, sell=0)
+    bar = s1.make_bar(DAY, 0, [first, *rest, last], True)
+    assert bar.valid and bar.left_out == 2
+    assert bar.a1 is not None and bar.a2 is not None
+    assert round(bar.a1, 20) == round(Decimal("50.6") / 478, 20)  # 5.6 + 45
+    # A2: first passing snapshot (11, 10), last passing (15, 9); sells 29,
+    # buys 31. NetAddBid = 15 - 11 + 29 = 33; NetAddAsk = 9 - 10 + 31 = 30.
+    # The averages are over the 478 passing snapshots: 10 + 10.
+    assert bar.a2 == Decimal("0.15")
+    # A quarter-hour with no passing snapshot gives no first or last snapshot.
+    empty = a_bin(2, bad=2)
+    assert empty["first"] is None
+    more = [a_bin(30, "0.1", first=(12, 10), last=(12, 10)) for _ in range(93)]
+    later = s1.make_bar(DAY, 0, [empty, first, *more, last], True)  # a 1d bar
+    assert later.valid and later.left_out == 4  # 2,848 of 2,852: 99.86%
+    # Its first passing snapshot is still (11, 10): 15 - 11 + 29 - (9 - 10 + 31).
+    assert later.a2 == Decimal("0.15")
+
+
+def test_the_clarification_is_appended_and_the_earlier_text_is_unchanged() -> None:
+    text = (s0.REPO / rules.PREREG_PATH).read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(text).hexdigest() == rules.PREREG_SHA256
+    at = text.index(b"\n# Clarification 4, 2026-12-23\n")
+    assert at == BYTES_BEFORE_C4
+    assert hashlib.sha256(text[:at]).hexdigest() == PREREG_BEFORE_C4
+    added = text[at:].decode()
+    assert "## Clarification 4 (2026-12-23) to the approved pre-registration" in added
+    assert "issuecomment-7981141688" in added and "issuecomment-7981224880" in added
+    # No new number: the bar's share is the one step 0 applies to a day.
+    assert Decimal(s1.S1["bar_passing_snapshots_min"]) == Decimal("0.995")
+    assert rules.T["bookdepth_sane_snapshots_min"] == Decimal("0.995")
+    assert rules.C1["implied_price_snapshots_min"] == Decimal("0.995")
 
 
 def test_the_scores_of_a_bar() -> None:
@@ -446,6 +551,7 @@ def stored_day(
         text = f"{value.numerator / value.denominator:.2f}"
         bins.append(a_bin(30, text, buy=2 + index % 3, sell=2))
     result = {
+        "reduce_version": s1.REDUCE_VERSION,
         "valid": True,
         "reasons": [],
         "excluded_by_rule": False,
@@ -570,9 +676,60 @@ def test_invalid_days_from_step_0_the_rule_and_this_pass(
     assert (window["valid"], window["invalid"]) == (78, 2)
     assert (window["invalid_from_step_0"], window["invalid_from_step_1"]) == (1, 1)
     bars = entry["timeframes"]["15m"]["bars"]["development"]
-    assert bars["valid"] == 7680 - 192 and bars["not_valid"][s1.DAY_INVALID] == 192
+    assert bars["valid"] == 7680 - 192 and bars["lost_to_invalid_days"] == 192
     other = s1.build_report(reduced, COMMIT)["by_coin"]["ETHUSDT"]
     assert other["invalid_days"] == {}  # that coin only
+
+
+def test_the_report_counts_bars_lost_and_snapshots_left_out(reduced: Path) -> None:
+    # SYNTHETIC: on one development day of one coin, three quarter-hours differ.
+    day = date(2025, 7, 20)
+    path = jobs.result_path(reduced, s1.SOURCE, COIN, day)
+    result = json.loads(path.read_text("utf-8"))
+    result["bins"][0] |= a_bin(bad=1)  # a size failure
+    result["bins"][4] |= a_bin(bad=1, bad_size=0, bad_price=1)  # an implied price
+    result["bins"][8] |= a_bin(10)  # 10 of 30 snapshots present
+    sources.write_json(path, result)
+    frames = s1.build_report(reduced, COMMIT)["by_coin"][COIN]["timeframes"]
+
+    def lost(frame: str) -> tuple[Any, ...]:
+        bars = frames[frame]["bars"]["development"]
+        quality = bars["lost_to_quality"]
+        return (
+            bars["bars"] - bars["valid"],
+            bars["lost_to_invalid_days"],
+            bars["lost_to_presence"],
+            quality["bars"],
+            quality["size_check_alone_below"],
+            quality["implied_price_alone_below"],
+            quality["only_the_two_together"],
+            bars["valid_with_snapshots_left_out"],
+            bars["snapshots_left_out_of_valid_bars"],
+        )
+
+    #                      lost day presence quality size price both  left-out
+    assert lost("15m") == (3, 0, 1, 2, 1, 1, 0, 0, 0)
+    assert lost("1h") == (2, 0, 0, 2, 1, 1, 0, 0, 0)  # 100 of 120 present: 83%
+    assert lost("4h") == (0, 0, 0, 0, 0, 0, 0, 1, 2)  # 458 of 460 pass: 99.57%
+    assert lost("1d") == (0, 0, 0, 0, 0, 0, 0, 1, 2)
+    text = s1.to_markdown(s1.build_report(reduced, COMMIT), "0" * 64)
+    assert "Lost to quality (99.5%)" in text and "Snapshots left out" in text
+
+
+def test_days_reduced_before_clarification_4_are_refused(
+    reduced: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    path = jobs.result_path(reduced, s1.SOURCE, COIN, date(2025, 7, 20))
+    result = json.loads(path.read_text("utf-8"))
+    del result["reduce_version"]  # SYNTHETIC: as the first step 1 code stored it
+    sources.write_json(path, result)
+    with pytest.raises(rules.Step0Error, match="REDUCED_BEFORE_CLARIFICATION_4"):
+        s1.build_report(reduced, COMMIT)
+    fake = s0.Fake()
+    run = ["--stage", "reduce", "--data", str(reduced), "--coins", COIN]
+    assert command(monkeypatch, fake, *run) == 2  # it would be skipped as done
+    assert "REDUCED_BEFORE_CLARIFICATION_4" in capsys.readouterr().err
+    assert fake.requests == []
 
 
 def test_nothing_is_counted_until_every_day_is_reduced(reduced: Path) -> None:
