@@ -345,6 +345,23 @@ def test_the_book_puts_one_tenth_of_equity_on_a_trade() -> None:
     assert s23.run_book(trades[::-1], "x1") == [Decimal(-51), Decimal(10), Decimal(10)]
 
 
+def test_the_plain_mean_net_return_per_trade_is_beside_the_books_figure() -> None:
+    # SYNTHETIC: +10% and -6% on the trades' own notional: the plain mean is +2%.
+    # The book's net per trade differs, because the second notional is larger.
+    trades = [a_trade(0, 1, "0.10"), a_trade(2, 3, "-0.06")]
+    plain = s23.return_figures(trades)
+    assert plain["plain_mean_net_return_percent_x1"] == "2.0000"
+    assert plain["plain_mean_net_return_percent_x1_5"] == "2.0000"
+    assert plain["mean_net_bps_x1"] == "200.00"  # the same figure in bps
+    book, _ = s23.book_figures(trades)
+    assert book["net_per_trade_usdt_x1"] == "1.9700"  # (10 - 6.06) / 2
+    assert s23.return_figures([])["plain_mean_net_return_percent_x1"] is None
+    # It does not enter the gate: a positive plain mean cannot pass a cell
+    # whose book net per trade is not above zero.
+    losing = {"x1": Decimal(0), "x1_5": Decimal(0)}
+    assert s23.gate(100, losing, 0, 0, 7)[0] == s23.GATE_MISSED
+
+
 def test_the_development_gate_at_its_boundaries() -> None:
     up = {"x1": Decimal("0.01"), "x1_5": Decimal("0.01")}
     assert s23.gate(100, up, 0, 0, 7) == (s23.GATE_PASSED, [])
@@ -499,6 +516,17 @@ def test_the_freeze_record(world: World) -> None:
     assert record["coverage_section"] == list(s23.COVERAGE)
     assert record["bootstrap"] == {"seed": 20261218, "resamples": 122_000}
     assert record["sealed_window"] == "not read; refused by the code"
+    # The 2.5% maintenance margin is marked as an assumption.
+    assert record["maintenance_margin"]["rate"] == "0.025"
+    assert record["maintenance_margin"]["status"] == (
+        "assumption (text gives no rate; cautious vs Binance's lower"
+        " small-position rate)"
+    )
+    # The end-of-window rule is recorded for the sealed window too.
+    assert any(
+        "END_OF_WINDOW" in line and "end of the sealed window" in line
+        for line in record["readings"]
+    )
     assert record["outcome_computed"] is False
     assert record["calibration_table_sha256"] == s23.table_sha256(
         s23.calibration_table(world.step1)
@@ -630,6 +658,10 @@ def test_a_worker_runs_its_coin_pair_and_writes_each_coins_tables(
     assert "NOT_A_STUDY_COIN" in capsys.readouterr().err
 
 
+def gate_text(text: str) -> str:
+    return text[text.index("Development gate") : text.index("Every figure")]
+
+
 def cell_of(world: World, coin: str, cell: str) -> dict[str, Any]:
     found: dict[str, Any] = json.loads(s23.coin_path(world.root, coin).read_text())
     return found["cells"][cell]
@@ -733,6 +765,21 @@ def test_the_pooled_report(world: World) -> None:
         for key in ("by_side", "by_month"):
             groups = report["trading_cells"][cell][key]
             assert sum(e["trades"] for e in groups.values()) == pooled["trades"]
+        # The plain mean net return (%) stands beside the book's net per trade,
+        # for the cell and each of its groups; the gate result ignores it.
+        for run in ("x1", "x1_5"):
+            key = f"plain_mean_net_return_percent_{run}"
+            assert found[key] == pooled[key]
+            assert all(key in e for e in by_coin.values())
+    column = "Plain mean net return per trade (%) 1x"
+    # Once in the gate table, once for each trading cell, once for A3 1d.
+    assert column in gate_text(text)
+    assert text.count(column) == len(s23.TRADING_CELLS) + 2
+    information = text[text.index(f"## {s23.INFORMATION_HEADING}") :]
+    assert column in information
+    assert s23.INFORMATION_CELL in report["a3_1d_information"]["cell"]
+    info_pooled = report["a3_1d_information"]["figures"]["pooled"]
+    assert "plain_mean_net_return_percent_x1_5" in info_pooled
     months = report["trading_cells"]["A1 15m"]["by_month"]
     assert list(months) == ["2025-07", "2025-08", "2025-09"]
     # A3 1d: its own table under the exact heading, in no pooled figure.

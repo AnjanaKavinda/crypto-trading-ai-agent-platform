@@ -115,6 +115,9 @@ S23 = STEP23_CONSTANTS
 STEP1_REPORT_SHA256 = S23["step1_report_sha256"]
 TRADING_CELLS: tuple[str, ...] = tuple(S23["trading_cells"].split(","))
 INFORMATION_CELL = S23["information_cell"]
+MAINTENANCE_STATUS = (
+    "assumption (text gives no rate; cautious vs Binance's lower small-position rate)"
+)
 INFORMATION_HEADING = (
     "information only — no verdict, not counted in k, cannot be promoted"
 )
@@ -180,22 +183,27 @@ READINGS = (
     " 1d cell.",
     "End of the window: a position still open when the coin's development window"
     " ends is closed at the window's last 1m close and labelled END_OF_WINDOW. No"
-    " price after the window is read. The text does not say this; it is what the"
-    " earlier futures studies here do.",
+    " price after the window is read. The same rule applies, unchanged, at the"
+    " end of the sealed window in step 4: closed at that window's last 1m close,"
+    " nothing later read.",
     "Costs per USDT of notional, as the earlier futures studies: taker 5 bps a"
     " side and slippage 3 bps (BTC, ETH) or 5 bps (others) a side, both times"
     " 1.5 in the second run; funding as settled (rate x 1h mark open at each"
     " settlement after the entry and up to the exit), not multiplied.",
     "Liquidation: on each 1h mark bar held, at the bar's worst mark, 1x isolated."
-    " The text gives no maintenance rate; 2.5% of the position's value is used"
-    " for every coin (the default of the crowded-positioning study). A liquidated"
-    " trade loses its margin and the entry fee.",
+    " The maintenance margin is 2.5% of the position's value for every coin: an"
+    " assumption (the text gives no rate; cautious against Binance's lower"
+    " small-position rate). A liquidated trade loses its margin and the entry"
+    " fee.",
     "Book: each trading cell starts with 1,000 USDT. A trade's notional is one"
     " tenth of the cell's equity at its entry, equity being the capital plus the"
     " net of the trades already closed by then, over all seven coins. XAUUSDT's"
     " trades follow in 2026 on the same equity.",
     "Gate: at least 100 trades over the seven coins, and the pooled net per trade"
-    " (net USDT divided by trades) above zero at 1x and at 1.5x costs. A cell is"
+    " (net USDT divided by trades) above zero at 1x and at 1.5x costs. Beside it"
+    " the report gives the plain mean net return per trade in percent (each"
+    " trade's net return on its own notional, averaged): information only, not"
+    " in the gate. A cell is"
     " UNAVAILABLE first when a 1h mark is missing while a position is held, or"
     " when fewer than 60% of development bars are valid for more than half the"
     " coins.",
@@ -427,6 +435,11 @@ def build_freeze(root: Path, commit: str) -> dict[str, Any]:
         "test_level": f"0.05 / {int(s1.S1['n_base']) + K}",
         "test_level_value": format(level, "f"),
         "bootstrap": {"seed": SEED, "resamples": RESAMPLES},
+        "maintenance_margin": {
+            "rate": S23["maintenance_rate"],
+            "of": "the position's value at the 1h mark, every coin",
+            "status": MAINTENANCE_STATUS,
+        },
         "sealed_window": "not read; refused by the code",
         "constants": {"step1": s1.STEP1_CONSTANTS, "steps_2_3": STEP23_CONSTANTS},
         "constants_sha256": {"step1": s1.STEP1_SHA256, "steps_2_3": STEP23_SHA256},
@@ -1075,6 +1088,12 @@ def _bps(value: Decimal | None) -> str | None:
     )
 
 
+def _percent(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    return format((value * 100).quantize(Decimal("0.0001")), "f")
+
+
 def _money(value: Decimal | None) -> str | None:
     return None if value is None else format(value.quantize(Decimal("0.0001")), "f")
 
@@ -1086,9 +1105,11 @@ def return_figures(trades: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         context.prec = PRECISION
         for name in COST_RUNS:
             nets = [Decimal(t["net"][name]) for t in trades]
-            out[f"mean_net_bps_{name}"] = (
-                _bps(sum(nets, Decimal(0)) / len(nets)) if nets else None
-            )
+            mean = sum(nets, Decimal(0)) / len(nets) if nets else None
+            out[f"mean_net_bps_{name}"] = _bps(mean)
+            # Each trade's net return on its own notional, averaged. Information:
+            # the gate uses the book's net USDT per trade.
+            out[f"plain_mean_net_return_percent_{name}"] = _percent(mean)
             out[f"wins_{name}"] = sum(net > 0 for net in nets)
     out["exits"] = {
         reason: sum(t["reason"] == reason for t in trades)
@@ -1450,6 +1471,13 @@ def build_report(
                 f"net_per_trade_usdt_{run}": _money(found["per_trade"][run])
                 for run in COST_RUNS
             },
+            # Information only: it does not enter the gate.
+            **{
+                f"plain_mean_net_return_percent_{run}": found["pooled"][
+                    f"plain_mean_net_return_percent_{run}"
+                ]
+                for run in COST_RUNS
+            },
         }
     for found in cells.values():
         del found["per_trade"]
@@ -1503,6 +1531,8 @@ FIGURE_HEAD = (
     "Net per trade 1x",
     "Net USDT 1.5x",
     "Net per trade 1.5x",
+    "Plain mean net return per trade (%) 1x",
+    "Plain mean net return per trade (%) 1.5x",
     "Mean net bps 1x",
     "Mean net bps 1.5x",
     "Wins 1x",
@@ -1517,6 +1547,8 @@ def _figure_row(entry: Mapping[str, Any]) -> list[Any]:
         entry.get("net_per_trade_usdt_x1"),
         entry.get("net_usdt_x1_5"),
         entry.get("net_per_trade_usdt_x1_5"),
+        entry["plain_mean_net_return_percent_x1"],
+        entry["plain_mean_net_return_percent_x1_5"],
         entry["mean_net_bps_x1"],
         entry["mean_net_bps_x1_5"],
         entry["wins_x1"],
@@ -1608,6 +1640,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             "Trades",
             "Net per trade 1x (USDT)",
             "Net per trade 1.5x (USDT)",
+            "Plain mean net return per trade (%) 1x, information",
+            "Plain mean net return per trade (%) 1.5x, information",
             "Gate",
             "Why",
         ],
@@ -1617,6 +1651,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 g["trades"],
                 g["net_per_trade_usdt_x1"],
                 g["net_per_trade_usdt_x1_5"],
+                g["plain_mean_net_return_percent_x1"],
+                g["plain_mean_net_return_percent_x1_5"],
                 g["result"],
                 "; ".join(g["reasons"]),
             ]
