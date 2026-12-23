@@ -209,6 +209,7 @@ test("Key levels control: Prior week only, Trigger levels only, Custom (each lev
     await page.click("#key-levels-menu > summary");
     await page.click('[data-control="key-levels-prior-week"]');
     await page.waitForFunction(() => document.querySelector("#key-levels-menu > summary").textContent === "Key levels: Prior week");
+    await page.waitForFunction(() => { const lines = [...document.querySelectorAll("#chart-container .smc-overlay line.hint-line.key-level")]; return lines.length > 0 && lines.every((n) => n.classList.contains("key-level-prior_week")); });
     assert.deepEqual(await groups(), ["key-level-prior_week"]);
     await page.click('[data-control="key-levels-triggers"]');
     await page.waitForTimeout(300);
