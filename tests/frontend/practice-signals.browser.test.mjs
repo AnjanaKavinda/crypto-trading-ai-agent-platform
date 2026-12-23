@@ -94,7 +94,7 @@ const WATCHING = { notice: NOTICE, authority: AUTHORITY, label: "Watching: no tr
   { coin: "ETHUSDT", level_name: "prior_day_poc", level_text: "yesterday's busiest price (POC)", level_price: "1441.5", price: "1432.8", distance_percent: "0.6", distance_atr_1h: "0.7", price_is: "BELOW", could_set_up: "SHORT" },
 ] };
 
-async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null, timeframe = "1h", items = ITEMS } = {}) {
+async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null, timeframe = "1h", items = ITEMS, recordV2 = RECORD } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const errors = [];
@@ -120,7 +120,7 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
       if (practice === "not-served") return json({ code: "LOCAL_HOST_REQUIRED", detail: "SYNTHETIC: unknown route" }, 421);
       if (control.failReads && request.method() === "GET") return json({ code: "SYNTHETIC_UNAVAILABLE", detail: "SYNTHETIC: read failed" }, 503);
       if (request.method() === "POST") return json({ notice: NOTICE, authority: AUTHORITY, signal_id: S1, decision: { choice: JSON.parse(request.postData()).choice, reason: "", decided_at: iso(START + 119 * H) } }, 201);
-      if (url.pathname.endsWith("/track-record")) return json(RECORD);
+      if (url.pathname.endsWith("/track-record")) return json(url.searchParams.get("rules_version") === "practice-signals-v1" ? RECORD : recordV2);
       if (url.pathname.endsWith("/watching")) return json(WATCHING);
       const id = url.pathname.split("/").at(-1);
       if (id.length === 36) return json(detailBody(id, url.searchParams.get("risk_percent"), items));
@@ -492,6 +492,33 @@ test("signal groups and conflicts: a coin filter never hides a real group or con
     assert.match(await page.locator('[data-state="groups-unchecked"]').textContent(), /could not be checked across all signals .*none are marked/);
     assert.deepEqual(await page.$$eval(".ps-card-group", (n) => [...new Set(n.map((x) => x.textContent))]), ["Group / conflict: —"]);
     assert.deepEqual(requests.filter((r) => r.method !== "GET"), [], "display only: nothing written");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("track record: a v1 / v2 switch (default v2, served by default); v2 empty says so; v1 asks for rules_version=practice-signals-v1", async () => {
+  // SYNTHETIC: v2 has no closed signal yet (zeros), v1 has RECORD.
+  const zero = (setup, setup_name) => ({ setup, setup_name, label: "Practice — not validated", n: 0, needed: 30, judgement: "too few to judge", win_percent: null, win_percent_range: null, average_r_after_costs: null, signals: 0, cancelled: 0, open: 0 });
+  const recordV2 = { ...RECORD, rules_version: "practice-signals-v2", by_setup: [zero("S1", "Failed selling/buying at a level"), zero("S2", "Sweep and reclaim")] };
+  const { page, errors, requests } = await openDesk({ recordV2 });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector('[data-control="practice-record-empty"]');
+    assert.equal(await page.textContent('[data-control="practice-record-v2"]'), "v2 (comfort targets, since 23 Dec)");
+    assert.equal(await page.textContent('[data-control="practice-record-v1"]'), "v1 (original targets)");
+    assert.equal(await page.getAttribute('[data-control="practice-record-v2"]', "aria-pressed"), "true");
+    assert.equal(await page.textContent('[data-control="practice-record-empty"]'), "No v2 signals closed yet");
+    assert.equal(await page.locator(".ps-record-grid").count(), 0, "no blank table");
+    assert.deepEqual(requests.filter((r) => r.path.endsWith("/track-record")).map((r) => r.query), [""], "v2 is the server's default");
+    await page.click('[data-control="practice-record-v1"]');
+    await page.waitForSelector(".ps-record-grid td");
+    assert.equal(await page.getAttribute('[data-control="practice-record-v1"]', "aria-pressed"), "true");
+    assert.equal(await page.locator('[data-control="practice-record-empty"]').count(), 0);
+    assert.match(await page.textContent(".ps-record-grid"), /S2 Sweep and reclaim/);
+    assert.equal(requests.filter((r) => r.path.endsWith("/track-record")).at(-1).query, "?rules_version=practice-signals-v1");
+    assert.equal(requests.filter((r) => r.method !== "GET").length, 0);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

@@ -313,3 +313,41 @@ test("practice page: the honest line with the targets-study link; the v2 card li
     await page.close();
   }
 });
+
+test("practice page: v1 / v2 tag on each card; the API's break-even sentence under the comfort line on a v2 card and its detail", async () => {
+  // SYNTHETIC: the same signal marked v2 with the API's two notes, and a second (v1) one.
+  const V2 = "00000000-0000-4000-8000-000000000009";
+  const breakEven = "A target about 0.4R away needs roughly three wins in four to break even after costs; rule C won 69.8% in the 2025–2026 test.";
+  const items = [item(S1, { ...ITEMS[0] }), item(V2, { ...ITEMS[0], signal_id: V2, rules_version: "practice-signals-v2", target_note: "Target rule chosen for comfort. Not shown to earn more than v1.", break_even_note: breakEven, candle_close_time: iso(START + 114 * H), created_at: iso(START + 114 * H) })];
+  const { page, errors, writes } = await openDesk({ items });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector(`.ps-card[data-signal-id="${V2}"]`);
+    assert.equal(await page.textContent(`.ps-card[data-signal-id="${V2}"] .ps-card-head [data-control="practice-version-tag"]`), "v2");
+    assert.equal(await page.textContent(`.ps-card[data-signal-id="${S1}"] .ps-card-head [data-control="practice-version-tag"]`), "v1");
+    const lines = await page.$$eval(`.ps-card[data-signal-id="${V2}"] .ps-v2-line`, (nodes) => nodes.map((node) => [node.dataset.control, node.textContent]));
+    assert.deepEqual(lines, [["practice-v2-line", "Target rule chosen for comfort. Not shown to earn more than v1."], ["practice-break-even-line", breakEven]], "under the comfort line");
+    assert.equal(await page.locator(`.ps-card[data-signal-id="${S1}"] [data-control="practice-break-even-line"]`).count(), 0, "v1: nothing");
+    await page.click(`.ps-card[data-signal-id="${V2}"]`);
+    await page.waitForSelector('.ps-detail [data-control="practice-break-even-line"]');
+    assert.deepEqual(await page.$$eval(".ps-detail .ps-v2-note", (nodes) => nodes.map((node) => node.textContent)), ["Target rule chosen for comfort. Not shown to earn more than v1.", breakEven]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("signal profile menu: shows the minimum actually used when the saved minimum is above the maximum (96 hours, at most 3 days → 72)", async () => {
+  const { page, errors, writes } = await openDesk({ storage: { boxes: true, levels: true, profile: true, profileMinHours: 96, profileMaxHours: 72 } });
+  try {
+    await page.click("#practice-menu > summary");
+    await page.waitForSelector('[data-control="practice-profile-min"]');
+    assert.equal(await page.inputValue('[data-control="practice-profile-min"]'), "72");
+    assert.equal(await page.inputValue('[data-control="practice-profile-max"]'), "72");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
+  }
+});

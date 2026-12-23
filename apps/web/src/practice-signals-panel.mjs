@@ -10,7 +10,7 @@ import {
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 import { readFutures } from "./futures-data.mjs";
 import { LEVELS_FOOTNOTE, LEVELS_WHY, levelSource, signalLevels, sizingWords } from "./signal-levels.mjs";
-import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, RANGE_MAX_HOURS, RANGE_MIN_HOURS, profileRangeText, profileRows } from "./signal-profile.mjs";
+import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, RANGE_MAX_HOURS, RANGE_MIN_HOURS, profileLimits, profileRangeText, profileRows } from "./signal-profile.mjs";
 import { conflictNote, groupNote, groupTag, resultsByGroup, signalConflicts, signalGroups } from "./signal-groups.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -41,7 +41,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   if (!root) return null;
   const api = practiceApi(fetcher);
   let settings = loadPractice(storage);
-  const state = { body: null, error: null, record: null, recordError: null, watching: null, watchingError: null, selected: null, detail: null, detailError: null, busy: false, decisionError: null, reason: "", context: null };
+  const state = { body: null, error: null, record: null, recordError: null, watching: null, watchingError: null, selected: null, detail: null, detailError: null, busy: false, decisionError: null, reason: "", context: null, recordVersion: "practice-signals-v2" };
 
   const el = (tag, text, className, attrs = {}) => {
     const node = document.createElement(tag);
@@ -114,7 +114,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     onChange();
   }
   async function loadSide(background = false) {
-    const [record, watching] = await Promise.allSettled([api.trackRecord(), api.watching()]);
+    const version = state.recordVersion;
+    const [record, watching] = await Promise.allSettled([api.trackRecord(version), api.watching()]);
+    if (version !== state.recordVersion) return; // the switch moved on while reading
     // A failed background re-read keeps what is shown, marked not up to date with the reason.
     const keep = (result, shown) => background && result.status === "rejected" && shown;
     if (keep(record, state.record)) state.recordStaleError = record.reason;
@@ -265,12 +267,43 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return line;
   }
   const v2Line = (item) => (item?.rules_version === "practice-signals-v2" ? el("span", V2_LINE, "ps-muted ps-v2-line", { "data-control": "practice-v2-line" }) : null);
+  // #516 v2 desk: the API's break-even sentence under the comfort line, and a small version tag on each card.
+  const breakEvenLine = (item) => (item?.rules_version === "practice-signals-v2" && typeof item.break_even_note === "string" && item.break_even_note
+    ? el("span", item.break_even_note, "ps-muted ps-v2-line ps-break-even", { "data-control": "practice-break-even-line" }) : null);
+  const VERSION_TAG = { "practice-signals-v1": "v1", "practice-signals-v2": "v2" };
+  const versionTag = (item) => (VERSION_TAG[item?.rules_version] ? el("span", VERSION_TAG[item.rules_version], "ps-version-tag", { "data-control": "practice-version-tag", title: `Rules version: ${item.rules_version}` }) : null);
+  // #516 v2 desk: which version's track record is shown (default v2; not remembered).
+  const RECORD_VERSIONS = [["practice-signals-v2", "v2 (comfort targets, since 23 Dec)"], ["practice-signals-v1", "v1 (original targets)"]];
+  async function loadRecord() {
+    const version = state.recordVersion;
+    try { state.record = await api.trackRecord(version); state.recordError = null; } catch (error) { state.record = null; state.recordError = error; }
+    if (version !== state.recordVersion) return;
+    state.recordStaleError = null;
+    state.sideReadAt = now();
+    paint(true);
+  }
+  function recordSwitch() {
+    const row = el("div", null, "ps-record-switch", { role: "group", "aria-label": "Track record: rules version" });
+    for (const [version, text] of RECORD_VERSIONS) {
+      const button = el("button", text, null, { type: "button", "data-control": `practice-record-${VERSION_TAG[version]}`, "aria-pressed": String(state.recordVersion === version) });
+      button.addEventListener("click", () => {
+        if (state.recordVersion === version) return;
+        state.recordVersion = version;
+        state.record = null;
+        state.recordError = null;
+        render();
+        void loadRecord();
+      });
+      row.append(button);
+    }
+    return row;
+  }
 
   function card(item) {
     const selected = item.signal_id === state.selected;
     const box = el("button", null, `ps-card${selected ? " is-selected" : ""}${isActive(item) ? "" : " is-closed"}`, { type: "button", "data-signal-id": item.signal_id, "aria-pressed": String(selected) });
     const head = el("span", null, "ps-card-head");
-    head.append(el("b", `${item.coin} PERP`), el("span", item.timeframe, "ps-muted"), el("span", item.side, `ps-side ps-side-${String(item.side).toLowerCase()}`), el("span", null, "ps-grow"), stars(item.stars, item.stars_note));
+    head.append(el("b", `${item.coin} PERP`), ...[versionTag(item)].filter(Boolean), el("span", item.timeframe, "ps-muted"), el("span", item.side, `ps-side ps-side-${String(item.side).toLowerCase()}`), el("span", null, "ps-grow"), stars(item.stars, item.stars_note));
     const plan = item.plan ?? {};
     const costs = item.costs ?? {};
     const grid = el("span", null, "ps-card-grid");
@@ -283,6 +316,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     foot.append(label(item.label), el("span", isActive(item) ? statusText(item.status) : outcomeText(item) ?? statusText(item.status), "ps-muted"), el("span", null, "ps-grow"), el("span", ago(item.created_at, now()), "ps-muted"));
     box.append(head, el("span", `${item.setup} · ${item.setup_name}`, "ps-card-setup"), grid, foot);
     { const line = v2Line(item); if (line) box.append(line); }
+    { const line = breakEvenLine(item); if (line) box.append(line); }
     if (item.decision) box.append(el("span", `My decision: ${choiceText(item.decision.choice)}`, "ps-card-decision"));
     { const { groups, conflicts } = grouping(); const tag = groupTag(item.signal_id, groups, conflicts); box.append(el("span", `Group / conflict: ${tag}`, `ps-card-group${tag === "—" ? " ps-muted" : ""}`, { "data-group": tag })); }
     box.addEventListener("click", () => (item.signal_id === state.selected ? deselect() : open(item.signal_id)));
@@ -470,6 +504,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     closed.append(when(s.candle_close_time), " (Colombo)");
     middle.append(head, closed, ...groupNotes(s.signal_id));
     { const line = v2Line(s); if (line) { const note = el("p", null, "ps-v2-note"); note.append(line); middle.append(note); } }
+    { const line = breakEvenLine(s); if (line) { const note = el("p", null, "ps-v2-note"); note.append(line); middle.append(note); } }
     if (state.detailStaleError) middle.append(el("p", `Not up to date: the last re-read failed (${state.detailStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
     if (isS4(s)) {
       middle.append(el("p", s.stars_note ?? "Not scored.", "ps-muted"),
@@ -649,6 +684,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function recordSection() {
     const box = el("section", null, "ps-record", { "aria-label": "Track record" });
     box.append(el("h3", "How have these signals done? (real outcomes, after costs)", "ps-title"));
+    box.append(recordSwitch());
     if (state.recordError) { box.append(el("p", `Not available: ${state.recordError.message}`, "ps-muted")); return box; }
     if (!state.record) { box.append(el("p", "Reading…", "ps-muted")); return box; }
     // U1: the track record serves no time of its own: when it was read.
@@ -665,12 +701,16 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       t.append(body);
       return t;
     };
+    // v2 starts empty: say so instead of a table of zeros.
+    const closedV2 = (state.record.by_setup ?? []).filter((row) => row.setup !== "S4").reduce((sum, row) => sum + (Number(row.n) || 0), 0);
+    const v2Empty = state.recordVersion === "practice-signals-v2" && closedV2 === 0;
+    if (v2Empty) box.append(el("p", "No v2 signals closed yet", "ps-state", { "data-control": "practice-record-empty" }));
     const grid = el("div", null, "ps-record-grid");
     grid.append(table(["Setup", "Label", "Signals", "Open", "Cancelled", "Won (95% range)", "Avg after costs", ""],
       (state.record.by_setup ?? []).map((row) => { const r = recordRow(row); return [`${row.setup} ${row.setup_name}`, label(row.label), String(r.signals), String(r.open), String(r.cancelled), r.won, r.average, r.judgement]; })));
     grid.append(table(["Stars", "Closed", "Won (95% range)", "Avg after costs", ""],
       (state.record.by_stars ?? []).map((row) => { const r = recordRow(row); return [stars(row.stars), String(r.n), r.won, r.average, r.judgement]; })));
-    box.append(grid);
+    if (!v2Empty) box.append(grid);
     if (groupSource()) box.append(el("p", resultsByGroup(groupSource().items, grouping().groups), "ps-muted ps-record-groups"));
     for (const note of state.record.notes ?? []) box.append(el("p", note, "ps-muted"));
     return box;
@@ -761,7 +801,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       return box;
     };
     row.append(document.createTextNode("Profile range "),
-      pick("min", "at least", RANGE_MIN_HOURS, settings.profileMinHours, (h) => `${h} hours`, "profileMinHours"),
+      pick("min", "at least", RANGE_MIN_HOURS, profileLimits(settings).minHours, (h) => `${h} hours`, "profileMinHours"),
       document.createTextNode(" "),
       pick("max", "at most", RANGE_MAX_HOURS, settings.profileMaxHours, (h) => ({ 72: "3 days", 168: "1 week", 336: "2 weeks" })[h], "profileMaxHours"));
     return row;

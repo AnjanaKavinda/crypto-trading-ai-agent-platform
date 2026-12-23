@@ -132,7 +132,8 @@ export const practiceApi = (fetcher) => ({
     const query = new URLSearchParams({ account_size: account, risk_percent: risk });
     return call(fetcher, `/${id}?${query}`);
   },
-  trackRecord: () => call(fetcher, "/track-record"),
+  // #516 v2: the server's current version by default; v1's own record on request.
+  trackRecord: (version) => call(fetcher, version === "practice-signals-v1" ? "/track-record?rules_version=practice-signals-v1" : "/track-record"),
   watching: () => call(fetcher, "/watching"),
   // #516 key levels (#790): the engine's own levels for one coin (display only).
   levels: (coin) => (typeof coin === "string" && COIN.test(coin) ? call(fetcher, `/levels?coin=${coin}`) : Promise.reject(new PracticeError(0, null, "Not a coin."))),
