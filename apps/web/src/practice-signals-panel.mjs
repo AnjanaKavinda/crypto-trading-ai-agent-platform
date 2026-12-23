@@ -716,7 +716,12 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     grid.append(table(["Stars", "Closed", "Won (95% range)", "Avg after costs", ""],
       (state.record.by_stars ?? []).map((row) => { const r = recordRow(row); return [stars(row.stars), String(r.n), r.won, r.average, r.judgement]; })));
     box.append(grid);
-    if (groupSource()) box.append(el("p", resultsByGroup(groupSource().items, grouping().groups), "ps-muted ps-record-groups"));
+    // #516: the line follows the chosen track-record version (groups are still found among all loaded signals).
+    if (groupSource()) {
+      const ofVersion = (groupSource().items ?? []).filter((item) => item?.rules_version === state.recordVersion);
+      const noneClosed = state.recordVersion === "practice-signals-v2" && !ofVersion.some((item) => item?.outcome?.result === "CLOSED");
+      box.append(el("p", noneClosed ? "Results by group: No v2 signals closed yet" : resultsByGroup(ofVersion, grouping().groups), "ps-muted ps-record-groups", { "data-version": state.recordVersion }));
+    }
     for (const note of state.record.notes ?? []) box.append(el("p", note, "ps-muted"));
     return box;
   }

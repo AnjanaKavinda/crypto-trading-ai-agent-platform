@@ -459,7 +459,9 @@ test("signal groups and conflicts: a 'Group / conflict' line on each card, the a
     await page.waitForFunction((id) => document.querySelector(".ps-card.is-selected")?.dataset.signalId === id, S1);
     assert.equal(await page.locator(".ps-detail .ps-group-note").count(), 0, "a single signal gets no note");
 
-    await page.waitForSelector(".ps-record-groups");
+    // These SYNTHETIC signals are v1: the line follows the chosen track-record version.
+    await page.click('[data-control="practice-record-v1"]');
+    await page.waitForSelector('.ps-record-groups[data-version="practice-signals-v1"]');
     assert.equal(await page.locator(".ps-record-groups").textContent(),
       "Results by group (closed signals loaded, all coins, after costs; information only): single 1, avg 1.95 R (too few to judge) · grouped 1, avg -1.09 R (too few to judge)");
     assert.deepEqual(requests.filter((r) => r.method !== "GET"), [], "display only: nothing written");
@@ -554,5 +556,40 @@ test("track record: switching v1 → v2 fast, a late v1 reply is dropped and nev
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
+  }
+});
+
+test("results by group follow the chosen track-record version: v2 with nothing closed says so; v2 counts only v2 signals; v1 only v1 (SYNTHETIC)", async () => {
+  const closed = (r) => ({ status: "CLOSED", outcome: { result: "CLOSED", r_after_costs: r } });
+  const base = { coin: "BTCUSDT", timeframe: "1h", side: "LONG", setup: "S1", setup_name: "Failed selling/buying at a level", stars: 3, plan: { entry: "110", stop: "108", target: "113" } };
+  const v1 = [item("00000000-0000-4000-8000-0000000000a1", { ...base, ...closed("1.50"), candle_close_time: iso(START + 10 * H), created_at: iso(START + 10 * H) }),
+    item("00000000-0000-4000-8000-0000000000a2", { ...base, ...closed("-1.00"), coin: "ETHUSDT", candle_close_time: iso(START + 30 * H), created_at: iso(START + 30 * H) })];
+  const v2open = item("00000000-0000-4000-8000-0000000000b1", { ...base, rules_version: "practice-signals-v2", status: "ACTIVE", coin: "SOLUSDT", candle_close_time: iso(START + 50 * H), created_at: iso(START + 50 * H) });
+  const v2closed = item("00000000-0000-4000-8000-0000000000b2", { ...base, ...closed("0.40"), rules_version: "practice-signals-v2", coin: "XRPUSDT", candle_close_time: iso(START + 70 * H), created_at: iso(START + 70 * H) });
+  const line = (page, version) => page.waitForSelector(`.ps-record-groups[data-version="${version}"]`).then(() => page.locator(".ps-record-groups").textContent());
+  // 1: v1 closed signals and an open v2 one.
+  {
+    const { page, errors, requests } = await openDesk({ items: [...v1, v2open] });
+    try {
+      await page.click("#of-tab-practice");
+      assert.equal(await line(page, "practice-signals-v2"), "Results by group: No v2 signals closed yet");
+      await page.click('[data-control="practice-record-v1"]');
+      assert.equal(await line(page, "practice-signals-v1"), "Results by group (closed signals loaded, all coins, after costs; information only): single 2, avg 0.25 R (too few to judge) · grouped 0 (too few to judge)");
+      assert.deepEqual(requests.filter((r) => r.method !== "GET"), []);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+  // 2: one closed v2 signal: v2 counts it alone.
+  {
+    const { page, errors } = await openDesk({ items: [...v1, v2closed] });
+    try {
+      await page.click("#of-tab-practice");
+      assert.equal(await line(page, "practice-signals-v2"), "Results by group (closed signals loaded, all coins, after costs; information only): single 1, avg 0.40 R (too few to judge) · grouped 0 (too few to judge)");
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
   }
 });
