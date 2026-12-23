@@ -1592,3 +1592,7 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .ps-record-switch { display: flex; gap: 4px; margin: 2px 0 6px; flex-wrap: wrap; }
 .ps-record-switch button { font-size: 11px; padding: 2px 8px; }
 .ps-record-switch button[aria-pressed="true"] { font-weight: 600; outline: 1px solid currentColor; }
+/* #516 why a signal ended (owner-answer:chart-views-close-reasons-design): green target, red stop, amber time limit. */
+.ps-end-target { color: var(--positive); }
+.ps-end-stop { color: var(--negative); }
+.ps-end-time { color: var(--warning); }
