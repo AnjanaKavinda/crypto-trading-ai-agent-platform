@@ -387,3 +387,29 @@ test("event markers in Clean / Standard: a small tick at the bottom, the full-he
     await page.close();
   }
 });
+
+test("footprint style: a first load saves the full toggle set as Full (not the footprint's trimmed list); Clean stays Clean", async () => {
+  // SYNTHETIC: Key levels are not drawn on a footprint, but they are still one of the toggles.
+  const { page, errors, writes } = await openDesk({ preferences: { ...TODAY_PREFS, chartStyle: "footprint" } });
+  try {
+    await page.waitForSelector("#chart-view-switch");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("spot-research.chart-view.v1") ?? "null")?.full);
+    let state = await viewState(page);
+    assert.deepEqual(state.stored.full.visible, ["ema-20", "key-levels"], "the full set, not the trimmed one");
+    assert.deepEqual(state.pressed, ["Full"]);
+    await page.click('[data-control="chart-view-clean"]');
+    await waitView(page, "Clean");
+    // Redraws in footprint style (a new click on the same view, the Event markers redraw) keep Clean.
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await page.waitForTimeout(1500);
+    state = await viewState(page);
+    assert.deepEqual(state.pressed, ["Clean"]);
+    assert.equal(state.stored.view, "Clean");
+    assert.deepEqual(state.preferences.visible, ["key-levels"]);
+    assert.equal(state.preferences.chartStyle, "footprint", "the chart style is not a view toggle");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
+  }
+});

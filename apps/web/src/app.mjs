@@ -1682,7 +1682,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ? chartSignals(practice.body(), { market: "usdm", symbol: snapshot.symbol, timeframe: snapshot.timeframe }, practice.settings()) : [];
   if (main) ctx.practiceDrawn = practiceShown.length > 0;
   // #516 chart views: a toggle changed by hand switches the view to Custom.
-  if (main) noteChartView(preferences);
+  if (main) noteChartView(toolbarPreferences);
   // #516 signal profile: the signal card works it out from the main chart's validated candles (no request).
   if (main) {
     const source = { futures: Boolean(futures), symbol: snapshot.symbol, timeframe: snapshot.timeframe, candles: validated, timeframeMs: (intervalSeconds(snapshot.timeframe) ?? 3600) * 1000 };
