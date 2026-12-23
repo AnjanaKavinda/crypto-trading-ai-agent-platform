@@ -3,7 +3,7 @@
 // market data, not real signals or results).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MIN_ZONE_ROWS, profileRangeText, profileRows, profileZones, signalProfile, whereIs } from "../../apps/web/src/signal-profile.mjs";
+import { MIN_ZONE_ROWS, profileLimits, profileRangeText, profileRows, profileZones, signalProfile, whereIs } from "../../apps/web/src/signal-profile.mjs";
 
 const H = 3_600_000;
 const T0 = Date.parse("2026-12-01T00:00:00Z");
@@ -25,11 +25,12 @@ test("range: the latest confirmed swing on the far side of the setup level, to t
   const sp = signalProfile(candles, signal({ candle_close_time: iso(T0 + 21 * H) }), H);
   assert.equal(sp.ok, true);
   assert.deepEqual([sp.swing.type, sp.swing.index, sp.swing.price], ["high", 9, 112]);
-  assert.deepEqual([sp.from, sp.to], [9, 20]);
+  // A 12-hour swing-to-signal range on 21 loaded 1h candles: extended back toward 48 hours, to the first loaded candle.
+  assert.deepEqual([sp.from, sp.to, sp.applied, sp.loadedHours], [0, 20, "extended", 21]);
   assert.equal(sp.profile.rows, 40);
   // SHORT: a swing low below the level (index 17, low 97) is the far side.
   const short = signalProfile(candles, signal({ side: "SHORT", level: { name: "prior_day_high", price: "101" }, plan: { entry: "100.5", stop: "102", target: "95" }, candle_close_time: iso(T0 + 21 * H) }), H);
-  assert.deepEqual([short.swing.type, short.swing.index, short.from, short.to], ["low", 17, 17, 20]);
+  assert.deepEqual([short.swing.type, short.swing.index, short.from, short.to], ["low", 17, 0, 20]);
 });
 
 test("range: fail closed, with a reason, when the candle or a far-side swing is missing", () => {
@@ -75,10 +76,46 @@ test("short ranges: empty rows are never high-volume zones, low-volume zones nev
   // Fewer than MIN_ZONE_ROWS rows with volume: no zones at all (before the fix, empty rows filled the top 20%).
   assert.equal(MIN_ZONE_ROWS, 10);
   assert.equal(profileZones(profileOf(Array.from({ length: 40 }, (_, i) => (i % 8 === 0 ? 5 : 0)))), null);
-  // A 4-candle range (swing high at index 9, signal candle 12): POC / VAH / VAL only, and the card says so.
+  // A 4-candle range (swing high at index 9, signal candle 12) with only 13 hours loaded: extended back to the
+  // first candle, and the card says so.
   const sp = signalProfile(series(HIGHS), signal({ level: { name: "x", price: "107" }, plan: { entry: "107.5", stop: "106.5", target: "112" }, candle_close_time: iso(T0 + 13 * H) }), H);
-  assert.deepEqual([sp.ok, sp.from, sp.to, sp.zonesTooShort, sp.zones.length], [true, 9, 12, true, 0]);
-  assert.match(profileRangeText(sp), / · VAL [\d.]+ · range too short for zones$/);
+  assert.deepEqual([sp.ok, sp.swing.index, sp.from, sp.to, sp.applied, sp.loadedHours], [true, 9, 0, 12, "extended", 13]);
+  assert.match(profileRangeText(sp), /\(Colombo\) · range extended to 48 hours \(only 13 hours loaded\) · POC /);
+  // Too few rows with volume still give no zones, and the card says so.
+  const thin = { ...sp, zones: [], zonesTooShort: true };
+  assert.match(profileRangeText(thin), / · VAL [\d.]+ · range too short for zones$/);
   assert.ok(Number.isFinite(sp.profile.pocLine) && sp.profile.vah > sp.profile.val);
-  assert.equal(whereIs(107.5, sp).zone, null);
+  assert.equal(whereIs(107.5, thin).zone, null);
+});
+
+// SYNTHETIC flat 1h candles (high 100, low 99) with one swing high (105) at index k: the only swing.
+const spike = (count, k) => Array.from({ length: count }, (_, i) => candle(i, i === k ? 105 : 100));
+const at = (to) => signal({ level: { name: "x", price: "101" }, plan: { entry: "101.5", stop: "100.5", target: "104" }, candle_close_time: iso(T0 + (to + 1) * H) });
+
+test("range limits (defaults 48 hours and 1 week): short → extended to 48 hours, natural → as is, long → the last week", () => {
+  // Short: swing 12 hours before the signal close → the last 48 hours (48 candles).
+  const short = signalProfile(spike(300, 288), at(299), H);
+  assert.deepEqual([short.swing.index, short.from, short.to, short.applied, short.loadedHours], [288, 252, 299, "extended", null]);
+  assert.match(profileRangeText(short), /\(Colombo\) · range extended to 48 hours · POC /);
+  // Natural: swing 60 hours before → from the swing, nothing said.
+  const natural = signalProfile(spike(300, 240), at(299), H);
+  assert.deepEqual([natural.from, natural.applied], [240, null]);
+  assert.match(profileRangeText(natural), /\(Colombo\) · POC /);
+  assert.doesNotMatch(profileRangeText(natural), /range (extended|limited)/);
+  // Long: swing 200 hours before → only the last week (168 candles).
+  const long = signalProfile(spike(300, 100), at(299), H);
+  assert.deepEqual([long.swing.index, long.from, long.applied], [100, 132, "limited"]);
+  assert.match(profileRangeText(long), /\(Colombo\) · range limited to the last week · POC /);
+});
+
+test("range limits are settings: other choices apply; unknown values fall back to the defaults; the minimum never exceeds the maximum", () => {
+  assert.deepEqual(profileLimits({}), { minHours: 48, maxHours: 168 });
+  assert.deepEqual(profileLimits({ profileMinHours: 24, profileMaxHours: 72 }), { minHours: 24, maxHours: 72 });
+  assert.deepEqual(profileLimits({ profileMinHours: 96, profileMaxHours: 72 }), { minHours: 72, maxHours: 72 });
+  assert.deepEqual(profileLimits({ profileMinHours: 5, profileMaxHours: 9999 }), { minHours: 48, maxHours: 168 });
+  const custom = { minHours: 24, maxHours: 72 };
+  assert.deepEqual([signalProfile(spike(300, 288), at(299), H, custom).from, signalProfile(spike(300, 288), at(299), H, custom).applied], [276, "extended"]);
+  const long = signalProfile(spike(300, 200), at(299), H, custom);
+  assert.deepEqual([long.from, long.applied], [228, "limited"]);
+  assert.match(profileRangeText(long), / · range limited to the last 3 days · /);
 });

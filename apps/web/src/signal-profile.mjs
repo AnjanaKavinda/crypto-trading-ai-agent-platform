@@ -21,6 +21,13 @@
 // - Minimum for zones: at least MIN_ZONE_CANDLES candles in the range and at least
 //   MIN_ZONE_ROWS rows with volume > 0. A shorter range shows POC / VAH / VAL only,
 //   and the card says "range too short for zones".
+// - #516 owner-answer:signal-profile-range: the swing-to-signal range is kept between
+//   two limits, user settings remembered in this browser (defaults 48 hours and 1 week,
+//   matching the engine's 48-hour and prior-week levels): shorter than the last 48 hours
+//   before the signal → extended back to 48 hours (to the first loaded candle if fewer
+//   are on screen); longer than one week → only the last week before the signal. The
+//   card says which applied ("range extended to 48 hours" / "range limited to the last
+//   week"), or nothing for the natural range. The zone minimums above stay.
 import { candleVolumeProfile } from "./chart-series.mjs";
 import { swingPoints } from "./indicator-studies.mjs";
 import { localTime } from "./freshness.mjs";
@@ -32,10 +39,23 @@ export const SWING_WIDTH = 2;
 export const MIN_ZONE_CANDLES = 10;
 export const MIN_ZONE_ROWS = 10;
 export const ZONES_TOO_SHORT = "range too short for zones";
+const HOUR = 3_600_000;
+// The settings' choices (hours) and how the card names them; defaults 48 hours and 1 week.
+export const RANGE_MIN_HOURS = Object.freeze([24, 48, 72, 96]);
+export const RANGE_MAX_HOURS = Object.freeze([72, 168, 336]);
+export const RANGE_DEFAULTS = Object.freeze({ minHours: 48, maxHours: 168 });
+export const minText = (hours) => `${hours} hours`;
+export const maxText = (hours) => ({ 72: "3 days", 168: "week", 336: "2 weeks" })[hours] ?? `${hours} hours`;
+// The saved settings as limits (unknown values fall back to the defaults; the minimum never exceeds the maximum).
+export function profileLimits(settings) {
+  const maxHours = RANGE_MAX_HOURS.includes(settings?.profileMaxHours) ? settings.profileMaxHours : RANGE_DEFAULTS.maxHours;
+  const minHours = Math.min(maxHours, RANGE_MIN_HOURS.includes(settings?.profileMinHours) ? settings.profileMinHours : RANGE_DEFAULTS.minHours);
+  return { minHours, maxHours };
+}
 export const PROFILE_RULES = "Signal profile (auto FRVP, candle volume): from the latest confirmed swing on the far side of the setup level (same swing rule as Auto Fibonacci / SMC) to the signal candle; "
   + `each candle's volume at its typical price, ${PROFILE_ROWS} rows. Value area 70% around the POC. High-volume zones: rows with volume in the top 20% by volume; `
   + "low-volume zones: rows in the bottom 20% lying between two high-volume areas; adjacent rows merged. "
-  + `Zones need at least ${MIN_ZONE_CANDLES} candles and ${MIN_ZONE_ROWS} rows with volume. Display only: not a signal rule, not used in stars.`;
+  + `The range is kept between the two limits in the menu (default: at least the last 48 hours, at most the last week before the signal). Zones need at least ${MIN_ZONE_CANDLES} candles and ${MIN_ZONE_ROWS} rows with volume. Display only: not a signal rule, not used in stars.`;
 export const PROFILE_LEGEND = "high volume = accepted price, stalls/targets · low volume = rejected price, fast moves or sharp turns at the edge";
 export const PROFILE_NOTE = "Information only: not a signal rule, not used in stars; levels from the candles on screen (candle-volume profile).";
 
@@ -43,7 +63,7 @@ const price = (text) => (typeof text === "string" && /^\d+(\.\d+)?$/.test(text) 
 
 // The profile for one signal from validated candles ({ source: { open_time }, values }).
 // Returns { ok: true, from, to, swing, profile, zones, rowSize, decimals } or { ok: false, reason }.
-export function signalProfile(candles, signal, timeframeMs) {
+export function signalProfile(candles, signal, timeframeMs, limits = RANGE_DEFAULTS) {
   const entry = price(signal?.plan?.entry);
   const level = price(signal?.level?.price) ?? entry;
   if (level === null || !(timeframeMs > 0)) return { ok: false, reason: "This signal has no stored setup level." };
@@ -56,14 +76,25 @@ export function signalProfile(candles, signal, timeframeMs) {
     .filter((s) => (long ? s.type === "high" && s.price > level : s.type === "low" && s.price < level))
     .at(-1);
   if (!swing) return { ok: false, reason: `No confirmed swing ${long ? "high above" : "low below"} the setup level in the candles on screen.` };
-  const profile = candleVolumeProfile(candles.slice(swing.index, to + 1), { rows: PROFILE_ROWS, valueArea: VALUE_AREA });
+  // The limits, measured back from the signal candle's close.
+  const close = signalOpen + timeframeMs;
+  const { minHours, maxHours } = profileLimits({ profileMinHours: limits.minHours, profileMaxHours: limits.maxHours });
+  const openAt = (index) => Date.parse(candles[index].source.open_time);
+  const firstFrom = (startMs) => { const index = candles.findIndex(({ source }) => Date.parse(source.open_time) >= startMs); return index < 0 || index > to ? to : index; };
+  let from = swing.index;
+  let applied = null;
+  if (close - openAt(from) < minHours * HOUR) { from = firstFrom(close - minHours * HOUR); applied = "extended"; }
+  else if (close - openAt(from) > maxHours * HOUR) { from = firstFrom(close - maxHours * HOUR); applied = "limited"; }
+  const short = applied === "extended" && openAt(from) > close - minHours * HOUR ? Math.round((close - openAt(from)) / HOUR) : null;
+  const profile = candleVolumeProfile(candles.slice(from, to + 1), { rows: PROFILE_ROWS, valueArea: VALUE_AREA });
   if (!profile) return { ok: false, reason: "No usable volume in the profile range." };
   // Prices are shown with the most decimals of the signal's own prices, and enough to tell one profile row from the next.
   const rowSize = profile.bins[0].upper - profile.bins[0].lower;
   const stored = [signal.plan.entry, signal.plan.stop, signal.plan.target, signal.level?.price].filter((text) => price(text) !== null).map((text) => (text.split(".")[1] ?? "").length);
   const decimals = Math.min(8, Math.max(...stored, Math.ceil(-Math.log10(rowSize)) + 1));
-  const zones = to - swing.index + 1 >= MIN_ZONE_CANDLES ? profileZones(profile) : null;
-  return { ok: true, from: swing.index, to, swing, profile, zones: zones ?? [], zonesTooShort: zones === null, rowSize, decimals,
+  const zones = to - from + 1 >= MIN_ZONE_CANDLES ? profileZones(profile) : null;
+  return { ok: true, from, to, swing, profile, zones: zones ?? [], zonesTooShort: zones === null, rowSize, decimals,
+    applied, minHours, maxHours, loadedHours: short, fromTime: candles[from].source.open_time,
     swingTime: candles[swing.index].source.open_time, signalTime: candles[to].source.open_time };
 }
 
@@ -121,9 +152,15 @@ export function profileRows(signal, sp, levelName = (name) => name) {
     .map((row) => ({ ...row, ...whereIs(row.value, sp) }));
 }
 
+// Which limit applied, in the card's words (nothing for the natural range).
+export function rangeNote(sp) {
+  if (sp.applied === "extended") return ` · range extended to ${minText(sp.minHours)}${sp.loadedHours !== null ? ` (only ${sp.loadedHours} hours loaded)` : ""}`;
+  if (sp.applied === "limited") return ` · range limited to the last ${maxText(sp.maxHours)}`;
+  return "";
+}
 export function profileRangeText(sp, now = Date.now()) {
   const f = (v) => formatProfilePrice(v, sp.decimals);
-  return `Range: swing ${sp.swing.type} ${localTime(sp.swingTime, now)} → signal candle ${localTime(sp.signalTime, now)} (Colombo) · POC ${f(sp.profile.pocLine)} · VAH ${f(sp.profile.vah)} · VAL ${f(sp.profile.val)}${sp.zonesTooShort ? ` · ${ZONES_TOO_SHORT}` : ""}`;
+  return `Range: swing ${sp.swing.type} ${localTime(sp.swingTime, now)} → signal candle ${localTime(sp.signalTime, now)} (Colombo)${rangeNote(sp)} · POC ${f(sp.profile.pocLine)} · VAH ${f(sp.profile.vah)} · VAL ${f(sp.profile.val)}${sp.zonesTooShort ? ` · ${ZONES_TOO_SHORT}` : ""}`;
 }
 
 // ---- the chart ----

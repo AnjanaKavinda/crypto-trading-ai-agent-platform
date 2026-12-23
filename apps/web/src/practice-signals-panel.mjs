@@ -10,7 +10,7 @@ import {
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 import { readFutures } from "./futures-data.mjs";
 import { LEVELS_FOOTNOTE, LEVELS_WHY, levelSource, signalLevels, sizingWords } from "./signal-levels.mjs";
-import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, profileRangeText, profileRows } from "./signal-profile.mjs";
+import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, RANGE_MAX_HOURS, RANGE_MIN_HOURS, profileRangeText, profileRows } from "./signal-profile.mjs";
 import { conflictNote, groupNote, groupTag, resultsByGroup, signalConflicts, signalGroups } from "./signal-groups.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -254,6 +254,18 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return bar;
   }
 
+  // #516 owner-answer:targets-followups-and-runners-study: the honest line (v1's figure from the
+  // targets study's sealed window) and the v2 card line, shown only when the API marks a signal v2.
+  const HONEST_LINE = "In past data (2025–2026, 3,631 signals), these signals lost about 0.07R a trade after costs.";
+  const TARGETS_STUDY = "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7977530954";
+  const V2_LINE = "Target rule chosen for comfort. Not shown to earn more than v1.";
+  function honestLine() {
+    const line = el("p", HONEST_LINE + " ", "ps-muted ps-honest", { "data-control": "practice-honest-line" });
+    line.append(el("a", "The targets study result", null, { href: TARGETS_STUDY, target: "_blank", rel: "noopener noreferrer" }));
+    return line;
+  }
+  const v2Line = (item) => (item?.rules_version === "practice-signals-v2" ? el("span", V2_LINE, "ps-muted ps-v2-line", { "data-control": "practice-v2-line" }) : null);
+
   function card(item) {
     const selected = item.signal_id === state.selected;
     const box = el("button", null, `ps-card${selected ? " is-selected" : ""}${isActive(item) ? "" : " is-closed"}`, { type: "button", "data-signal-id": item.signal_id, "aria-pressed": String(selected) });
@@ -270,6 +282,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const foot = el("span", null, "ps-card-foot");
     foot.append(label(item.label), el("span", isActive(item) ? statusText(item.status) : outcomeText(item) ?? statusText(item.status), "ps-muted"), el("span", null, "ps-grow"), el("span", ago(item.created_at, now()), "ps-muted"));
     box.append(head, el("span", `${item.setup} · ${item.setup_name}`, "ps-card-setup"), grid, foot);
+    { const line = v2Line(item); if (line) box.append(line); }
     if (item.decision) box.append(el("span", `My decision: ${choiceText(item.decision.choice)}`, "ps-card-decision"));
     { const { groups, conflicts } = grouping(); const tag = groupTag(item.signal_id, groups, conflicts); box.append(el("span", `Group / conflict: ${tag}`, `ps-card-group${tag === "—" ? " ps-muted" : ""}`, { "data-group": tag })); }
     box.addEventListener("click", () => (item.signal_id === state.selected ? deselect() : open(item.signal_id)));
@@ -456,6 +469,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const closed = el("p", `${s.side} · ${statusText(s.status)}${s.outcome ? ` · ${outcomeText(s)}` : ""} · signal candle closed `, "ps-muted");
     closed.append(when(s.candle_close_time), " (Colombo)");
     middle.append(head, closed, ...groupNotes(s.signal_id));
+    { const line = v2Line(s); if (line) { const note = el("p", null, "ps-v2-note"); note.append(line); middle.append(note); } }
     if (state.detailStaleError) middle.append(el("p", `Not up to date: the last re-read failed (${state.detailStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
     if (isS4(s)) {
       middle.append(el("p", s.stars_note ?? "Not scored.", "ps-muted"),
@@ -724,7 +738,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     // No signal selected: the right column has nothing to show, so the centre (the watching table) takes its width too.
     if (state.selected) grid.append(listColumn(), middle, side);
     else { middle.classList.add("is-wide"); grid.append(listColumn(), middle); }
-    root.replaceChildren(grid, recordSection());
+    root.replaceChildren(honestLine(), grid, recordSection());
     for (const [key, [top, left]] of scrolled) {
       const [className, index] = key.split("|");
       const box = root.querySelectorAll(`.${className.split(" ")[0]}`)[Number(index)];
@@ -733,6 +747,24 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     for (const holder of root.querySelectorAll(".ps-minichart-holder")) drawMini(holder);
     renderMenu();
     renderChip();
+  }
+
+  // #516 owner-answer:signal-profile-range: the signal profile's range limits (remembered in this browser).
+  function profileRange() {
+    const row = el("div", null, "ps-menu-row ps-menu-profile-range", { role: "group", "aria-label": "Signal profile range", title: "The swing-to-signal range is extended back to at least this, and limited to at most this, before the signal." });
+    const pick = (name, text, choices, value, label, key) => {
+      const box = el("label", `${text} `);
+      const select = el("select", null, null, { "data-control": `practice-profile-${name}`, "aria-label": `Signal profile range: ${text}` });
+      for (const hours of choices) { const option = el("option", label(hours), null, { value: String(hours) }); option.selected = value === hours; select.append(option); }
+      select.addEventListener("change", () => { save({ ...settings, [key]: Number(select.value) }); render(); onChange(); });
+      box.append(select);
+      return box;
+    };
+    row.append(document.createTextNode("Profile range "),
+      pick("min", "at least", RANGE_MIN_HOURS, settings.profileMinHours, (h) => `${h} hours`, "profileMinHours"),
+      document.createTextNode(" "),
+      pick("max", "at most", RANGE_MAX_HOURS, settings.profileMaxHours, (h) => ({ 72: "3 days", 168: "1 week", 336: "2 weeks" })[h], "profileMaxHours"));
+    return row;
   }
 
   // ---- the chart menu: "Signals on chart" (boxes OFF by default) ----
@@ -771,6 +803,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       check("closed", "Show closed signals (faded)", settings.closed, (on) => ({ ...settings, closed: on })),
       check("levels", "Show signal levels", settings.levels, (on) => ({ ...settings, levels: on })),
       check("profile", "Show signal profile (auto FRVP)", settings.profile, (on) => ({ ...settings, profile: on })),
+      profileRange(),
       minimum, setups,
       el("p", settings.boxes && state.body && !coverage.evaluated && coverage.text ? coverage.text : "Single chart, the signal's own coin and timeframe. Click a badge to open the signal. Practice signals, not orders.", "card-note"),
     );
