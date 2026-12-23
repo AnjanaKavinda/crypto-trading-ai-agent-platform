@@ -276,8 +276,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const RECORD_VERSIONS = [["practice-signals-v2", "v2 (comfort targets, since 23 Dec)"], ["practice-signals-v1", "v1 (original targets)"]];
   async function loadRecord() {
     const version = state.recordVersion;
-    try { state.record = await api.trackRecord(version); state.recordError = null; } catch (error) { state.record = null; state.recordError = error; }
+    let record = null;
+    let failed = null;
+    try { record = await api.trackRecord(version); } catch (error) { failed = error; }
+    // A late reply for the version no longer chosen is dropped, never stored.
     if (version !== state.recordVersion) return;
+    state.record = record;
+    state.recordError = failed;
     state.recordStaleError = null;
     state.sideReadAt = now();
     paint(true);
@@ -701,7 +706,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       t.append(body);
       return t;
     };
-    // v2 starts empty: say so instead of a table of zeros.
+    // v2 starts empty: say so above the tables (kept: S4 and v2's open and cancelled counts).
     const closedV2 = (state.record.by_setup ?? []).filter((row) => row.setup !== "S4").reduce((sum, row) => sum + (Number(row.n) || 0), 0);
     const v2Empty = state.recordVersion === "practice-signals-v2" && closedV2 === 0;
     if (v2Empty) box.append(el("p", "No v2 signals closed yet", "ps-state", { "data-control": "practice-record-empty" }));
@@ -710,7 +715,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       (state.record.by_setup ?? []).map((row) => { const r = recordRow(row); return [`${row.setup} ${row.setup_name}`, label(row.label), String(r.signals), String(r.open), String(r.cancelled), r.won, r.average, r.judgement]; })));
     grid.append(table(["Stars", "Closed", "Won (95% range)", "Avg after costs", ""],
       (state.record.by_stars ?? []).map((row) => { const r = recordRow(row); return [stars(row.stars), String(r.n), r.won, r.average, r.judgement]; })));
-    if (!v2Empty) box.append(grid);
+    box.append(grid);
     if (groupSource()) box.append(el("p", resultsByGroup(groupSource().items, grouping().groups), "ps-muted ps-record-groups"));
     for (const note of state.record.notes ?? []) box.append(el("p", note, "ps-muted"));
     return box;
