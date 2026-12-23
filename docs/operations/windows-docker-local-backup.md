@@ -85,7 +85,9 @@ operation on retained research data.
 
    To replace inherited access with only the allowed principals on each file,
    run this PowerShell snippet after creating the files (it prints no file
-   contents or secret values):
+   contents or secret values). Each SID is passed as a `SecurityIdentifier`, not
+   as a string: Windows PowerShell 5.1 reads a plain string as an account name
+   and fails with `IdentityNotMappedException`.
 
    ```powershell
    $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -97,7 +99,7 @@ operation on retained research data.
        }
        foreach ($sid in @($currentSid, 'S-1-5-18', 'S-1-5-32-544')) {
            $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-               $sid,
+               [System.Security.Principal.SecurityIdentifier]::new($sid),
                [Security.AccessControl.FileSystemRights]::FullControl,
                [Security.AccessControl.AccessControlType]::Allow
            )
