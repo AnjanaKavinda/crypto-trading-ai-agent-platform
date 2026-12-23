@@ -1,4 +1,4 @@
-"""Practice signals v1: three append-only tables of their own (migration 0024).
+"""Practice signals: three append-only tables of their own (migration 0024).
 
 Signals, state events and decisions are only ever inserted (the database
 refuses anything else). Nothing here reads or writes the research-signal
@@ -194,12 +194,10 @@ class PracticeStore:
         return list(found.values())
 
     async def add_signal(self, document: dict[str, Any]) -> str:
-        """One open signal per coin, timeframe and direction, across S1 to S3:
-        the first stands and a later one is not created."""
-        same = {
-            name: document[name]
-            for name in ("rules_version", "coin", "timeframe", "side")
-        }
+        """One open signal per coin, timeframe and direction, across S1 to S3
+        and across rules versions (a v1 signal still open blocks a v2 one, as it
+        would block a v1 one): the first stands and a later one is not created."""
+        same = {name: document[name] for name in ("coin", "timeframe", "side")}
         async with self.sessions() as session, session.begin():
             await self._lock(session, "|".join(same.values()))
             known = await session.execute(
@@ -228,6 +226,7 @@ class PracticeStore:
                 pg_insert(signals)
                 .values(
                     signal_id=document["signal_id"],
+                    rules_version=document["rules_version"],
                     **same,
                     setup=document["setup"],
                     candle_close_time=parse(document["candle_close_time"]),

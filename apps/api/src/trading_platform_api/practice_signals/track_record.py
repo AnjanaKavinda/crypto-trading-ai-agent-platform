@@ -1,7 +1,8 @@
-"""Practice signals v1: real outcomes per setup and per star level.
+"""Practice signals: real outcomes per setup and per star level.
 
 Every win share comes with its 95% range. Both, and average R, are withheld below 30 closed signals ("too few to
-judge"). Only signals of the current rules version count.
+judge"). Each rules version has its own record: the caller passes the signals
+of one version only.
 """
 
 from __future__ import annotations

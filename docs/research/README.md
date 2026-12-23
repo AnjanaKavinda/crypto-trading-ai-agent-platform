@@ -811,7 +811,11 @@ refreshed. Public candle data only; SIMULATED research records; no order path.
 
 Rule-defined setups on ten USD-M perpetuals, tracked live. **Not validated, and
 separate from the signal engine above.** The exact rules are in
-`docs/research/practice-signals-v1.md`. Off by default. To run them, set this in
+`docs/research/practice-signals-v1.md`. **New signals follow
+`docs/research/practice-signals-v2.md`** (v1 with rule C targets, chosen for
+comfort and not shown to earn more than v1); v1 signals already open finish
+under v1, and each version keeps its own track record
+(`GET .../track-record?rules_version=practice-signals-v1`). Off by default. To run them, set this in
 `.env` and restart the API:
 
 ```
