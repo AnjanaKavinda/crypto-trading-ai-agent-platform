@@ -593,3 +593,56 @@ test("results by group follow the chosen track-record version: v2 with nothing c
     }
   }
 });
+
+test("why a signal ended: every reason on its card (after the R result; cancels in words, code in the tooltip) and on the detail's first line; colours (SYNTHETIC)", async () => {
+  const base = { setup: "S2", setup_name: "Sweep and reclaim", side: "SHORT", level: { name: "prior_day_high", price: "106.5" }, plan: { entry: "106.2", stop: "106.9", target: "104.8", reward_to_risk: "2.00", cancel_price: "106.6" }, stars: 3, points: 5, max_points: 7, decision_allowed: false };
+  const cases = [
+    ["CLOSED", "TARGET", "+1.95R after costs · target hit ✓", "ps-end-target"],
+    ["CLOSED", "STOP", "-1.09R after costs · stop hit", "ps-end-stop"],
+    ["CLOSED", "STOP_GAP", "-1.40R after costs · stop hit (gap)", "ps-end-stop"],
+    ["CLOSED", "TIME_EXIT", "+0.30R after costs · time limit reached", "ps-end-time"],
+    ["CLOSED", "LIQUIDATION", "-5.00R after costs · liquidated", "ps-end-stop"],
+    ["CLOSED", "SOME_NEW_CODE", "+0.10R after costs · SOME_NEW_CODE", null],
+    ["CANCELLED", "STOP_TOUCHED_FIRST", "cancelled · price hit the stop before reaching the entry", null],
+    ["CANCELLED", "NOT_ENTERED_IN_TIME", "cancelled · entry price not reached in time", null],
+    ["CANCELLED", "OPENED_BEYOND_TARGET", "cancelled · price opened beyond the target before entry", null],
+    ["CANCELLED", "SOME_CANCEL_CODE", "cancelled · SOME_CANCEL_CODE", null],
+  ];
+  const items = cases.map(([status, reason, text], i) => {
+    const r = status === "CLOSED" ? text.split("R after")[0] : null;
+    const at = START + (20 + i * 8) * H;
+    return item(`00000000-0000-4000-8000-0000000001${String(i).padStart(2, "0")}`, { ...base, coin: ["BTCUSDT", "ETHUSDT"][i % 2], candle_close_time: iso(at), created_at: iso(at), status,
+      outcome: { result: status, reason, at: iso(at + 3 * H), price: "105", r_after_costs: r === null ? null : r.replace("+", ""), r_before_costs: null, missing_minutes: 0 } });
+  });
+  const { page, errors, requests } = await openDesk({ items, storage: { filter: { show: "ALL" } } });
+  try {
+    await page.click("#of-tab-practice");
+    await page.waitForSelector(`.ps-card[data-signal-id="${items.at(-1).signal_id}"]`);
+    for (const [index, [, reason, text, tone]] of cases.entries()) {
+      const id = items[index].signal_id;
+      const shown = await page.$eval(`.ps-card[data-signal-id="${id}"] [data-control="practice-end-reason"]`, (node) => ({ line: node.parentElement.textContent, title: node.title, code: node.dataset.reason, classes: node.className }));
+      assert.equal(shown.line, text, reason);
+      assert.equal(shown.title, `Reason code: ${reason}`);
+      assert.equal(shown.code, reason);
+      if (tone) assert.ok(shown.classes.includes(tone), `${reason}: ${shown.classes}`);
+      else assert.ok(!/ps-end-(target|stop|time)/.test(shown.classes), `${reason}: no colour`);
+    }
+    const colour = (reason) => page.$eval(`.ps-card [data-reason="${reason}"]`, (node) => getComputedStyle(node).color);
+    assert.equal(await colour("TARGET"), "rgb(63, 185, 80)", "green");
+    assert.equal(await colour("STOP"), "rgb(248, 81, 73)", "red");
+    assert.equal(await colour("TIME_EXIT"), "rgb(210, 153, 34)", "amber");
+    // The detail's first line: a closed and a cancelled one.
+    for (const index of [0, 7]) {
+      const id = items[index].signal_id;
+      await page.click(`.ps-card[data-signal-id="${id}"]`);
+      await page.waitForFunction((want) => document.querySelector(".ps-detail .ps-title") && document.querySelector(".ps-card.is-selected")?.dataset.signalId === want, id);
+      await page.waitForSelector('.ps-detail [data-control="practice-end-reason"]');
+      const first = await page.$eval('.ps-detail [data-control="practice-end-reason"]', (node) => node.parentElement.textContent);
+      assert.match(first, index === 0 ? /^SHORT · closed · \+1\.95R after costs · target hit ✓ · signal candle closed .+ \(Colombo\)$/ : /^SHORT · cancelled · entry price not reached in time · signal candle closed .+ \(Colombo\)$/, first);
+    }
+    assert.deepEqual(requests.filter((r) => r.method !== "GET"), [], "display only");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

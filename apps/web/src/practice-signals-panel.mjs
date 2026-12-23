@@ -5,7 +5,7 @@
 // only from an explicit Follow / Paper only / Skip click. Never an order.
 import {
   CHOICES, PART_NAMES, PRACTICE_SETUPS, PRACTICE_TIMEFRAMES, ago, chartCoverage, contextCandles, decimal, engineNote, isActive, isS4, labelTone,
-  listItems, listQuery, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
+  endReason, listItems, listQuery, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
 } from "./practice-signals.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
 import { readFutures } from "./futures-data.mjs";
@@ -304,6 +304,18 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return row;
   }
 
+  // #516 why a signal ended: " · target hit ✓" after the R result; a cancel in plain words (the code in the tooltip).
+  function reasonView(ended) {
+    return el("span", ` · ${ended.text}`, `ps-end-reason${ended.tone ? ` ps-end-${ended.tone}` : ""}`, { "data-control": "practice-end-reason", "data-reason": ended.code, title: `Reason code: ${ended.code}` });
+  }
+  function endedText(item) {
+    const ended = isActive(item) ? null : endReason(item);
+    if (!ended) return null;
+    const box = el("span", item.status === "CLOSED" ? outcomeText(item) ?? statusText(item.status) : statusText(item.status), "ps-muted");
+    box.append(reasonView(ended));
+    return box;
+  }
+
   function card(item) {
     const selected = item.signal_id === state.selected;
     const box = el("button", null, `ps-card${selected ? " is-selected" : ""}${isActive(item) ? "" : " is-closed"}`, { type: "button", "data-signal-id": item.signal_id, "aria-pressed": String(selected) });
@@ -318,7 +330,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       cell("R:R · cost", `${plan.reward_to_risk ?? "—"} · ${decimal(costs.share_of_risk_percent) ? `${costs.share_of_risk_percent}%` : `${costs.round_trip_percent ?? "—"}% rt`}`),
     );
     const foot = el("span", null, "ps-card-foot");
-    foot.append(label(item.label), el("span", isActive(item) ? statusText(item.status) : outcomeText(item) ?? statusText(item.status), "ps-muted"), el("span", null, "ps-grow"), el("span", ago(item.created_at, now()), "ps-muted"));
+    foot.append(label(item.label), endedText(item) ?? el("span", isActive(item) ? statusText(item.status) : outcomeText(item) ?? statusText(item.status), "ps-muted"), el("span", null, "ps-grow"), el("span", ago(item.created_at, now()), "ps-muted"));
     box.append(head, el("span", `${item.setup} · ${item.setup_name}`, "ps-card-setup"), grid, foot);
     { const line = v2Line(item); if (line) box.append(line); }
     { const line = breakEvenLine(item); if (line) box.append(line); }
@@ -505,7 +517,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const head = el("div", null, "ps-head");
     head.append(el("h3", `${s.coin} PERP · ${s.timeframe} · ${s.setup} ${s.setup_name}`, "ps-title"), label(s.label));
     if (showOnChart) head.append(showButton(s, "ps-show-chart ps-show-chart-detail"));
-    const closed = el("p", `${s.side} · ${statusText(s.status)}${s.outcome ? ` · ${outcomeText(s)}` : ""} · signal candle closed `, "ps-muted");
+    const ended = endReason(s);
+    const closed = el("p", ended ? `${s.side} · ${statusText(s.status)}${s.status === "CLOSED" && s.outcome ? ` · ${outcomeText(s)}` : ""}` : `${s.side} · ${statusText(s.status)}${s.outcome ? ` · ${outcomeText(s)}` : ""} · signal candle closed `, "ps-muted");
+    if (ended) closed.append(reasonView(ended), " · signal candle closed ");
     closed.append(when(s.candle_close_time), " (Colombo)");
     middle.append(head, closed, ...groupNotes(s.signal_id));
     { const line = v2Line(s); if (line) { const note = el("p", null, "ps-v2-note"); note.append(line); middle.append(note); } }

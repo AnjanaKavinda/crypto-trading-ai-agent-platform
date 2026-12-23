@@ -166,6 +166,25 @@ export function outcomeText(item) {
   return outcome.reason ?? "closed";
 }
 
+// #516 owner-answer:chart-views-close-reasons-design: why a signal ended, from outcome.reason.
+// Returns { text, code, tone } (tone: target | stop | time | null) or null while it has not ended.
+const CLOSE_REASONS = Object.freeze({
+  TARGET: ["target hit ✓", "target"], STOP: ["stop hit", "stop"], STOP_GAP: ["stop hit (gap)", "stop"],
+  TIME_EXIT: ["time limit reached", "time"], LIQUIDATION: ["liquidated", "stop"],
+});
+const CANCEL_REASONS = Object.freeze({
+  STOP_TOUCHED_FIRST: "price hit the stop before reaching the entry",
+  NOT_ENTERED_IN_TIME: "entry price not reached in time",
+  OPENED_BEYOND_TARGET: "price opened beyond the target before entry",
+});
+export function endReason(item) {
+  const code = item?.outcome?.reason;
+  if (typeof code !== "string" || !code) return null;
+  if (item.status === "CLOSED") { const [text, tone] = CLOSE_REASONS[code] ?? [code, null]; return { text, code, tone }; }
+  if (item.status === "CANCELLED") return { text: CANCEL_REASONS[code] ?? code, code, tone: null };
+  return null;
+}
+
 // "6 min ago", from the API's created_at, against the clock given.
 export function ago(iso, now = Date.now()) {
   const at = Date.parse(iso ?? "");

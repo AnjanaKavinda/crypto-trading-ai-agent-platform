@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  chartCoverage, chartSignals, contextCandles, engineNote, listItems, listQuery, loadPractice, notServed, outcomeText,
+  chartCoverage, chartSignals, contextCandles, endReason, engineNote, listItems, listQuery, loadPractice, notServed, outcomeText,
   PracticeError, practiceApi, PRACTICE_KEY, recordRow, starsView,
 } from "../../apps/web/src/practice-signals.mjs";
 
@@ -78,4 +78,21 @@ test("mini-chart context: Binance public candles for the signal's coin and timef
   assert.equal(await contextCandles(async () => ({ ok: false }), { coin: "BTCUSDT", timeframe: "1h" }), null);
   assert.equal(await contextCandles(async () => { throw new Error("offline"); }, { coin: "BTCUSDT", timeframe: "1h" }), null);
   assert.equal(await contextCandles(async () => assert.fail("not called"), { coin: "BTCUSDT", timeframe: "5m" }), null);
+});
+
+test("why a signal ended: each closed and cancel reason in words, its tone, unknown codes as the code (SYNTHETIC)", () => {
+  const closed = (reason) => endReason({ status: "CLOSED", outcome: { result: "CLOSED", reason, r_after_costs: "1.00" } });
+  const cancelled = (reason) => endReason({ status: "CANCELLED", outcome: { result: "CANCELLED", reason } });
+  assert.deepEqual(closed("TARGET"), { text: "target hit ✓", code: "TARGET", tone: "target" });
+  assert.deepEqual(closed("STOP"), { text: "stop hit", code: "STOP", tone: "stop" });
+  assert.deepEqual(closed("STOP_GAP"), { text: "stop hit (gap)", code: "STOP_GAP", tone: "stop" });
+  assert.deepEqual(closed("TIME_EXIT"), { text: "time limit reached", code: "TIME_EXIT", tone: "time" });
+  assert.deepEqual(closed("LIQUIDATION"), { text: "liquidated", code: "LIQUIDATION", tone: "stop" });
+  assert.deepEqual(closed("SOMETHING_NEW"), { text: "SOMETHING_NEW", code: "SOMETHING_NEW", tone: null });
+  assert.deepEqual(cancelled("STOP_TOUCHED_FIRST"), { text: "price hit the stop before reaching the entry", code: "STOP_TOUCHED_FIRST", tone: null });
+  assert.deepEqual(cancelled("NOT_ENTERED_IN_TIME"), { text: "entry price not reached in time", code: "NOT_ENTERED_IN_TIME", tone: null });
+  assert.deepEqual(cancelled("OPENED_BEYOND_TARGET"), { text: "price opened beyond the target before entry", code: "OPENED_BEYOND_TARGET", tone: null });
+  assert.deepEqual(cancelled("EXPIRED"), { text: "EXPIRED", code: "EXPIRED", tone: null });
+  assert.equal(endReason({ status: "TRIGGERED", outcome: null }), null, "not ended");
+  assert.equal(endReason({ status: "CLOSED", outcome: { reason: null } }), null, "no reason served");
 });
