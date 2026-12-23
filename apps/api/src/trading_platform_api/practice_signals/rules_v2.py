@@ -45,9 +45,7 @@ D_TEXT: dict[str, str] = {
     "S3 1h": "0.4238618524332810047095761381",
     "S3 4h": "0.4238618524332810047095761381",
 }
-TARGETS_FREEZE_SHA256 = (
-    "e1a49fddf432badd15a2f8ada44e67c1a2d81e0351951310d8482672f0f3ca59"
-)
+TARGETS_FREEZE_SHA256 = "e1a49fddf432badd15a2f8ada44e67c1a2d81e0351951310d8482672f0f3ca59"  # pragma: allowlist secret
 RULES: dict[str, str] = {
     **rules.RULES,
     "based_on": rules.RULES_VERSION,

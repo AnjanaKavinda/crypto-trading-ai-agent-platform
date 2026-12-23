@@ -45,7 +45,7 @@ SHAPE = (
     " costs; rule C won 69.8% in the 2025–2026 test."
 )
 # v1's rules hash before v2 existed: v1 is not changed by v2.
-V1_SHA256 = "ff7b57afd5fb69ac79f9aecb88b7e31999275194448d2f22a826095e049450bc"
+V1_SHA256 = "ff7b57afd5fb69ac79f9aecb88b7e31999275194448d2f22a826095e049450bc"  # pragma: allowlist secret
 
 
 def made_v2(n: int = 0, **change: Any) -> dict[str, Any]:
