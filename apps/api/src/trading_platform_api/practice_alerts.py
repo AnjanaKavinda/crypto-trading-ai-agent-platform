@@ -111,7 +111,11 @@ def _plan(document: Mapping[str, Any]) -> str:
         f"Entry {plan['entry']} · stop {plan['stop']} · target {plan['target']}\n"
         f"Reward to risk {plan['reward_to_risk']} before costs · costs are "
         f"{Decimal(costs['share_of_risk_percent']):.0f}% of the risk"
-        + (f"\n{document['target_note']}" if document.get("target_note") else "")
+        + "".join(
+            f"\n{document[name]}"
+            for name in ("target_note", "break_even_note")
+            if document.get(name)
+        )
     )
 
 

@@ -34,11 +34,16 @@ from test_practice_signals_516 import (
 )
 from trading_platform_api.practice_alerts import signal_changes
 from trading_platform_api.practice_signals import document, engine, rules, rules_v2
-from trading_platform_api.practice_signals.rules import Plan
+from trading_platform_api.practice_signals.rules import Bar, Plan, Track
 
 D = Decimal
+M = timedelta(minutes=1)
 V1, V2 = rules.RULES_VERSION, rules_v2.VERSION
 NOTE = "Target rule chosen for comfort. Not shown to earn more than v1."
+SHAPE = (
+    "A target about 0.4R away needs roughly three wins in four to break even after"
+    " costs; rule C won 69.8% in the 2025–2026 test."
+)
 # v1's rules hash before v2 existed: v1 is not changed by v2.
 V1_SHA256 = "ff7b57afd5fb69ac79f9aecb88b7e31999275194448d2f22a826095e049450bc"
 
@@ -97,6 +102,7 @@ def test_the_v2_document_and_the_code_hold_the_same_rule() -> None:
         if name not in rules.RULES and not name.startswith("d ")
     }
     assert NOTE in text and rules_v2.COMFORT_NOTE == NOTE
+    assert SHAPE in text and rules_v2.BREAK_EVEN_NOTE == SHAPE
 
 
 def test_v2_has_its_own_version_and_hash_and_v1_is_unchanged() -> None:
@@ -180,7 +186,7 @@ def test_a_v2_document_records_its_version_rule_and_note() -> None:
     v1, v2 = made(), made_v2()
     assert (v2["rules_version"], v2["rules_sha256"]) == (V2, rules_v2.RULES_SHA256)
     assert v2["signal_id"] != v1["signal_id"]  # each version has its own ids
-    assert v2["target_note"] == NOTE
+    assert (v2["target_note"], v2["break_even_note"]) == (NOTE, SHAPE)
     assert v2["plan"]["target_level"] == "rule_c"
     assert v2["plan"]["target_rule"] == {
         "rule": "C",
@@ -192,7 +198,8 @@ def test_a_v2_document_records_its_version_rule_and_note() -> None:
     assert document.track_plan(v2).target == D("100.84")
     # A v1 document carries none of it.
     assert (v1["rules_version"], v1["rules_sha256"]) == (V1, V1_SHA256)
-    assert "target_note" not in v1 and "target_rule" not in v1["plan"]
+    assert "target_note" not in v1 and "break_even_note" not in v1
+    assert "target_rule" not in v1["plan"]
     assert v1["words"]["target"] == "104, the top of yesterday's value area (VAH)" + (
         " (2.0 times the risk, before costs)"
     )
@@ -270,8 +277,9 @@ def test_the_list_and_card_show_the_version_and_the_note() -> None:
     shown = {item["signal_id"]: item for item in listed["items"]}
     assert shown[v2["signal_id"]]["rules_version"] == V2
     assert shown[v2["signal_id"]]["target_note"] == NOTE
+    assert shown[v2["signal_id"]]["break_even_note"] == SHAPE
     assert shown[v1["signal_id"]]["rules_version"] == V1
-    assert "target_note" not in shown[v1["signal_id"]]
+    assert not {"target_note", "break_even_note"} & set(shown[v1["signal_id"]])
     assert card["target_note"] == NOTE and card["rules_sha256"] == rules_v2.RULES_SHA256
     assert "target_note" not in old and old["rules_sha256"] == V1_SHA256
 
@@ -289,6 +297,7 @@ def test_each_version_has_its_own_track_record() -> None:
         bad = client.get(f"{URL}/track-record", params={"rules_version": "v3"})
     assert current["rules_version"] == current["current_rules_version"] == V2
     assert current["rules_versions"] == [V2, V1] and current["target_note"] == NOTE
+    assert current["break_even_note"] == SHAPE
     assert v1["rules_version"] == V1 and "target_note" not in v1
     s1 = {r["setup"]: r for r in current["by_setup"]}["S1"]
     assert (s1["signals"], s1["open"], s1["n"]) == (2, 2, 0)
@@ -305,6 +314,51 @@ def test_telegram_names_the_version_and_carries_the_note() -> None:
     (v1,) = signal_changes(Item(made()))
     (v2,) = signal_changes(Item(made_v2()))
     assert " · v1\n" in v1.text
-    assert NOTE not in v1.text
-    assert " · v2\n" in v2.text and v2.text.endswith(NOTE)
+    assert NOTE not in v1.text and SHAPE not in v1.text
+    assert " · v2\n" in v2.text and v2.text.endswith(f"{NOTE}\n{SHAPE}")
     assert " · v2 · " in (v2.member or "")
+
+
+# ---- tracking: cancelled when a candle opens at or beyond the v2 target ---------------------
+
+
+def minute(at_minute: int, o: Any, h: Any, low: Any, c: Any) -> Bar:
+    return Bar(
+        NOON + at_minute * M, D(str(o)), D(str(h)), D(str(low)), D(str(c)), D(10), D(5)
+    )
+
+
+def v2_track() -> Track:
+    """A v2 long: entry 100, stop 98, rule C target 100.84 (the stored plan)."""
+    return document.track_plan(made_v2(-1))
+
+
+@pytest.mark.parametrize("opening", ["100.84", "101.5"])  # at, and beyond, the target
+def test_a_v2_signal_not_entered_is_cancelled_when_a_candle_opens_at_its_target(
+    opening: str,
+) -> None:
+    plan = v2_track()
+    assert (plan.entry, plan.target) == (100, D("100.84"))
+    found = rules.track(
+        replace(plan, track_from=NOON),
+        [minute(0, "99.5", "99.9", "99.4", "99.8"), minute(1, opening, 102, 100, 101)],
+    )
+    assert [(e.state, e.reason, e.at) for e in found] == [
+        ("CANCELLED", "OPENED_BEYOND_TARGET", NOON + M)
+    ]
+
+
+def test_a_v2_signal_opening_below_its_target_is_entered_and_can_reach_it() -> None:
+    plan = replace(v2_track(), track_from=NOON)
+    found = rules.track(
+        plan,
+        [
+            minute(0, "100.83", "100.83", "99.9", "100.5"),
+            minute(1, "100.5", 101, "100.2", 101),
+        ],
+    )
+    assert [(e.state, e.reason) for e in found] == [
+        ("TRIGGERED", "ENTRY_REACHED"),
+        ("CLOSED", "TARGET"),
+    ]
+    assert found[0].price == D("100.83") and found[1].price == D("100.84")

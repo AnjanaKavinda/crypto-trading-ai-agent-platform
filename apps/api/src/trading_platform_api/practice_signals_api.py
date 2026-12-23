@@ -177,10 +177,14 @@ def summary(stored: Stored) -> dict[str, Any]:
         "costs",
         "levels_not_available",
     )
-    note = document.get("target_note")
+    notes: dict[str, Any] = {
+        name: document[name]
+        for name in ("target_note", "break_even_note")
+        if name in document
+    }
     return {
         **{name: document[name] for name in names},
-        **({"target_note": note} if note is not None else {}),
+        **notes,
         "stars": document["strength"]["stars"],
         "points": document["strength"]["points"],
         "max_points": document["strength"]["max_points"],
@@ -525,7 +529,10 @@ def create_practice_signals_router() -> APIRouter:
                 "current_rules_version": CURRENT,
                 "rules_versions": sorted(VERSIONS, reverse=True),
                 **(
-                    {"target_note": rules_v2.COMFORT_NOTE}
+                    {
+                        "target_note": rules_v2.COMFORT_NOTE,
+                        "break_even_note": rules_v2.BREAK_EVEN_NOTE,
+                    }
                     if rules_version == rules_v2.VERSION
                     else {}
                 ),

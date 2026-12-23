@@ -178,7 +178,7 @@ def build(
 ) -> dict[str, Any]:
     """``bars`` and ``levels`` in real prices; ``found`` may be mirrored.
     A v1 document is exactly as before; a v2 one also carries its target rule
-    and the comfort note."""
+    and the two notes."""
     sign = 1 if plan.side == "LONG" else -1
     first_minute = created_at.replace(second=0, microsecond=0)
     if first_minute < created_at:
@@ -248,6 +248,7 @@ def build(
     }
     if by_rule_c:
         made["target_note"] = rules_v2.COMFORT_NOTE
+        made["break_even_note"] = rules_v2.BREAK_EVEN_NOTE
         made["plan"]["target_rule"] = {
             "rule": "C",
             "d": rules_v2.D_TEXT[f"{found.setup} {timeframe}"],

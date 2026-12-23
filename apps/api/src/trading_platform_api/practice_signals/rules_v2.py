@@ -8,6 +8,11 @@ setup and timeframe exactly as frozen by ``practice-signal-targets-v1``
 ``owner-answer:targets-followups-and-runners-study`` and
 ``owner-answer:runners-study-and-v2``. The rule was NOT_WORSE, not BETTER: it
 is not shown to earn more than v1.
+
+Before entry, a v2 signal is cancelled (``OPENED_BEYOND_TARGET``) when a candle
+opens at or beyond its v2 target (``owner-answer:practice-v2-cancel-beyond-target``).
+That is v1's own tracking rule applied to the v2 target stored in the plan, so
+tracking needs no change.
 """
 
 from __future__ import annotations
@@ -24,6 +29,10 @@ from trading_platform_api.practice_signals.rules import Found, Plan
 VERSION = "practice-signals-v2"
 TARGET_NAME = "rule_c"
 COMFORT_NOTE = "Target rule chosen for comfort. Not shown to earn more than v1."
+BREAK_EVEN_NOTE = (
+    "A target about 0.4R away needs roughly three wins in four to break even after"
+    " costs; rule C won 69.8% in the 2025–2026 test."
+)
 # ``d`` from the targets study's freeze record, exact text, per setup and timeframe.
 D_TEXT: dict[str, str] = {
     "S1 15m": "0.4238618524332810047095761381",
