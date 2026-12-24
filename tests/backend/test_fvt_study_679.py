@@ -481,6 +481,7 @@ def ledger(
             "futures-level-failed-aggression-v1",
             "futures-ofi-l1-v1",
             "practice-signal-targets-v1",
+            "futures-orderflow-full-v1",
         )
     ]
     if drop_to is not None:
