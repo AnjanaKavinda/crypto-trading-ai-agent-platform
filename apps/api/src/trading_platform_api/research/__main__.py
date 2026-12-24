@@ -31,6 +31,9 @@ import httpx
 
 from trading_platform_api.research import (
     daily_check,
+    design_coin,
+    execution_costs,
+    execution_counts,
     orderflow0,
     orderflow0_diagnostics,
     orderflow1,
@@ -624,6 +627,9 @@ def _parser() -> argparse.ArgumentParser:
     orderflow1.add_command(commands)
     orderflow23.add_command(commands)
     signal_runners.add_command(commands)
+    design_coin.add_command(commands)
+    execution_counts.add_command(commands)
+    execution_costs.add_command(commands)
 
     puller = commands.add_parser(
         "recorder-pull",
@@ -945,6 +951,12 @@ def main(argv: list[str] | None = None) -> int:
         return orderflow23.run_command(args)
     if args.command == "signal-runners":
         return signal_runners.run_command(args)
+    if args.command == "design-coin":
+        return design_coin.run_command(args)
+    if args.command == "execution-counts":
+        return execution_counts.run_command(args)
+    if args.command == "execution-costs":
+        return execution_costs.run_command(args)
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":

@@ -2590,3 +2590,35 @@ Stages (`signal-runners --stage ...`; `--data` is the targets study's data folde
 Add `--data`, `--targets-out` and `--out` if the targets study was not run with its default folders. Reports are `signal-runners-<stage>.json` and `.md` in `--out`.
 
 The rules of the forward test (section 6: the start day, when the one test may run, T1 to T3 and the verdict) are functions in the same frozen file, with tests. Not built yet, and to be separate files so the frozen ones are not touched: the reader that downloads and replays the months after the freeze, part 2's three tables, and the rule C figures.
+
+## Seventh design coin (`design-coin`, Lane R)
+
+Rule 6 of `claude-note:statistics-rules-v3` on #516, with the data source approved in `owner-answer:plan-review-approved`: the median daily USDT volume of ADA, AVAX, LINK, LTC, DOT, TRX and BCH (USD-M perpetuals) over 2022-01-01 to 2024-12-31. Not a study: no trial, no ledger row.
+
+- **Input:** Binance's public, keyless monthly 1d archive, 252 small files, each checked against its `.CHECKSUM`, in a new folder of its own. Only the open time and the quote-volume field are read. No price, return, volatility, signal or result is computed or shown.
+- **Valid day:** exactly one row on the daily grid, with a finite quote volume of zero or more (`valid_volume` in `design_coin.py`). Other days are left out and counted, never filled. Zero-volume days are valid and their number is shown. A coin needs 1,090 valid days of 1,096.
+- **Output:** `design-coin-volume.json` and `.md`: the seven medians, days used, manifest sha256, code commit. It names no pick.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research design-coin --stage fetch
+.venv\Scripts\python -m trading_platform_api.research design-coin --stage measure
+```
+
+Defaults: `--data research-data/design-coin-1d`, `--out research-output/design-coin`. A stopped fetch resumes on the same command. Expected time (estimate): fetch about 5 to 10 minutes (504 small requests), measure a few seconds.
+
+## Execution counts and cost measurement (6a and 6b, Lane R)
+
+Build text: `claude-note:execution-counts-and-cost-measure` on #516 (issuecomment-8022975529, second issue). Two read-only commands. Neither is a trial, writes a ledger row, re-costs a past study or changes the tracker, the engine or the recorder.
+
+**`execution-counts` (6a), BTC and ETH:** how often the practice tracker books a stop and an entry in one minute, or ignores a target reached in the entry minute, and how many trades had a missing 1m candle (practice signals, and the development window of `futures-orderflow-full-v1`). It stops unless the posted counts, data manifest and freeze records are reproduced. It gives counts, shares and two rough scales, no average and no trade result. Under 1% everywhere is reported as "infrequent; financial effect unresolved".
+
+**`execution-costs` (6b), BTC and ETH:** the spread and the displayed cost of a 100, 500, 2,000 and 10,000 USDT market order, from the recorder's daily USD-M book summaries of 2026-12-10 to 2026-12-23, by calm and fast minutes. It opens each day's `manifest.json` and the two book files only. The result is provisional: a quote benchmark, not a fill.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research execution-counts
+.venv\Scripts\python -m trading_platform_api.research execution-costs
+```
+
+- **6a reads:** `--data` (default `research-data/signal-targets`), `--targets-out` (default `research-output/signal-targets`) and `--orderflow-data` (default: `TRADING_PLATFORM_ORDERFLOW_DATA_DIR`, environment or `.env`).
+- **6b reads:** `--data`, the folder holding the pulled `<day>/` summaries (default: where `recorder-pull` puts them). Pull first, so that 2026-12-23 is there; a day that is absent or fails its check is not used and is reported.
+- **Output:** `research-output/execution-counts` and `research-output/execution-costs`, one `.json` and one `.md` each, with the code commit and the json's sha256.
