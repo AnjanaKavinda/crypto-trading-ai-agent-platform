@@ -176,13 +176,13 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_sixty_four_versions() -> None:
+def test_shipped_ledger_counts_sixty_five_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 67 and t.trial_count(rows) == 64
+    assert len(rows) == 68 and t.trial_count(rows) == 65
     assert (
         digest
         == (
-            "5cf243668bd5b88bdeda9e70def2b93d99df0ce9df084250d71d1aa547bbccc6"  # pragma: allowlist secret
+            "a98bc937835342c46a0cf89b6165a5de438de8f5949fa041c55162cc52b35359"  # pragma: allowlist secret
         )
     )
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
@@ -333,7 +333,7 @@ def test_shipped_ledger_counts_sixty_four_versions() -> None:
     # claude-note:full-orderflow-verdict on #516 (issuecomment-8004541749):
     # the 11 trading cells of futures-orderflow-full-v1, each FAIL on its
     # development gate; the sealed window was not read. N 53 -> 64.
-    cells = rows[56:]
+    cells = rows[56:67]
     assert [r.seq for r in cells] == list(range(57, 68))
     assert [r.candidate for r in cells] == [
         f"{family}-{frame}"
@@ -349,14 +349,35 @@ def test_shipped_ledger_counts_sixty_four_versions() -> None:
     assert all(r.counts_toward_n for r in cells)
     assert [r.timeframe for r in cells] == [r.candidate.split("-")[1] for r in cells]
     assert (
-        t.line_sha256(rows[-1].line())
+        t.line_sha256(rows[66].line())
         == (
             "8604b59a90485f443984275a1313a20579648d62c17e90ba9413b149784b3dba"  # pragma: allowlist secret
         )
     )
-    assert t.require(t.LEDGER_PATH, 64)["ledger_n"] == 64
-    with pytest.raises(t.LedgerError, match="expects at least 65"):
-        t.require(t.LEDGER_PATH, 65)
+    assert t.trial_count(rows[:67]) == 64
+    # claude-note:signal-runners-verdict on #516 (issuecomment-8020889579, the
+    # row re-issued on 2026-12-24): practice-signal-runners-v1, NOT_SHOWN (the
+    # gate stopped the study; no forward test). N 64 -> 65.
+    last = rows[67]
+    assert (last.seq, last.candidate, last.strategy_id) == (
+        68,
+        "score",
+        "runners-score",
+    )
+    assert (last.protocol_id, last.verdict) == (
+        "practice-signal-runners-v1",
+        "NOT_SHOWN",
+    )
+    assert last.counts_toward_n and "XAU from 2026 only" in last.data_set
+    assert (
+        t.line_sha256(rows[-1].line())
+        == (
+            "e366023b0748f4cabf076e3951bdb0256ffe2f4347109931e2807bf398ba83cf"  # pragma: allowlist secret
+        )
+    )
+    assert t.require(t.LEDGER_PATH, 65)["ledger_n"] == 65
+    with pytest.raises(t.LedgerError, match="expects at least 66"):
+        t.require(t.LEDGER_PATH, 66)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -367,7 +388,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 64  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 65  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]
