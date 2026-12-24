@@ -21,7 +21,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import json
 import zipfile
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -32,8 +31,12 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from trading_platform_api.research.read_only_report import (
+    ReadOnlyError,
+    guarded,
+    write_pair,
+)
 from trading_platform_api.research.signal_targets import (
-    TargetsError,
     manifest_sha256,
     read_manifest,
     write_manifest,
@@ -69,10 +72,6 @@ EPOCH = date(1970, 1, 1)
 Fetch = Callable[[str], bytes | None]
 
 
-class DesignCoinError(TargetsError):
-    """The measurement cannot be made honestly: nothing is written."""
-
-
 def file_name(coin: str, month: str) -> str:
     return f"{coin}-1d-{month}.zip"
 
@@ -90,11 +89,11 @@ def download(
     fetched again; one that is absent or fails its checksum twice stops the
     run. The folder must be new, or one this command started."""
     if data.is_dir() and any(data.iterdir()) and not (data / "manifest.json").is_file():
-        raise DesignCoinError("the data folder holds other files: give a new folder")
+        raise ReadOnlyError("the data folder holds other files: give a new folder")
     data.mkdir(parents=True, exist_ok=True)
     manifest = read_manifest(data)
     if set(manifest) - set(NAMES):
-        raise DesignCoinError("the data folder belongs to another study")
+        raise ReadOnlyError("the data folder belongs to another study")
     write_manifest(data, manifest)
     for coin in COINS:
         for month in MONTHS:
@@ -113,7 +112,7 @@ def download(
                     break
                 problem = "does not match its .CHECKSUM"
             else:
-                raise DesignCoinError(f"{name}: {problem}")
+                raise ReadOnlyError(f"{name}: {problem}")
             (data / name).write_bytes(body)
             manifest[name] = digest
             write_manifest(data, manifest)
@@ -121,7 +120,7 @@ def download(
     return manifest
 
 
-# ---- what a valid day is (the build's reading of rule 6; change it only here) --------
+# ---- what a valid day is (rule 6, fourth issue) ---------------------------------------
 
 
 def valid_volume(values: Sequence[str]) -> Decimal | None:
@@ -154,10 +153,10 @@ def read_rows(body: bytes, name: str) -> list[tuple[str, str]]:
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             members = [m for m in archive.namelist() if m.endswith(".csv")]
             if len(members) != 1:
-                raise DesignCoinError(f"{name}: expected one CSV file inside")
+                raise ReadOnlyError(f"{name}: expected one CSV file inside")
             text = archive.read(members[0]).decode("utf-8")
     except (zipfile.BadZipFile, UnicodeDecodeError):
-        raise DesignCoinError(f"{name}: not a readable zip file") from None
+        raise ReadOnlyError(f"{name}: not a readable zip file") from None
     rows = []
     for number, row in enumerate(csv.reader(io.StringIO(text))):
         if not row or (number == 0 and row[OPEN_TIME] == "open_time"):
@@ -175,9 +174,9 @@ def coin_days(data: Path, coin: str, manifest: Mapping[str, str]) -> CoinDays:
         try:
             body = (data / name).read_bytes()
         except OSError:
-            raise DesignCoinError(f"{name}: the file is missing") from None
+            raise ReadOnlyError(f"{name}: the file is missing") from None
         if hashlib.sha256(body).hexdigest() != manifest[name]:
-            raise DesignCoinError(f"{name}: not the file that was downloaded")
+            raise ReadOnlyError(f"{name}: not the file that was downloaded")
         for opened, volume in read_rows(body, name):
             at = int(opened) if opened.isascii() and opened.isdigit() else -1
             on_grid = 0 <= at < 10**13 and at % DAY_MS == 0
@@ -203,7 +202,7 @@ def median_of(volumes: Mapping[date, Decimal], year: int | None = None) -> str |
 def measure(data: Path, commit: str) -> dict[str, Any]:
     manifest = read_manifest(data)
     if set(manifest) != set(NAMES):
-        raise DesignCoinError(
+        raise ReadOnlyError(
             f"the manifest lists {len(manifest)} files, not the {len(NAMES)} of this"
             " measurement: run --stage fetch first"
         )
@@ -214,6 +213,7 @@ def measure(data: Path, commit: str) -> dict[str, Any]:
             "days_used": len(found.volumes),
             "days_missing": found.missing,
             "days_invalid": found.invalid,
+            "zero_volume_days": sum(v == 0 for v in found.volumes.values()),
             "stray_rows": found.stray_rows,
             "eligible": len(found.volumes) >= MIN_VALID_DAYS,
         }
@@ -258,15 +258,16 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         "open time and the quote-volume field were read. Missing and invalid days "
         "are left out, never filled.",
         "",
-        "| Coin | Median daily volume (USDT) | Days used | Missing | Invalid | "
-        f"Stray rows | At least {report['minimum_valid_days']:,} days |",
-        "|---|---:|---:|---:|---:|---:|---|",
+        "| Coin | Median daily volume (USDT) | Days used | Missing | "
+        f"Invalid | Zero volume | Stray rows | At least {report['minimum_valid_days']:,} days |",
+        "|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for coin, c in report["coins"].items():
         volume = c["median_daily_usdt_volume"]
         lines.append(
             f"| {coin} | {'n/a' if volume is None else f'{Decimal(volume):,f}'} | "
             f"{c['days_used']:,} | {c['days_missing']:,} | {c['days_invalid']:,} | "
+            f"{c['zero_volume_days']:,} | "
             f"{c['stray_rows']:,} | {'yes' if c['eligible'] else 'NO: left out'} |"
         )
     lines.append("")
@@ -291,17 +292,6 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     return "\n".join(lines)
 
 
-def write_report(out: Path, report: Mapping[str, Any]) -> tuple[str, str]:
-    """Both files; returns the json's sha256 and the markdown."""
-    data = (json.dumps(report, indent=1, sort_keys=True) + "\n").encode()
-    digest = hashlib.sha256(data).hexdigest()
-    text = to_markdown(report, digest)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / f"{REPORT}.json").write_bytes(data)
-    (out / f"{REPORT}.md").write_bytes(text.encode())
-    return digest, text
-
-
 # ---- the command --------------------------------------------------------------------
 
 
@@ -321,16 +311,9 @@ def add_command(commands: Any) -> None:
 
 
 def run_command(args: Any) -> int:
-    """Exit 0: done; 2: refused. Messages carry no local path."""
-    import sys
+    from trading_platform_api.research.crowded_positioning import http_get
 
-    from trading_platform_api.research import provenance
-    from trading_platform_api.research.crowded_positioning import CrowdedError, http_get
-
-    try:
-        commit = provenance.code_commit(
-            provenance.run_git(Path(__file__).resolve().parent)
-        )
+    def work(commit: str) -> None:
         if args.stage == "fetch":
             started = datetime.now(UTC)
             manifest = download(
@@ -339,13 +322,9 @@ def run_command(args: Any) -> int:
             seconds = (datetime.now(UTC) - started).seconds
             print(f"{len(manifest)} files, all match their checksums ({seconds} s)")
             print(f"data manifest sha256 {manifest_sha256(manifest)}")
-            return 0
-        _, text = write_report(args.out, measure(args.data, commit))
+            return
+        _, text = write_pair(args.out, REPORT, measure(args.data, commit), to_markdown)
         print(text)
         print(f"wrote {REPORT}.json and {REPORT}.md in the output folder")
-        return 0
-    except OSError as exc:
-        print(f"refused (fail closed): {type(exc).__name__}", file=sys.stderr)
-    except (TargetsError, provenance.ProvenanceError, CrowdedError) as exc:
-        print(f"refused (fail closed): {exc}", file=sys.stderr)
-    return 2
+
+    return guarded(work, (args.data, args.out))

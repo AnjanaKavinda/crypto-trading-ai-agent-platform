@@ -86,7 +86,7 @@ def test_fetch_then_measure(tmp_path: Path) -> None:
     )
     assert report["tied_medians_2024"] == {}
     assert report["manifest_sha256"] == dc.manifest_sha256(manifest)
-    digest, text = dc.write_report(tmp_path / "out", report)
+    digest, text = dc.write_pair(tmp_path / "out", dc.REPORT, report, dc.to_markdown)
     stored = (tmp_path / "out" / "design-coin-volume.json").read_bytes()
     assert hashlib.sha256(stored).hexdigest() == digest
     for part in (digest, COMMIT, report["manifest_sha256"], "| BCHUSDT | 7,547.5 |"):
@@ -118,6 +118,7 @@ def test_missing_and_invalid_days_are_counted_never_filled(tmp_path: Path) -> No
     assert (ada["days_used"], ada["days_missing"], ada["eligible"]) == (1089, 7, False)
     assert ada["median_daily_usdt_volume"] == "1551"
     assert (avax["days_used"], avax["days_missing"]) == (1091, 1)
+    assert (ada["zero_volume_days"], avax["zero_volume_days"]) == (0, 1)
     assert (avax["days_invalid"], avax["stray_rows"], avax["eligible"]) == (4, 1, True)
 
 
@@ -142,23 +143,23 @@ def test_it_fails_closed(tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir()
     (other / "keep.txt").write_text("someone else's")
-    with pytest.raises(dc.DesignCoinError, match="other files"):
+    with pytest.raises(dc.ReadOnlyError, match="other files"):
         dc.download(other, files.get)
     assert [p.name for p in other.iterdir()] == ["keep.txt"]
 
     name = dc.NAMES[0]
     url = f"{dc.ARCHIVE}/ADAUSDT/1d/{name}"
-    with pytest.raises(dc.DesignCoinError, match="CHECKSUM"):
+    with pytest.raises(dc.ReadOnlyError, match="CHECKSUM"):
         dc.download(tmp_path / "bad", {**files, url: b"changed"}.get)
-    with pytest.raises(dc.DesignCoinError, match="not in the public archive"):
+    with pytest.raises(dc.ReadOnlyError, match="not in the public archive"):
         dc.download(tmp_path / "gone", {k: v for k, v in files.items() if k != url}.get)
-    with pytest.raises(dc.DesignCoinError, match="fetch first"):
+    with pytest.raises(dc.ReadOnlyError, match="fetch first"):
         dc.measure(tmp_path / "bad", COMMIT)
 
     data = tmp_path / "data"
     dc.download(data, files.get)
     (data / name).write_bytes(b"changed")
-    with pytest.raises(dc.DesignCoinError, match="not the file"):
+    with pytest.raises(dc.ReadOnlyError, match="not the file"):
         dc.measure(data, COMMIT)
 
 
