@@ -258,9 +258,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
 
   // #516 owner-answer:targets-followups-and-runners-study: the honest line (v1's figure from the
   // targets study's sealed window) and the v2 card line, shown only when the API marks a signal v2.
-  const HONEST_LINE = "In past data (2025–2026, 3,631 signals), these signals lost about 0.07R a trade after costs.";
+  const HONEST_LINE = "In past data (2025–2026, 3,631 entered trades), these signals lost about 0.07R a trade after costs.";
   const TARGETS_STUDY = "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7977530954";
-  const V2_LINE = "Target rule chosen for comfort. Not shown to earn more than v1.";
+  const V2_LINE = "Experimental: lost money on average in past data. Target rule chosen for comfort. Not shown to earn more than v1.";
   function honestLine() {
     const line = el("p", HONEST_LINE + " ", "ps-muted ps-honest", { "data-control": "practice-honest-line" });
     line.append(el("a", "The targets study result", null, { href: TARGETS_STUDY, target: "_blank", rel: "noopener noreferrer" }));
@@ -273,7 +273,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const VERSION_TAG = { "practice-signals-v1": "v1", "practice-signals-v2": "v2" };
   const versionTag = (item) => (VERSION_TAG[item?.rules_version] ? el("span", VERSION_TAG[item.rules_version], "ps-version-tag", { "data-control": "practice-version-tag", title: `Rules version: ${item.rules_version}` }) : null);
   // #516 v2 desk: which version's track record is shown (default v2; not remembered).
-  const RECORD_VERSIONS = [["practice-signals-v2", "v2 (comfort targets, since 23 Dec)"], ["practice-signals-v1", "v1 (original targets)"]];
+  const RECORD_VERSIONS = [["practice-signals-v2", "v2 (experimental, since 23 Dec)"], ["practice-signals-v1", "v1 (original targets)"]];
   async function loadRecord() {
     const version = state.recordVersion;
     let record = null;

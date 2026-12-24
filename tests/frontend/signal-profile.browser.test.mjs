@@ -295,9 +295,9 @@ test("practice page: the honest line with the targets-study link; the v2 card li
     await page.waitForSelector(`.ps-card[data-signal-id="${V2}"]`);
     const line = await page.locator('[data-control="practice-honest-line"]');
     assert.equal(await line.count(), 1);
-    assert.equal((await line.textContent()).trim(), "In past data (2025–2026, 3,631 signals), these signals lost about 0.07R a trade after costs. The targets study result");
+    assert.equal((await line.textContent()).trim(), "In past data (2025–2026, 3,631 entered trades), these signals lost about 0.07R a trade after costs. The targets study result");
     assert.equal(await line.locator("a").getAttribute("href"), "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7977530954");
-    const v2 = "Target rule chosen for comfort. Not shown to earn more than v1.";
+    const v2 = "Experimental: lost money on average in past data. Target rule chosen for comfort. Not shown to earn more than v1.";
     assert.equal(await page.textContent(`.ps-card[data-signal-id="${V2}"] [data-control="practice-v2-line"]`), v2);
     assert.equal(await page.locator(`.ps-card[data-signal-id="${S1}"] [data-control="practice-v2-line"]`).count(), 0, "v1: nothing");
     await page.click(`.ps-card[data-signal-id="${V2}"]`);
@@ -326,11 +326,11 @@ test("practice page: v1 / v2 tag on each card; the API's break-even sentence und
     assert.equal(await page.textContent(`.ps-card[data-signal-id="${V2}"] .ps-card-head [data-control="practice-version-tag"]`), "v2");
     assert.equal(await page.textContent(`.ps-card[data-signal-id="${S1}"] .ps-card-head [data-control="practice-version-tag"]`), "v1");
     const lines = await page.$$eval(`.ps-card[data-signal-id="${V2}"] .ps-v2-line`, (nodes) => nodes.map((node) => [node.dataset.control, node.textContent]));
-    assert.deepEqual(lines, [["practice-v2-line", "Target rule chosen for comfort. Not shown to earn more than v1."], ["practice-break-even-line", breakEven]], "under the comfort line");
+    assert.deepEqual(lines, [["practice-v2-line", "Experimental: lost money on average in past data. Target rule chosen for comfort. Not shown to earn more than v1."], ["practice-break-even-line", breakEven]], "under the comfort line");
     assert.equal(await page.locator(`.ps-card[data-signal-id="${S1}"] [data-control="practice-break-even-line"]`).count(), 0, "v1: nothing");
     await page.click(`.ps-card[data-signal-id="${V2}"]`);
     await page.waitForSelector('.ps-detail [data-control="practice-break-even-line"]');
-    assert.deepEqual(await page.$$eval(".ps-detail .ps-v2-note", (nodes) => nodes.map((node) => node.textContent)), ["Target rule chosen for comfort. Not shown to earn more than v1.", breakEven]);
+    assert.deepEqual(await page.$$eval(".ps-detail .ps-v2-note", (nodes) => nodes.map((node) => node.textContent)), ["Experimental: lost money on average in past data. Target rule chosen for comfort. Not shown to earn more than v1.", breakEven]);
     assert.deepEqual(errors, []);
     assert.deepEqual(writes, []);
   } finally {
