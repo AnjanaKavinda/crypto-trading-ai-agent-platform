@@ -86,20 +86,37 @@ def only_one(path: Path) -> Iterator[None]:
         os.close(handle)  # frees the lock too
 
 
+def is_running(path: Path) -> bool:
+    """Whether another process holds the lock."""
+    try:
+        with only_one(path):
+            return False
+    except ReadOnlyError:
+        return True
+
+
 def low_priority() -> str:
-    """Other programs go first. Returns what was set, for the operator."""
+    """Other programs go first. Returns what was set, for the operator.
+
+    Below normal, not idle: an idle process gets almost no time while anything else
+    is busy, which would also distort the two timed coin-days."""
     if sys.platform == "win32":
         import ctypes
         from ctypes import wintypes
 
-        idle_priority_class = 0x40
+        below_normal_priority_class = 0x4000
         kernel = ctypes.WinDLL("kernel32")
         kernel.GetCurrentProcess.restype = wintypes.HANDLE
         kernel.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        done = kernel.SetPriorityClass(kernel.GetCurrentProcess(), idle_priority_class)
-        return "idle" if done else "unchanged"
+        kernel.GetPriorityClass.argtypes = [wintypes.HANDLE]
+        kernel.GetPriorityClass.restype = wintypes.DWORD
+        process = kernel.GetCurrentProcess()
+        kernel.SetPriorityClass(process, below_normal_priority_class)
+        # Read back, so that what is printed is what holds.
+        now = kernel.GetPriorityClass(process)
+        return "below normal" if now == below_normal_priority_class else f"{now:#x}"
     try:
-        return f"nice {os.nice(19)}"
+        return f"nice {os.nice(10)}"
     except OSError:
         return "unchanged"
 

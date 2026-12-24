@@ -2658,18 +2658,23 @@ $commit = "<the full merge commit>"
 $run = "<full path of a new folder for the run>"
 git worktree add --detach $run $commit
 
+# once on this PC: checks code, texts, lock and priority. Contacts nobody, needs no yes
+$env:PYTHONPATH = "$run\apps\api\src"
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --self-check --checkout $run --commit $commit
+
 # start, and also continue after a stop, a sleep or a power cut
 $env:PYTHONPATH = "$run\apps\api\src"
 .venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 `
   --checkout $run --commit $commit --env-file .env --run-approval <address of the yes>
 
-# ask it to stop, from a second window
+# how far it is, and ask it to stop: from a second window
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --progress --commit $commit
 .venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --stop
 ```
 
 - **Order:** BTCUSDT 2026-10-01 twice (the files must be the same), ETHUSDT 2026-10-01, then only the timings and the projection. Over 10 days it stops (exit 1). To go on after the owner's choice, add `--owner-choice <address>`, and `--plan quarterly` for January, April, July and October only.
 - **Until every coin-day is done** it prints progress only. Do not open the folder `stage1` in the data folder: the counts and the saved mids are there.
 - **Stopping:** `--stop` or Ctrl+C. The same command goes on; only the coin-day in work is done again. A finished coin-day of the same commit is never repeated.
-- **Guards:** one run at a time (the lock ends with the process), idle priority, one raw day on disk, 20 GB kept free. Six hours without the vendor end the run; the same command goes on.
+- **Guards:** one run at a time (the lock ends with the process), below-normal priority, one raw day on disk, 20 GB kept free. Six hours without the vendor end the run; the same command goes on.
 - **Automatic stops** (clarification 2, section 7) end the run with exit 2 and name the check, the coin-day and its value. After a person has looked at a day that is honestly bad (checks 4 and 5): `--accept-day COIN-YYYY-MM-DD`.
 - **Exit 0:** complete, the report is in `research-output/l2-free-pilot-v1`. **1:** back to the owner. **2:** refused or an automatic stop. **3:** stopped on request.

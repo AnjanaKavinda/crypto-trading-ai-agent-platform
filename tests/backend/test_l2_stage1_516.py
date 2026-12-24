@@ -300,6 +300,61 @@ class Naive:
     def large(self, size: int, typical: int | None) -> bool:
         return typical is not None and 2 * size >= 10 * typical
 
+    def absorbed(self) -> list[tuple[int, int, int]]:
+        """(key, t0, time) of every absorption. One line of trades and updates in
+        order; a trade carries the number of updates before it."""
+        line: list[tuple[int, int, int, int]] = []  # time, updates so far, key, size
+        trades = list(self.trades)
+        for n, (time, *_) in enumerate(self.states):
+            while trades and trades[0][1] <= n:
+                line.append(trades.pop(0))
+            line.append((time, n + 1, 0, 0))  # an update
+        line += trades
+
+        def both(updates: int) -> int | None:
+            """The best price after so many updates, if it is a large level."""
+            if not updates:
+                return None
+            _, _, sizes, typical = self.states[updates - 1]
+            best = min(sizes, default=0)
+            return best if sizes and self.large(sizes[best], typical) else None
+
+        found = []
+        at = 0  # where to look for the next moment a price is both
+        while at < len(line):
+            time, updates, key, _ = line[at]
+            if key or both(updates) is None:
+                at += 1
+                continue
+            opened: tuple[int, int, int] | None = (time, updates, at + 1)
+            while opened is not None:  # a window, and those that follow without a gap
+                start, seen, first = opened
+                price = both(seen)
+                assert price is not None
+                shown = self.states[seen - 1][2][price]
+                count = volume = 0
+                opened, at = None, len(line)
+                for n in range(first, len(line)):
+                    time, updates, key, size = line[n]
+                    if time > start + de.WINDOW:  # 60 quiet seconds
+                        now = updates if key else updates - 1
+                        if both(now) == price:
+                            opened = (start + de.WINDOW, now, n)
+                        at = n
+                        break
+                    if not key and min(self.states[updates - 1][2], default=0) != price:
+                        at = n  # no longer the best: perhaps the new best is large
+                        break
+                    if key == price:
+                        count, volume = count + 1, volume + size
+                        if count >= 20 and 2 * volume >= shown:
+                            found.append((price, start, time))
+                            if both(updates) == price:  # P1
+                                opened = (time, updates, n + 1)
+                            at = n + 1
+                            break
+        return found
+
     def walls(self) -> list[tuple[int, int, int]]:
         """(key, start, time) of every pulled wall."""
         found = []
@@ -349,6 +404,56 @@ class Naive:
 
 
 NEAR = (0, 60)
+
+
+def test_random_books_have_no_missed_absorption() -> None:
+    chance = random.Random(516)
+    found = quiet = resets = 0
+    for _ in range(400):
+        side, clock = lb.Side(), de.Clock()
+        absorb, naive = de.Absorption(side, clock), Naive()
+        got = []
+        time = 0
+        for step in range(60):
+            time += chance.choice([1, 200_000, 2_000_000, 25_000_000, 60_000_000])
+            for _ in range(chance.choice([0, 3, 12, 25])):
+                key = side.best or 1
+                if chance.random() < 0.1:
+                    key = chance.randint(1, 12)
+                size = chance.choice([1, 2, 5])
+                at = time - chance.choice(
+                    [0, 0, 1]
+                )  # ties with the update, and just before
+                if naive.trades:
+                    at = max(at, naive.trades[-1][0])
+                if naive.states:
+                    at = max(at, naive.states[-1][0] + 1)
+                if at > time:
+                    continue
+                clock.trades += 1
+                naive.trades.append((at, len(naive.states), key, size))
+                event = absorb.trade(at, key, size)
+                if event:
+                    got.append((event.key, event.start, event.time))
+            absorb.pass_time(time)
+            reset = step == 0 or chance.random() < 0.05
+            rows = [
+                (chance.randint(1, 5), chance.choice([0, 2, 3, 40, 60, 90]))
+                for _ in range(chance.choice([0, 1, 1, 2]))
+            ]
+            if reset:
+                side.clear()
+                rows = [(key, chance.choice([3, 4, 60])) for key in range(1, 13)] + rows
+                resets += 1
+            side.apply(rows)
+            side.move_band(*NEAR)
+            clock.update = time
+            naive.states.append((time, reset, dict(side.sizes), side.twice_typical))
+            absorb.update(time, reset)
+        assert got == naive.absorbed()
+        found += len(got)
+        quiet += sum(start % 100_000 == 0 for _, start, _ in got)
+    assert found > 500 and quiet and resets > 400
 
 
 def test_random_books_have_no_missed_wall_and_no_missed_refill() -> None:
@@ -451,6 +556,20 @@ def test_a_snapshot_is_neither_a_rise_nor_a_fall(day: Any) -> None:
     assert events(day(line, trades, (0, line.index(middle))), "B") == 0
 
 
+def test_on_a_tie_the_trade_comes_before_the_update(day: Any) -> None:
+    # Each trade has the time of the rise it supports, and of no earlier one.
+    steps, trades = refilled()
+    tied = [(ms + 500, *rest) for ms, *rest in trades]
+    assert events(day(steps, tied), "B") == 1
+    # One more trade at the time of the first counted rise does not support the next:
+    # it was ordered before that rise.
+    steps, trades = refilled(rises=2, traded=2.0)
+    steps.append((4100, [("ask", 10001, 1.5)]))
+    extra = (4000, "buy", 10001, 2.0)  # tied with the second rise
+    assert events(day(steps, [*trades, extra]), "B") == 0
+    assert events(day(steps, [*trades, (4000.001, *extra[1:])]), "B") == 1
+
+
 # ---- the recorder-like view -------------------------------------------------------------
 
 
@@ -493,6 +612,59 @@ def test_a_rise_at_the_end_of_the_trades_own_window(day: Any) -> None:
             (at + 2000, [("ask", 10001, 1.0 + 0.5 * n + 0.1)]),
         ]
     assert seen(day(steps, trades), "B") == (0, 1)
+
+
+def match(full: list[int], recorder: list[int], price: int = 5) -> dict[str, Any]:
+    """Seconds of full-view events at price 5, and of recorder-like ones."""
+    held = ld.Day.__new__(ld.Day)
+
+    def of(times: list[int], key: int) -> list[tuple[int, de.Event]]:
+        marks = ((0, 0), (0, 0))
+        return [(0, de.Event("B", key, 0, t * de.SECOND, *marks)) for t in times]
+
+    held.kept = {
+        ("B", "main"): of(full, 5),
+        ("B", "recorder_certain"): of(recorder, price),
+    }
+    found = held.matches("B")
+    return found | {"apart_us": [us // de.SECOND for us in found["apart_us"]]}
+
+
+def test_matching_uses_time_apart_one_to_one_and_the_earlier_on_a_tie() -> None:
+    # Either side of a ten-minute slot boundary, 2 s apart.
+    assert match([599], [601]) == {"pairs": 1, "apart_us": [2]}
+    assert match([0], [600]) == {"pairs": 1, "apart_us": [600]}
+    assert match([0], [601]) == {"pairs": 0, "apart_us": []}
+    assert match([0], [0], price=6)["pairs"] == 0
+    # One to one: the second full-view event finds the only partner taken.
+    assert match([100, 101], [100])["pairs"] == 1
+    # Each takes the nearest one still free, in time order.
+    assert match([100, 700], [150, 690]) == {"pairs": 2, "apart_us": [10, 50]}
+    # A tie goes to the earlier one, which leaves 1000 + 300 for the next event.
+    assert match([1000, 1890], [700, 1300]) == {"pairs": 2, "apart_us": [300, 590]}
+
+
+def test_zero_and_few_events_give_words_and_no_ratio() -> None:
+    def result(full: int, certain: int, pairs: int) -> dict[str, Any]:
+        return {
+            "events": {"B": {"main": {"ask": full, "bid": 0}}},
+            "recorder_like": {
+                "B": {
+                    "certain": {"ask": certain, "bid": 0},
+                    "possible": {"ask": certain},
+                }
+            },
+            "matches": {"B": {"pairs": pairs, "apart_us": [0] * pairs}},
+        }
+
+    none = lr.compare([result(0, 0, 0)], "B")
+    assert none["full"] == 0 and none["ratio_certain_to_full"] == "none"
+    assert none["median_seconds_apart"] == "none"
+    few = lr.compare([result(29, 30, 15)], "B")
+    assert few["share_of_full_matched"] == "too few to compare"
+    assert few["share_of_recorder_like_matched"] == "0.500"
+    enough = lr.compare([result(20, 5, 5), result(10, 10, 4)], "B")
+    assert enough["ratio_certain_to_full"] == "0.500"
 
 
 def test_consecutive_equal_trades_are_merged() -> None:
@@ -668,6 +840,33 @@ def test_a_bad_file_stops_the_run(
         process(files)
 
 
+def test_rows_that_were_not_read_stop_the_run(tmp_path: Path) -> None:
+    source = lb.Source(tmp_path / "x", stage0.BOOK, COIN, DAY)
+    source.counts.lines, source.counts.rows = 10, 9
+    with pytest.raises(lb.StageStop, match="STOP 1 .* 9 rows read of 10"):
+        source.finish()
+
+
+def test_a_wrong_checksum_stops_the_run(world: Any, tmp_path: Path) -> None:
+    run, _ = a_run(world, tmp_path / "data")
+    world.md5 = "0" * 32
+    with pytest.raises(lb.StageStop, match="STOP 1 files on BTCUSDT-2026-10-01"):
+        l1.run_stage1(run, CHOICE)
+
+
+def test_impossible_numbers_of_events_stop_the_run(tmp_path: Path) -> None:
+    # One B event on two trades: more than a third of them.
+    steps, trades = refilled()
+    files = write_files(tmp_path, steps, trades)
+    held = ld.Day(
+        *(lb.Source(files[k], k, COIN, DAY) for k in stage0.KINDS), lambda: None
+    )
+    assert held.run().counts["events"]["B"]["main"]["ask"] == 1  # one of three is fine
+    held.files[stage0.TRADES].counts.rows = 2
+    with pytest.raises(lb.StageStop, match="STOP 8 .*detector B events than 1/3"):
+        held.result()
+
+
 def test_too_many_rows_going_back_stop_the_run(tmp_path: Path) -> None:
     steps: list[Step] = [
         (100, opening()),
@@ -696,6 +895,7 @@ class World:
                 self.bodies[(kind, coin)] = gzip.compress(text, mtime=0)
         self.gets: list[str] = []
         self.down = 0
+        self.md5: str | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -711,7 +911,8 @@ class World:
             self.down -= 1
             return httpx.Response(503)
         self.gets.append(url)
-        return httpx.Response(200, stream=httpx.ByteStream(body))
+        headers = {"x-md5": self.md5} if self.md5 else {}
+        return httpx.Response(200, headers=headers, stream=httpx.ByteStream(body))
 
 
 @pytest.fixture
@@ -864,6 +1065,9 @@ def test_a_poor_day_stops_before_anything_is_written(
     monkeypatch.setattr(l1, "ANY_DAY", Decimal("0.5"))
     with pytest.raises(lb.StageStop, match="STOP 4"):
         l1.check_quality(run, day, poor)
+    trades = {"seconds": 10, "seconds_good": 9, "trades": 9, "trades_good": 4}
+    with pytest.raises(lb.StageStop, match="STOP 5 .* good trades 44.44%"):
+        l1.check_quality(run, day, {"integrity": trades})
     accepted = l1.Run(
         tmp_path, COMMIT, run.vendor, print, frozenset({"SOLUSDT-2021-05-01"})
     )
@@ -991,6 +1195,8 @@ def command(tmp_path: Path, **change: Any) -> SimpleNamespace:
         "env_file": tmp_path / ".env",
         "out": tmp_path / "out",
         "stop": False,
+        "self_check": False,
+        "progress": False,
     }
     return SimpleNamespace(**(given | change))
 
@@ -1021,3 +1227,50 @@ def test_the_stop_command_only_leaves_a_request(tmp_path: Path, capsys: Any) -> 
     assert l1.run_command(command(tmp_path, stop=True, checkout=None)) == 0
     assert (tmp_path / "data" / "stage1.stop").is_file()
     assert "stop requested" in capsys.readouterr().out
+
+
+def test_the_self_check_needs_no_yes_and_touches_nothing(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    calls = []
+    monkeypatch.setattr(l1, "check_code", lambda *given: calls.append("code"))
+    monkeypatch.setattr(l1, "check_texts", lambda repo: calls.append("texts"))
+    monkeypatch.setattr(l1, "low_priority", lambda: "below normal")
+    monkeypatch.setattr(l1, "Vendor", lambda: pytest.fail("the vendor is not used"))
+    given = command(tmp_path, self_check=True, run_approval=None, data=None)
+    assert l1.run_command(given) == 0
+    shown = capsys.readouterr().out
+    assert calls == ["code", "texts"] and not (tmp_path / "data").exists()
+    assert "refused to a second holder, released" in shown
+    assert "priority: below normal" in shown and "self-check passed" in shown
+    monkeypatch.setattr(l1, "is_running", lambda lock: False)
+    assert l1.run_command(given) == 2
+    assert "LOCK_FAILED" in capsys.readouterr().err
+
+
+def test_progress_shows_how_far_and_no_count(
+    world: World, tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    given = command(tmp_path, progress=True, checkout=None, run_approval=None)
+    (tmp_path / "data").mkdir()
+    assert l1.run_command(given) == 0
+    assert capsys.readouterr().out == "not running; no coin-day done yet\n"
+    run, _ = a_run(world, tmp_path / "data", 1e6)
+    assert l1.run_stage1(run, CHOICE) is None
+    with long_run.only_one(tmp_path / "data" / "stage1.lock"):
+        assert l1.run_command(given) == 0
+    shown = capsys.readouterr().out
+    assert shown.startswith("running; 2 of 21 coin-days done\nlast finished: ")
+    assert "event" not in shown and str(tmp_path) not in shown
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the system's own nice value")
+def test_the_priority_is_lowered_in_a_process_of_its_own() -> None:
+    source = Path(l1.__file__).resolve().parents[2]
+    code = (
+        f"import sys, os; sys.path.insert(0, {str(source)!r})\n"
+        "from trading_platform_api.research.long_run import low_priority\n"
+        "before = os.nice(0); print(low_priority(), os.nice(0) - before)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.stdout.startswith("nice ") and done.stdout.split()[-1] != "0"

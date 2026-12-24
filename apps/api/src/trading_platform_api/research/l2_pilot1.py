@@ -19,6 +19,7 @@ import hashlib
 import json
 import re
 import shutil
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -53,6 +54,7 @@ from trading_platform_api.research.l2_report import build_report, to_markdown
 from trading_platform_api.research.long_run import (
     StopRequested,
     check_code,
+    is_running,
     low_priority,
     only_one,
     write_whole,
@@ -500,10 +502,65 @@ def add_command(commands: Any) -> None:
         "--out", type=Path, default=Path(f"research-output/{STUDY_ID}")
     )
     command.add_argument(
+        "--self-check",
+        action="store_true",
+        help="check code, texts, lock and priority, and end. Contacts nobody, reads"
+        " no data and needs no approval",
+    )
+    command.add_argument(
+        "--progress",
+        action="store_true",
+        help="show how many coin-days of --commit are done. No counts",
+    )
+    command.add_argument(
         "--stop",
         action="store_true",
         help="ask a run to stop now; its unfinished coin-day is done again later",
     )
+
+
+def self_check(commit: str) -> None:
+    """After the code and text checks: the parts that depend on the system. The lock
+    is tried on a file of its own, so a run is neither needed nor disturbed."""
+    print(f"code: this checkout, clean, at {commit}")
+    print(f"texts: {len(TEXTS)} fixed texts, each as pinned")
+    with tempfile.TemporaryDirectory() as folder:
+        lock = Path(folder) / "self-check.lock"
+        with only_one(lock):
+            if not is_running(lock):
+                raise ReadOnlyError("LOCK_FAILED: a second holder was let in")
+        if is_running(lock):
+            raise ReadOnlyError("LOCK_FAILED: it was not released")
+    print("lock: taken, refused to a second holder, released")
+    print(f"priority: {low_priority()}")
+    peak = peak_memory()
+    print(f"memory reading: {'unavailable' if peak is None else f'{peak // 10**6} MB'}")
+    settled = "none open" if not OPEN_POINTS else f"open: {', '.join(OPEN_POINTS)}"
+    print(f"points asked on #516: {settled}")
+    print("self-check passed. Nothing was downloaded, read or started")
+
+
+def show_progress(root: Path, commit: str, plan: str) -> None:
+    """How far a run is, from file names and dates alone."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ReadOnlyError("--progress needs --commit, the run's full commit")
+    state = "running" if is_running(root / "stage1.lock") else "not running"
+    listing = root / "stage1" / commit / "sizes.json"
+    if not listing.is_file():
+        print(f"{state}; no coin-day done yet")
+        return
+    files = json.loads(listing.read_text("utf-8"))["files"]
+    names = {f"{coin}-{day.isoformat()}" for coin, day in order_of(files, plan)}
+    done = [
+        path
+        for path in (root / "stage1" / commit / "timing").glob("*.json")
+        if path.stem in names
+    ]
+    print(f"{state}; {len(done)} of {len(names)} coin-days done")
+    if done:
+        latest = max(done, key=lambda path: path.stat().st_mtime)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(latest.stat().st_mtime))
+        print(f"last finished: {latest.stem} at {when}")
 
 
 def run_command(args: Any, vendor: Vendor | None = None) -> int:
@@ -530,9 +587,13 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
         print("stop requested: the run ends within a few minutes")
         return 0
 
+    if args.progress:
+        return guarded_plain(
+            lambda: show_progress(folder(), args.commit, args.plan), (args.data,)
+        )
+
     def work() -> None:
         nonlocal outcome
-        root = folder()
         if args.checkout is None:
             raise ReadOnlyError("WRONG_CODE: give the run's own checkout: --checkout")
 
@@ -541,6 +602,10 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
 
         recheck()
         check_texts(args.checkout)
+        if args.self_check:
+            self_check(args.commit)
+            return
+        root = folder()
         if OPEN_POINTS:
             raise ReadOnlyError(
                 f"NOT_SETTLED: {', '.join(OPEN_POINTS)} are asked on #516 and not"
