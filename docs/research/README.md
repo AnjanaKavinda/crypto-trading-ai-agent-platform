@@ -2645,3 +2645,36 @@ The corrected report replaces the first one (issuecomment-8029880979). Results o
 - **Data folder:** `l2-free-pilot-v1` inside `TRADING_PLATFORM_ORDERFLOW_DATA_DIR` (environment or `.env`), or `--data <full path>`. At least 20 GB must stay free.
 - **Exit 0:** within the limits. **Exit 1:** back to the owner before stage 1, because the projection is over 500 GB or 10 days, or a file's format or size is not as documented. **Exit 2:** refused.
 - A stopped run resumes on the same command, with the same code. No account, key or payment is used.
+
+## Free L2 pilot, stage 1 (`l2-free-pilot-v1`, Lane R)
+
+Built from four fixed texts, each pinned by hash in `l2_pilot1.py`: [the approved text](data/l2-free-pilot-v1-prereg.md), clarifications [1](data/l2-free-pilot-v1-clarification-1.md), [2](data/l2-free-pilot-v1-clarification-2.md) and [3](data/l2-free-pilot-v1-clarification-3.md). Counts and labels about measurement only: no price move, ranking, verdict or ledger row. **The run needs its own yes from the owner** (`--run-approval`).
+
+**Its own checkout.** The shared `.venv` is an editable install: Python imports the package from the *normal* checkout, even when the command is started in another folder. `PYTHONPATH` puts the run's own checkout first, and the run refuses if any part of the package came from elsewhere, if the checkout is not at `--commit`, or if a file in it was changed. This is checked again before every coin-day.
+
+```powershell
+# once, from the normal checkout
+$commit = "<the full merge commit>"
+$run = "<full path of a new folder for the run>"
+git worktree add --detach $run $commit
+
+# once on this PC: checks code, texts, lock and priority. Contacts nobody, needs no yes
+$env:PYTHONPATH = "$run\apps\api\src"
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --self-check --checkout $run --commit $commit
+
+# start, and also continue after a stop, a sleep or a power cut
+$env:PYTHONPATH = "$run\apps\api\src"
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 `
+  --checkout $run --commit $commit --env-file .env --run-approval <address of the yes>
+
+# how far it is, and ask it to stop: from a second window
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --progress --commit $commit
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --stop
+```
+
+- **Order:** BTCUSDT 2026-10-01 twice (the files must be the same), ETHUSDT 2026-10-01, then only the timings and the projection. Over 10 days it stops (exit 1). To go on after the owner's choice, add `--owner-choice <address>`, and `--plan quarterly` for January, April, July and October only.
+- **Until every coin-day is done** it prints progress only. Do not open the folder `stage1` in the data folder: the counts and the saved mids are there.
+- **Stopping:** `--stop` or Ctrl+C. The same command goes on; only the coin-day in work is done again. A finished coin-day of the same commit is never repeated.
+- **Guards:** one run at a time (the lock ends with the process), below-normal priority, one raw day on disk, 20 GB kept free. Six hours without the vendor end the run; the same command goes on.
+- **Automatic stops** (clarification 2, section 7) end the run with exit 2 and name the check, the coin-day and its value. After a person has looked at a day that is honestly bad (checks 4 and 5): `--accept-day COIN-YYYY-MM-DD`.
+- **Exit 0:** complete, the report is in `research-output/l2-free-pilot-v1`. **1:** back to the owner. **2:** refused or an automatic stop. **3:** stopped on request.

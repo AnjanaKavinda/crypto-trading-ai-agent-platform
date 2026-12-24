@@ -167,6 +167,12 @@ class NoAnswer(ReadOnlyError):
         self.status = status
 
 
+class NotOffered(ReadOnlyError):
+    def __init__(self, name: str, status: int) -> None:
+        super().__init__(f"NOT_OFFERED: {name}: HTTP {status}")
+        self.status = status
+
+
 @dataclass
 class Vendor:
     """Keyless requests with bounded retries. Messages name the file only."""
@@ -639,7 +645,7 @@ def fetch(vendor: Vendor, tmp: Path, kind: str, coin: str, day: date) -> dict[st
         response = vendor.download(file_url(kind, coin, day), name, target)
         seconds = vendor.clock() - started
         if response.status_code != 200:
-            raise ReadOnlyError(f"NOT_OFFERED: {name}: HTTP {response.status_code}")
+            raise NotOffered(name, response.status_code)
         size = target.stat().st_size
         sha, md5 = digests(target)
         stated, length = stated_md5(response), response.headers.get("content-length")

@@ -35,6 +35,7 @@ from trading_platform_api.research import (
     execution_costs,
     execution_counts,
     l2_pilot0,
+    l2_pilot1,
     orderflow0,
     orderflow0_diagnostics,
     orderflow1,
@@ -632,6 +633,7 @@ def _parser() -> argparse.ArgumentParser:
     execution_counts.add_command(commands)
     execution_costs.add_command(commands)
     l2_pilot0.add_command(commands)
+    l2_pilot1.add_command(commands)
 
     puller = commands.add_parser(
         "recorder-pull",
@@ -961,6 +963,8 @@ def main(argv: list[str] | None = None) -> int:
         return execution_costs.run_command(args)
     if args.command == "l2-pilot-stage0":
         return l2_pilot0.run_command(args)
+    if args.command == "l2-pilot-stage1":
+        return l2_pilot1.run_command(args)
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":
