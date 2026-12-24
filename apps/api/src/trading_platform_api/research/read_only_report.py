@@ -54,8 +54,16 @@ def without_paths(message: str, folders: Sequence[Path | None]) -> str:
 
 def guarded(work: Callable[[str], None], folders: Sequence[Path | None]) -> int:
     """Run ``work`` with the clean code commit. Exit 0: done; 2: refused."""
+    return guarded_plain(
+        lambda: work(provenance.code_commit(provenance.run_git(Path(__file__).parent))),
+        folders,
+    )
+
+
+def guarded_plain(work: Callable[[], None], folders: Sequence[Path | None]) -> int:
+    """The same for work that checks its own code."""
     try:
-        work(provenance.code_commit(provenance.run_git(Path(__file__).parent)))
+        work()
         return 0
     except OSError as exc:
         problem = type(exc).__name__  # its text would name the file's full path

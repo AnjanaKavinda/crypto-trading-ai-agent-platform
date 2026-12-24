@@ -1,0 +1,578 @@
+"""``l2-free-pilot-v1``, stage 1: the counting run over every offered day (#516).
+
+Three fixed texts, each pinned by hash: the approved text (issuecomment-7993440803)
+and clarifications 1 (issuecomment-8030445432) and 2 (issuecomment-8031859485).
+
+The run takes days on the owner's PC. BTCUSDT on 2026-10-01 is processed twice and
+must give the same files; then ETHUSDT on that day; then only the timings and the
+projection are printed, and over 10 days the run stops for the owner. After that BTC
+and ETH go first, then the other coins. Until every coin-day is done, progress is all
+that is printed: no count, on screen or in a log. The mids saved for stage 2 are
+written once and never read.
+
+Information only: no price move, ranking, verdict or ledger row.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from trading_platform_api.research import l2_pilot0 as stage0
+from trading_platform_api.research.l2_book import Source, StageStop
+from trading_platform_api.research.l2_day import FORMAT, process
+from trading_platform_api.research.l2_detect import OPEN_POINTS
+from trading_platform_api.research.l2_pilot0 import (
+    BOOK,
+    COINS,
+    DAYS,
+    KINDS,
+    STUDY_ID,
+    SUBSET_MONTHS,
+    TRADES,
+    Listing,
+    NoAnswer,
+    NotOffered,
+    Status,
+    Vendor,
+    fetch,
+    peak_memory,
+    read_sizes,
+    sized,
+)
+from trading_platform_api.research.l2_report import build_report, to_markdown
+from trading_platform_api.research.long_run import (
+    StopRequested,
+    check_code,
+    low_priority,
+    only_one,
+    write_whole,
+)
+from trading_platform_api.research.orderflow0_rules import Step0Error
+from trading_platform_api.research.orderflow0_sources import (
+    DATA_ENV,
+    FLOOR_BYTES,
+    append_manifest,
+    check_space,
+    data_dir,
+    write_json,
+)
+from trading_platform_api.research.read_only_report import (
+    ReadOnlyError,
+    guarded_plain,
+    write_pair,
+)
+
+REPORT = f"{STUDY_ID}-stage1"
+TEXTS = {
+    stage0.PREREG_PATH: stage0.PREREG_SHA256,
+    Path(
+        "docs/research/data/l2-free-pilot-v1-clarification-1.md"
+    ): "7efec7cb18339e65464453603c9dd143b52884a8d65f1c17d34de79b62676fcf",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-clarification-2.md"
+    ): "cd7a8dfea484966ea0fbc704f9b04899f5a4c2457cbf0d10cc25e9d6dc16ce0a",  # pragma: allowlist secret
+}
+TIMED_DAY = date(2026, 10, 1)
+FIRST_COINS = ("BTCUSDT", "ETHUSDT")
+MAX_DAYS = stage0.MAX_WALL_DAYS
+PLANS = ("all", "quarterly")
+OUTAGE_WAIT, OUTAGE_TRIES = 600, 36  # six hours without the vendor, then stop
+GOOD_DAY = Decimal("0.95")  # check 3
+ANY_DAY = Decimal("0.50")  # checks 4 and 5
+
+CoinDay = tuple[str, date]
+Say = Callable[[str], None]
+
+
+def check_texts(repo: Path) -> None:
+    for path, wanted in TEXTS.items():
+        text = (repo / path).read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha256(text).hexdigest() != wanted:
+            raise ReadOnlyError(f"PROTOCOL_CHANGED: {path.name} is not the fixed text")
+
+
+def check_comment(address: str | None, name: str, why: str) -> str:
+    if not address or not stage0.TERMS_COMMENT.fullmatch(address):
+        raise ReadOnlyError(f"NOT_APPROVED: {name} needs the #516 comment {why}")
+    return address
+
+
+# ---- the plan (clarification 1, B1 and B3) --------------------------------------------
+
+
+@dataclass(frozen=True)
+class CoinPlan:
+    first_day: date | None
+    days: tuple[date, ...]
+    not_offered: tuple[tuple[date, Status], ...]
+
+
+def coin_plan(files: Mapping[str, Mapping[str, Sequence[Any]]]) -> CoinPlan:
+    """From the coin's first day, the earliest with both files. An earlier day with
+    a client error (4xx, not 429) is not offered; every other day is in the plan."""
+
+    def at(kind: str, day: date) -> Sequence[Any]:
+        return files[kind][day.isoformat()]
+
+    first = next((d for d in DAYS if all(sized(at(k, d)) for k in KINDS)), None)
+    gone: list[tuple[date, Status]] = []
+    for day in DAYS:
+        if first is not None and day >= first:
+            break
+        for kind in KINDS:
+            status = at(kind, day)[0]
+            if isinstance(status, int) and 400 <= status < 500 and status != 429:
+                gone.append((day, status))
+                break
+    out = {day for day, _ in gone}
+    return CoinPlan(first, tuple(d for d in DAYS if d not in out), tuple(gone))
+
+
+def order_of(listing: Listing, plan: str) -> list[CoinDay]:
+    """The two timed coin-days, then BTC and ETH, then the other coins."""
+    timed = [(coin, TIMED_DAY) for coin in FIRST_COINS]
+    coins = [*FIRST_COINS, *(coin for coin in COINS if coin not in FIRST_COINS)]
+    rest = [
+        (coin, day)
+        for coin in coins
+        for day in coin_plan(listing[coin]).days
+        if (plan == "all" or day.month in SUBSET_MONTHS) and (coin, day) not in timed
+    ]
+    return [*timed, *rest]
+
+
+# ---- the projection (clarification 1, B2) ---------------------------------------------
+
+
+def project(
+    listing: Listing, plan: str, timings: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """The whole stage from its two timed coin-days, each figure the slower one."""
+
+    def of(timing: Mapping[str, Any], name: str) -> Decimal:
+        return Decimal(str(timing[name]))
+
+    rate = max(of(t, "processing_seconds") / t["uncompressed_bytes"] for t in timings)
+    ratio = max(
+        Decimal(t["uncompressed_bytes"]) / t["compressed_bytes"] for t in timings
+    )
+    fetching = max(of(t, "download_seconds") / t["compressed_bytes"] for t in timings)
+    filler = {kind: max(t["bytes"][kind] for t in timings) for kind in KINDS}
+    rest = order_of(listing, plan)[len(FIRST_COINS) :]
+    size = unsized = 0
+    for coin, day in rest:
+        for kind in KINDS:
+            file = listing[coin][kind][day.isoformat()]
+            unsized += not sized(file)
+            size += file[1] if sized(file) else filler[kind]
+    done = sum(of(t, "processing_seconds") + of(t, "download_seconds") for t in timings)
+    total = (done + size * ratio * rate + size * fetching) / 86_400
+    return {
+        "plan": plan,
+        "coin_days": len(rest) + len(timings),
+        "remaining_compressed_bytes": size,
+        "files_without_a_size": unsized,
+        "processing_seconds_per_uncompressed_gb": f"{rate * 10**9:.1f}",
+        "uncompressed_to_compressed": f"{ratio:.2f}",
+        "download_days": f"{size * fetching / 86_400:.2f}",
+        "processing_days": f"{size * ratio * rate / 86_400:.2f}",
+        "total_days": f"{total:.2f}",
+        "over_10_days": total > MAX_DAYS,
+    }
+
+
+# ---- one coin-day ---------------------------------------------------------------------
+
+
+@dataclass
+class Run:
+    root: Path  # the pilot's data folder
+    commit: str
+    vendor: Vendor
+    say: Say
+    accepted: frozenset[str] = frozenset()  # days a person looked at (checks 4, 5)
+    listing: Listing = field(default_factory=dict)
+
+    @property
+    def folder(self) -> Path:
+        return self.root / "stage1" / self.commit
+
+    @property
+    def stop_file(self) -> Path:
+        return self.root / "stage1.stop"
+
+    def name(self, item: CoinDay) -> str:
+        return f"{item[0]}-{item[1].isoformat()}"
+
+    def path(self, item: CoinDay, part: str) -> Path:
+        return self.folder / part / f"{self.name(item)}.json"
+
+    def done(self, item: CoinDay) -> bool:
+        """The timing file is written last, so it stands for the whole coin-day."""
+        return self.path(item, "timing").is_file()
+
+    def read(self, item: CoinDay, part: str) -> dict[str, Any]:
+        found: dict[str, Any] = json.loads(self.path(item, part).read_text("utf-8"))
+        return found
+
+    def check_stop(self) -> None:
+        if self.stop_file.is_file():
+            raise StopRequested
+
+    def pause(self, seconds: float) -> None:
+        """Wait in short steps, so that a stop is noticed."""
+        while seconds > 0:
+            self.check_stop()
+            step = min(seconds, 10.0)
+            self.vendor.sleep(step)
+            seconds -= step
+
+
+def check_quality(run: Run, item: CoinDay, counts: Mapping[str, Any]) -> None:
+    """Checks 3, 4 and 5: they stop the run before anything is written."""
+    found, name = counts["integrity"], run.name(item)
+    shares = {
+        "good seconds": Decimal(found["seconds_good"]) / found["seconds"],
+        "good trades": Decimal(found["trades_good"]) / max(found["trades"], 1),
+    }
+    best = item[1] == TIMED_DAY and item[0] in FIRST_COINS
+    for number, (what, value) in zip(("4", "5"), shares.items(), strict=True):
+        shown = f"{what} {value * 100:.2f}%"
+        if best and value < GOOD_DAY:
+            raise StageStop("3 the best days must be good", name, shown)
+        if value < ANY_DAY and name not in run.accepted:
+            raise StageStop(f"{number} integrity", name, shown)
+
+
+def compute(
+    run: Run, item: CoinDay, files: Mapping[str, Path], passes: int = 1
+) -> tuple[bytes, bytes, dict[str, Any]]:
+    """The two result files' bytes, and the first pass's own timing."""
+    coin, day = item
+    first: tuple[bytes, bytes, dict[str, Any]] | None = None
+    for _ in range(passes):
+        started = run.vendor.clock()
+        found = process(
+            Source(files[BOOK], BOOK, coin, day),
+            Source(files[TRADES], TRADES, coin, day),
+            run.check_stop,
+        )
+        seconds = round(run.vendor.clock() - started, 2)
+        check_quality(run, item, found.counts)
+        counts = (json.dumps(found.counts, sort_keys=True, indent=1) + "\n").encode()
+        mids = "".join(f"{line}\n" for line in found.mids).encode()
+        if first is None:
+            first = counts, mids, {"processing_seconds": seconds} | found.facts
+        elif first[:2] != (counts, mids):
+            raise StageStop(
+                "2 the same answer twice", run.name(item), "the two passes differ"
+            )
+        else:
+            first[2]["second_pass_seconds"] = seconds
+    assert first is not None
+    return first
+
+
+def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
+    """Download both files, process, write, delete. Nothing is kept of a coin-day
+    that did not finish."""
+    coin, day = item
+    tmp = run.root / "tmp" / "stage1"
+    shutil.rmtree(tmp, ignore_errors=True)  # an unfinished coin-day's raw files
+    tmp.mkdir(parents=True)
+    needed = sum(run.listing[coin][k][day.isoformat()][1] or 0 for k in KINDS)
+    try:
+        check_space(run.root, FLOOR_BYTES + needed)
+        entries: dict[str, dict[str, Any]] = {}
+        try:
+            for kind in KINDS:
+                entries[kind] = fetch(run.vendor, tmp, kind, coin, day)
+        except NotOffered as exc:
+            write_whole(
+                run.path(item, "timing"),
+                (json.dumps({"missing": exc.status}) + "\n").encode(),
+            )
+            return
+        except NoAnswer:
+            raise
+        except ReadOnlyError as exc:
+            raise StageStop("1 files", run.name(item), str(exc)) from None
+        run.check_stop()
+        files = {kind: tmp / entry["file"] for kind, entry in entries.items()}
+        counts, mids, timing = compute(run, item, files, passes)
+        write_whole(run.path(item, "mids"), mids)
+        write_whole(run.path(item, "counts"), counts)
+        for kind, entry in entries.items():
+            append_manifest(
+                run.root,
+                coin,
+                {"stage": 1, "day": day.isoformat(), "kind": kind}
+                | {k: entry[k] for k in ("file", "bytes", "sha256")}
+                | {"rows": timing["rows"][kind], "code_commit": run.commit},
+            )
+        timing |= {
+            "download_seconds": round(
+                sum(e["download_seconds"] for e in entries.values()), 2
+            ),
+            "bytes": {kind: entry["bytes"] for kind, entry in entries.items()},
+            "compressed_bytes": sum(e["bytes"] for e in entries.values()),
+            "process_peak_memory_bytes": peak_memory(),
+            "mids_sha256": hashlib.sha256(mids).hexdigest(),
+            "counts_sha256": hashlib.sha256(counts).hexdigest(),
+        }
+        write_whole(
+            run.path(item, "timing"),
+            (json.dumps(timing, sort_keys=True, indent=1) + "\n").encode(),
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if tmp.exists():
+        raise ReadOnlyError("TEMP_NOT_DELETED: a raw file is still in the tmp folder")
+
+
+def patient(run: Run, work: Callable[[], None]) -> None:
+    """Hours without the network do not end a run of days."""
+    for attempt in range(OUTAGE_TRIES + 1):
+        try:
+            return work()
+        except NoAnswer as exc:
+            if attempt == OUTAGE_TRIES:
+                raise
+            run.say(f"no answer from the vendor ({exc.status}); trying again in 10 min")
+            run.pause(OUTAGE_WAIT)
+
+
+# ---- the run --------------------------------------------------------------------------
+
+
+def clock_text(seconds: float) -> str:
+    whole = int(seconds)
+    return f"{whole // 3600:02d}:{whole % 3600 // 60:02d}:{whole % 60:02d}"
+
+
+@dataclass(frozen=True)
+class Choice:
+    plan: str
+    run_approval: str
+    owner_choice: str | None  # needed for a plan over 10 days, and for the subset
+
+
+def load_listing(run: Run) -> Listing:
+    path = run.folder / "sizes.json"
+    if not path.is_file():
+        run.say("reading the size of every file (headers only)")
+        write_json(path, {"files": read_sizes(run.vendor, run.say)})
+    found: Listing = json.loads(path.read_text("utf-8"))["files"]
+    return found
+
+
+def run_stage1(
+    run: Run, choice: Choice, recheck: Callable[[], None] = lambda: None
+) -> dict[str, Any] | None:
+    """The report, or None when the projection sends it back to the owner."""
+    run.listing = load_listing(run)
+    order = order_of(run.listing, choice.plan)
+    for item in order[: len(FIRST_COINS)]:
+        if not run.done(item):
+            recheck()
+            passes = 2 if item[0] == FIRST_COINS[0] else 1
+            run.say(f"{run.name(item)}: timing this coin-day")
+            patient(run, lambda item=item, n=passes: coin_day(run, item, n))  # type: ignore[misc]
+    timings = [run.read(item, "timing") for item in order[: len(FIRST_COINS)]]
+    if any("missing" in timing for timing in timings):
+        raise ReadOnlyError("NOT_OFFERED: a timed coin-day is not offered")
+    projection = project(run.listing, choice.plan, timings)
+    for item, timing in zip(order, timings, strict=False):
+        run.say(
+            f"{run.name(item)}: download {timing['download_seconds']} s, processing "
+            f"{timing['processing_seconds']} s, "
+            f"{timing['uncompressed_bytes'] / 1e9:.1f} GB uncompressed, peak memory "
+            f"{(timing['process_peak_memory_bytes'] or 0) / 1e6:.0f} MB"
+        )
+    run.say(
+        f"projection for {projection['coin_days']} coin-days: "
+        f"{projection['total_days']} days (download {projection['download_days']}, "
+        f"processing {projection['processing_days']}); the limit is {MAX_DAYS}"
+    )
+    if projection["over_10_days"] and not choice.owner_choice:
+        return None
+    left = [item for item in order if not run.done(item)]
+    if left:
+        run.say(f"{len(order) - len(left)} coin-days done, {len(left)} left")
+    started, finished = run.vendor.clock(), 0
+    remaining = sum(size_of(run, item) for item in left)
+    total = remaining
+    for item in left:
+        run.check_stop()
+        recheck()
+        before = run.vendor.clock()
+        patient(run, lambda item=item: coin_day(run, item))  # type: ignore[misc]
+        finished += 1
+        remaining -= size_of(run, item)
+        spent = run.vendor.clock() - started
+        share_done = total - remaining
+        days = spent * remaining / share_done / 86_400 if share_done else 0.0
+        run.say(
+            f"{run.name(item)}: done in {clock_text(run.vendor.clock() - before)}; "
+            f"{len(left) - finished} left, about {days:.1f} days"
+        )
+    return build_report(
+        [
+            (coin, day, run.read((coin, day), "timing"), load_counts(run, (coin, day)))
+            for coin, day in order
+        ],
+        {coin: coin_plan(run.listing[coin]) for coin in COINS},
+        projection,
+        {
+            "report": REPORT,
+            "study": STUDY_ID,
+            "stage": 1,
+            "format": FORMAT,
+            "texts_sha256": {path.name: sha for path, sha in TEXTS.items()},
+            "terms_comment": f"{stage0.ISSUE}#issuecomment-8028948521",
+            "run_approval": choice.run_approval,
+            "plan": choice.plan,
+            "owner_choice": choice.owner_choice,
+            "accepted_days": sorted(run.accepted),
+            "code_commit": run.commit,
+        },
+    )
+
+
+def size_of(run: Run, item: CoinDay) -> int:
+    files = [run.listing[item[0]][kind][item[1].isoformat()] for kind in KINDS]
+    return sum(file[1] or 0 for file in files)
+
+
+def load_counts(run: Run, item: CoinDay) -> dict[str, Any] | None:
+    path = run.path(item, "counts")
+    if not path.is_file():
+        return None
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != run.read(item, "timing")["counts_sha256"]:
+        raise ReadOnlyError(f"RESULT_CHANGED: {run.name(item)} is not what was written")
+    found: dict[str, Any] = json.loads(data)
+    return found
+
+
+# ---- the command ----------------------------------------------------------------------
+
+
+def add_command(commands: Any) -> None:
+    command = commands.add_parser(
+        "l2-pilot-stage1",
+        help="l2-free-pilot-v1 stage 1 (#516): the counting run over every offered"
+        " day. Takes days; needs its own checkout and the owner's yes to the run.",
+    )
+    command.add_argument("--checkout", type=Path, help="the run's own checkout")
+    command.add_argument("--commit", default="", help="its full 40-character commit")
+    command.add_argument(
+        "--run-approval", help="address of the #516 comment with the owner's yes"
+    )
+    command.add_argument("--plan", choices=PLANS, default="all")
+    command.add_argument(
+        "--owner-choice",
+        help="address of the #516 comment with the owner's choice after the 10-day stop",
+    )
+    command.add_argument(
+        "--accept-day",
+        action="append",
+        default=[],
+        help="COIN-YYYY-MM-DD: a day whose data a person looked at after check 4 or 5",
+    )
+    command.add_argument(
+        "--data",
+        type=Path,
+        help=f"Full path (default: {STUDY_ID} inside {DATA_ENV}, or --env-file)",
+    )
+    command.add_argument("--env-file", type=Path, default=Path(".env"))
+    command.add_argument(
+        "--out", type=Path, default=Path(f"research-output/{STUDY_ID}")
+    )
+    command.add_argument(
+        "--stop",
+        action="store_true",
+        help="ask a run to stop now; its unfinished coin-day is done again later",
+    )
+
+
+def run_command(args: Any, vendor: Vendor | None = None) -> int:
+    """Exit 0: complete, the report is written; 1: over 10 days, back to the owner;
+    2: refused, or an automatic stop; 3: stopped on request."""
+    outcome = 0
+
+    def say(text: str) -> None:
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}", flush=True)
+
+    def folder() -> Path:
+        root = data_dir(args.data, args.env_file)
+        if args.data is None:
+            root = root / STUDY_ID
+            root.mkdir(exist_ok=True)
+        return root
+
+    if args.stop:  # from any checkout: it leaves a request and nothing else
+        try:
+            write_whole(folder() / "stage1.stop", b"stop\n")
+        except (OSError, Step0Error) as exc:
+            print(f"refused (fail closed): {type(exc).__name__}")
+            return 2
+        print("stop requested: the run ends within a few minutes")
+        return 0
+
+    def work() -> None:
+        nonlocal outcome
+        root = folder()
+        if args.checkout is None:
+            raise ReadOnlyError("WRONG_CODE: give the run's own checkout: --checkout")
+
+        def recheck() -> None:
+            check_code(args.checkout, args.commit)
+
+        recheck()
+        check_texts(args.checkout)
+        if OPEN_POINTS:
+            raise ReadOnlyError(
+                f"NOT_SETTLED: {', '.join(OPEN_POINTS)} are asked on #516 and not"
+                " answered; nothing may be counted before they are"
+            )
+        approval = check_comment(args.run_approval, "--run-approval", "with the yes")
+        if args.owner_choice or args.plan != "all":
+            check_comment(args.owner_choice, "--owner-choice", "with the choice")
+        for day in args.accept_day:
+            if not re.fullmatch(r"[A-Z]+-\d{4}-\d{2}-\d{2}", day):
+                raise ReadOnlyError("--accept-day needs COIN-YYYY-MM-DD")
+        run = Run(
+            root, args.commit, vendor or Vendor(), say, frozenset(args.accept_day)
+        )
+        with only_one(root / "stage1.lock"):
+            run.stop_file.unlink(missing_ok=True)
+            say(f"code {args.commit}; priority {low_priority()}")
+            choice = Choice(args.plan, approval, args.owner_choice)
+            try:
+                report = run_stage1(run, choice, recheck)
+            except (StopRequested, KeyboardInterrupt):
+                run.stop_file.unlink(missing_ok=True)
+                say("stopped on request. The same command goes on from here")
+                outcome = 3
+                return
+        if report is None:
+            say("STOP: over 10 days. Back to the owner; no count is shown")
+            outcome = 1
+            return
+        _, text = write_pair(args.out, REPORT, report, to_markdown)
+        print(text)
+        print(f"wrote {REPORT}.json and {REPORT}.md in the output folder")
+
+    code = guarded_plain(work, (args.data, args.out, args.checkout))
+    return outcome if code == 0 else code
