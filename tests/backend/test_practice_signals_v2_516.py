@@ -39,7 +39,10 @@ from trading_platform_api.practice_signals.rules import Bar, Plan, Track
 D = Decimal
 M = timedelta(minutes=1)
 V1, V2 = rules.RULES_VERSION, rules_v2.VERSION
-NOTE = "Target rule chosen for comfort. Not shown to earn more than v1."
+NOTE = (
+    "Experimental: lost money on average in past data. Target rule chosen for"
+    " comfort. Not shown to earn more than v1."
+)
 SHAPE = (
     "A target about 0.4R away needs roughly three wins in four to break even after"
     " costs; rule C won 69.8% in the 2025–2026 test."

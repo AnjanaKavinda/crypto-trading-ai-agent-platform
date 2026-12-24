@@ -28,7 +28,10 @@ from trading_platform_api.practice_signals.rules import Found, Plan
 
 VERSION = "practice-signals-v2"
 TARGET_NAME = "rule_c"
-COMFORT_NOTE = "Target rule chosen for comfort. Not shown to earn more than v1."
+COMFORT_NOTE = (
+    "Experimental: lost money on average in past data. Target rule chosen for"
+    " comfort. Not shown to earn more than v1."
+)
 BREAK_EVEN_NOTE = (
     "A target about 0.4R away needs roughly three wins in four to break even after"
     " costs; rule C won 69.8% in the 2025–2026 test."
