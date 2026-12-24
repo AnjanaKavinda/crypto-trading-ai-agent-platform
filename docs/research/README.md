@@ -2590,3 +2590,18 @@ Stages (`signal-runners --stage ...`; `--data` is the targets study's data folde
 Add `--data`, `--targets-out` and `--out` if the targets study was not run with its default folders. Reports are `signal-runners-<stage>.json` and `.md` in `--out`.
 
 The rules of the forward test (section 6: the start day, when the one test may run, T1 to T3 and the verdict) are functions in the same frozen file, with tests. Not built yet, and to be separate files so the frozen ones are not touched: the reader that downloads and replays the months after the freeze, part 2's three tables, and the rule C figures.
+
+## Seventh design coin (`design-coin`, Lane R)
+
+Rule 6 of `claude-note:statistics-rules-v3` on #516, with the data source approved in `owner-answer:plan-review-approved`: the median daily USDT volume of ADA, AVAX, LINK, LTC, DOT, TRX and BCH (USD-M perpetuals) over 2022-01-01 to 2024-12-31. Not a study: no trial, no ledger row.
+
+- **Input:** Binance's public, keyless monthly 1d archive, 252 small files, each checked against its `.CHECKSUM`, in a new folder of its own. Only the open time and the quote-volume field are read. No price, return, volatility, signal or result is computed or shown.
+- **Valid day:** exactly one row on the daily grid, with a finite quote volume of zero or more (`valid_volume` in `design_coin.py`). Other days are left out and counted, never filled. A coin needs 1,090 valid days of 1,096.
+- **Output:** `design-coin-volume.json` and `.md`: the seven medians, days used, manifest sha256, code commit. It names no pick.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research design-coin --stage fetch
+.venv\Scripts\python -m trading_platform_api.research design-coin --stage measure
+```
+
+Defaults: `--data research-data/design-coin-1d`, `--out research-output/design-coin`. A stopped fetch resumes on the same command. Expected time (estimate): fetch about 5 to 10 minutes (504 small requests), measure a few seconds.
