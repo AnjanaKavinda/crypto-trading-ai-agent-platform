@@ -166,7 +166,7 @@ test("#516 Item 2: off by default; stacked zones (diagonal rule) with hover-only
     assert.equal(await label.evaluate((node) => getComputedStyle(node).display), "none", "labels are hover-only");
     await page.locator("#chart-container .stacked-zone .stacked-zone-edge").last().hover({ force: true });
     assert.notEqual(await label.evaluate((node) => getComputedStyle(node).display), "none", "the label shows on hover");
-    assert.match(await page.locator("#chart-container .stacked-zone .stacked-zone-edge title").last().textContent(), /^Stacked buy imbalance · 3 rows of 1 \(diagonal ≥ 3:1\)[\s\S]*reading aid, not evidence of an edge$/);
+    assert.match(await page.locator("#chart-container .stacked-zone .stacked-zone-edge").last().getAttribute("data-tip"), /^Stacked buy imbalance · 3 rows of 1 \(diagonal ≥ 3:1\)[\s\S]*reading aid, not evidence of an edge$/);
     assert.equal(await shown(page), range, "the zoom is kept when zones turn on");
     assert.equal(await page.locator("#chart-container").evaluate((node) => node.getBoundingClientRect().height), height, "zones never change the chart size");
 

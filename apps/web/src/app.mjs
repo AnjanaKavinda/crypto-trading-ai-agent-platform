@@ -113,13 +113,14 @@ import { plainReading } from "./plain-reading.mjs";
 import { boxOnChart, drawSignalBox } from "./signal-box.mjs";
 import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
 import { chartSignals, practiceApi, PracticeError } from "./practice-signals.mjs";
-import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLabelsClearOfBox, keyLevelsView, loadKeyLevels, presetText, saveKeyLevels } from "./key-levels.mjs";
+import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLabelsClearOfBox, keyLevelsView, loadKeyLevels, placeCloseLabels, presetText, saveKeyLevels } from "./key-levels.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
 import { drawPracticeBoxes } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
 import { labelScale, loadDisplay, saveDisplay } from "./chart-view-settings.mjs";
 import { drawSignalLevels, levelsSignal, signalLevels } from "./signal-levels.mjs";
 import { drawSignalProfile, profileLimits, signalProfile } from "./signal-profile.mjs";
+import { chartTips } from "./chart-tip.mjs";
 import { CHART_VIEW_NOTE, CHART_VIEWS, loadChartView, noteToggles, saveChartView, targetSnapshot, toggleSnapshot, viewFlags, yieldOverlappingLabels } from "./chart-views.mjs";
 
 // #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
@@ -1195,6 +1196,23 @@ function renderMarkersPanel(snapshot, preferences) {
   body.append(detail);
 }
 
+// #516 chart hover: the status texts over the chart's top, in overlay pixels (a practice badge keeps clear of them).
+function legendRects(host) {
+  const origin = host.overlay.getBoundingClientRect();
+  return [...host.legend.querySelectorAll(":scope > :not(.legend-body), .legend-body > *")].map((node) => node.getBoundingClientRect())
+    .filter((r) => r.width > 0 && r.height > 0).map((r) => ({ x: r.left - origin.left, y: r.top - origin.top, width: r.width, height: r.height }));
+}
+// The legend is written after the overlay and wraps with the window: when it now covers a badge, draw the badges again.
+const watchedLegends = new WeakSet();
+function watchLegend(host) {
+  if (watchedLegends.has(host.legend) || typeof ResizeObserver !== "function") return;
+  watchedLegends.add(host.legend);
+  new ResizeObserver(() => {
+    const badges = [...host.overlay.querySelectorAll(".practice-badge-bg")].map((node) => node.getBBox());
+    if (badges.length && legendRects(host).some((a) => badges.some((b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height))) host.redraw();
+  }).observe(host.legend);
+}
+
 function drawingStatusText() {
   const tool = drawingTool(drawingState.tool);
   if (!tool || tool.clicks === 0) return `${tool?.title ?? "Select / pan"} · ${DRAWING_LABEL}.`;
@@ -1828,6 +1846,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const k = main ? labelScale(ctx.display) : 1;
       const fitsRight = (y) => { if (rightLabels.some((taken) => Math.abs(taken - y) < 11 * k)) return false; rightLabels.push(y); return true; };
       let lastPhaseX = -Infinity;
+      // #516 chart hover: key-level names left out above their line get a second try below it (after the loop).
+      const keyPlaced = [];
+      const keyDropped = [];
       // Hint labels and lines end left of the widest titled price-axis tag (e.g. "Mark (research)"), never under it.
       const hintGap = axisTagGap;
       for (const shape of studyShapes) {
@@ -1866,7 +1887,9 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
             hit.append(tip);
             group.append(hit);
           }
-          if (!fitsRight(y - 3)) continue;
+          const keyLevel = Boolean(shape.title);
+          const fits = fitsRight(y - 3);
+          if (!fits && !keyLevel) continue;
           const label = svgNode("text", { x: textRight, y: y - 3, class: `hint-label ${shape.className}`, "text-anchor": "end" });
           const fullText = `${shape.label} ${formatPrice(shape.price)}${shape.suffix ? ` · ${shape.suffix}` : ""}`;
           // #516 chart views (Clean / Standard): a key level's label is a short tag; the full text shows on hover.
@@ -1874,10 +1897,15 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
             label.textContent = `${shape.short} ${formatPrice(shape.price)}`;
             label.classList.add("is-short-tag");
             label.dataset.full = fullText;
-            const tip = svgNode("title", {});
-            tip.textContent = fullText;
-            label.append(tip);
           } else label.textContent = fullText;
+          if (keyLevel) {
+            // The line's own words on its label too.
+            const tip = svgNode("title", {});
+            tip.textContent = shape.title;
+            label.append(tip);
+            (fits ? keyPlaced : keyDropped).push({ line: y, y: y - 3, label });
+            if (!fits) continue;
+          }
           group.append(label);
         } else if (shape.kind === "tag") {
           // #516 Wyckoff hint: a small label under the low (or over the high)
@@ -1909,6 +1937,16 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           const label = svgNode("text", { x: (x1 + x2) / 2, y: y - 3, class: `smc-label ${shape.className}`, "text-anchor": "middle" });
           label.textContent = shape.label;
           group.append(label);
+        }
+      }
+      if (keyDropped.length) {
+        const own = new Set(keyPlaced.map((item) => item.y));
+        const spots = placeCloseLabels(keyPlaced.map(({ line, y }) => ({ line, y })), keyDropped.map((item) => item.line), rightLabels.filter((y) => !own.has(y)), { gap: 11 * k, below: 10 * k, above: 3, bottom: height - 2 });
+        for (const { index, y, move } of spots) {
+          const { label } = keyDropped[index];
+          label.setAttribute("y", String(y));
+          group.append(label);
+          if (move) keyPlaced[move.index].label.setAttribute("y", String(move.y));
         }
       }
       svg.append(group);
@@ -1955,7 +1993,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           return xOfIndex(lo);
         };
         const boxGeometry = { svgNode, clipUrl, priceY: g.priceY, xOfTime, width: g.width, height: g.height, paneHeight: height, plotRight: width - rightStrip, textRight: width - rightStrip - VP_TAG_GAP, spacing: g.spacing, timeframeMs,
-          onOpen: (id) => practice?.open(id) };
+          onOpen: (id) => practice?.open(id), legendRects: legendRects(host) };
         const boxes = drawPracticeBoxes(svg, host.under, practiceShown, boxGeometry);
         // #516 signal levels: at most one signal's (the selected one, else the newest active one on this chart).
         const levelsFor = practice.settings().levels ? levelsSignal(practiceShown, practice.selected?.()) : null;
@@ -1993,7 +2031,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
             const x = g.chart?.timeScale().logicalToCoordinate(whole);
             return x === null || x === undefined || !Number.isFinite(x) ? null : x + (logical - whole) * g.spacing;
           };
-          drawEventMarkers(svg, markers, { svgNode, clipUrl, xOfTime, width, height, tipHost: host.stage, ticks: viewFlagsNow.eventTicks });
+          drawEventMarkers(svg, markers, { svgNode, clipUrl, xOfTime, width, height, ticks: viewFlagsNow.eventTicks });
         }
       }
       // #516 chart views: the overlap rule, after every label of the Single chart is drawn.
@@ -2034,7 +2072,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         }
       } else ctx.layer(geometry);
     }
+    // #516 chart hover: the shared tip box, after everything is drawn.
+    chartTips(host.stage, svg, { width, height });
   });
+  if (main) watchLegend(host);
 
   // The Select tool: a click (not a drag) on a drawing selects it; elsewhere clears the selection.
   if (main) {

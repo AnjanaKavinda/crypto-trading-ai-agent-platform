@@ -327,30 +327,18 @@ export function mountEvents({ document, fetcher = globalThis.fetch, storage = gl
 
 // The markers on the chart overlay: amber (calendar) and blue (Binance)
 // dashed lines with a tag at the time axis; hovering or focusing the tag
-// shows its lines. Only markers inside the plot are drawn.
+// shows its lines (the shared tip box, chart-tip.mjs). Only markers inside the plot are drawn.
 export function drawEventMarkers(svg, markers, g) {
   // #516 chart views: g.ticks (Clean / Standard) draws a small tick at the bottom; the full-height line shows on hover.
   const group = g.svgNode("g", { class: `event-markers${g.ticks ? " is-ticks" : ""}`, "clip-path": g.clipUrl });
   let drawn = 0;
-  g.tipHost.querySelector(".event-tip")?.setAttribute("hidden", "");
-  const tipFor = () => {
-    let tip = g.tipHost.querySelector(".event-tip");
-    if (!tip) {
-      tip = g.tipHost.ownerDocument.createElement("div");
-      tip.className = "event-tip";
-      tip.setAttribute("role", "tooltip");
-      tip.hidden = true;
-      g.tipHost.append(tip);
-    }
-    return tip;
-  };
   for (const marker of markers) {
     const x = g.xOfTime(Date.parse(marker.time));
     if (x === null || !Number.isFinite(x) || x < 0 || x > g.width) continue;
     drawn += 1;
     const item = g.svgNode("g", { class: `event-marker event-marker-${marker.kind}`, "data-event-id": marker.id });
     item.append(g.svgNode("line", { x1: x, x2: x, y1: 0, y2: g.height - 16, class: "event-line" }));
-    const tag = g.svgNode("g", { class: "event-tag", tabindex: "0", role: "img", "aria-label": marker.lines.join(". ") });
+    const tag = g.svgNode("g", { class: "event-tag", tabindex: "0", role: "img", "aria-label": marker.lines.join(". "), "data-tip": marker.lines.join("\n"), "data-tip-kind": marker.kind });
     if (g.ticks) {
       tag.append(g.svgNode("rect", { x: x - 4, y: g.height - 12, width: 8, height: 10, class: "event-tick-hit" }));
       tag.append(g.svgNode("line", { x1: x, x2: x, y1: g.height - 10, y2: g.height - 3, class: "event-tick" }));
@@ -361,23 +349,6 @@ export function drawEventMarkers(svg, markers, g) {
       label.textContent = marker.tag;
       tag.append(label);
     }
-    const show = () => {
-      const tip = tipFor();
-      tip.replaceChildren(...marker.lines.map((line, index) => {
-        const p = g.tipHost.ownerDocument.createElement(index ? "div" : "strong");
-        p.textContent = line;
-        return p;
-      }));
-      tip.dataset.kind = marker.kind;
-      tip.hidden = false;
-      tip.style.left = `${Math.round(Math.min(Math.max(4, x - 140), g.width - 290))}px`;
-      tip.style.top = `${Math.round(g.height - 22)}px`;
-    };
-    const hide = () => { tipFor().hidden = true; };
-    tag.addEventListener("pointerenter", show);
-    tag.addEventListener("pointerleave", hide);
-    tag.addEventListener("focus", show);
-    tag.addEventListener("blur", hide);
     item.append(tag);
     group.append(item);
   }
