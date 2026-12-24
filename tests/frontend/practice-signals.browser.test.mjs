@@ -511,7 +511,7 @@ test("track record: a v1 / v2 switch (default v2, served by default); v2 empty s
   try {
     await page.click("#of-tab-practice");
     await page.waitForSelector('[data-control="practice-record-empty"]');
-    assert.equal(await page.textContent('[data-control="practice-record-v2"]'), "v2 (comfort targets, since 23 Dec)");
+    assert.equal(await page.textContent('[data-control="practice-record-v2"]'), "v2 (experimental, since 23 Dec)");
     assert.equal(await page.textContent('[data-control="practice-record-v1"]'), "v1 (original targets)");
     assert.equal(await page.getAttribute('[data-control="practice-record-v2"]', "aria-pressed"), "true");
     assert.equal(await page.textContent('[data-control="practice-record-empty"]'), "No v2 signals closed yet");
