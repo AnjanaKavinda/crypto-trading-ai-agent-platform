@@ -314,6 +314,8 @@ RECORDER_SSH_KEY=C:/Users/<you>/.ssh/<your key>
 # optional: RECORDER_REMOTE_DIR=/srv/recorder/summaries
 ```
 
+Listing the server's summaries, the pull's first step, stops after **60 s** and is tried **once more** (on 2026-12-22 and 2026-12-24 it hung until the 300 s limit). Each attempt is a line in `pull-log.jsonl` (`list_summaries`, outcome, seconds), with no address, user or path. A retried run also prints one line per attempt. If both attempts fail, the pull fails as before, with the same message, and nothing changes.
+
 Connect once by hand with `ssh` first, so the server is in your `known_hosts`. The pull runs in batch mode with strict host-key checking: an unknown or changed host key fails closed, and no password prompt ever appears. Its output and the daily-check report never print the address, user or key.
 
 ```bash

@@ -1293,6 +1293,19 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _print_list_attempts(attempts: list[dict[str, object]]) -> None:
+    """A retried summaries listing, one line per attempt (no address or path)."""
+    if len(attempts) < 2:
+        return
+    for item in attempts:
+        print(
+            f"Listing the server's summaries: attempt {item['attempt']} of "
+            f"{item['of']}: {item['outcome']} after {item['seconds']} s "
+            f"(limit {item['limit_seconds']} s)",
+            file=sys.stderr,
+        )
+
+
 def run_recorder_pull_command(args: argparse.Namespace) -> int:
     """#699: copy and verify OF5 summaries; the server is never named in output."""
     from trading_platform_api.recorder.pull import (
@@ -1317,11 +1330,14 @@ def run_recorder_pull_command(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    transport = SshTransport(config)
     try:
-        results = pull(SshTransport(config), args.dest or default_dest(args.env_file))
+        results = pull(transport, args.dest or default_dest(args.env_file))
     except PullError as exc:
+        _print_list_attempts(transport.list_attempts)
         print(f"recorder-pull failed (nothing changed): {exc}", file=sys.stderr)
         return 1
+    _print_list_attempts(transport.list_attempts)
     for item in results:
         detail = f" {item['detail']}" if item.get("detail") else ""
         print(f"{item['status']} {item['day']}{detail}")
