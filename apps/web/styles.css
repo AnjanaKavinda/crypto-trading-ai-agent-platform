@@ -1357,8 +1357,8 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .chart-overlay .event-marker-calendar .event-tag text { fill: #fbbf24; }
 .chart-overlay .event-marker-binance .event-tag text { fill: #93c5fd; }
 .chart-overlay .event-markers-note { fill: #fbbf24; font: 10px "JetBrains Mono", ui-monospace, monospace; }
-.event-tip { position: absolute; z-index: 5; width: 280px; transform: translateY(-100%); padding: .45rem .55rem; border-radius: .4rem; border: 1px solid #f59e0b; background: #0b1220; color: #e2e8f0; font: 11px/1.45 "JetBrains Mono", ui-monospace, monospace; pointer-events: none; display: grid; gap: .1rem; }
-.event-tip[data-kind="binance"] { border-color: #60a5fa; }
+.event-tip { position: absolute; z-index: 5; box-sizing: border-box; width: 280px; max-width: calc(100% - 8px); max-height: calc(100% - 8px); overflow: hidden; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; padding: .45rem .55rem; border-radius: .4rem; border: 1px solid #f59e0b; background: #0b1220; color: #e2e8f0; font: 11px/1.45 "JetBrains Mono", ui-monospace, monospace; pointer-events: none; display: grid; gap: .1rem; }
+.event-tip[data-kind="binance"], .event-tip[data-kind="level"] { border-color: #60a5fa; }
 .event-tip[hidden] { display: none; }
 
 /* #516 practice signals (owner-answer:beginner-signals-design): new elements only. */

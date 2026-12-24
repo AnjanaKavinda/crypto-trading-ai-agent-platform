@@ -152,7 +152,7 @@ const profile = (page) => page.evaluate(() => {
     lines: [...(shapes?.querySelectorAll(".signal-profile-line") ?? [])].map((n) => n.getAttribute("class").split(" ").at(-1)),
     zones: [...(shapes?.querySelectorAll(".signal-profile-zone") ?? [])].map((n) => n.getAttribute("class").split(" ").at(-1)),
     texts: labels.map((n) => n.firstChild.textContent),
-    tooltip: group?.querySelector("title")?.textContent ?? "",
+    tooltip: group?.querySelector("[data-tip]")?.dataset.tip ?? "",
     fontSize: labels[0] ? getComputedStyle(labels[0]).fontSize : null,
     covering: rects.filter((r) => guarded.some((g) => hit(r, g))).length,
     overlapping: rects.filter((r, i) => rects.some((o, j) => j !== i && hit(r, o))).length,

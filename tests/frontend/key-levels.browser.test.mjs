@@ -161,7 +161,7 @@ const drawnLevels = (page) => page.evaluate(() => {
     lines: [...svg.querySelectorAll(".smc-overlay line.hint-line.key-level")].map((n) => [n.getAttribute("class").replace("hint-line key-level ", ""), Number(n.getAttribute("x1"))]),
     labels: [...svg.querySelectorAll(".smc-overlay text.hint-label.key-level")].map((n) => n.textContent),
     maxRight: Math.max(0, ...[...svg.querySelectorAll(".smc-overlay text.hint-label.key-level")].map(right)),
-    titles: [...svg.querySelectorAll(".smc-overlay .hint-hit.key-level title")].map((n) => n.textContent),
+    titles: [...svg.querySelectorAll(".smc-overlay .hint-hit.key-level")].map((n) => n.dataset.tip),
     legend: [...document.querySelectorAll("#chart-container .legend-study")].map((n) => n.textContent).find((t) => /Key levels/.test(t)) ?? null,
     menu: document.querySelector("#key-levels-menu")?.hidden === false ? document.querySelector("#key-levels-menu > summary").textContent : null,
   };

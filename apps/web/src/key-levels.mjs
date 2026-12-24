@@ -111,6 +111,27 @@ export function keyLevelsView(body, coin, settings, { firstTime, lastTime, start
   return { shapes, prices, reason: status ? null : item.reason ?? null, leftOut, legend: parts.join(" · ") };
 }
 
+// #516 chart hover: two levels too close for two labels above their lines. `placed`: the
+// key-level labels already drawn above ({ line, y }); `dropped`: the lines left without one;
+// `others`: other right-end label baselines. A dropped name goes below its own line; if the
+// level under it holds that spot, that label moves below and the dropped one goes above.
+// Returns [{ index of dropped, y, move: { index of placed, y } | null }]; no room: left out (hover the line).
+export function placeCloseLabels(placed, dropped, others, { gap, below, above, bottom }) {
+  const spots = placed.map((label) => ({ ...label }));
+  const taken = [...others];
+  const free = (y, except = null) => y <= bottom && ![...spots.filter((spot) => spot !== except).map((spot) => spot.y), ...taken].some((other) => Math.abs(other - y) < gap);
+  const out = [];
+  for (const [index, line] of dropped.entries()) {
+    if (free(line + below)) { taken.push(line + below); out.push({ index, y: line + below, move: null }); continue; }
+    const swap = spots.find((spot) => spot.line >= line && spot.y === spot.line - above && free(line - above, spot) && free(spot.line + below, spot) && spot.line + below - (line - above) >= gap);
+    if (!swap) continue;
+    swap.y = swap.line + below;
+    taken.push(line - above);
+    out.push({ index, y: line - above, move: { index: spots.indexOf(swap), y: swap.y } });
+  }
+  return out;
+}
+
 // #516 polish: key-level labels never sit on the selected signal's box or badge
 // (the signal-levels rule). A label that would overlap them ends before the box
 // instead; if it does not fit there (or would cover a signal-level label) it is
