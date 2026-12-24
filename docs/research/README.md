@@ -2632,8 +2632,11 @@ Build text: `claude-note:execution-counts-and-cost-measure` on #516 (issuecommen
 Approved text: [`data/l2-free-pilot-v1-prereg.md`](data/l2-free-pilot-v1-prereg.md) (hash pinned in `l2_pilot0.py`). A pilot: information only, no verdict, no ledger row. **Only stage 0 is built:** the terms gate, two BTCUSDT days, and a size projection. No detector, event count or price move is computed.
 
 1. **Terms first.** The operator reads Tardis.dev's terms (<https://docs.tardis.dev/legal/terms-of-service>), posts one line on #516 confirming personal research use, and passes that comment's address. Without it the command requests nothing.
-2. **Run.** It reads the size of every first-of-month file of the seven coins from headers only, then downloads BTCUSDT's earliest and latest pilot days, one raw day at a time: sha256, read, manifest line, delete.
-3. **Result.** `research-output/l2-free-pilot-v1/l2-free-pilot-v1-stage0.md` and `.json`: columns, snapshot depth, update gap, sizes, time, memory, and the projection.
+2. **Run.** It reads the status and size of every first-of-month file of the seven coins from headers only, then downloads BTCUSDT's earliest and latest pilot days, one raw day at a time: sha256, read, manifest line, delete.
+3. **Result.** `research-output/l2-free-pilot-v1/l2-free-pilot-v1-stage0.md` and `.json`: columns, the reach of the 1,000 levels nearest the mid at every snapshot, update gap, vendor's delay, grouped trades, sizes, time, memory, and the projection.
+4. **Missing files** (issuecomment-8030261518, section 1). A client error (4xx, not 429) before a coin's first sized file is "not offered": listed, and in no total. Any other file without a size stays in the plan at the size of the larger probe file, and is counted.
+
+The corrected report replaces the first one (issuecomment-8029880979). Results of other code are not reused: a rerun reads every status again and downloads the two probe days again.
 
 ```powershell
 .venv\Scripts\python -m trading_platform_api.research l2-pilot-stage0 --terms-comment <address of the terms comment>
@@ -2641,4 +2644,4 @@ Approved text: [`data/l2-free-pilot-v1-prereg.md`](data/l2-free-pilot-v1-prereg.
 
 - **Data folder:** `l2-free-pilot-v1` inside `TRADING_PLATFORM_ORDERFLOW_DATA_DIR` (environment or `.env`), or `--data <full path>`. At least 20 GB must stay free.
 - **Exit 0:** within the limits. **Exit 1:** back to the owner before stage 1, because the projection is over 500 GB or 10 days, or a file's format or size is not as documented. **Exit 2:** refused.
-- A stopped run resumes on the same command. No account, key or payment is used.
+- A stopped run resumes on the same command, with the same code. No account, key or payment is used.

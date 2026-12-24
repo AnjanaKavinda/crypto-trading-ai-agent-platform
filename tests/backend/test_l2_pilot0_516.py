@@ -91,7 +91,7 @@ class World:
         if request.method == "HEAD":
             size = self.other if body is None else len(body)
             if "XAUUSDT" in url and "/2026/" not in url:
-                return httpx.Response(404)
+                return httpx.Response(400)
             return httpx.Response(200, headers={"content-length": str(size)})
         if body is None:
             return httpx.Response(404)
@@ -173,18 +173,30 @@ def test_stage_0_measures_two_days_and_projects_the_rest(
     opening, second = book["snapshots"]
     assert (opening["bid_levels"], opening["ask_levels"]) == (4, 3)
     # Mid 10,000: bids reach 9,969 (0.31 %), asks 10,021 (0.21 %).
-    assert opening["reach_percent_of_mid"] == {"bid": "0.3100", "ask": "0.2100"}
-    assert not opening["covers_near_book"] and second["bid_levels"] == 1
+    assert opening["reach_of_nearest_1000_percent"] == {
+        "bid": "0.3100",
+        "ask": "0.2100",
+    }
+    assert opening["levels_within_0.25_percent"] == {"bid": 3, "ask": 3}
+    assert opening["covers_near_book"] == "no" and second["bid_levels"] == 1
+    assert second["at"] == "2020-01-01T00:00:05.001000Z"
     assert book["update_gap_ms"]["median"] == "100.000"
     assert book["update_gap_ms"]["largest"] == "4100.000"
     assert not book["median_gap_over_250_ms"] and book["md5_checked"]
     assert trades["sides"] == {"buy": 1, "sell": 2}
-    gold = report["projection"]["all_days"]["per_coin"]["XAUUSDT"]
-    assert (gold["first"], gold["days"], gold["bytes"]) == (
-        "2026-01-01",
-        12,
-        24 * 10**8,
-    )
+    # 72 days before the SYNTHETIC listing answer 400: listed, and in no total.
+    plan = report["projection"]["all_days"]
+    assert (plan["coin_days"], plan["not_offered_coin_days"]) == (6 * 84 + 12, 72)
+    assert plan["files_without_a_stated_size"] == 0
+    assert plan["per_coin"]["XAUUSDT"] == {"days": 12, "bytes": 24 * 10**8}
+    assert plan["check"]["coin_days_difference"] == 516 - 497
+    gold = report["offered"]["XAUUSDT"]
+    assert gold["first_day"] == "2026-01-01" and len(gold["not_offered_days"]) == 72
+    assert gold["statuses"] == {"200": 24, "400": 144}
+    assert report["files"]["XAUUSDT"][l2.BOOK]["2025-12-01"] == [400, None]
+    assert [(f["file"], f["status"], f["bytes"]) for f in report["named_files"]] == [
+        (f"XAUUSDT-{kind}-2026-01-01.csv.gz", 200, 10**8) for kind in l2.KINDS
+    ]
     assert report["projection"]["january_april_july_october"]["coin_days"] == 6 * 28 + 4
 
     data = tmp_path / "data"
@@ -197,6 +209,11 @@ def test_stage_0_measures_two_days_and_projects_the_rest(
     text = (tmp_path / "out" / f"{l2.REPORT}.md").read_text()
     assert TERMS in text and COMMIT in text and "Stop: back to the owner" in text
     assert str(tmp_path) not in text + shown
+    assert "2020-01-01 to 2025-12-01 (72 days)" in text
+    assert "`XAUUSDT-incremental_book_L2-2026-01-01.csv.gz`: status 200" in text
+    assert f"This report replaces {l2.ISSUE}#issuecomment-8029880979" in text
+    assert "182 files for days before a coin existed" in text
+    assert "an assumption, not a measurement" in " ".join(text.split())
     for price in ("9999", "10001", "10000"):  # no price is reported
         assert price not in text
 
@@ -209,7 +226,10 @@ def test_stage_0_measures_two_days_and_projects_the_rest(
 
 def sizes_of(size: int | None) -> dict[str, Any]:
     return {
-        coin: {kind: {d.isoformat(): size for d in l2.DAYS} for kind in l2.KINDS}
+        coin: {
+            kind: {d.isoformat(): [503 if size is None else 200, size] for d in l2.DAYS}
+            for kind in l2.KINDS
+        }
         for coin in l2.COINS
     }
 
@@ -228,7 +248,7 @@ def probe(seconds: float, reading: float, size: int = 10**9) -> dict[str, Any]:
 def verdict(size: int, seconds: float, reading: float) -> list[str]:
     sizes = sizes_of(size)
     for kind in l2.KINDS:
-        sizes["BTCUSDT"][kind][FIRST.isoformat()] = 10**9
+        sizes["BTCUSDT"][kind][FIRST.isoformat()] = [200, 10**9]
     probes = [probe(seconds, reading), probe(0, 0)]
     stop, reasons = l2.outcome(sizes, l2.project(sizes, probes), probes)
     assert stop == bool(reasons)
@@ -253,7 +273,7 @@ def test_a_file_without_a_stated_size_is_taken_as_the_larger_probe_file() -> Non
 
 def test_a_size_other_than_stated_goes_back_to_the_owner() -> None:
     probes = [probe(1, 1), probe(1, 1)]
-    sizes = sizes_of(5)
+    sizes = sizes_of(500)
     reasons = l2.outcome(sizes, l2.project(sizes, probes), probes)[1]
     assert reasons and all("not the size the vendor states" in r for r in reasons)
 
@@ -306,9 +326,196 @@ def test_a_failing_vendor_stops_with_the_files_name_only() -> None:
     url = l2.file_url(l2.BOOK, "BTCUSDT", FIRST)
     world.status[url] = 503
     with pytest.raises(ro.ReadOnlyError) as caught:
-        world.vendor().size(url, l2.file_name(l2.BOOK, "BTCUSDT", FIRST))
-    assert "HTTP 503" in str(caught.value) and "https" not in str(caught.value)
-    assert len(world.asked) == 4
+        world.vendor().download(url, "the-file", Path("unused"))
+    assert "the-file: HTTP 503" in str(caught.value)
+    assert "https" not in str(caught.value) and len(world.asked) == 4
+
+
+# ---- missing files (the review's section 1) ---------------------------------------------
+
+
+def with_status(
+    coin: str, changes: dict[str, tuple[Any, int | None]]
+) -> dict[str, Any]:
+    """SYNTHETIC: every file is 200 and 10**8 bytes, except this coin's changes,
+    given for a day (both files) or for "<data type> <day>"."""
+    listing = sizes_of(10**8)
+    for key, answer in changes.items():
+        kinds = [key.split()[0]] if " " in key else l2.KINDS
+        for kind in kinds:
+            listing[coin][kind][key.split()[-1]] = list(answer)
+    return listing
+
+
+def test_a_client_error_before_the_first_day_leaves_the_plan() -> None:
+    early = [day.isoformat() for day in l2.DAYS[:19]]
+    listing = with_status("DOGEUSDT", {day: (400, None) for day in early})
+    found = l2.offer(listing["DOGEUSDT"])
+    assert found.first_day == l2.DAYS[19] == found.planned[0]
+    assert [day.isoformat() for day in found.not_offered] == early
+    assert found.unsized == ()
+    probes = [probe(1, 1), probe(1, 1)]
+    plan = l2.project(listing, probes)["all_days"]
+    assert (plan["coin_days"], plan["not_offered_coin_days"]) == (588 - 19, 19)
+    assert plan["bytes"] == (588 - 19) * 2 * 10**8
+
+
+@pytest.mark.parametrize(
+    ("day", "status"),
+    [
+        ("2023-05-01", 404),  # a hole after the first day
+        ("2020-01-01", 429),  # before it, but not a client error in the review's sense
+        ("2020-01-01", 503),
+        ("2020-01-01", "ReadTimeout"),
+    ],
+)
+def test_any_other_file_without_a_size_keeps_the_filler(day: str, status: Any) -> None:
+    listing = with_status(
+        "SOLUSDT",
+        {
+            "2020-01-01": (400, None),
+            "2020-02-01": (400, None),
+            day: (status, None),
+        },
+    )
+    found = l2.offer(listing["SOLUSDT"])
+    assert [(k, d.isoformat(), s) for k, d, s, _ in found.unsized] == [
+        (kind, day, status) for kind in l2.KINDS
+    ]
+    assert found.first_day == date(2020, 3, 1)
+    probes = [probe(1, 1), probe(1, 1)]  # the larger probe file: 10**9
+    plan = l2.project(listing, probes)["all_days"]
+    left_out = 1 if day == "2020-01-01" else 2
+    assert plan["coin_days"] == 588 - left_out
+    assert plan["files_without_a_stated_size"] == 2
+    assert plan["bytes"] == (588 - left_out - 1) * 2 * 10**8 + 2 * 10**9
+
+
+def test_the_first_day_needs_both_files() -> None:
+    listing = with_status(
+        "XRPUSDT", {"2020-01-01": (400, None), "trades 2020-02-01": (400, None)}
+    )
+    found = l2.offer(listing["XRPUSDT"])
+    assert found.first_day == date(2020, 3, 1)
+    assert found.not_offered == (FIRST,)
+    # Its book is there, so the missing trades file is a gap, not "not offered".
+    assert [(k, d) for k, d, _, _ in found.unsized] == [(l2.TRADES, date(2020, 2, 1))]
+
+
+def test_an_empty_file_has_no_usable_size() -> None:
+    listing = with_status("BNBUSDT", {f"{l2.BOOK} 2021-01-01": (200, 20)})
+    assert [u[0] for u in l2.offer(listing["BNBUSDT"]).unsized] == [l2.BOOK]
+
+
+def test_a_rate_limit_is_recorded_and_a_dead_vendor_stops_the_run() -> None:
+    world = World()
+    hole = l2.file_url(l2.BOOK, "ETHUSDT", date(2022, 2, 1))
+    world.status[hole] = 429
+    listing = l2.read_sizes(world.vendor())
+    assert listing["ETHUSDT"][l2.BOOK]["2022-02-01"] == [429, None]
+    assert listing["ETHUSDT"][l2.BOOK]["2022-03-01"] == [200, 10**8]
+    dead = World()
+    for day in l2.DAYS:
+        dead.status[l2.file_url(l2.BOOK, "BTCUSDT", day)] = 503
+    with pytest.raises(ro.ReadOnlyError, match="VENDOR_NOT_ANSWERING: 5 files"):
+        l2.read_sizes(dead.vendor())
+
+
+def test_the_factor_at_ten_days_and_the_check() -> None:
+    # 588 coin-days x 2 x 10**8 = 117.6 GB; 0 s to fetch, 500 s a GB to read:
+    # 0.6806 days once, so 10 days are reached at 14.69 times.
+    probes = [probe(0, 500), probe(0, 500)]
+    plan = l2.project(sizes_of(10**8), probes)["all_days"]
+    assert plan["factor_at_10_days"] == "14.6"  # rounded down
+    assert plan["check"] == {
+        "expected_coin_days": 497,
+        "expected_gb": "153.5",
+        "coin_days_difference": 91,
+        "gb_difference": "-35.9",
+    }
+
+
+# ---- near-book coverage (section 3) and file facts (section 6) --------------------------
+
+
+def side(first: Decimal, step: Decimal, count: int) -> dict[bytes, bytes]:
+    return {str(first + step * n).encode(): b"1" for n in range(count)}
+
+
+def snapshot(bids: dict[bytes, bytes], asks: dict[bytes, bytes]) -> dict[str, Any]:
+    return l2.snapshot_figures(0, {b"bid": bids, b"ask": asks})
+
+
+def test_a_stray_far_level_does_not_give_a_yes() -> None:
+    # Mid 10,000, levels 0.01 apart: 1,000 of them reach 0.1099 % a side.
+    tick = Decimal("0.01")
+    bids = side(Decimal(9999), -tick, 1000)
+    asks = side(Decimal(10001), tick, 1000)
+    near = snapshot(bids, asks)
+    assert near["covers_near_book"] == "no"
+    stray = snapshot(bids | {b"100": b"1"}, asks | {b"90000": b"1"})
+    assert stray["bid_levels"] == 1001
+    assert stray["reach_of_nearest_1000_percent"] == {"bid": "0.1099", "ask": "0.1099"}
+    assert stray["levels_within_0.25_percent"] == {"bid": 1000, "ask": 1000}
+    assert stray["covers_near_book"] == "no"
+
+
+def test_coverage_needs_a_thousand_levels_on_both_sides() -> None:
+    wide = Decimal("0.05")  # 1,000 levels reach 0.5095 %
+    bids, asks = side(Decimal(9999), -wide, 1000), side(Decimal(10001), wide, 1000)
+    full = snapshot(bids, asks)
+    assert full["covers_near_book"] == "yes"
+    assert full["levels_within_0.25_percent"] == {"bid": 481, "ask": 481}
+    few = snapshot(side(Decimal(9999), -wide, 5) | {b"100": b"1"}, asks)
+    assert few["bid_levels"] == 6
+    assert few["reach_of_nearest_1000_percent"]["bid"] == "99.0000"
+    assert few["covers_near_book"] == "fewer than 1,000 levels"
+    emptied = snapshot({**bids, b"9999.00": b"0.000"}, asks)
+    assert emptied["bid_levels"] == 999
+    assert snapshot({}, asks)["covers_near_book"] == "no"
+
+
+def test_batches_delays_and_grouped_trades(tmp_path: Path) -> None:
+    at = start(FIRST)
+
+    def line(ms: int, delay: int, fifth: str, side: str, price: str) -> str:
+        t = at + ms * MS
+        return f"binance-futures,BTCUSDT,{t},{t + delay * MS},{fifth},{side},{price},1"
+
+    book = [
+        line(0, 5, "true", "bid", "9999"),
+        line(0, 5, "true", "ask", "10001"),
+        *(line(100, 7, "false", "bid", str(9990 + n)) for n in range(3)),
+        line(130, 40, "false", "ask", "10002"),
+    ]
+    path = tmp_path / "x.csv.gz"
+    path.write_bytes(packed(l2.BOOK, book))
+    found = l2.read_file(path, l2.BOOK, "BTCUSDT", FIRST)
+    assert found["format_differs"] == [] and found["rows"] == 6
+    assert found["delay_ms"] == {"median": "7.000", "p95": "40.000"}
+    assert found["update_gap_ms"]["median"] == "30.000"
+    assert found["rows_per_exchange_time"] == {
+        "exchange_times": 2,
+        "mean": "2.0",
+        "median": 1,
+        "p95": 3,
+        "largest": 3,
+    }
+    trades = [
+        line(0, 2, "1", "buy", "10001"),
+        line(0, 2, "2", "buy", "10001"),  # the same time, side and price
+        line(0, 2, "3", "buy", "10002"),
+        line(0, 2, "4", "sell", "10002"),
+        line(1, 2, "5", "sell", "10002"),
+    ]
+    path.write_bytes(packed(l2.TRADES, trades))
+    found = l2.read_file(path, l2.TRADES, "BTCUSDT", FIRST)
+    assert found["same_time_side_and_price_as_the_trade_before"] == {
+        "count": 1,
+        "of": 4,
+        "percent": "25.000",
+    }
+    assert found["delay_ms"] == {"median": "2.000", "p95": "2.000"}
 
 
 def test_peak_memory_is_in_bytes() -> None:
