@@ -16,7 +16,8 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 let clipCount = 0;
 
 // `g`: { svgNode, clipUrl, priceY(price), xOfTime(ms) -> x|null, plotRight, textRight,
-// spacing, timeframeMs, width, height, paneHeight, onOpen(id) }. `under`: the chart's layer below its canvas.
+// spacing, timeframeMs, width, height, paneHeight, onOpen(id), legendRects }.
+// `legendRects`: the status texts over the chart's top; a badge under one moves below it. `under`: the chart's layer below its canvas.
 export function drawPracticeBoxes(svg, under, signals, g) {
   // The under layer: an SVG of the overlay's size, clipped to the price pane.
   const below = svg.ownerDocument.createElementNS(SVG_NS, "svg");
@@ -86,6 +87,20 @@ export function drawPracticeBoxes(svg, under, signals, g) {
     const bx = Math.max(2, Math.min(x1, g.textRight - badgeWidth - 2));
     let by = Math.max(2, top - 22);
     while (badges.some((b) => bx < b.x + b.w && bx + badgeWidth > b.x && by < b.y + 18 && by + 18 > b.y)) by += 20;
+    // #516 chart hover: the status text at the top never covers the badge (nor the badge its box's own texts then).
+    const covering = (yy) => (g.legendRects ?? []).find((r) => bx < r.x + r.width && bx + badgeWidth > r.x && yy < r.y + r.height && yy + 18 > r.y);
+    if (covering(by)) {
+      const own = [...texts.children].map((node) => ({ x: Number(node.getAttribute("x")), y: Number(node.getAttribute("y")) - 11, w: node.textContent.length * CHAR, h: 14 }));
+      const blocker = (yy) => {
+        const legend = covering(yy);
+        if (legend) return legend.y + legend.height;
+        const other = [...badges.map((b) => ({ ...b, h: 18 })), ...own].find((b) => bx < b.x + b.w && bx + badgeWidth > b.x && yy < b.y + b.h && yy + 18 > b.y);
+        return other ? other.y + other.h : null;
+      };
+      let moved = by;
+      for (let end = blocker(moved); end !== null; end = blocker(moved)) moved = end + 2;
+      if (moved + 18 <= g.paneHeight) by = moved;
+    }
     badges.push({ x: bx, y: by, w: badgeWidth });
     const badge = g.svgNode("g", { class: `practice-badge${active ? "" : " is-closed"}`, "data-signal-id": signal.signal_id, role: "button", tabindex: "0", "aria-label": `Open practice signal ${signal.setup} ${signal.side} ${signal.coin} ${signal.timeframe}` });
     const title = g.svgNode("title");

@@ -136,6 +136,14 @@ test("chip, Events card, markers with the recorded reaction on hover, toggle, re
     await tip.waitFor();
     assert.match(await tip.innerText(), /Producer Price Index \(PPI\)\nTue 15 Dec 19:00 Colombo \(13:30 UTC\)\nsource: https:\/\/www\.bls\.gov\/[\s\S]*Recorded reaction \(BTCUSDT, measured on BTCUSDT perpetual\)\n\+5m return 0\.00% · range 2\.00%/);
     if (process.env.UI_SCREENSHOT_DIR) await page.locator("#charts-workspace").screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/events-desk-SYNTHETIC.png` });
+    // #516 chart hover: a long URL wraps inside the box (SYNTHETIC address).
+    await page.mouse.move(5, 5);
+    await page.waitForFunction(() => document.querySelector("#chart-container .event-tip").hidden);
+    await markers.locator("g.event-tag").first().evaluate((node) => { node.dataset.tip = `SYNTHETIC notice\nhttps://www.binance.com/en/support/announcement/${"synthetic-".repeat(12)}`; });
+    await markers.locator("g.event-tag").first().hover();
+    await page.waitForFunction(() => /SYNTHETIC notice/.test(document.querySelector("#chart-container .event-tip:not([hidden])")?.textContent ?? ""));
+    const fit = await tip.evaluate((node) => ({ scroll: node.scrollWidth, client: node.clientWidth }));
+    assert.ok(fit.scroll <= fit.client, JSON.stringify(fit));
     await page.mouse.move(5, 5);
     await page.locator("#event-markers-toggle").click();
     await page.waitForFunction(() => !document.querySelector("#chart-container g.event-markers"));

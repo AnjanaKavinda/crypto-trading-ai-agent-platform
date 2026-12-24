@@ -242,7 +242,7 @@ test("practice boxes: zones under the canvas, texts at the left and out of the a
         anchors: [...c.querySelectorAll(".practice-box-texts text")].map((n) => n.getAttribute("text-anchor")),
         plotWidth: plot.width,
         badges: [...c.querySelectorAll(".practice-badge-text")].map((n) => n.textContent),
-        titles: [...c.querySelectorAll(".practice-badge title")].map((n) => n.textContent),
+        titles: [...c.querySelectorAll(".practice-badge")].map((n) => n.dataset.tip),
       };
     });
     assert.equal(drawn.under, 2, "both boxes' zones are drawn under the chart canvas");

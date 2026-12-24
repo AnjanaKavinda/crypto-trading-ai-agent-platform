@@ -141,10 +141,12 @@ const PRICES = { prior_day_high: "128.5", prior_day_low: "121.2", prior_day_poc:
 function keyBody(mode) {
   const level = (name, price) => ({ name, group: name.replace(/_(high|low|poc|vah|val)$/, ""), label: `SYNTHETIC ${name}`, calculation: `SYNTHETIC calculation of ${name}.`,
     period: { start: iso(TODAY - DAY), end: iso(TODAY) }, price, used_by: usedBy(name), inputs_sha256: "0".repeat(64) });
-  const current = mode === "current";
+  const current = mode === "current" || mode === "close";
+  // SYNTHETIC "close": the prior-week high just under the prior-day high.
+  const prices = mode === "close" ? { ...PRICES, prior_week_high: "128.3" } : PRICES;
   return { notice: NOTICE, authority: AUTHORITY, label: "Key levels (signal engine)", note: "SYNTHETIC note.", rules_version: "practice-signals-v1", as_of: iso(TODAY + 3 * H),
     items: [{ coin: "BTCUSDT", status: current ? "CURRENT" : "UNAVAILABLE", reason: current ? null : "STALE: SYNTHETIC computed before the current UTC day",
-      levels: current ? Object.entries(PRICES).map(([name, price]) => level(name, price)) : [],
+      levels: current ? Object.entries(prices).map(([name, price]) => level(name, price)) : [],
       left_out: current ? [{ ...level("prior_week_val"), reason: "MISSING_DATA: SYNTHETIC week gap" }] : [],
       today_forming: current ? { label: "still forming", used_by_signals: false, status: "FORMING", reason: null, as_of: iso(TODAY + 3 * H),
         levels: [["today_high", "126.9"], ["today_low", "123.3"], ["today_poc", "124.4"]].map(([name, price]) => ({ name, group: "today_forming", label: `SYNTHETIC ${name}`, calculation: "SYNTHETIC today.", period: { start: iso(TODAY), end: iso(TODAY + 3 * H) }, price })) }
@@ -160,7 +162,7 @@ const drawnLevels = (page) => page.evaluate(() => {
     lines: [...svg.querySelectorAll(".smc-overlay line.hint-line.key-level")].map((n) => [n.getAttribute("class").replace("hint-line key-level ", ""), Number(n.getAttribute("x1"))]),
     labels: [...svg.querySelectorAll(".smc-overlay text.hint-label.key-level")].map((n) => n.textContent),
     maxRight: Math.max(0, ...[...svg.querySelectorAll(".smc-overlay text.hint-label.key-level")].map(right)),
-    titles: [...svg.querySelectorAll(".smc-overlay .hint-hit.key-level title")].map((n) => n.textContent),
+    titles: [...svg.querySelectorAll(".smc-overlay .hint-hit.key-level")].map((n) => n.dataset.tip),
     legend: [...document.querySelectorAll("#chart-container .legend-study")].map((n) => n.textContent).find((t) => /Key levels/.test(t)) ?? null,
     menu: document.querySelector("#key-levels-menu")?.hidden === false ? document.querySelector("#key-levels-menu > summary").textContent : null,
   };
@@ -176,7 +178,7 @@ const viewState = (page) => page.evaluate(() => ({
   markers: localStorage.getItem("spot-research.event-markers.v1"),
 }));
 const keyLabels = (page) => page.evaluate(() => [...document.querySelectorAll("#chart-container .smc-overlay text.hint-label.key-level")]
-  .map((n) => ({ text: n.childNodes[0]?.textContent ?? n.textContent, short: n.classList.contains("is-short-tag"), full: n.dataset.full ?? null, title: n.querySelector("title")?.textContent ?? null })));
+  .map((n) => ({ text: n.childNodes[0]?.textContent ?? n.textContent, short: n.classList.contains("is-short-tag"), full: n.dataset.full ?? null, tip: n.dataset.tip ?? null })));
 const waitView = (page, view) => page.waitForFunction((want) => document.querySelector(`[data-control="chart-view-${want.toLowerCase()}"]`)?.getAttribute("aria-pressed") === "true", view);
 // SYNTHETIC "today": EMA 20 and key levels on (Pro), boxes off.
 const TODAY_PREFS = PRO(["ema-20", "key-levels"]);
@@ -226,7 +228,7 @@ test("chart view: Clean and Standard set the existing toggles; short key-level t
     assert.ok(pdh.short);
     assert.match(pdh.text, /^PDH 128\.50?$/);
     assert.match(pdh.full, /^PDH prior-day high 128\.50? · trigger · target$/);
-    assert.equal(pdh.title, pdh.full, "full text on hover");
+    assert.match(pdh.tip, /^PDH — SYNTHETIC prior_day_high 128\.5 \(trigger · target\)\nSYNTHETIC calculation of prior_day_high\.\nUTC period: /, "the line's full text on hover");
     // Clean: price only on the right axis (the Mark line keeps no tag).
     let model = await page.evaluate(() => { const m = document.querySelector("#chart-container").chartModel; return { overlays: m.overlays.map((o) => [o.className, o.axisTitle]), lines: m.priceLines.map((l) => l.axisLabel) }; });
     assert.ok(model.overlays.length > 0 && model.overlays.every(([, title]) => title === null), JSON.stringify(model));
@@ -239,7 +241,7 @@ test("chart view: Clean and Standard set the existing toggles; short key-level t
     assert.equal(state.keyLevels.preset, "All");
     await page.waitForFunction(() => [...document.querySelectorAll("#chart-container .smc-overlay text.hint-label.key-level")].length > 4);
     labels = await keyLabels(page);
-    assert.ok(labels.every((l) => l.short && l.title && l.full), JSON.stringify(labels));
+    assert.ok(labels.every((l) => l.short && l.tip && l.full), JSON.stringify(labels));
     model = await page.evaluate(() => { const m = document.querySelector("#chart-container").chartModel; return { overlays: m.overlays.map((o) => [o.className, o.axisTitle]), lines: m.priceLines.map((l) => [l.title, l.axisLabel]) }; });
     // Standard: price and VWAP on the right axis; the profile's POC / VAH / VAL lines keep no axis label.
     for (const [className, title] of model.overlays) assert.equal(Boolean(title), className.includes("vwap"), `${className}: ${title}`);
@@ -407,6 +409,123 @@ test("footprint style: a first load saves the full toggle set as Full (not the f
     assert.equal(state.stored.view, "Clean");
     assert.deepEqual(state.preferences.visible, ["key-levels"]);
     assert.equal(state.preferences.chartStyle, "footprint", "the chart style is not a view toggle");
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
+  }
+});
+
+// ---- #516 chart hover text: one tip box ----
+const tipState = (page) => page.evaluate(() => {
+  const tip = document.querySelector("#chart-container .event-tip");
+  if (!tip || tip.hidden) return null;
+  const c = document.querySelector("#chart-container .chart-stage").getBoundingClientRect();
+  const b = tip.getBoundingClientRect();
+  return { text: tip.innerText, lines: tip.children.length, inside: b.left >= c.left && b.right <= c.right && b.top >= c.top && b.bottom <= c.bottom, wraps: tip.scrollWidth <= tip.clientWidth, pointer: getComputedStyle(tip).pointerEvents };
+});
+const waitTip = (page, shown = true) => page.waitForFunction((want) => { const tip = document.querySelector("#chart-container .event-tip"); return Boolean(tip && !tip.hidden) === want; }, shown);
+const LEVEL = (name) => `#chart-container .key-level-${name}`;
+// The middle (or the right end) of an overlay item, in page pixels.
+const pointOf = (page, selector, end = false) => page.locator(selector).first().evaluate((n, e) => { const b = n.getBoundingClientRect(); return [n.localName === "line" ? b.right - 200 : e ? b.right - 3 : b.left + b.width / 4, b.top + b.height / 2]; }, end);
+
+test("chart hover: a level's line and tag open the same full text in our box, inside the chart; it hides on leave, works on focus, and no browser tooltip is left", async () => {
+  const { page, errors, writes } = await openDesk({ preferences: TODAY_PREFS });
+  try {
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container text.key-level").length > 0);
+    for (const view of ["clean", "standard", "full"]) {
+      await page.click(`[data-control="chart-view-${view}"]`);
+      await waitView(page, view);
+      await page.waitForSelector(LEVEL("prior_day.key-level-high"), { state: "attached" });
+      await page.mouse.move(...await pointOf(page, `${LEVEL("prior_day.key-level-high")}.hint-hit`));
+      await waitTip(page);
+      const line = await tipState(page);
+      assert.match(line.text, /^PDH — SYNTHETIC prior_day_high 128\.5 \(trigger · target\)\nSYNTHETIC calculation/, view);
+      assert.ok(line.lines >= 4 && line.inside && line.wraps && line.pointer === "none", `${view} ${JSON.stringify(line)}`);
+      await page.mouse.move(5, 5);
+      await waitTip(page, false);
+      await page.mouse.move(...await pointOf(page, `#chart-container text.key-level-prior_day.key-level-high`, true));
+      await waitTip(page);
+      const tag = await tipState(page);
+      assert.equal(tag.text, line.text, `${view}: the same text`);
+      assert.ok(tag.inside, `${view}: near the right edge`);
+      await page.mouse.move(5, 5);
+      await waitTip(page, false);
+    }
+    assert.equal(await page.locator("#chart-container .hint-hit title, #chart-container text.key-level title").count(), 0, "no second tooltip");
+    const line = page.locator(`${LEVEL("prior_day.key-level-low")}.hint-hit`);
+    assert.match(await line.getAttribute("aria-label"), /^PDL — /);
+    // Keyboard: focus opens it, blur closes it.
+    await page.keyboard.press("Tab");
+    await line.focus();
+    await waitTip(page);
+    assert.match((await tipState(page)).text, /^PDL — /);
+    await line.blur();
+    await waitTip(page, false);
+    // The box never takes the mouse: a drag starts under it and hides it.
+    await page.mouse.move(...await pointOf(page, `${LEVEL("prior_day.key-level-high")}.hint-hit`));
+    await waitTip(page);
+    await page.mouse.down();
+    await waitTip(page, false);
+    await page.mouse.up();
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("chart hover: two very close levels keep both names, one above and one below its line", async () => {
+  const { page, errors } = await openDesk({ preferences: TODAY_PREFS, levels: "close" });
+  try {
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container text.key-level").length > 0);
+    await page.click('[data-control="chart-view-clean"]');
+    await waitView(page, "Clean");
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container text.key-level.is-short-tag").length >= 3);
+    const at = await page.evaluate(() => Object.fromEntries(["day", "week"].map((g) => {
+      const get = (s) => document.querySelector(`#chart-container ${s}.key-level-prior_${g}.key-level-high`);
+      return [g, { name: get("text")?.childNodes[0].textContent, y: Number(get("text")?.getAttribute("y")), line: Number(get(".hint-hit").getAttribute("y1")) }];
+    })));
+    assert.match(at.day.name, /^PDH 128\.5/);
+    assert.match(at.week.name, /^PWH 128\.3/);
+    assert.ok(at.week.line - at.day.line < 11, "SYNTHETIC levels closer than one label");
+    assert.ok(at.day.y < at.day.line && at.week.y > at.week.line && at.week.y - at.day.y >= 11, JSON.stringify(at));
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("chart hover: the status text never covers a practice badge near the top; badge and ENTRY / STOP / TARGET tips; the badge still opens its signal", async () => {
+  const { page, errors, writes } = await openDesk({ width: 1480, practice: { boxes: true, levels: true, profile: false }, preferences: PRO(["ema-20", "ema-50", "bollinger-bands-20", "vwap", "key-levels", "volume-profile"]) });
+  try {
+    await page.waitForSelector("#chart-container .practice-badge");
+    const layout = () => page.evaluate(() => {
+      const c = document.querySelector("#chart-container");
+      const badge = c.querySelector(".practice-badge rect").getBoundingClientRect();
+      const texts = [...c.querySelectorAll(".html-legend > :not(.legend-body), .legend-body > *")].map((n) => n.getBoundingClientRect()).filter((r) => r.width);
+      const zone = c.querySelector(".practice-box-target-zone").getBoundingClientRect();
+      const covers = (b) => texts.some((t) => t.left < b.right && b.left < t.right && t.top < b.bottom && b.top < t.bottom);
+      const old = Math.max(c.querySelector(".chart-overlay").getBoundingClientRect().top + 2, zone.top - 22);
+      return { covered: covers(badge), wouldBe: covers({ left: badge.left, right: badge.right, top: old, bottom: old + 18 }) };
+    });
+    await page.waitForFunction(() => document.querySelector("#chart-container .legend-body > *"));
+    await page.waitForTimeout(300);
+    assert.deepEqual(await layout(), { covered: false, wouldBe: true });
+    await page.mouse.move(...await pointOf(page, "#chart-container .practice-badge"));
+    await waitTip(page);
+    assert.match((await tipState(page)).text, /entry 129\.4 · stop 126\.4 · target 140/);
+    for (const role of ["target", "entry", "stop"]) {
+      await page.mouse.move(5, 5);
+      await waitTip(page, false);
+      await page.mouse.move(...await pointOf(page, `#chart-container text.signal-level-label.signal-level-${role}`));
+      await waitTip(page);
+      const tip = await tipState(page);
+      assert.ok(tip.text.startsWith(role.toUpperCase()) && /not a forecast$/.test(tip.text) && tip.inside && tip.wraps, JSON.stringify(tip));
+    }
+    await page.mouse.move(5, 5);
+    await page.click("#chart-container .practice-badge");
+    await page.waitForSelector(".ps-detail .ps-title");
     assert.deepEqual(errors, []);
     assert.deepEqual(writes, []);
   } finally {

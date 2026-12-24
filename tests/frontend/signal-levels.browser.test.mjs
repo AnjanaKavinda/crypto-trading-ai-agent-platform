@@ -139,7 +139,7 @@ const levels = (page) => page.evaluate(() => {
     groups: overlay.querySelectorAll(".signal-levels").length,
     lines: [...c.querySelectorAll(".chart-under .signal-levels-lines line")].map((n) => n.getAttribute("class").replace("signal-level-line signal-level-", "")),
     labels: [...(group?.querySelectorAll("text.signal-level-label") ?? [])].map((n) => n.firstChild.textContent),
-    titles: [...(group?.querySelectorAll("text.signal-level-label title") ?? [])].map((n) => n.textContent),
+    titles: [...(group?.querySelectorAll("text.signal-level-label") ?? [])].map((n) => n.dataset.tip),
     anchors: [...(group?.querySelectorAll("text.signal-level-label") ?? [])].map((n) => n.getAttribute("text-anchor")),
     labelRight: Math.max(0, ...[...(group?.querySelectorAll("text.signal-level-label") ?? [])].map(right)),
     ticks: [...(group?.querySelectorAll("text.signal-level-tick-label") ?? [])].map((n) => n.textContent),

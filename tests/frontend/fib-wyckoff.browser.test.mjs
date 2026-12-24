@@ -140,7 +140,7 @@ const hints = async (page) => {
     labelYs: all("text.auto-fib-level, text.auto-fib-zone").map((node) => Number(node.getAttribute("y"))),
     zone: all("rect.auto-fib-zone").length,
     zoneLabel: all("text.auto-fib-zone").map((node) => node.textContent),
-    tags: all(".wyckoff-tag").map((node) => [node.dataset.hint, node.querySelector("title").textContent]),
+    tags: all(".wyckoff-tag").map((node) => [node.dataset.hint, node.dataset.tip]),
     range: all("rect.wyckoff-range").length,
     rangeLabel: all("text.wyckoff-range").map((node) => node.textContent),
     phases: all("text.wyckoff-phase").map((node) => node.textContent),
