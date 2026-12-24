@@ -16,6 +16,12 @@ optional ``RECORDER_REMOTE_DIR``). They are never written to a file, a report
 or a message: errors name "the server" and redact those values. SSH runs in
 batch mode with strict host-key checking, so an unknown host fails closed.
 
+Listing the server's summaries (the first step) has its own 60 s limit and
+one automatic retry (#516: on 2026-12-22 and 2026-12-24 that ``ssh`` call hung
+until the 300 s limit). Each attempt is logged to ``pull-log.jsonl`` with its
+outcome and duration only: no address, user or path. When both attempts fail,
+the pull fails as before, with the same message.
+
 Copied data is labelled "recorded (OF5) — not evidence".
 """
 
@@ -28,8 +34,10 @@ import posixpath
 import shlex
 import shutil
 import subprocess
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -52,11 +60,19 @@ KEYS = (
     "RECORDER_REMOTE_DIR",
 )
 TIMEOUT_SECONDS = 300
+# Listing the summaries: a shorter limit and one retry (#516, hung ssh calls).
+LIST_TIMEOUT_SECONDS = 60
+LIST_ATTEMPTS = 2
 PULL_LOG = "pull-log.jsonl"
 
 
 class PullError(RuntimeError):
     """The server could not be reached or listed; nothing is changed."""
+
+    def __init__(self, message: str, kind: str = "") -> None:
+        super().__init__(message)
+        # What failed, without any detail text: an exception name or "exit N".
+        self.kind = kind
 
 
 @dataclass(frozen=True)
@@ -141,22 +157,40 @@ class Transport(Protocol):
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
 
-def _run(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+def _run(
+    command: Sequence[str], timeout: float = TIMEOUT_SECONDS
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         list(command),
         capture_output=True,
         text=True,
-        timeout=TIMEOUT_SECONDS,
+        timeout=timeout,
         check=False,
     )
+
+
+def _run_listing(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    return _run(command, timeout=LIST_TIMEOUT_SECONDS)
 
 
 class SshTransport:
     """``ssh``/``scp`` with the owner's key; batch mode, strict host keys."""
 
-    def __init__(self, config: PullConfig, runner: Runner = _run) -> None:
+    def __init__(
+        self,
+        config: PullConfig,
+        runner: Runner = _run,
+        list_runner: Runner | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.config = config
         self.runner = runner
+        # The summaries listing runs with the shorter limit; a runner given
+        # for tests is used for it too unless a list runner is given.
+        self.list_runner = list_runner or (_run_listing if runner is _run else runner)
+        self.clock = clock
+        # One entry per listing attempt: outcome and seconds, nothing else.
+        self.list_attempts: list[dict[str, Any]] = []
 
     def _options(self) -> list[str]:
         return [
@@ -170,30 +204,56 @@ class SshTransport:
             "ConnectTimeout=20",
         ]
 
-    def _call(self, command: list[str], what: str) -> str:
+    def _call(self, command: list[str], what: str, runner: Runner | None = None) -> str:
         try:
-            done = self.runner(command)
+            done = (runner or self.runner)(command)
         except (OSError, subprocess.SubprocessError) as exc:
-            raise PullError(f"{what} failed: {type(exc).__name__}") from None
+            name = type(exc).__name__
+            raise PullError(f"{what} failed: {name}", name) from None
         if done.returncode != 0:
             lines = (done.stderr or "").strip().splitlines()
             detail = self.config.redact(lines[-1]) if lines else ""
             raise PullError(
-                f"{what} failed (exit {done.returncode}) {detail[:200]}".strip()
+                f"{what} failed (exit {done.returncode}) {detail[:200]}".strip(),
+                f"exit {done.returncode}",
             )
         return done.stdout
 
     def list_days(self) -> list[str]:
         target = f"{self.config.user}@{self.config.host}"
-        output = self._call(
-            [
-                "ssh",
-                *self._options(),
-                target,
-                f"ls -1 {shlex.quote(self.config.remote_dir)}",
-            ],
-            "Listing the server's summaries",
-        )
+        command = [
+            "ssh",
+            *self._options(),
+            target,
+            f"ls -1 {shlex.quote(self.config.remote_dir)}",
+        ]
+        self.list_attempts = []
+        output = ""
+        for attempt in range(1, LIST_ATTEMPTS + 1):
+            started = self.clock()
+            outcome = "OK"
+            try:
+                output = self._call(
+                    command, "Listing the server's summaries", self.list_runner
+                )
+            except PullError as exc:
+                outcome = exc.kind or "FAILED"
+                if attempt == LIST_ATTEMPTS:
+                    raise
+            finally:
+                self.list_attempts.append(
+                    {
+                        "event": "list_summaries",
+                        "attempt": attempt,
+                        "of": LIST_ATTEMPTS,
+                        "outcome": outcome,
+                        "seconds": f"{self.clock() - started:.1f}",
+                        "limit_seconds": LIST_TIMEOUT_SECONDS,
+                        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                    }
+                )
+            if outcome == "OK":
+                break
         return sorted(
             n.strip() for n in output.splitlines() if DAY.fullmatch(n.strip())
         )
@@ -275,7 +335,15 @@ def pull(
     """Copy and verify every server day not yet held verified; one result per day."""
     dest.mkdir(parents=True, exist_ok=True)
     known = allowed()  # the recorder allow-list (#516): no other symbol is pulled
-    wanted = transport.list_days() if days is None else list(days)
+    if days is None:
+        try:
+            wanted = transport.list_days()
+        finally:
+            # Each listing attempt (outcome and seconds only), also on failure.
+            for entry in getattr(transport, "list_attempts", None) or []:
+                _log(dest, entry)
+    else:
+        wanted = list(days)
     results: list[dict[str, Any]] = []
     for day in wanted:
         if not DAY.fullmatch(day):
