@@ -152,6 +152,8 @@ def test_stage_0_measures_two_days_and_projects_the_rest(
     tmp_path: Path, monkeypatch: Any, capsys: Any
 ) -> None:
     monkeypatch.setattr(ro.provenance, "code_commit", lambda git: COMMIT)
+    # CI tests the installed package, which lies outside the repository.
+    monkeypatch.setattr(l2, "run_git", lambda folder: lambda arguments: str(REPO))
     world = World()
     args = SimpleNamespace(
         terms_comment=TERMS,
