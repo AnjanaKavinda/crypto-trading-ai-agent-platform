@@ -938,6 +938,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     profileChanged: () => { if (state.detail) root.querySelector('[data-control="practice-signal-profile"]')?.replaceWith(profileSection(state.detail)); },
     body: () => state.body,
     settings: () => settings,
+    // #516 chart views: set the existing chart toggles (boxes, levels, signal profile) as the menu does.
+    setSettings: (next) => { save({ ...settings, ...next }); renderMenu(); if (settings.boxes) start(); },
     selected: () => state.selected,
     open: (id) => {
       document.getElementById("of-tab-practice")?.click();

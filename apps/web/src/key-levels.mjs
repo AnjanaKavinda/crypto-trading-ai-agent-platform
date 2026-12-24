@@ -93,7 +93,7 @@ export function keyLevelsView(body, coin, settings, { firstTime, lastTime, start
       "Signal engine levels — display only, not a signal.",
     ].filter(Boolean).join("\n");
     const group = level.group === "today_forming" ? "today" : level.group;
-    shapes.push({ kind: "level", from, to: lastTime, price, className: `key-level key-level-${group} key-level-${level.name.split("_").at(-1)}`, label: `${short} ${words}`, suffix: role, title });
+    shapes.push({ kind: "level", from, to: lastTime, price, className: `key-level key-level-${group} key-level-${level.name.split("_").at(-1)}`, label: `${short} ${words}`, short, suffix: role, title });
     prices.push(price);
   };
   const status = item.status === "CURRENT";

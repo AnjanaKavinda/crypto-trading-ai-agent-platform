@@ -259,7 +259,9 @@ export function createDeskChart(target, { document = globalThis.document, compac
     const tags = [];
     for (const item of model.overlays ?? []) {
       const api = series.get(item.key);
-      if (!api || !item.axisTitle) continue;
+      if (!api) continue;
+      // #516 chart views: an overlay drawn without its axis tag (Clean / Standard) shows no last value there.
+      if (!item.axisTitle) { if (item.noAxisTag) api.applyOptions({ lastValueVisible: false, title: "" }); continue; }
       // #663 X1: a series without a value at that candle (it stops at the last
       // validated or research candle) tags its last value at or before it, as
       // the legend shows it. Exact-only series (Supertrend's sides, Ichimoku
@@ -280,6 +282,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
       for (const line of host.priceLines ?? []) {
         const options = line.options();
         if (options.lineVisible === false) continue;
+        // #516 chart views: a price line without its axis label (Clean / Standard): no tag, no edge tag.
+        if (line.axisLabel === false) { line.applyOptions({ axisLabelVisible: false, title: "" }); continue; }
         const outside = options.price > high || options.price < low;
         const title = line.axisTitle ?? options.title;
         line.applyOptions({ axisLabelVisible: !outside, title: ladderStrip ? "" : title });
@@ -341,8 +345,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
         if (host.priceLinesOf === main) for (const line of host.priceLines ?? []) main.removePriceLine(line);
         host.priceLinesOf = main;
         host.priceLines = (next.priceLines ?? []).map((line) => Object.assign(main.createPriceLine({
-          price: line.price, color: line.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: ladderStrip ? "" : line.title,
-        }), { axisTitle: line.title }));
+          price: line.price, color: line.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: line.axisLabel !== false, title: ladderStrip || line.axisLabel === false ? "" : line.title,
+        }), { axisTitle: line.title, axisLabel: line.axisLabel }));
       }
       // Overlays (price pane) and sub-pane series; created once per structure.
       let paneIndex = 1;
@@ -394,6 +398,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
       target.dataset.engine = `${ENGINE.name} ${ENGINE.version}`;
       // The price scale (the axis's own mapping) for overlays, readers and tests.
       target.priceToY = (price) => host.helpers().priceY(price);
+      // #516 chart views (tests): where a candle index sits on the time axis.
+      target.indexToX = (index) => host.helpers().xOfIndex(index);
       requestAnimationFrame?.(() => { if (pendingFit && root.clientWidth > 0) { pendingFit = false; applyFit(); } redrawOverlay(); host.layoutPanes(); onLayout(); });
       redrawOverlay();
       return rebuilt;

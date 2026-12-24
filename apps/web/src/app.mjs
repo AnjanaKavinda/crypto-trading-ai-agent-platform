@@ -120,6 +120,7 @@ import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart
 import { labelScale, loadDisplay, saveDisplay } from "./chart-view-settings.mjs";
 import { drawSignalLevels, levelsSignal, signalLevels } from "./signal-levels.mjs";
 import { drawSignalProfile, profileLimits, signalProfile } from "./signal-profile.mjs";
+import { CHART_VIEW_NOTE, CHART_VIEWS, loadChartView, noteToggles, saveChartView, targetSnapshot, toggleSnapshot, viewFlags, yieldOverlappingLabels } from "./chart-views.mjs";
 
 // #516 Item 2: stacked imbalances and the CVD pane (Order flow menu toggles, default off).
 export const ORDERFLOW_EXTRAS = { value: loadExtras(globalThis.localStorage), set(next) { this.value = { ...this.value, ...next }; saveExtras(globalThis.localStorage, this.value); } };
@@ -846,6 +847,26 @@ let practice = null;
 const keyLevelsState = { coin: null, body: null, error: null, at: 0, loading: false };
 let keyLevelsSettings = loadKeyLevels(globalThis.localStorage);
 let keyLevelsRedraw = () => {};
+// #516 chart views (owner-answer:chart-views-close-reasons-design): Clean / Standard / Full / Custom.
+let chartViewState = loadChartView(globalThis.localStorage);
+let chartViewApplying = false;
+let paintChartView = () => {};
+// The toggles as they are now (null until the practice panel and events are mounted).
+const chartToggles = (preferences) => (practice && events ? toggleSnapshot({ preferences, keyLevels: keyLevelsSettings, practice: practice.settings(), markers: events.markersOn() }) : null);
+// After a redraw: a toggle changed by hand switches the view to Custom (remembered).
+function noteChartView(preferences) {
+  if (chartViewApplying) return;
+  const current = chartToggles(preferences);
+  if (!current) return;
+  const next = noteToggles(chartViewState, current);
+  if (next === chartViewState) return;
+  chartViewState = next;
+  saveChartView(globalThis.localStorage, chartViewState);
+  paintChartView();
+}
+// The Single chart's view flags (other charts: as today).
+const chartViewFlags = (main) => viewFlags(main ? chartViewState.view : "Full");
+
 const KEY_LEVELS_QUARTER = 15 * 60_000;
 function keyLevelsDue(coin, now = Date.now()) {
   if (keyLevelsState.loading) return false;
@@ -1568,11 +1589,15 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       })),
     })),
   ];
+  // #516 chart views: Clean shows only the price on the right axis; Standard the price and VWAP.
+  const viewFlagsNow = chartViewFlags(main);
+  const axisTagShown = (overlay) => viewFlagsNow.axis === "all" || (viewFlagsNow.axis === "vwap" && overlay.id === "vwap");
   const overlayModels = overlays.map((overlay) => ({
     key: overlay.className, className: overlay.className, label: overlay.label, color: overlay.color,
     width: preferences.studyWidths?.[overlay.id] ?? (OVERLAY_SERIES[overlay.id] ? overlay.width : undefined) ?? (overlay.split ? 1.5 : 2), step: Boolean(overlay.step), lineStyle: overlay.lineStyle ?? null,
     data: lineData(allCandles, overlay.points, { split: overlay.split }), id: overlay.id,
-    axisTitle: overlay.axisTitle ?? axisTitle(overlay), note: overlay.note ?? null, exactTag: EXACT_SERIES.has(overlay.className),
+    axisTitle: axisTagShown(overlay) ? overlay.axisTitle ?? axisTitle(overlay) : null, note: overlay.note ?? null, exactTag: EXACT_SERIES.has(overlay.className),
+    ...(axisTagShown(overlay) ? {} : { noAxisTag: true }),
   }));
 
   // The chart host persists per target; it is rebuilt only when what is drawn changes.
@@ -1656,6 +1681,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const practiceShown = main && futures && practice?.settings().boxes && document.querySelector("#charts-workspace")?.dataset.layout !== "panels"
     ? chartSignals(practice.body(), { market: "usdm", symbol: snapshot.symbol, timeframe: snapshot.timeframe }, practice.settings()) : [];
   if (main) ctx.practiceDrawn = practiceShown.length > 0;
+  // #516 chart views: a toggle changed by hand switches the view to Custom.
+  if (main) noteChartView(toolbarPreferences);
   // #516 signal profile: the signal card works it out from the main chart's validated candles (no request).
   if (main) {
     const source = { futures: Boolean(futures), symbol: snapshot.symbol, timeframe: snapshot.timeframe, candles: validated, timeframeMs: (intervalSeconds(snapshot.timeframe) ?? 3600) * 1000 };
@@ -1693,7 +1720,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const profileLines = wholeProfile ? volumeProfileGeometry(profile ?? wholeProfile, { plotWidth: 0, priceY: () => null }).lines : [];
   host.render({
     structure, style, scaleMode: chartView.scale, bars,
-    overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines],
+    overlays: overlayModels, panes: paneModels, priceLines: [...priceLines, ...profileLines].map((line) => (viewFlagsNow.axis === "all" ? line : { ...line, axisLabel: false })),
     height: priceHeight + panesHeight + 30,
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
     // The boxes' zones sit under the canvas: a see-through background while any is drawn (the layer paints the same colour).
@@ -1841,7 +1868,16 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           }
           if (!fitsRight(y - 3)) continue;
           const label = svgNode("text", { x: textRight, y: y - 3, class: `hint-label ${shape.className}`, "text-anchor": "end" });
-          label.textContent = `${shape.label} ${formatPrice(shape.price)}${shape.suffix ? ` · ${shape.suffix}` : ""}`;
+          const fullText = `${shape.label} ${formatPrice(shape.price)}${shape.suffix ? ` · ${shape.suffix}` : ""}`;
+          // #516 chart views (Clean / Standard): a key level's label is a short tag; the full text shows on hover.
+          if (viewFlagsNow.shortLabels && shape.short) {
+            label.textContent = `${shape.short} ${formatPrice(shape.price)}`;
+            label.classList.add("is-short-tag");
+            label.dataset.full = fullText;
+            const tip = svgNode("title", {});
+            tip.textContent = fullText;
+            label.append(tip);
+          } else label.textContent = fullText;
           group.append(label);
         } else if (shape.kind === "tag") {
           // #516 Wyckoff hint: a small label under the low (or over the high)
@@ -1957,9 +1993,11 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
             const x = g.chart?.timeScale().logicalToCoordinate(whole);
             return x === null || x === undefined || !Number.isFinite(x) ? null : x + (logical - whole) * g.spacing;
           };
-          drawEventMarkers(svg, markers, { svgNode, clipUrl, xOfTime, width, height, tipHost: host.stage });
+          drawEventMarkers(svg, markers, { svgNode, clipUrl, xOfTime, width, height, tipHost: host.stage, ticks: viewFlagsNow.eventTicks });
         }
       }
+      // #516 chart views: the overlap rule, after every label of the Single chart is drawn.
+      yieldOverlappingLabels(svg);
     }
     if (ctx.layer || footprintLayer) {
       const from = Math.max(0, Math.floor(g.range.from));
@@ -3747,11 +3785,11 @@ export async function mountCharts({ desk }) {
     setSignals,
     onPosition: (view) => { signalBox.view = view; MAIN_CHART.host?.redraw(); },
   });
-  events = mountEvents({ document, onMarkers: () => MAIN_CHART.host?.redraw() });
+  events = mountEvents({ document, onMarkers: () => { MAIN_CHART.host?.redraw(); noteChartView(preferences); } });
   practice = mountPracticeSignals({ document, liveOn: () => live.enabled(),
     chart: () => (futuresView() ? { market: "usdm", symbol: futuresSymbol(), timeframe: chartTimeframe() } : { market: "spot", symbol: snapshot?.symbol ?? "", timeframe: chartTimeframe() }),
     // A full render (not only the overlay): the chart background follows whether boxes are drawn. Nothing to do while they are off.
-    onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); },
+    onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); noteChartView(preferences); },
     showOnChart: (signal) => showSignalOnChart(signal),
     // #516 signal profile for the card: only when the main chart shows the signal's own Futures coin and timeframe.
     profileFor: (signal) => {
@@ -3853,6 +3891,50 @@ export async function mountCharts({ desk }) {
   paintKeyMenu();
   keyMenu.append(keySummary, keyPanel);
   displayGroup.after(keyMenu);
+  // #516 chart views: "Chart view: Clean · Standard · Full · Custom" above the chart.
+  const viewGroup = Object.assign(document.createElement("div"), { id: "chart-view-switch", className: "chart-view-switch", title: CHART_VIEW_NOTE });
+  viewGroup.setAttribute("role", "group");
+  viewGroup.setAttribute("aria-label", "Chart view");
+  const applyChartView = (view) => {
+    const current = chartToggles(preferences);
+    if (!current) return;
+    const target = targetSnapshot({ ...chartViewState, view }, current);
+    chartViewApplying = true;
+    try {
+      chartViewState = { ...chartViewState, view };
+      if (target) {
+        setPreferences({ ...preferences, visible: [...target.visible], beginnerVisible: [...target.beginnerVisible], volume: target.volume, beginnerVolume: target.beginnerVolume }, false);
+        keyLevelsSettings = { preset: target.keyPreset, custom: [...target.keyCustom] };
+        saveKeyLevels(localStorage, keyLevelsSettings);
+        paintKeyMenu();
+        practice.setSettings({ boxes: target.boxes, levels: target.levels, profile: target.profile });
+        events.setMarkers(target.markers);
+      }
+      saveChartView(localStorage, chartViewState);
+    } finally {
+      chartViewApplying = false;
+    }
+    paintChartView();
+    redrawChart();
+    // Standard: the volume profile sits in the right margin, so the candles are fitted left of its strip (as Reset does).
+    if (view === "Standard" && MAIN_CHART.host) { chartView.scale = "auto"; MAIN_CHART.host.reset(); redrawChart(); }
+  };
+  paintChartView = () => {
+    viewGroup.replaceChildren(Object.assign(document.createElement("span"), { className: "chart-view-label", textContent: "Chart view:" }));
+    for (const view of CHART_VIEWS) {
+      const button = Object.assign(document.createElement("button"), { type: "button", textContent: view });
+      button.dataset.control = `chart-view-${view.toLowerCase()}`;
+      button.setAttribute("aria-pressed", String(chartViewState.view === view));
+      button.disabled = view === "Custom" && !chartViewState.custom;
+      button.title = view === "Full" ? "Full: exactly today's chart (your toggles as they were)" : view === "Custom" ? "Custom: your own choice of toggles (remembered)"
+        : view === "Clean" ? "Clean: candles, the active signal box and the four main key levels; price only on the right axis"
+          : "Standard: all key levels, VWAP and the volume profile in the right margin; price and VWAP on the right axis";
+      button.addEventListener("click", () => applyChartView(view));
+      viewGroup.append(button);
+    }
+  };
+  paintChartView();
+  document.getElementById("chart-heading")?.after(viewGroup);
   document.addEventListener("click", (event) => { if (keyMenu.open && !keyMenu.contains(event.target)) keyMenu.open = false; });
   keyLevelsRedraw = () => redrawChart();
   // A minute after each 15m close: read the levels again while the row is on (the chart's own coin).
