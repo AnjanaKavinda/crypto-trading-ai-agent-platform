@@ -9,11 +9,16 @@ verdict, and no ledger row. Stages 1 and 2 are not built.
 1. **Terms.** Nothing is requested from the vendor until the operator has read
    its terms, posted one line on #516, and passed that comment's address.
 2. **Sizes.** Headers only (``HEAD``) for every first-of-month file of the seven
-   coins: which files exist, from when, and how large they are.
+   coins: its HTTP status and size, and so each coin's first day.
 3. **Probe.** BTCUSDT's earliest and latest pilot days, one raw day at a time:
    download, checksum, read, manifest line, delete. It measures the columns, the
-   snapshot depth, the update gap, the sizes and the time.
-4. **Projection** for all days, against the text's limits of 10 days and 500 GB.
+   reach of the nearest 1,000 levels at every snapshot, the update gap, the
+   vendor's delay, the sizes and the time.
+4. **Projection** for the offered days, against the text's limits of 10 days and
+   500 GB.
+
+The counting of missing files, the reach and the extra file facts follow Fable's
+review of the first report (issuecomment-8030261518, sections 1, 3 and 6).
 
 Free files only: no account, no key, no payment.
 """
@@ -34,13 +39,13 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from trading_platform_api.research.execution_counts import table
+from trading_platform_api.research.execution_counts import share, shown, table
 from trading_platform_api.research.orderflow0_sources import (
     DATA_ENV,
     MAX_THROTTLED,
@@ -64,6 +69,13 @@ LABEL = "PILOT, information only: no verdict, no ledger row, no price move compu
 ISSUE = "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516"
 PREREG = f"{ISSUE}#issuecomment-7993440803"
 OWNER_ANSWER = f"{ISSUE}#issuecomment-7993782833"
+REVIEW = f"{ISSUE}#issuecomment-8030261518"
+REPLACES = f"{ISSUE}#issuecomment-8029880979"
+WHY_REPLACED = (
+    "it counted 182 files for days before a coin existed, each as large as the"
+    " largest file, so its stop for time was wrong; and it judged near-book"
+    " coverage by the furthest price, which one stray order can move"
+)
 PREREG_PATH = Path("docs/research/data/l2-free-pilot-v1-prereg.md")
 PREREG_SHA256 = "b03a14ea3edd306889969d1a554bcf1f369fac0c13bbc5ae1a03793e3a92c757"  # pragma: allowlist secret
 TERMS = "https://docs.tardis.dev/legal/terms-of-service"
@@ -95,6 +107,7 @@ SIDES = {BOOK: {b"bid", b"ask"}, TRADES: {b"buy", b"sell", b"unknown"}}
 
 # ---- sections 2, 4 and 8 ------------------------------------------------------------
 NEAR_BOOK_PERCENT = Decimal("0.25")
+SNAPSHOT_LEVELS = 1000  # the exchange's snapshot limit (section 11, point 6)
 GAP_FLAG_US = 250_000
 MAX_WALL_DAYS = Decimal(10)
 MAX_BYTES = 500 * 10**9
@@ -102,7 +115,16 @@ MAX_BYTES = 500 * 10**9
 # three detectors, repeats them with shifted trades and two other level sizes, so
 # its processing is projected at five times the probe's plain reading.
 STAGE1_WORK = 5
+# What the review expects without the 91 not-offered coin-days: coin-days and GB.
+# A difference is reported; it decides nothing.
+EXPECTED = {
+    "all_days": (497, Decimal("153.5")),
+    "january_april_july_october": (164, Decimal("45.7")),
+}
+NAMED_FILE = ("XAUUSDT", date(2026, 1, 1))  # before the contract's reported listing
 EMPTY_BYTES = 100  # a file with no data is an empty gzip of about 20 bytes
+MAX_LISTED = 40  # files named in the markdown; the json has all
+UNANSWERED_IN_A_ROW = 5  # then the vendor is down, not a file missing
 PAUSE = 0.25  # seconds between requests
 
 
@@ -133,6 +155,17 @@ def check_text(repo: Path) -> None:
 
 # ---- the vendor ---------------------------------------------------------------------
 
+Status = int | str  # an HTTP status, or the kind of failure when there was none
+
+
+class NoAnswer(ReadOnlyError):
+    """Every retry ended in a rate limit, a server error or no response."""
+
+    def __init__(self, name: str, status: Status) -> None:
+        kind = f"HTTP {status}" if isinstance(status, int) else status
+        super().__init__(f"DOWNLOAD_STOPPED on {name}: {kind}")
+        self.status = status
+
 
 @dataclass
 class Vendor:
@@ -144,12 +177,13 @@ class Vendor:
 
     def _tries(self, once: Callable[[], httpx.Response], name: str) -> httpx.Response:
         failures = throttled = 0
+        problem: Status
         while True:
             self.sleep(PAUSE)
             try:
                 with _quiet_http():
                     response = once()
-                problem = f"HTTP {response.status_code}"
+                problem = response.status_code
                 if response.status_code == 429 and throttled < MAX_THROTTLED:
                     throttled += 1
                     later = response.headers.get("retry-after", "")
@@ -160,7 +194,7 @@ class Vendor:
             except httpx.HTTPError as exc:
                 problem = type(exc).__name__
             if failures == len(RETRY_DELAYS):
-                raise ReadOnlyError(f"DOWNLOAD_STOPPED on {name}: {problem}")
+                raise NoAnswer(name, problem)
             self.sleep(RETRY_DELAYS[failures])
             failures += 1
 
@@ -169,14 +203,18 @@ class Vendor:
             transport=self.transport, timeout=120.0, follow_redirects=True
         )
 
-    def size(self, url: str, name: str) -> tuple[int, int | None]:
-        """(status, compressed bytes) from the headers alone."""
+    def size(self, url: str, name: str) -> tuple[Status, int | None]:
+        """(status, compressed bytes) from the headers alone. A rate limit, a
+        server error or a timeout that outlasts the retries is a status too."""
 
         def once() -> httpx.Response:
             with self._client() as http:
                 return http.head(url)
 
-        response = self._tries(once, name)
+        try:
+            response = self._tries(once, name)
+        except NoAnswer as exc:
+            return exc.status, None
         length = response.headers.get("content-length", "")
         return response.status_code, int(length) if length.isdigit() else None
 
@@ -214,39 +252,85 @@ def stated_md5(response: httpx.Response) -> str | None:
 # ---- sizes of every file ------------------------------------------------------------
 
 
+# coin -> data type -> day -> [status, compressed bytes or None]
+Listing = Mapping[str, Mapping[str, Mapping[str, Sequence[Any]]]]
+
+
 def read_sizes(
     vendor: Vendor, say: Callable[[str], None] = lambda _: None
-) -> dict[str, dict[str, dict[str, int | None]]]:
-    """coin -> data type -> day -> compressed bytes. 0: no file, or an empty one.
-    None: the vendor gave no size."""
-    found: dict[str, dict[str, dict[str, int | None]]] = {}
+) -> dict[str, dict[str, dict[str, list[Any]]]]:
+    """The status and size of every file, as the vendor's headers give them."""
+    found: dict[str, dict[str, dict[str, list[Any]]]] = {}
+    unanswered = 0
     for coin in COINS:
         found[coin] = {}
         for kind in KINDS:
-            sizes: dict[str, int | None] = {}
+            files = found[coin][kind] = {}
             for day in DAYS:
-                status, size = vendor.size(
-                    file_url(kind, coin, day), file_name(kind, coin, day)
-                )
-                if status == 404:
-                    size = 0
-                elif status != 200:
-                    size = None
-                elif size is not None and size < EMPTY_BYTES:
-                    size = 0
-                sizes[day.isoformat()] = size
-            found[coin][kind] = sizes
+                name = file_name(kind, coin, day)
+                status, size = vendor.size(file_url(kind, coin, day), name)
+                answered = isinstance(status, int) and status != 429 and status < 500
+                unanswered = 0 if answered else unanswered + 1
+                if unanswered == UNANSWERED_IN_A_ROW:
+                    raise ReadOnlyError(
+                        f"VENDOR_NOT_ANSWERING: {unanswered} files in a row, the last"
+                        f" {name}: {status}. Run the same command later"
+                    )
+                files[day.isoformat()] = [status, size]
         say(f"{coin}: sizes read")
     return found
 
 
-def exists(sizes: Mapping[str, Any], day: date) -> bool:
-    """Both files are there, as far as the vendor's headers tell."""
-    return all(sizes[kind][day.isoformat()] != 0 for kind in KINDS)
+def sized(file: Sequence[Any]) -> bool:
+    """The file is offered and holds data."""
+    status, size = file
+    return status == 200 and size is not None and size >= EMPTY_BYTES
 
 
-def probe_days(sizes: Mapping[str, Any]) -> tuple[date, date]:
-    there = [day for day in DAYS if exists(sizes[PROBE_COIN], day)]
+@dataclass(frozen=True)
+class Offer:
+    """One coin's days, by the review's section 1."""
+
+    first_day: date | None  # the earliest day with both files offered
+    planned: tuple[date, ...]
+    not_offered: tuple[date, ...]  # listed, and in no total
+    # (data type, day, status, size) of files that keep the cautious filler
+    unsized: tuple[tuple[str, date, Status, int | None], ...]
+
+
+def offer(files: Mapping[str, Mapping[str, Sequence[Any]]]) -> Offer:
+    """A file is "not offered" when the server answers with a client error (4xx,
+    not 429) on a day before the coin's first sized file. Its day leaves the plan.
+    Every other file without a size stays in the plan and keeps the filler."""
+
+    def at(kind: str, day: date) -> Sequence[Any]:
+        return files[kind][day.isoformat()]
+
+    first_sized = next((d for d in DAYS if any(sized(at(k, d)) for k in KINDS)), None)
+
+    def absent(kind: str, day: date) -> bool:
+        status = at(kind, day)[0]
+        refused = isinstance(status, int) and 400 <= status < 500 and status != 429
+        return refused and (first_sized is None or day < first_sized)
+
+    gone = tuple(d for d in DAYS if any(absent(k, d) for k in KINDS))
+    planned = tuple(d for d in DAYS if d not in gone)
+    return Offer(
+        next((d for d in DAYS if all(sized(at(k, d)) for k in KINDS)), None),
+        planned,
+        gone,
+        tuple(
+            (kind, day, at(kind, day)[0], at(kind, day)[1])
+            for day in planned
+            for kind in KINDS
+            if not sized(at(kind, day))
+        ),
+    )
+
+
+def probe_days(listing: Listing) -> tuple[date, date]:
+    files = listing[PROBE_COIN]
+    there = [d for d in DAYS if all(sized(files[k][d.isoformat()]) for k in KINDS)]
     if len(there) < 2:
         raise ReadOnlyError(f"fewer than two {PROBE_COIN} days are offered")
     return there[0], there[-1]
@@ -272,40 +356,58 @@ class Gaps:
                 self.counts[at - self.last] += 1
         self.last = at
 
-    def percentile(self, percent: int) -> int | None:
-        """Nearest rank."""
-        total = self.counts.total()
-        if not total:
-            return None
-        rank = max(-(-total * percent // 100), 1)
-        for gap in sorted(self.counts):
-            rank -= self.counts[gap]
-            if rank <= 0:
-                return gap
-        raise AssertionError
+
+def nearest_rank(counts: Mapping[int, int], percent: int) -> int | None:
+    """The value at position ceil(n x percent / 100) of the counted values."""
+    total = sum(counts.values())
+    rank = max(-(-total * percent // 100), 1)
+    for value in sorted(counts):
+        rank -= counts[value]
+        if rank <= 0:
+            return value
+    return None
+
+
+def milliseconds(microseconds: int | None) -> str | None:
+    return None if microseconds is None else f"{Decimal(microseconds) / 1000:.3f}"
 
 
 def snapshot_figures(
-    at: int, levels: Mapping[bytes, Sequence[bytes]]
+    at: int, levels: Mapping[bytes, Mapping[bytes, bytes]]
 ) -> dict[str, Any]:
-    """Levels per side and how far they reach from the mid. No price is kept."""
-    bids = [Decimal(p.decode()) for p in levels[b"bid"]]
-    asks = [Decimal(p.decode()) for p in levels[b"ask"]]
-    reach: dict[str, str | None] = {"bid": None, "ask": None}
-    covers = False
-    if bids and asks:
-        mid = (max(bids) + min(asks)) / 2
-        down = (mid - min(bids)) / mid * 100
-        up = (max(asks) - mid) / mid * 100
-        reach = {"bid": f"{down:.4f}", "ask": f"{up:.4f}"}
-        covers = min(down, up) >= NEAR_BOOK_PERCENT
-    return {
+    """Per side: the occupied levels, how far the 1,000 nearest the mid reach, and
+    how many lie within 0.25% of it. Percentages and counts only, never a price.
+
+    Coverage is claimed only when both sides have 1,000 levels and they reach
+    0.25%: with fewer, the furthest one may be a stray order."""
+    prices = {
+        side: [Decimal(p.decode()) for p, amount in book.items() if amount.strip(b"0.")]
+        for side, book in levels.items()
+    }
+    bids, asks = prices[b"bid"], prices[b"ask"]
+    figures: dict[str, Any] = {
         "at": moment(at),
         "bid_levels": len(bids),
         "ask_levels": len(asks),
-        "reach_percent_of_mid": reach,
-        "covers_near_book": covers,
+        "reach_of_nearest_1000_percent": {"bid": None, "ask": None},
+        "levels_within_0.25_percent": {"bid": None, "ask": None},
+        "covers_near_book": "no",
     }
+    if not bids or not asks:
+        return figures
+    mid = (max(bids) + min(asks)) / 2
+    reaches = []
+    for name, side in (("bid", bids), ("ask", asks)):
+        away = sorted(abs(price - mid) / mid * 100 for price in side)
+        reaches.append(away[:SNAPSHOT_LEVELS][-1])
+        figures["reach_of_nearest_1000_percent"][name] = f"{reaches[-1]:.4f}"
+        figures["levels_within_0.25_percent"][name] = sum(
+            far <= NEAR_BOOK_PERCENT for far in away
+        )
+    if min(reaches) >= NEAR_BOOK_PERCENT:
+        enough = min(len(bids), len(asks)) >= SNAPSHOT_LEVELS
+        figures["covers_near_book"] = "yes" if enough else "fewer than 1,000 levels"
+    return figures
 
 
 def moment(microseconds: int) -> str:
@@ -331,8 +433,8 @@ class Lines:
 
 
 def read_file(path: Path, kind: str, coin: str, day: date) -> dict[str, Any]:
-    """One pass over a day file: its format, and for the book its snapshots and
-    update gap. A plain book is kept up to date only so that the time measured
+    """One pass over a day file: its format, the vendor's delay, and for the book
+    its snapshots and update gap, for trades how many are grouped. A plain book is kept up to date only so that the time measured
     is that of a rebuild; nothing about its prices is reported."""
     lines = Lines(path)
     stream = iter(lines)
@@ -343,14 +445,21 @@ def read_file(path: Path, kind: str, coin: str, day: date) -> dict[str, Any]:
     found: dict[str, Any] = {"columns": header.split(","), "rows": 0}
     if differs:  # nothing can be read by position
         return found | {"format_differs": differs, "uncompressed_bytes": lines.size}
-    rows = bad = early = local_back = no_id = 0
+    rows = bad = early = local_back = no_id = repeats = 0
     first_local = last_local = 0
     names: set[tuple[bytes, bytes]] = set()
     sides: Counter[bytes] = Counter()
     gaps = Gaps()
+    # Rows come in batches that share both times, so times are read once a batch.
+    delays: Counter[int] = Counter()  # receive time less exchange time, by row
+    batch = at = local = 0
+    batch_times: tuple[bytes, bytes] | None = None
+    shared: Counter[int] = Counter()  # update rows per exchange time
+    update_at, update_rows = -1, 0
+    last_trade: tuple[bytes, bytes, bytes] | None = None
     snapshots: list[dict[str, Any]] = []
     book: dict[bytes, dict[bytes, bytes]] = {b"bid": {}, b"ask": {}}
-    opening: dict[bytes, list[bytes]] | None = None  # the snapshot being read
+    opening: dict[bytes, dict[bytes, bytes]] | None = None  # the snapshot being read
     opened_local = b""
     is_book = kind == BOOK
     allowed = SIDES[kind]
@@ -361,27 +470,35 @@ def read_file(path: Path, kind: str, coin: str, day: date) -> dict[str, Any]:
             bad += 1
             continue
         exchange, symbol, at_text, local_text, fifth, side, price, amount = cells
-        try:
-            at, local = int(at_text), int(local_text)
-        except ValueError:
-            bad += 1
-            continue
+        if batch_times != (at_text, local_text):
+            try:
+                times = int(at_text), int(local_text)
+            except ValueError:
+                bad += 1
+                continue
+            if batch:
+                delays[local - at] += batch
+            (at, local), batch, batch_times = times, 0, (at_text, local_text)
+            first_local = first_local or local
+            local_back += local < last_local
+            last_local = max(last_local, local)
+        batch += 1
         names.add((exchange, symbol))
-        first_local = first_local or local
-        local_back += local < last_local
-        last_local = max(last_local, local)
         sides[side] += 1
         if not is_book:
             no_id += not fifth
             gaps.add(at)
+            trade = (at_text, side, price)
+            repeats += trade == last_trade
+            last_trade = trade
             continue
         if fifth == b"true":
             if opening is None or local_text != opened_local:  # a new snapshot
                 if opening is not None:
                     snapshots.append(snapshot_figures(int(opened_local), opening))
-                opening, opened_local = {b"bid": [], b"ask": []}, local_text
+                opening, opened_local = {b"bid": {}, b"ask": {}}, local_text
                 book = {b"bid": {}, b"ask": {}}
-            opening[side].append(price)
+            opening[side][price] = amount
             book[side][price] = amount
             continue
         if fifth != b"false":
@@ -393,13 +510,22 @@ def read_file(path: Path, kind: str, coin: str, day: date) -> dict[str, Any]:
         elif not snapshots:
             early += 1  # before the first snapshot: skipped, as documented
             continue
-        gaps.add(at)
+        if at != update_at:
+            if update_rows:
+                shared[update_rows] += 1
+            update_at, update_rows = at, 0
+            gaps.add(at)
+        update_rows += 1
         if amount.strip(b"0.") == b"":
             book[side].pop(price, None)
         else:
             book[side][price] = amount
     if opening is not None:
         snapshots.append(snapshot_figures(int(opened_local), opening))
+    if batch:
+        delays[local - at] += batch
+    if update_rows:
+        shared[update_rows] += 1
     if bad:
         differs.append(f"{bad} rows do not have the documented fields")
     if names != {(EXCHANGE.encode(), coin.encode())}:
@@ -409,7 +535,7 @@ def read_file(path: Path, kind: str, coin: str, day: date) -> dict[str, Any]:
         differs.append("its times are not microseconds of that UTC day")
     if is_book and not snapshots:
         differs.append("no snapshot row")
-    median = gaps.percentile(50)
+    median = nearest_rank(gaps.counts, 50)
     found |= {
         "rows": rows,
         "uncompressed_bytes": lines.size,
@@ -419,22 +545,40 @@ def read_file(path: Path, kind: str, coin: str, day: date) -> dict[str, Any]:
         "last_local_time": moment(last_local) if rows else None,
         "local_times_going_back": local_back,
         "exchange_times_going_back": gaps.backward,
+        "delay_ms": {
+            "median": milliseconds(nearest_rank(delays, 50)),
+            "p95": milliseconds(nearest_rank(delays, 95)),
+        },
+        "rows_received_before_their_exchange_time": sum(
+            n for delay, n in delays.items() if delay < 0
+        ),
     }
     if not is_book:
-        return found | {"rows_without_id": no_id}
+        pairs = max(sides.total() - 1, 0)
+        return found | {
+            "rows_without_id": no_id,
+            "same_time_side_and_price_as_the_trade_before": share(repeats, pairs),
+        }
+    updates = sum(size * times for size, times in shared.items())
     return found | {
         "rows_before_first_snapshot": early,
         "snapshots": snapshots,
         "update_gap_ms": {
-            name: None if gap is None else f"{Decimal(gap) / 1000:.3f}"
-            for name, gap in (
-                ("median", median),
-                ("p95", gaps.percentile(95)),
-                ("p99", gaps.percentile(99)),
-                ("largest", gaps.percentile(100)),
+            name: milliseconds(nearest_rank(gaps.counts, percent))
+            for name, percent in (
+                ("median", 50),
+                ("p95", 95),
+                ("p99", 99),
+                ("largest", 100),
             )
         },
-        "distinct_update_times": gaps.counts.total() + 1,
+        "rows_per_exchange_time": {
+            "exchange_times": shared.total(),
+            "mean": f"{Decimal(updates) / shared.total():.1f}" if updates else None,
+            "median": nearest_rank(shared, 50),
+            "p95": nearest_rank(shared, 95),
+            "largest": nearest_rank(shared, 100),
+        },
         "median_gap_over_250_ms": median is not None and median > GAP_FLAG_US,
     }
 
@@ -558,13 +702,12 @@ def probe_day(
 # ---- the projection -----------------------------------------------------------------
 
 
-def project(
-    sizes: Mapping[str, Any], probes: Sequence[Mapping[str, Any]]
-) -> dict[str, Any]:
-    """Every pilot day of the seven coins, from the vendor's own file sizes and
-    the probe's slower figures. A file whose size the vendor did not give is
+def project(listing: Listing, probes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The offered days of the seven coins, from the vendor's own file sizes and
+    the probe's slower figures. A file that should have a size but has none is
     taken as large as the larger probe file of its type."""
     largest = {kind: max(probe[kind]["bytes"] for probe in probes) for kind in KINDS}
+    offers = {coin: offer(listing[coin]) for coin in COINS}
 
     def slower(figure: str) -> Decimal:
         """Seconds per compressed byte on the slower of the two probe days."""
@@ -576,47 +719,86 @@ def project(
 
     download, reading = slower("download_seconds"), slower("processing_seconds")
 
-    def plan(months: Sequence[int]) -> dict[str, Any]:
-        total = days = unsized = 0
+    def plan(name: str, months: Sequence[int]) -> dict[str, Any]:
+        total = days = unsized = left_out = 0
         per_coin = {}
-        for coin in COINS:
-            there = [d for d in DAYS if d.month in months and exists(sizes[coin], d)]
+        for coin, found in offers.items():
+            there = [d for d in found.planned if d.month in months]
+            left_out += sum(d.month in months for d in found.not_offered)
             size = 0
             for day in there:
                 for kind in KINDS:
-                    stated = sizes[coin][kind][day.isoformat()]
-                    unsized += stated is None
-                    size += largest[kind] if stated is None else stated
-            per_coin[coin] = {
-                "days": len(there),
-                "first": there[0].isoformat() if there else None,
-                "bytes": size,
-            }
+                    file = listing[coin][kind][day.isoformat()]
+                    unsized += not sized(file)
+                    size += file[1] if sized(file) else largest[kind]
+            per_coin[coin] = {"days": len(there), "bytes": size}
             total, days = total + size, days + len(there)
-        wall = (total * download + total * reading * STAGE1_WORK) / 86_400
+        fetching = total * download / 86_400
+        once = total * reading / 86_400
+        wall = fetching + once * STAGE1_WORK
+        limit = None  # the factor at which this plan reaches 10 days, rounded down
+        if once:
+            limit = (max(MAX_WALL_DAYS - fetching, Decimal(0)) / once).quantize(
+                Decimal("0.1"), rounding=ROUND_DOWN
+            )
+        expected_days, expected_gb = EXPECTED[name]
+        gb = (Decimal(total) / 10**9).quantize(Decimal("0.1"))
         return {
             "coin_days": days,
+            "not_offered_coin_days": left_out,
             "bytes": total,
             "files_without_a_stated_size": unsized,
-            "download_days": f"{total * download / 86_400:.2f}",
-            "processing_days": f"{total * reading * STAGE1_WORK / 86_400:.2f}",
+            "download_days": f"{fetching:.2f}",
+            "processing_days": f"{once * STAGE1_WORK:.2f}",
             "wall_days": f"{wall:.2f}",
+            "factor_at_10_days": None if limit is None else str(limit),
             "over_500_gb": total > MAX_BYTES,
             "over_10_days": wall > MAX_WALL_DAYS,
             "per_coin": per_coin,
+            "check": {
+                "expected_coin_days": expected_days,
+                "expected_gb": str(expected_gb),
+                "coin_days_difference": days - expected_days,
+                "gb_difference": str(gb - expected_gb),
+            },
         }
 
     return {
-        "all_days": plan(range(1, 13)),
-        "january_april_july_october": plan(SUBSET_MONTHS),
+        "all_days": plan("all_days", range(1, 13)),
+        "january_april_july_october": plan("january_april_july_october", SUBSET_MONTHS),
         "assumed_stage1_work_times_reading": STAGE1_WORK,
         "download_mb_per_second": f"{1 / download / 10**6:.2f}" if download else None,
         "reading_mb_per_second": f"{1 / reading / 10**6:.2f}" if reading else None,
     }
 
 
+def offers_report(listing: Listing) -> dict[str, Any]:
+    found = {}
+    for coin in COINS:
+        one = offer(listing[coin])
+        found[coin] = {
+            "first_day": one.first_day.isoformat() if one.first_day else None,
+            "not_offered_days": [day.isoformat() for day in one.not_offered],
+            "statuses": {
+                str(status): n
+                for status, n in sorted(
+                    Counter(
+                        str(file[0])
+                        for k in KINDS
+                        for file in listing[coin][k].values()
+                    ).items()
+                )
+            },
+            "without_a_size": [
+                {"file": file_name(kind, coin, day), "status": status, "bytes": size}
+                for kind, day, status, size in one.unsized
+            ],
+        }
+    return found
+
+
 def outcome(
-    sizes: Mapping[str, Any],
+    listing: Listing,
     projection: Mapping[str, Any],
     probes: Sequence[Mapping[str, Any]],
 ) -> tuple[bool, list[str]]:
@@ -629,8 +811,7 @@ def outcome(
     ]
     for probe in probes:  # the projection rests on the vendor's stated sizes
         for kind in KINDS:
-            stated = sizes[PROBE_COIN][kind][probe["day"]]
-            if stated is not None and stated != probe[kind]["bytes"]:
+            if listing[PROBE_COIN][kind][probe["day"]][1] != probe[kind]["bytes"]:
                 reasons.append(f"{probe[kind]['file']}: not the size the vendor states")
     if projection["all_days"]["over_500_gb"]:
         reasons.append("the projection is over 500 GB: the owner chooses")
@@ -646,20 +827,24 @@ def run_stage0(
     commit: str,
     say: Callable[[str], None] = lambda _: None,
 ) -> dict[str, Any]:
-    listing = root / "results" / "stage0-sizes.json"
-    stored = json.loads(listing.read_text("utf-8")) if listing.is_file() else {}
+    path = root / "results" / "stage0-sizes.json"
+    stored = json.loads(path.read_text("utf-8")) if path.is_file() else {}
     if stored.get("code_commit") != commit:
-        stored = {"code_commit": commit, "sizes": read_sizes(vendor, say)}
-        write_json(listing, stored)
-    sizes = stored["sizes"]
-    probes = [probe_day(root, vendor, day, commit, say) for day in probe_days(sizes)]
-    projection = project(sizes, probes)
-    stop, reasons = outcome(sizes, projection, probes)
+        stored = {"code_commit": commit, "files": read_sizes(vendor, say)}
+        write_json(path, stored)
+    listing: Listing = stored["files"]
+    probes = [probe_day(root, vendor, day, commit, say) for day in probe_days(listing)]
+    projection = project(listing, probes)
+    stop, reasons = outcome(listing, projection, probes)
+    coin, day = NAMED_FILE
     return {
         "report": REPORT,
         "study": STUDY_ID,
         "stage": 0,
         "label": LABEL,
+        "replaces": REPLACES,
+        "why_it_replaces": WHY_REPLACED,
+        "review": REVIEW,
         "pre_registration": PREREG,
         "owner_answer": OWNER_ANSWER,
         "pre_registration_sha256": PREREG_SHA256,
@@ -669,7 +854,16 @@ def run_stage0(
         "probe_coin": PROBE_COIN,
         "probe": probes,
         "projection": projection,
-        "gold_offered": any(exists(sizes["XAUUSDT"], day) for day in DAYS),
+        "offered": offers_report(listing),
+        "named_files": [
+            {
+                "file": file_name(kind, coin, day),
+                "status": listing[coin][kind][day.isoformat()][0],
+                "bytes": listing[coin][kind][day.isoformat()][1],
+            }
+            for kind in KINDS
+        ],
+        "files": listing,
         "code_commit": commit,
     }
 
@@ -685,8 +879,38 @@ def megabytes(size: int | None) -> str:
     return "n/a" if size is None else f"{Decimal(size) / 10**6:,.0f}"
 
 
+def day_ranges(days: Sequence[str]) -> str:
+    """First-of-month days, with unbroken runs shortened."""
+    order = [day.isoformat() for day in DAYS]
+    runs: list[list[str]] = []
+    for day in days:
+        if runs and order.index(day) == order.index(runs[-1][-1]) + 1:
+            runs[-1].append(day)
+        else:
+            runs.append([day])
+    return "; ".join(
+        run[0] if len(run) == 1 else f"{run[0]} to {run[-1]} ({len(run)} days)"
+        for run in runs
+    )
+
+
+def pair(values: Mapping[str, Any]) -> str:
+    return " / ".join("n/a" if v is None else str(v) for v in values.values())
+
+
+def signed(difference: int | str) -> str:
+    return "none" if not Decimal(difference) else f"{Decimal(difference):+}"
+
+
 def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     projection = report["projection"]
+    plans = (
+        ("All offered first-of-month days", projection["all_days"]),
+        (
+            "January, April, July, October only",
+            projection["january_april_july_october"],
+        ),
+    )
     lines = [
         f"# {report['study']}: stage 0",
         "",
@@ -696,6 +920,9 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         if report["stop_before_stage_1"]
         else "**Within the limits** (500 GB, 10 days), and the format is as "
         "documented. Stage 1 is not built and does not start by itself.",
+        "",
+        f"**This report replaces {report['replaces']}**, because "
+        f"{report['why_it_replaces']}. Corrected after {report['review']}.",
         "",
         f"Terms confirmed: {report['terms_comment']}",
         "",
@@ -738,45 +965,129 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         "Peak memory is the process's highest so far, so a later file can only show "
         "the same or more.",
         "",
-        "## Book: snapshots and update gap",
+        "## Near book: every snapshot",
         "",
     ]
+    gaps = [
+        file for found in report["offered"].values() for file in found["without_a_size"]
+    ]
     readable = [p for p in report["probe"] if "snapshots" in p[BOOK]]
-    lines += table(
-        (
-            "Day",
-            "Snapshots",
-            "Opening snapshot",
-            "Bid / ask levels",
-            "Reach from mid, bid / ask (%)",
-            "Covers 0.25%",
-            "Rows before it",
-            "Gap ms: median / 95th / 99th / largest",
-            "Median over 250 ms",
-        ),
-        [
-            (
-                probe["day"],
-                len(book["snapshots"]),
-                first.get("at", "none"),
-                f"{first.get('bid_levels')} / {first.get('ask_levels')}",
-                " / ".join(
-                    str(v) for v in first.get("reach_percent_of_mid", {}).values()
-                ),
-                "yes" if first.get("covers_near_book") else "NO",
-                f"{book['rows_before_first_snapshot']:,}",
-                " / ".join(str(v) for v in book["update_gap_ms"].values()),
-                "YES" if book["median_gap_over_250_ms"] else "no",
-            )
-            for probe in readable
-            for book in (probe[BOOK],)
-            for first in ((book["snapshots"] or [{}])[0],)
-        ],
-    )
     lines += [
-        "The gap is between successive distinct exchange times of updates after the "
-        "first snapshot. Percentiles are nearest rank.",
+        *table(
+            (
+                "Received (UTC)",
+                "Levels, bid / ask",
+                "Reach of the nearest 1,000, bid / ask (% of mid)",
+                "Levels within 0.25%, bid / ask",
+                "Covers 0.25%",
+            ),
+            [
+                (
+                    snapshot["at"],
+                    f"{snapshot['bid_levels']:,} / {snapshot['ask_levels']:,}",
+                    pair(snapshot["reach_of_nearest_1000_percent"]),
+                    pair(snapshot["levels_within_0.25_percent"]),
+                    snapshot["covers_near_book"],
+                )
+                for probe in readable
+                for snapshot in probe[BOOK]["snapshots"]
+            ],
+        ),
+        "With fewer than 1,000 levels on a side the reach is that of all its levels, "
+        "and coverage is not claimed: the furthest one may be a stray order.",
         "",
+        "## Update gap and batches",
+        "",
+        *table(
+            (
+                "Day",
+                "Snapshots",
+                "Rows before the first",
+                "Gap ms: median / 95th / 99th / largest",
+                "Median over 250 ms",
+                "Rows per exchange time: mean / median / 95th / largest",
+            ),
+            [
+                (
+                    probe["day"],
+                    len(book["snapshots"]),
+                    f"{book['rows_before_first_snapshot']:,}",
+                    pair(book["update_gap_ms"]),
+                    "YES" if book["median_gap_over_250_ms"] else "no",
+                    " / ".join(
+                        str(book["rows_per_exchange_time"][k])
+                        for k in ("mean", "median", "p95", "largest")
+                    ),
+                )
+                for probe in readable
+                for book in (probe[BOOK],)
+            ],
+        ),
+        "The gap is between successive distinct exchange times of updates after the "
+        "first snapshot, so it is a gap between batches of rows. Percentiles are "
+        "nearest rank.",
+        "",
+        "## Vendor's delay, and grouped trades",
+        "",
+        *table(
+            ("File", "Delay ms: median / 95th", "Rows received before exchange time"),
+            [
+                (
+                    file["file"],
+                    pair(file["delay_ms"]),
+                    f"{file['rows_received_before_their_exchange_time']:,}",
+                )
+                for probe in report["probe"]
+                for file in (probe[kind] for kind in KINDS)
+                if "delay_ms" in file
+            ],
+        ),
+        "The delay is the vendor's receive time less the exchange time, over all rows.",
+        "",
+        *table(
+            ("Day", "Trades with the exchange time, side and price of the one before"),
+            [
+                (probe["day"], shown(probe[TRADES][grouped]))
+                for grouped in ("same_time_side_and_price_as_the_trade_before",)
+                for probe in report["probe"]
+                if grouped in probe[TRADES]
+            ],
+        ),
+        "## Which files are offered",
+        "",
+        *table(
+            ("Coin", "First day", "Days in the plan", "GB", "Not offered", "Statuses"),
+            [
+                (
+                    coin,
+                    found["first_day"] or "none",
+                    projection["all_days"]["per_coin"][coin]["days"],
+                    gigabytes(projection["all_days"]["per_coin"][coin]["bytes"]),
+                    day_ranges(found["not_offered_days"]) or "none",
+                    ", ".join(f"{s}: {n}" for s, n in found["statuses"].items()),
+                )
+                for coin, found in report["offered"].items()
+            ],
+        ),
+        "First day: the earliest day with both files. Not offered: a client error "
+        "(4xx, not 429) before the coin's first sized file; in no total.",
+        "",
+        *(
+            f"- `{file['file']}`: status {file['status']}, "
+            + ("no size" if file["bytes"] is None else f"{file['bytes']:,} bytes")
+            for file in report["named_files"]
+        ),
+        "",
+        *(
+            ["Files in the plan without a usable size (cautious filler):", ""]
+            * bool(gaps)
+        ),
+        *(f"- `{f['file']}`: status {f['status']}" for f in gaps[:MAX_LISTED]),
+        *(
+            [f"- and {len(gaps) - MAX_LISTED} more, in the json"]
+            * (len(gaps) > MAX_LISTED)
+        ),
+        *([""] * bool(gaps)),
         "## Projection for the seven coins",
         "",
         *table(
@@ -789,6 +1100,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 "Wall days",
                 "Over 500 GB",
                 "Over 10 days",
+                "Factor at 10 days",
             ),
             [
                 (
@@ -800,29 +1112,35 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                     p["wall_days"],
                     "YES" if p["over_500_gb"] else "no",
                     "YES" if p["over_10_days"] else "no",
+                    p["factor_at_10_days"] or "n/a",
                 )
-                for name, p in (
-                    ("All first-of-month days", projection["all_days"]),
-                    (
-                        "January, April, July, October only",
-                        projection["january_april_july_october"],
-                    ),
-                )
+                for name, p in plans
             ],
         ),
+        f"**The factor {projection['assumed_stage1_work_times_reading']} is an "
+        "assumption, not a measurement:** stage 1 also runs the detectors and their "
+        "repeats, so its processing is projected at that many times the probe's plain "
+        "reading. The last column is the factor at which a plan reaches 10 days, "
+        "rounded down. Stage 1 will measure the real one.",
+        "",
         *table(
-            ("Coin", "First day", "Days", "GB"),
+            ("Check against the review", "Coin-days", "Difference", "GB", "Difference"),
             [
-                (coin, c["first"] or "not offered", c["days"], gigabytes(c["bytes"]))
-                for coin, c in projection["all_days"]["per_coin"].items()
+                (
+                    name,
+                    f"{p['coin_days']:,} (expected {p['check']['expected_coin_days']})",
+                    signed(p["check"]["coin_days_difference"]),
+                    f"{gigabytes(p['bytes'])} (expected {p['check']['expected_gb']})",
+                    signed(p["check"]["gb_difference"]),
+                )
+                for name, p in plans
             ],
         ),
         "Sizes are the vendor's own, from headers only; "
-        f"{projection['all_days']['files_without_a_stated_size']} files had no "
-        "stated size and are taken as large as the larger probe file. Processing is "
-        f"projected at {projection['assumed_stage1_work_times_reading']} times the "
-        "probe's plain reading (an assumption of this build: stage 1 also runs the "
-        "detectors and their repeats). One file at a time.",
+        f"{projection['all_days']['files_without_a_stated_size']} files in the plan "
+        "had no usable size and are taken as large as the larger probe file. "
+        f"{projection['all_days']['not_offered_coin_days']} coin-days are not offered "
+        "and are left out. One file at a time.",
         "",
         f"- Approved text: {report['pre_registration']} "
         f"(sha256 `{report['pre_registration_sha256']}`)",
