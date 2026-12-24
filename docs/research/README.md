@@ -4,6 +4,10 @@ Deterministic, candle-based backtests of versioned rule-based strategies with a
 pre-registered evaluation protocol. **Research evidence only** — no
 qualification, approval or execution authority, and no order path.
 
+## Standing rules for new studies (2026-12-24)
+
+New studies follow [`statistics-rules-v3.md`](statistics-rules-v3.md) (power, screening, the first check and the forward test, N = 100 as the cap on counted trials) and record what they read in [`data-exposure-log-v1.md`](data-exposure-log-v1.md) (by coin, dates, feature and outcome). Both are copies of Fable's notes on #516 (`claude-note:statistics-rules-v3`, `claude-note:data-exposure-log-v1`), from `owner-answer:signal-engine-investigation-approved` decision 4 and `owner-answer:plan-review-approved`; the comments are the record.
+
 ## Run the first study (owner machine, needs internet)
 
 ```powershell
