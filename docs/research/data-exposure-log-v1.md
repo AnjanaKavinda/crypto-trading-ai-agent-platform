@@ -1,8 +1,10 @@
-<!-- Copied verbatim from `claude-note:data-exposure-log-v1` on #516 (https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-8023035035), as updated 2026-12-24T07:07:41Z. The comment is the record; if it is updated, this file is updated to match. -->
+<!-- Copied verbatim from `claude-note:data-exposure-log-v1` on #516 (https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-8023035035), as updated 2026-12-24T09:50:17Z. The comment is the record; if it is updated, this file is updated to match. -->
 
 <!-- claude-note:data-exposure-log-v1 -->
 ## Data-exposure log v1
 
+> **Updated 2026-12-24, fourth issue.** Records settled facts: the seventh design coin is ADAUSDT (issuecomment-8028076016), so the coin roles are final; 6a and 6b have been run; the recorder covers BTC, ETH, SOL and BNB on USD-M since 2026-12-24 07:15 UTC (issuecomment-8024957215). Changed parts are marked **[fourth issue]**. No verdict or ledger row changes.
+>
 > **Updated 2026-12-24, third issue.** Two corrections after the independent review of the plan and owner-answer:plan-review-approved (issuecomment-8024288656): the positioning study (CP-F) did show development figures, and the recorder is not known to cover seven coins. Changed parts are marked **[third issue]**. No verdict or ledger row changes.
 >
 > **Updated 2026-12-24, second issue.** Section 1 now follows owner-answer:design-coins-expanded (issuecomment-8023035684): design on seven coins, check once on the other six. The 13 perps of the intraday and trend studies are now named (issuecomment-7577006244). Changed parts are marked **[updated]**. No verdict or ledger row changes.
@@ -14,24 +16,28 @@
 - Every study report ends with the row to add here. The log is re-issued with a new version number when rows are added.
 - "Outcome read" means a trade result, a forward return or a verdict figure was computed and seen. "No outcome" means counts, data-quality checks or market descriptions only.
 
-### 1. Coin roles for new studies **[updated]**
-**Design on seven coins, 2022-01-01 → 2024-12-31. Check once on the other six, 2025-01-01 → 2026-11-30.** The seventh design coin is picked by traded value, never by results (statistics rules v3, rule 6). Until that pick is posted, no study reads any of the seven candidates.
+### 1. Coin roles for new studies **[fourth issue]**
+**Design on seven coins, 2022-01-01 → 2024-12-31. Check once on the other six, 2025-01-01 → 2026-11-30.** The seventh design coin was picked by traded value, never by results: **ADAUSDT** (issuecomment-8028076016). The roles are final for the programme.
 
 | Coins | Role | What has already been read | What has not |
 |---|---|---|---|
-| **BTCUSDT, ETHUSDT** | Design coins | Candles from late 2019 to 2026-12 under trend, intraday and sweep rules. Sweep-signal baseline outcomes 2022-01 → 2026-11. Order-flow scores and outcomes 2024-07 → 2025-06. Best bid and ask 2023-05 → 2024-03 | Order-flow scores 2025-07-01 → 2026-11-30 (the paused study's window). New information added to candles or sweep signals. Recorder data beyond the spread and depth that 6b reads |
-| **SOLUSDT, BNBUSDT, XRPUSDT, DOGEUSDT** | Design coins | Sweep-signal baseline outcomes 2022-01 → 2026-11, with per-coin tables. Order-flow scores and outcomes 2024-07 → 2025-06. Footprint features 2021 → 2023 (Track A). Candles 2021-01 → 2026-12 under intraday and trend rules | New information. Order-flow scores 2025-07-01 → 2026-11-30 |
-| **ADAUSDT, AVAXUSDT, LINKUSDT** | Candidates for the seventh design coin; the others are check coins. **Sweep-baseline outcomes already read** | Sweep-signal baseline outcomes 2022-01 → 2026-11, with per-coin tables (targets study, runners study). Candles 2021-01 → 2026-12 under intraday and trend rules. Book-depth data-quality checks, which they failed; no order-flow outcome | New information added to candles or sweep signals |
-| **LTCUSDT, DOTUSDT, TRXUSDT, BCHUSDT** | Candidates for the seventh design coin; the others are check coins. **No sweep signal has ever been computed on them** | Candles 2021-01 → 2026-12 under the six intraday rules (15m and 1h) and 2021 → 2024 under the cross-sectional trend rules (1d). Nothing else | Sweep signals and their outcomes, on every date. Any trade or book feature |
+| **BTCUSDT, ETHUSDT** | Design coins | Candles from late 2019 to 2026-12 under trend, intraday and sweep rules. Sweep-signal baseline outcomes 2022-01 → 2026-11. Order-flow scores and outcomes 2024-07 → 2025-06. Best bid and ask 2023-05 → 2024-03. **[fourth issue]** 6a: 1m candles around signals already created, counts only. 6b: recorder spread and depth 2026-12-10 → 12-23, no outcome | Order-flow scores 2025-07-01 → 2026-11-30 (the paused study's window). New information added to candles or sweep signals. Anything in the recorder's raw files beyond 6b's spread and depth |
+| **SOLUSDT, BNBUSDT** | Design coins | Sweep-signal baseline outcomes 2022-01 → 2026-11, with per-coin tables. Order-flow scores and outcomes 2024-07 → 2025-06. Footprint features 2021 → 2023 (Track A). Candles 2021-01 → 2026-12 under intraday and trend rules | New information. Order-flow scores 2025-07-01 → 2026-11-30. **[fourth issue]** **Recorder data from 2026-12-24: recorded, not examined; kept as a reserve** |
+| **XRPUSDT, DOGEUSDT** | Design coins | As SOL and BNB | New information. Order-flow scores 2025-07-01 → 2026-11-30. Not recorded |
+| **[fourth issue]** **ADAUSDT** | **Design coin (the seventh)** | Sweep-signal baseline outcomes 2022-01 → 2026-11, with per-coin tables (targets study, runners study). Candles 2021-01 → 2026-12 under intraday and trend rules. Daily traded value 2022 → 2024. Book-depth data-quality checks, which it failed; no order-flow outcome | New information added to candles or sweep signals |
+| **[fourth issue]** **AVAXUSDT, LINKUSDT** | **Check coins. Sweep-baseline outcomes already read** | The same as ADA | New information added to candles or sweep signals |
+| **[fourth issue]** **LTCUSDT, DOTUSDT, TRXUSDT, BCHUSDT** | **Check coins. No sweep signal has ever been computed on them** | Candles 2021-01 → 2026-12 under the six intraday rules (15m and 1h) and 2021 → 2024 under the cross-sectional trend rules (1d). Daily traded value 2022 → 2024. Nothing else | Sweep signals and their outcomes, on every date. Any trade or book feature |
 | **XAUUSDT** | Not a design or check coin. Its own forward test continues | 22 sweep signals, 8 entered, 2026-01 → 2026-11. Order-flow scores and outcomes 2026-04 → 2026-07 | Order-flow scores 2026-08-01 → 2026-11-30. The forward test from 2026-12-06 is running under its own rules |
 
 - **Which dates the check coins may use: 2025-01-01 → 2026-11-30.** Later than the design years, and before the live practice record began in December 2026.
-- **The four never-swept coins are the freshest check.** For a study built on sweep signals, ADA, AVAX and LINK can only test the new information, because their baseline over the check window is already known. Such a study shows the four never-swept coins on their own as well.
+- **[fourth issue]** **The four never-swept check coins are the freshest check.** For a study built on sweep signals, AVAX and LINK can only test the new information, because their baseline over the check window is already known. Such a study shows the four never-swept coins on their own as well.
 - **Not used to choose anything:** the design coins' data after 2024, and the check coins' data before 2025. They may be shown as information after the check.
-- **6a and 6b are unchanged:** BTCUSDT and ETHUSDT only (issuecomment-8022975529).
 - **No coin's candle history is unseen.** What can still be unseen is a new feature joined to those candles, and dates after a study's own freeze.
 - **The practice page shows live sweep signals and their results on ten coins since December 2026.** A forward test of sweep signals may only use dates after its own freeze, and its plan must say that the live record has been visible.
-- **[third issue]** **The only validated book data are Binance's archived totals within ±1% of price,** for BTC, ETH, SOL, BNB, XRP, DOGE and XAU. That is not level-by-level depth. **Our recorder is a separate thing: the last check on record (issuecomment-7764078423, 2026-12-16) shows it recording BTC and ETH only.** The seven-coin list is the list of allowed symbols, not of recorded ones. A read-only operator check is running; until it is posted, treat the recorder as BTC and ETH only. No check coin has either kind of book data. A study that needs book depth must fix its own coins and dates, with the owner's approval.
+- **[fourth issue]** **Order-book ideas do not use these roles.** They go from design to a forward test under the order-book exception (statistics rules v3), with coins and dates fixed in their own plan.
+- **[fourth issue]** **Two kinds of book data, kept apart:**
+  - **Binance's archived totals within ±1% of price,** validated for BTC, ETH, SOL, BNB, XRP, DOGE and XAU. Not level-by-level.
+  - **Our recorder, level-by-level, USD-M perpetuals only.** BTC and ETH from 2026-12-10 (the first day started part-way through). **SOL and BNB from 2026-12-24 07:15 UTC** (issuecomment-8024957215), with an 11-second gap at the switch. Spot recording stopped at the same moment. Raw files for 2026-12-10 → 12-23 are archived and verified (issuecomment-8024340476), and a daily job copies raw files. No check coin is recorded.
 
 ### 2. What each study read
 | Study (ledger rows) | Coins | Dates | Feature | Outcome read |
@@ -57,18 +63,18 @@
 ### 3. Approved, not yet run or still running
 | Item | Coins | Dates | Feature | Outcome |
 |---|---|---|---|---|
-| **[updated]** Seventh-design-coin measurement | ADA, AVAX, LINK, LTC, DOT, TRX, BCH | 2022-01-01 → 2024-12-31 | Daily traded value in USDT, from validated 1d klines | **Volume only, no outcome** |
-| **6a execution counts** | BTCUSDT, ETHUSDT | The targets study's two windows; the order-flow development window | 1m candles around signals already created | Counts and bounds only; no new result |
-| **6b cost measurement** | BTCUSDT, ETHUSDT, USD-M perpetuals | **Recorder days 2026-12-10 → 2026-12-23** | **Spread and depth only, no outcome** | None |
+| **[fourth issue]** Seventh-design-coin measurement, **done** (issuecomment-8026959637) | ADA, AVAX, LINK, LTC, DOT, TRX, BCH | 2022-01-01 → 2024-12-31 | Daily traded value in USDT, from Binance's public monthly 1d archive (252 files) | **Volume only, no outcome.** Result: ADAUSDT |
+| **[fourth issue]** **6a execution counts, done** (issuecomment-8026960472; review issuecomment-8028076383) | BTCUSDT, ETHUSDT | The targets study's two windows; the order-flow development window | 1m candles around signals already created | Counts and rough scales only; no new result. One figure over the 1% line: rule C's target reached in the entry minute, 28 of 2,070 |
+| **[fourth issue]** **6b cost measurement, done** (issuecomment-8027882693; review issuecomment-8028089335) | BTCUSDT, ETHUSDT, USD-M perpetuals | **Recorder days 2026-12-10 → 2026-12-23** | **Spread and depth only, no outcome.** Only the two book summary files per day were read; no trade, candle or signal | None. Two figures were put forward (1.5 bps BTC, 3.5 bps ETH). **[recorded 2026-12-24]** **The owner refused both; 3 bps a side stays for BTC and ETH, for every kind of fill** (owner-answer:6b-costs-and-raw-file-measurement, issuecomment-8028554350) |
 | Fear & Greed study | The targets study's coins, without XAUUSDT | The targets study's windows | The index joined to v1 outcomes already read | Will be read once, under its own frozen text |
 | L2 free pilot | The usable coins | The vendor's free first-of-month days | Level-by-level book; three detectors | Information only. Pilot days are excluded from later test windows |
-| OF5 recorder | **[third issue]** BTCUSDT and ETHUSDT on the last check on record (2026-12-16); other symbols are allowed but not known to be recorded; operator check running | 2026-12-10 onward; the first day started part-way through | Full book, trades, liquidations | No study has read an outcome. 6b is the first read, and it reads none |
+| OF5 recorder | **[fourth issue]** BTCUSDT, ETHUSDT from 2026-12-10; SOLUSDT, BNBUSDT from 2026-12-24 07:15 UTC; USD-M only | 2026-12-10 onward | Full book, trades, mark price, liquidations | **[fourth issue]** No study has read an outcome. 6b read BTC and ETH spread and depth for 2026-12-10 → 12-23. SOL and BNB are recorded, not examined |
 | Practice engine v1 and v2 live record | Ten coins | December 2026 onward | Live sweep signals | Visible on the practice page as it happens |
 
 ### 4. What I could not verify from the ledger alone
 - **[updated] Resolved:** the 13 perps of the intraday and cross-sectional trend studies are BTC, ETH, BNB, SOL, XRP, DOGE, ADA, AVAX, LINK, LTC, DOT, TRX and BCH (issuecomment-7577006244). I have not checked whether each coin took part on every date.
 - **The exact dates** of the spot tournament, carry and gold studies. Their reports hold them. **[third issue]** Until they are entered here, treat every date those reports cover as read.
-- **[third issue]** **Which symbols the recorder holds, on which days, and whether the raw files are complete.** The operator check will say.
+- **[fourth issue]** **Resolved:** the recorder holds BTC and ETH from 2026-12-10 and SOL and BNB from 2026-12-24 07:15 UTC, on USD-M (issuecomment-8024957215). I have not checked the completeness of each raw day myself; the operator's notes record it.
 - **Whether any study read 2020 or earlier** beyond the volatility-target study's 2020 holdout and its warm-up.
 
 ---
