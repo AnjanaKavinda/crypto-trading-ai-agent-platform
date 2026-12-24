@@ -29,7 +29,6 @@ from trading_platform_api.research.l2_detect import (
     REFILL_TIMES,
     REFILLS,
     SECOND,
-    SMALL_UNTIL_CHANGED,
     WINDOW,
     Event,
 )
@@ -180,7 +179,7 @@ def absorption(
     shown = 0
     states = tape.states(event.since[0], event.until[0], side, event.key)
     for number, state in enumerate(states):
-        if state.better or not state.size:
+        if state.better or not state.size or (number and state.snapshot):
             return False
         if number == 0:
             shown, typical = state.size, state.typical
@@ -207,7 +206,7 @@ def refill(
     start = max(event.since[0], event.until[0] - WINDOW - 2 * SECOND)
     line: list[Item] = []
     for state in tape.states(start, event.until[0], side, event.key, grid):
-        if state.better or not state.size:
+        if state.better or not state.size or (line and state.snapshot):
             return False
         line.append((state.time, SHOWN, state.size))
     begins = line[0][0]
@@ -267,16 +266,13 @@ class WallFacts:
 def wall_facts(event: Event, side: int, tape: Tape, grid: bool) -> WallFacts | None:
     """Placed after a rise, near and behind the best, never reached, and fallen at
     the event and not before. None when any of it is not so."""
-    step = GRID if grid else 0
     small: int | None = None  # the smallest size that was small within the second
-    since = 0  # when the state before began
     before: int | None = None  # that of the state before, whose end is not known yet
     size = typical = peak = previous = 0
-    start = event.start - SECOND - step
+    start = event.start - SECOND
     for state in tape.states(start, event.until[0], side, event.key, grid):
         if not size and before is not None:
-            seen = state.time - step if grid or SMALL_UNTIL_CHANGED else since
-            if event.start - seen <= SECOND:
+            if event.start - state.time < SECOND:  # in force until this state
                 small = before if small is None else min(small, before)
             before = None
         if state.time < event.start:
@@ -285,7 +281,6 @@ def wall_facts(event: Event, side: int, tape: Tape, grid: bool) -> WallFacts | N
             if small is None or state.size < small:
                 now = state.typical
                 before = state.size if now is not None and state.size < now else None
-            since = state.time
             continue
         if not size:
             now, limits = state.typical, state.limits
@@ -309,7 +304,7 @@ def wall_facts(event: Event, side: int, tape: Tape, grid: bool) -> WallFacts | N
         last = state.time == event.until[0]
         if last or state.size != previous:
             now = state.typical
-            fallen = now is not None and state.size < now and state.size < peak  # P2
+            fallen = now is not None and state.size < now and state.size < peak
             if fallen != last:
                 return None
         previous = state.size

@@ -1,5 +1,5 @@
 """Detectors A, B and C of ``l2-free-pilot-v1`` (#516), section 3 of the approved
-text with clarifications 1 and 2.
+text with clarifications 1, 2 and 3.
 
 Everything is written for the ask side; the bid side is the same code on mirrored
 keys (see ``l2_book``). A detector is told of each trade and of each whole update,
@@ -31,15 +31,6 @@ REFILL_TIMES = 2  # traded at least 2x the largest size shown
 REFILLS = 3
 LEVELS_BEHIND = 3
 PULLED_TRADED = 20  # traded at most 1/20 of the peak
-
-# Asked on #516 (issuecomment-8033049282) and not answered yet. The code follows the
-# defaults given there, each marked with its number; the run refuses to start while
-# this is not empty.
-OPEN_POINTS = ("P1", "P2", "P3", "P4", "P5")
-# P3: False - a small size counts from the update that showed it, as confirmed in Q6;
-# True - it counts until the update that changes it, as at grid times.
-SMALL_UNTIL_CHANGED = False
-
 
 Mark = tuple[int, int]  # the last update's time, and how many trades have passed
 
@@ -136,13 +127,13 @@ class Absorption:
         if self.count < ABSORB_TRADES or self.volume * ABSORB_SHARE < self.size:
             return None
         event = Event("A", key, self.start, time, self.since, self.clock.mark)
-        self._open(key, time, self.clock.mark)  # P1: evidence is used once
+        self._open(key, time, self.clock.mark)  # evidence is used once (P1)
         return event
 
     def update(self, time: int, snapshot: bool) -> None:
-        """After an update. P5: a snapshot ends the window only by its best price."""
+        """After an update. A snapshot ends the window, and one may start there (P5)."""
         best = self.side.best
-        if self.key is not None and self.key == best:
+        if self.key is not None and self.key == best and not snapshot:
             return
         self.key = None
         if best is not None:
@@ -245,7 +236,7 @@ class Refill:
                 key = self.key
                 assert key is not None
                 event = Event("B", key, self.start, time, self.since, self.clock.mark)
-                self._start(time)  # P1: evidence is used once
+                self._start(time)  # evidence is used once (P1)
                 return event
         return None
 
@@ -302,21 +293,20 @@ class Past:
         while len(self.steps) > 2 and self.steps[1][0] < time - SECOND:
             self.steps.popleft()
 
-    def states(self, key: int, size: int) -> Iterator[tuple[int, int, int, int | None]]:
-        """Earlier states of a level, latest first: from when, until when, its size,
-        and twice the typical size then."""
+    def states(self, key: int, size: int) -> Iterator[tuple[int, int, int | None]]:
+        """Earlier states of a level, latest first: until when, its size, and twice
+        the typical size then."""
         steps = self.steps
         for at in range(len(steps) - 1, 0, -1):
             until, _, before = steps[at]
             size = before.get(key, size)
-            yield steps[at - 1][0], until, size, steps[at - 1][1]
+            yield until, size, steps[at - 1][1]
 
 
 class Walls:
-    """Walls of one side for one large-level multiple. ``grid`` is 100 ms on the
-    recorder-like view, where a state is seen at grid times only."""
+    """Walls of one side for one large-level multiple, on either view."""
 
-    __slots__ = ("clocks", "grid", "multiple", "past", "side", "typical", "walls")
+    __slots__ = ("clocks", "multiple", "past", "side", "typical", "walls")
 
     def __init__(
         self,
@@ -324,10 +314,9 @@ class Walls:
         past: Past,
         clocks: list[Clock],
         multiple: int = LARGE,
-        grid: int = 0,
     ) -> None:
         self.side, self.past, self.clocks = side, past, clocks
-        self.multiple, self.grid = multiple, grid
+        self.multiple = multiple
         self.walls: dict[int, Wall] = {}
         self.typical: int | None = None  # twice the typical size at the last update
 
@@ -337,12 +326,11 @@ class Walls:
             wall.traded[run] += size
 
     def _rose(self, key: int, size: int, time: int) -> bool:
-        """Was the level, at most a second ago, below twice the typical size and
-        smaller than now?"""
-        for since, until, earlier, typical in self.past.states(key, size):
-            holds = self.grid or SMALL_UNTIL_CHANGED
-            seen = until - self.grid if holds else since
-            if time - seen > SECOND:
+        """Was there a moment in the second before now at which the size then in
+        force was below twice the typical size then in force, and smaller than now?
+        Both hold from one update until the next (clarification 3, P3)."""
+        for until, earlier, typical in self.past.states(key, size):
+            if time - until >= SECOND:  # it was replaced before that second began
                 return False
             if typical is not None and earlier < typical and earlier < size:
                 return True
@@ -372,7 +360,7 @@ class Walls:
                     wall.peak = size
                 if best is None or best >= key or time > wall.start + WINDOW:
                     ended.append(key)
-                elif typical is not None and size < typical and size < wall.peak:  # P2
+                elif typical is not None and size < typical and size < wall.peak:
                     ended.append(key)
                     found += [
                         Event("C", key, wall.start, time, since, clock.mark)

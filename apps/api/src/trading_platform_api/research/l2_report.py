@@ -122,15 +122,19 @@ def coin_year(days: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     seen = {
         k: total(days, "coverage", k) for k in ("covered", "not_covered", "unknown")
     }
-    incomplete = Decimal(seen["covered"]) / seconds < MIN_SHARE
+    known = sum(seen.values())  # seconds whose book is known at their start
+    incomplete = not known or Decimal(seen["covered"]) / known < MIN_SHARE
+    reasons = days[0]["seconds_not_known"]
     found: dict[str, Any] = {
         "coin_days": len(days),
         "good_seconds": percent(total(days, "integrity", "seconds_good"), seconds),
         "good_trades": percent(total(days, "integrity", "trades_good"), trades),
         "median_update_gap_ms": None if gap is None else f"{Decimal(gap) / 1000:.3f}",
-        "coverage": {k: percent(n, seconds) for k, n in seen.items()},
+        "coverage": {k: percent(n, known) for k, n in seen.items()},
         "near_book_incomplete": incomplete,
+        "seconds_not_known": {k: total(days, "seconds_not_known", k) for k in reasons},
         "snapshots": total(days, "snapshots", "count"),
+        "snapshots_after_the_first": total(days, "snapshots", "count") - len(days),
         "snapshots_under_1000_levels": total(days, "snapshots", "under_1000"),
         "fewest_levels_in_a_snapshot": min(
             (
@@ -354,6 +358,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 for d in (found["detectors"][detector],)
             ],
         ),
+        "Near-book shares are over the seconds whose book is known at their start. "
         "Detector B looks at every stretch of up to 60 seconds, which is the more "
         "generous reading of its text.",
         "",
@@ -366,8 +371,9 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 "Good seconds",
                 "Good trades",
                 "Median update gap ms",
-                "Snapshots",
-                "Under 1,000 levels",
+                "Snapshots after the first",
+                "Seconds not known: before the first / before a later one / after the end",
+                "Snapshots under 1,000 levels",
                 "Fewest levels",
             ),
             [
@@ -377,7 +383,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                     f["good_seconds"],
                     f["good_trades"],
                     f["median_update_gap_ms"] or "none",
-                    f"{f['snapshots']:,}",
+                    f"{f['snapshots_after_the_first']:,}",
+                    " / ".join(f"{n:,}" for n in f["seconds_not_known"].values()),
                     f"{f['snapshots_under_1000_levels']:,}",
                     f["fewest_levels_in_a_snapshot"],
                 )

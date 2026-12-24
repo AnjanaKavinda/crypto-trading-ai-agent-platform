@@ -1,7 +1,8 @@
 """``l2-free-pilot-v1``, stage 1: the counting run over every offered day (#516).
 
-Three fixed texts, each pinned by hash: the approved text (issuecomment-7993440803)
-and clarifications 1 (issuecomment-8030445432) and 2 (issuecomment-8031859485).
+Four fixed texts, each pinned by hash: the approved text (issuecomment-7993440803)
+and clarifications 1 (issuecomment-8030445432), 2 (issuecomment-8031859485) and 3
+(issuecomment-8036144905).
 
 The run takes days on the owner's PC. BTCUSDT on 2026-10-01 is processed twice and
 must give the same files; then ETHUSDT on that day; then only the timings and the
@@ -31,7 +32,6 @@ from typing import Any
 from trading_platform_api.research import l2_pilot0 as stage0
 from trading_platform_api.research.l2_book import Source, StageStop
 from trading_platform_api.research.l2_day import FORMAT, process
-from trading_platform_api.research.l2_detect import OPEN_POINTS
 from trading_platform_api.research.l2_pilot0 import (
     BOOK,
     COINS,
@@ -83,6 +83,9 @@ TEXTS = {
     Path(
         "docs/research/data/l2-free-pilot-v1-clarification-2.md"
     ): "cd7a8dfea484966ea0fbc704f9b04899f5a4c2457cbf0d10cc25e9d6dc16ce0a",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-clarification-3.md"
+    ): "bf0abe0aea88dc6678004862dda5d670e808b496e464e5a857101babe33905d8",  # pragma: allowlist secret
 }
 TIMED_DAY = date(2026, 10, 1)
 FIRST_COINS = ("BTCUSDT", "ETHUSDT")
@@ -535,8 +538,6 @@ def self_check(commit: str) -> None:
     print(f"priority: {low_priority()}")
     peak = peak_memory()
     print(f"memory reading: {'unavailable' if peak is None else f'{peak // 10**6} MB'}")
-    settled = "none open" if not OPEN_POINTS else f"open: {', '.join(OPEN_POINTS)}"
-    print(f"points asked on #516: {settled}")
     print("self-check passed. Nothing was downloaded, read or started")
 
 
@@ -606,11 +607,6 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
             self_check(args.commit)
             return
         root = folder()
-        if OPEN_POINTS:
-            raise ReadOnlyError(
-                f"NOT_SETTLED: {', '.join(OPEN_POINTS)} are asked on #516 and not"
-                " answered; nothing may be counted before they are"
-            )
         approval = check_comment(args.run_approval, "--run-approval", "with the yes")
         if args.owner_choice or args.plan != "all":
             check_comment(args.owner_choice, "--owner-choice", "with the choice")

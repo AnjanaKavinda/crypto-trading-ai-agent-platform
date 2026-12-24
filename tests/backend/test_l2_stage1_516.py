@@ -286,7 +286,7 @@ def test_a_change_of_the_typical_size_alone_is_no_rise(day: Any) -> None:
 
 
 class Naive:
-    """The three texts read word by word over whole histories. No running state."""
+    """The fixed texts read word by word over whole histories. No running state."""
 
     def __init__(self) -> None:
         self.states: list[tuple[int, bool, dict[int, int], int | None]] = []
@@ -342,8 +342,9 @@ class Naive:
                             opened = (start + de.WINDOW, now, n)
                         at = n
                         break
-                    if not key and min(self.states[updates - 1][2], default=0) != price:
-                        at = n  # no longer the best: perhaps the new best is large
+                    _, reset, sizes, _ = self.states[updates - 1]
+                    if not key and (reset or min(sizes, default=0) != price):  # P5
+                        at = n  # perhaps the best is large there
                         break
                     if key == price:
                         count, volume = count + 1, volume + size
@@ -373,7 +374,7 @@ class Naive:
                     continue
                 rose = False
                 for m in range(n - 1, -1, -1):
-                    if time - states[m][0] > de.SECOND:
+                    if time - states[m + 1][0] >= de.SECOND:
                         break
                     small = states[m][2].get(key, 0)
                     if self.small(small, states[m][3]) and small < size:
@@ -570,6 +571,101 @@ def test_on_a_tie_the_trade_comes_before_the_update(day: Any) -> None:
     assert events(day(steps, [*trades, (4000.001, *extra[1:])]), "B") == 1
 
 
+def test_a_wall_after_a_silence_counts_as_a_rise(day: Any) -> None:
+    # No update for 9 s, then the wall in one step: small until that moment (P3).
+    steps: list[Step] = [
+        (1000, opening()),
+        (10_000, [("ask", 10004, 10.0)]),
+        (20_000, [("ask", 10004, 1.0)]),
+    ]
+    found = day(steps, [])
+    assert events(found, "C") == 1 and seen(found, "C") == (1, 1)
+
+
+def test_small_until_a_second_ago_is_too_long_ago(day: Any) -> None:
+    def steps(middle: float) -> list[Step]:
+        return [
+            (0, opening()),
+            (middle, [("ask", 10004, 3.0)]),  # small until here
+            (10_000, [("ask", 10004, 10.0)]),
+            (20_000, [("ask", 10004, 1.0)]),
+        ]
+
+    assert events(day(steps(9000.001), []), "C") == 1
+    assert events(day(steps(9000), []), "C") == 0
+
+
+def test_a_wall_that_grew_has_fallen_below_its_peak(day: Any) -> None:
+    # Large at 10, grown to 30, back to 12 while the others grow around it (P2).
+    others = [("ask", 10005 + n, 7.0) for n in range(30)]
+    steps: list[Step] = [
+        *wall()[:3],
+        (12_000, [("ask", 10004, 30.0)]),
+        (15_000, [("ask", 10004, 12.0)]),
+        (18_000, others),
+    ]
+    assert events(day(steps, []), "C") == 1
+
+
+# ---- when the book is known (clarification 3) ---------------------------------------------
+
+
+def test_a_snapshot_ends_an_absorption_window_and_may_start_one(day: Any) -> None:
+    steps, trades = absorbed()  # large from 1 s, twenty trades from 2 to 30 s
+    again: Step = (3950, opening({10001: 10.0}))
+    line = [*steps[:2], again, steps[2]]
+    # All twenty before and after it: the window ended, one trade is missing after.
+    assert events(day(line, trades, (0, 2)), "A") == 0
+    more: Trades = [(31_000 + n, "buy", 10001, 0.25) for n in range(20)]
+    assert events(day(line, [*trades[:5], *more], (0, 2)), "A") == 1
+
+
+def test_no_event_while_the_book_is_lost(day: Any) -> None:
+    steps, trades = absorbed()
+    near: Step = (29_990, [("bid", 9980, 2.0)])  # a last row just before
+    reset: Step = (40_000, opening())
+    # The twentieth trade comes at 30 s: after the last row before a snapshot, void.
+    lost = day([*steps[:2], near, reset], trades, (0, 3))
+    assert events(lost, "A") == 0
+    seen_later: Step = (30_000.001, [("bid", 9980, 3.0)])
+    kept = day([*steps[:2], near, seen_later, reset], trades, (0, 4))
+    assert events(kept, "A") == 1
+    assert kept.counts["seconds_not_known"]["before_a_later_snapshot"] == 9
+    assert kept.counts["snapshots"]["count"] == 2
+
+
+def test_no_event_after_the_last_row(tmp_path: Path) -> None:
+    steps, trades = absorbed()
+    ends = [*steps[:2], (29_990.0, [("bid", 9980, 2.0)])]
+    found = process(write_files(tmp_path, ends, trades))
+    assert events(found, "A") == 0 and found.mids == []
+    assert found.counts["seconds_not_known"]["after_the_last_row"] == 86_400 - 30
+
+
+def test_a_lost_book_is_lost_in_both_views_and_for_every_check(tmp_path: Path) -> None:
+    steps, trades = refilled()  # complete at 5.5 s
+    steps = [*steps, (5600, [("bid", 9980, 2.0)]), (9000, opening())]
+    late: Trades = [(7000, "buy", 10001, 1.0), (8500, "buy", 10001, 1.0)]
+    found = process(write_files(tmp_path, steps, [*trades, *late], (0, len(steps) - 1)))
+    assert events(found, "B") == 1 and seen(found, "B") == (1, 1)
+    # 7.0 s lies more than a second from both known stretches; 8.5 s does not.
+    assert found.counts["integrity"]["trades_good"] == 4
+    assert found.counts["seconds_not_known"]["before_a_later_snapshot"] == 3  # 6, 7, 8
+    assert found.counts["integrity"]["seconds_good"] == 7  # 0 to 5, and 9
+    # The mids 10 s and later lie after the file; none is filled.
+    saved = json.loads(found.mids[0])
+    assert saved["mids"] == ["10000", *["unknown"] * 4]
+
+
+def test_a_grid_time_while_the_book_is_lost_makes_no_event(tmp_path: Path) -> None:
+    # The last rise is the last row before a snapshot: the full view sees it at
+    # 5.5 s, the recorder-like one would at 5.6 s, when the book is not known.
+    steps, trades = refilled()
+    line = [*steps, (9000, opening())]
+    found = process(write_files(tmp_path, line, trades, (0, len(steps))))
+    assert events(found, "B") == 1 and seen(found, "B") == (0, 0)
+
+
 # ---- the recorder-like view -------------------------------------------------------------
 
 
@@ -761,12 +857,17 @@ def test_seconds_trades_and_coverage(tmp_path: Path) -> None:
         "trades": 6,
         "trades_good": 3,
     }
-    assert counts["coverage"]["covered"] == 8
+    assert counts["coverage"] == {"covered": 8, "not_covered": 0, "unknown": 0}
+    assert counts["seconds_not_known"] == {
+        "before_the_first_snapshot": 2,
+        "before_a_later_snapshot": 0,
+        "after_the_last_row": 86_390,
+    }
     assert counts["snapshots"]["under_1000"] == 0
     few = process(
         write_files(tmp_path / "few", [(0, opening()), *steps[1:]], [])
     ).counts
-    assert few["coverage"] == {"covered": 0, "not_covered": 0, "unknown": 86_400}
+    assert few["coverage"] == {"covered": 0, "not_covered": 0, "unknown": 10}
     assert few["snapshots"]["fewest_levels"] == 40
 
 
@@ -1129,9 +1230,9 @@ def test_the_label_rule(
 # ---- the right code, once at a time -------------------------------------------------------
 
 
-def test_the_three_texts_are_pinned(monkeypatch: Any) -> None:
+def test_the_four_texts_are_pinned(monkeypatch: Any) -> None:
     l1.check_texts(REPO)
-    assert len(l1.TEXTS) == 3
+    assert len(l1.TEXTS) == 4
     monkeypatch.setitem(l1.TEXTS, stage0.PREREG_PATH, "0" * 64)
     with pytest.raises(ReadOnlyError, match="PROTOCOL_CHANGED"):
         l1.check_texts(REPO)
@@ -1208,10 +1309,6 @@ def test_nothing_starts_without_the_owners_yes(
     monkeypatch.setattr(l1, "check_texts", lambda repo: None)
     monkeypatch.setattr(l1, "low_priority", lambda: "unchanged")
     vendor = a_run(world, tmp_path / "data")[0].vendor
-    if l1.OPEN_POINTS:
-        assert l1.run_command(command(tmp_path), vendor) == 2
-        assert "NOT_SETTLED" in capsys.readouterr().err
-        monkeypatch.setattr(l1, "OPEN_POINTS", ())
     assert l1.run_command(command(tmp_path, run_approval=None), vendor) == 2
     assert l1.run_command(command(tmp_path, plan="quarterly"), vendor) == 2
     assert world.gets == [] and "NOT_APPROVED" in capsys.readouterr().err

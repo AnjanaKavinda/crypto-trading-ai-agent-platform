@@ -66,6 +66,7 @@ TOGETHER = 60 * SECOND  # an A and a B event of one price (Q8)
 MATCH = 600 * SECOND  # the two views (clarification 1, A5)
 MAX_TRIES = 1000
 CHECK_EVERY = 100_000
+END = 1 << 62  # after every time in a file
 STOP_EVERY = 2_000  # updates between two looks at the stop request
 
 
@@ -87,11 +88,14 @@ class Saved:
 
 class Integrity:
     """Good seconds, good trades and coverage (clarification 2, sections 4 and 5).
-    Known, here, ends with the file's last book row (P4)."""
+
+    The book is known from a snapshot up to the last book row before the next one,
+    or before the end of the file (clarification 3, section 2)."""
 
     def __init__(self) -> None:
         self.seconds_good = self.trades_good = self.trades = 0
-        self.covered = self.not_covered = 0
+        self.covered = self.not_covered = self.reach_unknown = 0
+        self.lost_seconds = 0  # between a last book row and the snapshot after it
         self.twice_mids: list[int | None] = [None] * SECONDS
         self.reach: tuple[int | None, int | None] = (None, None)
         self.ask = self.bid = 0
@@ -110,11 +114,17 @@ class Integrity:
                 self.covered += 1
             else:
                 self.not_covered += 1
+        else:
+            self.reach_unknown += 1
 
-    def trade(self, time: int, price: int, ended: int | None = None) -> None:
+    def lost(self, time: int) -> None:
+        """The book was last seen at ``time``; nothing is known from then on."""
+        if self.known:
+            self.past.append((time, self.ask, self.bid))
+            self.known = False
+
+    def trade(self, time: int, price: int) -> None:
         self.trades += 1
-        if ended is not None and ended < time - SECOND:
-            return  # the book's last row is more than a second before it
         if self.known and self.bid <= price <= self.ask:
             self.trades_good += 1
             return
@@ -203,7 +213,7 @@ class RecorderView:
         ]
         self.past = [Past(), Past()]
         self.walls = [
-            Walls(side, past, [clock], LARGE, GRID)
+            Walls(side, past, [clock])
             for side, past in zip(book.sides, self.past, strict=True)
         ]
         self.before: tuple[dict[int, int], dict[int, int]] = ({}, {})
@@ -225,7 +235,7 @@ class RecorderView:
         """Before anything of the full view at ``time``: the grid times passed."""
         if self.due is None or time < self.due:
             return
-        yield from self._trades(self.due - 1)
+        yield from self.pass_trades(self.due - 1)
         due, self.due = self.due, None
         self.stream.clock.update = due
         for which, side in enumerate(self.book.sides):
@@ -243,7 +253,19 @@ class RecorderView:
                     yield "certain", which, wall
         self.before, self.snapshot = ({}, {}), False
 
-    def _trades(self, time: int) -> Iterator[tuple[str, int, Event]]:
+    def lose(self, time: int) -> None:
+        """The book was lost until the snapshot at ``time``: whatever is open ends,
+        and neither a grid time nor a trade in between can make an event."""
+        self.due = None
+        for trade in self.stream.until(time):
+            self.trades.add(trade)
+        for _, refills in self.refills:
+            for refill in refills:
+                refill.key = None
+        for walls in self.walls:
+            walls.walls.clear()
+
+    def pass_trades(self, time: int) -> Iterator[tuple[str, int, Event]]:
         for trade in self.stream.until(time):
             self.trades.add(trade)
             at, which, key, size = trade
@@ -327,6 +349,7 @@ class Day:
         self.gaps: Counter[int] = Counter()
         self.snapshots: list[dict[str, Any]] = []
         self.typical_checks = self.events = self.next_second = 0
+        self.unknown: dict[str, int] = {}  # seconds without a known book, by reason
 
     # ---- events ---------------------------------------------------------------------
 
@@ -360,8 +383,8 @@ class Day:
             for span, waiting in zip(SPANS, self.moments, strict=True):
                 waiting.append((event.time + span * SECOND, saved))
 
-    def take_recorder(self, time: int) -> None:
-        for name, which, event in self.recorder.advance(time):
+    def take_recorder(self, found: Iterator[tuple[str, int, Event]]) -> None:
+        for name, which, event in found:
             self.take(
                 f"recorder_{name}",
                 which,
@@ -399,21 +422,38 @@ class Day:
                     if found is not None:
                         self.take(OTHER_SIZES[multiple], which, found, held, multiple)
 
-    def pass_moments(self, time: int, last: bool = False) -> None:
+    def pass_lost(self, seen: int, time: int) -> None:
+        """The trades after ``seen``, the last known moment, and up to ``time``. They
+        count for the trade check only: no event can have its time there."""
+        self.integrity.lost(seen)
+        for run, stream in enumerate(self.streams):
+            for trade in stream.until(time):
+                self.held_trades[run].add(trade)
+                if run == 0:
+                    self.integrity.trade(trade[0], abs(trade[2]))
+
+    def pass_moments(
+        self, time: int, seen: int | None = None, last: bool = False
+    ) -> None:
         """Saved moments and seconds before ``time``: the book has not changed since
-        the update before it."""
+        the update before it. After ``seen``, if given, it was not known."""
         for at, waiting in enumerate(self.moments, 1):
             while waiting and (waiting[0][0] < time or last and waiting[0][0] == time):
-                waiting.popleft()[1].mids[at] = self.book.good_twice_mid
-        if self.book.known:
-            while self.next_second < SECONDS:
-                begins = self.start + self.next_second * SECOND
-                if begins > time or (begins == time and not last):
-                    break
-                self.integrity.second(self.next_second, self.book)
-                self.next_second += 1
-        else:
+                moment, saved = waiting.popleft()
+                if seen is None or moment <= seen:
+                    saved.mids[at] = self.book.good_twice_mid
+        if not self.book.known:
             self.next_second = max(self.next_second, -(-(time - self.start) // SECOND))
+            return
+        while self.next_second < SECONDS:
+            begins = self.start + self.next_second * SECOND
+            if begins > time or (begins == time and not last):
+                break
+            if seen is None or begins <= seen:
+                self.integrity.second(self.next_second, self.book)
+            else:
+                self.integrity.lost_seconds += 1
+            self.next_second += 1
 
     def after_update(
         self, update: Update, before: tuple[dict[int, int], dict[int, int]]
@@ -481,14 +521,25 @@ class Day:
 
     def run(self) -> DayResult:
         last: int | None = None
+        before_first = 0
         previous: int | None = None  # the update before, for the gaps
         for number, update in enumerate(read_updates(self.files[BOOK]), 1):
             time = update.time
             if number % STOP_EVERY == 0:
                 self.check_stop()
-            self.take_recorder(time)
-            self.pass_trades(time)
-            self.pass_moments(time)
+            if update.snapshot and last is not None:
+                # The connection was lost at some time after the last row.
+                self.take_recorder(self.recorder.pass_trades(last))
+                self.recorder.lose(time)
+                self.pass_trades(last)
+                self.pass_lost(last, time)
+                self.pass_moments(time, last)
+            else:
+                self.take_recorder(self.recorder.advance(time))
+                self.pass_trades(time)
+                self.pass_moments(time)
+            if last is None:
+                before_first = self.next_second
             for absorption in self.every_absorption:
                 absorption.pass_time(time)
             before = self.book.apply(update)
@@ -507,12 +558,15 @@ class Day:
             last = time
         if last is None:
             raise self.files[BOOK].stop("no snapshot in the file")
+        self.take_recorder(self.recorder.pass_trades(last))
         self.pass_moments(last, last=True)
-        for trade in self.streams[0].until(1 << 62):  # after the last book row
-            self.integrity.trade(trade[0], abs(trade[2]), last)
-        for stream in (*self.streams[1:], self.recorder.stream):
-            for _ in stream.until(1 << 62):
-                pass
+        self.unknown = {
+            "before_the_first_snapshot": before_first,
+            "before_a_later_snapshot": self.integrity.lost_seconds,
+            "after_the_last_row": SECONDS - self.next_second,
+        }
+        self.pass_lost(last, END)
+        self.recorder.lose(END)
         self.check_typical()
         return self.result()
 
@@ -631,8 +685,9 @@ class Day:
             "coverage": {
                 "covered": integrity.covered,
                 "not_covered": integrity.not_covered,
-                "unknown": SECONDS - integrity.covered - integrity.not_covered,
+                "unknown": integrity.reach_unknown,
             },
+            "seconds_not_known": self.unknown,
             "snapshots": {
                 "count": len(self.snapshots),
                 "under_1000": sum(levels < 1000 for levels in fewest),

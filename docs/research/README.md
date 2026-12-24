@@ -2648,7 +2648,7 @@ The corrected report replaces the first one (issuecomment-8029880979). Results o
 
 ## Free L2 pilot, stage 1 (`l2-free-pilot-v1`, Lane R)
 
-Built from three fixed texts, each pinned by hash in `l2_pilot1.py`: [the approved text](data/l2-free-pilot-v1-prereg.md), [clarification 1](data/l2-free-pilot-v1-clarification-1.md) and [clarification 2](data/l2-free-pilot-v1-clarification-2.md). Counts and labels about measurement only: no price move, ranking, verdict or ledger row. **The run needs its own yes from the owner** (`--run-approval`).
+Built from four fixed texts, each pinned by hash in `l2_pilot1.py`: [the approved text](data/l2-free-pilot-v1-prereg.md), clarifications [1](data/l2-free-pilot-v1-clarification-1.md), [2](data/l2-free-pilot-v1-clarification-2.md) and [3](data/l2-free-pilot-v1-clarification-3.md). Counts and labels about measurement only: no price move, ranking, verdict or ledger row. **The run needs its own yes from the owner** (`--run-approval`).
 
 **Its own checkout.** The shared `.venv` is an editable install: Python imports the package from the *normal* checkout, even when the command is started in another folder. `PYTHONPATH` puts the run's own checkout first, and the run refuses if any part of the package came from elsewhere, if the checkout is not at `--commit`, or if a file in it was changed. This is checked again before every coin-day.
 
