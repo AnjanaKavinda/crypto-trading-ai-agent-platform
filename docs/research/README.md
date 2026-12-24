@@ -2626,3 +2626,19 @@ Build text: `claude-note:execution-counts-and-cost-measure` on #516 (issuecommen
 - **6a reads:** `--data` (default `research-data/signal-targets`), `--targets-out` (default `research-output/signal-targets`) and `--orderflow-data` (default: `TRADING_PLATFORM_ORDERFLOW_DATA_DIR`, environment or `.env`).
 - **6b reads:** `--data`, the folder holding the pulled `<day>/` summaries (default: where `recorder-pull` puts them). Pull first, so that 2026-12-23 is there; a day that is absent or fails its check is not used and is reported.
 - **Output:** `research-output/execution-counts` and `research-output/execution-costs`, one `.json` and one `.md` each, with the code commit and the json's sha256.
+
+## Free L2 pilot, stage 0 (`l2-free-pilot-v1`, Lane R)
+
+Approved text: [`data/l2-free-pilot-v1-prereg.md`](data/l2-free-pilot-v1-prereg.md) (hash pinned in `l2_pilot0.py`). A pilot: information only, no verdict, no ledger row. **Only stage 0 is built:** the terms gate, two BTCUSDT days, and a size projection. No detector, event count or price move is computed.
+
+1. **Terms first.** The operator reads Tardis.dev's terms (<https://docs.tardis.dev/legal/terms-of-service>), posts one line on #516 confirming personal research use, and passes that comment's address. Without it the command requests nothing.
+2. **Run.** It reads the size of every first-of-month file of the seven coins from headers only, then downloads BTCUSDT's earliest and latest pilot days, one raw day at a time: sha256, read, manifest line, delete.
+3. **Result.** `research-output/l2-free-pilot-v1/l2-free-pilot-v1-stage0.md` and `.json`: columns, snapshot depth, update gap, sizes, time, memory, and the projection.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-stage0 --terms-comment <address of the terms comment>
+```
+
+- **Data folder:** `l2-free-pilot-v1` inside `TRADING_PLATFORM_ORDERFLOW_DATA_DIR` (environment or `.env`), or `--data <full path>`. At least 20 GB must stay free.
+- **Exit 0:** within the limits. **Exit 1:** back to the owner before stage 1, because the projection is over 500 GB or 10 days, or a file's format or size is not as documented. **Exit 2:** refused.
+- A stopped run resumes on the same command. No account, key or payment is used.
