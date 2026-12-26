@@ -16,6 +16,7 @@ Information only: no price move, ranking, verdict or ledger row.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -92,6 +93,9 @@ FIRST_COINS = ("BTCUSDT", "ETHUSDT")
 MAX_DAYS = stage0.MAX_WALL_DAYS
 PLANS = ("all", "quarterly")
 OUTAGE_WAIT, OUTAGE_TRIES = 600, 36  # six hours without the vendor, then stop
+NOTE_EVERY = 10  # seconds between two notes of how far the present file is
+PACE_FROM = 0.05  # of the first file; before that the pace says too little
+PACE_LIMIT = 2 * MAX_DAYS
 GOOD_DAY = Decimal("0.95")  # check 3
 ANY_DAY = Decimal("0.50")  # checks 4 and 5
 
@@ -196,6 +200,29 @@ def project(
     }
 
 
+def too_slow(run: Run, fetched: Mapping[str, Any], seconds: float, share: float) -> str:
+    """During the first timed coin-day: why the whole plan cannot stay within the
+    limit, or nothing. Uses times and file sizes only.
+
+    Certain: the time already spent on this file is, by its size, over the limit for
+    the plan, even if the rest of the file took no time at all. Or, from 5% of the
+    file on, its pace means more than twice the limit."""
+
+    def days(whole: float) -> Decimal:
+        timing = {
+            "processing_seconds": round(whole, 2),
+            "uncompressed_bytes": fetched["compressed_bytes"],  # it cancels out
+        }
+        found = project(run.listing, run.plan, [{**fetched, **timing}])
+        return Decimal(found["total_days"])
+
+    if (least := days(seconds)) > MAX_DAYS:
+        return f"at least {least} days"
+    if share >= PACE_FROM and (pace := days(seconds / share)) > PACE_LIMIT:
+        return f"about {pace:.0f} days at this pace"
+    return ""
+
+
 # ---- one coin-day ---------------------------------------------------------------------
 
 
@@ -207,6 +234,10 @@ class Run:
     say: Say
     accepted: frozenset[str] = frozenset()  # days a person looked at (checks 4, 5)
     listing: Listing = field(default_factory=dict)
+    plan: str = "all"
+    # The coin-day during which a plan over the limit already ends the run.
+    watched: CoinDay | None = None
+    noted: float | None = None
 
     @property
     def folder(self) -> Path:
@@ -234,6 +265,16 @@ class Run:
         if self.stop_file.is_file():
             raise StopRequested
 
+    @property
+    def now_file(self) -> Path:
+        return self.folder / "now.json"
+
+    def note(self, found: Mapping[str, Any]) -> None:
+        """For --progress. A note that cannot be written costs nothing else."""
+        with contextlib.suppress(OSError):
+            self.now_file.parent.mkdir(parents=True, exist_ok=True)
+            self.now_file.write_text(json.dumps(found), "utf-8")
+
     def pause(self, seconds: float) -> None:
         """Wait in short steps, so that a stop is noticed."""
         while seconds > 0:
@@ -241,6 +282,51 @@ class Run:
             step = min(seconds, 10.0)
             self.vendor.sleep(step)
             seconds -= step
+
+
+class OverTheLimit(Exception):
+    """The first timed coin-day already shows that the plan takes too long."""
+
+
+def watch(
+    run: Run,
+    item: CoinDay,
+    source: Source,
+    fetched: Mapping[str, Any],
+    number: int,
+    passes: int,
+) -> Callable[[], None]:
+    """What is looked at every few seconds of a pass: the stop request, the note for
+    --progress, and the limit. Timings only, never a count."""
+    started = run.vendor.clock()
+    run.noted = None
+
+    def look() -> None:
+        run.check_stop()
+        now = run.vendor.clock()
+        if run.noted is not None and now - run.noted < NOTE_EVERY:
+            return
+        run.noted = now
+        seconds, share = now - started, source.share_read
+        run.note(
+            {
+                "coin_day": run.name(item),
+                "pass": number,
+                "passes": passes,
+                "share_read": round(share, 4),
+                "seconds": round(seconds),
+            }
+        )
+        if item == run.watched and number == 1:
+            why = too_slow(run, fetched, seconds, share)
+            if why:
+                raise OverTheLimit(
+                    f"{run.name(item)}: {share:.1%} of the book file read in"
+                    f" {clock_text(seconds)}. The whole plan would take {why};"
+                    f" the limit is {MAX_DAYS}"
+                )
+
+    return look
 
 
 def check_quality(run: Run, item: CoinDay, counts: Mapping[str, Any]) -> None:
@@ -260,22 +346,24 @@ def check_quality(run: Run, item: CoinDay, counts: Mapping[str, Any]) -> None:
 
 
 def compute(
-    run: Run, item: CoinDay, files: Mapping[str, Path], passes: int = 1
+    run: Run,
+    item: CoinDay,
+    files: Mapping[str, Path],
+    fetched: Mapping[str, Any],
+    passes: int = 1,
 ) -> tuple[bytes, bytes, dict[str, Any]]:
     """The two result files' bytes, and the first pass's own timing."""
     coin, day = item
     first: tuple[bytes, bytes, dict[str, Any]] | None = None
-    for _ in range(passes):
+    for number in range(1, passes + 1):
+        book = Source(files[BOOK], BOOK, coin, day)
+        look = watch(run, item, book, fetched, number, passes)
         started = run.vendor.clock()
-        found = process(
-            Source(files[BOOK], BOOK, coin, day),
-            Source(files[TRADES], TRADES, coin, day),
-            run.check_stop,
-        )
+        found = process(book, Source(files[TRADES], TRADES, coin, day), look)
         seconds = round(run.vendor.clock() - started, 2)
         check_quality(run, item, found.counts)
         counts = (json.dumps(found.counts, sort_keys=True, indent=1) + "\n").encode()
-        mids = "".join(f"{line}\n" for line in found.mids).encode()
+        mids = found.mids_file
         if first is None:
             first = counts, mids, {"processing_seconds": seconds} | found.facts
         elif first[:2] != (counts, mids):
@@ -314,7 +402,14 @@ def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
             raise StageStop("1 files", run.name(item), str(exc)) from None
         run.check_stop()
         files = {kind: tmp / entry["file"] for kind, entry in entries.items()}
-        counts, mids, timing = compute(run, item, files, passes)
+        fetched = {
+            "download_seconds": round(
+                sum(e["download_seconds"] for e in entries.values()), 2
+            ),
+            "bytes": {kind: entry["bytes"] for kind, entry in entries.items()},
+            "compressed_bytes": sum(e["bytes"] for e in entries.values()),
+        }
+        counts, mids, timing = compute(run, item, files, fetched, passes)
         write_whole(run.path(item, "mids"), mids)
         write_whole(run.path(item, "counts"), counts)
         for kind, entry in entries.items():
@@ -325,12 +420,8 @@ def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
                 | {k: entry[k] for k in ("file", "bytes", "sha256")}
                 | {"rows": timing["rows"][kind], "code_commit": run.commit},
             )
+        timing |= fetched
         timing |= {
-            "download_seconds": round(
-                sum(e["download_seconds"] for e in entries.values()), 2
-            ),
-            "bytes": {kind: entry["bytes"] for kind, entry in entries.items()},
-            "compressed_bytes": sum(e["bytes"] for e in entries.values()),
             "process_peak_memory_bytes": peak_memory(),
             "mids_sha256": hashlib.sha256(mids).hexdigest(),
             "counts_sha256": hashlib.sha256(counts).hexdigest(),
@@ -341,6 +432,8 @@ def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
         )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            run.now_file.unlink(missing_ok=True)
     if tmp.exists():
         raise ReadOnlyError("TEMP_NOT_DELETED: a raw file is still in the tmp folder")
 
@@ -387,12 +480,18 @@ def run_stage1(
     """The report, or None when the projection sends it back to the owner."""
     run.listing = load_listing(run)
     order = order_of(run.listing, choice.plan)
+    run.plan = choice.plan
+    run.watched = None if choice.owner_choice else order[0]
     for item in order[: len(FIRST_COINS)]:
         if not run.done(item):
             recheck()
             passes = 2 if item[0] == FIRST_COINS[0] else 1
             run.say(f"{run.name(item)}: timing this coin-day")
-            patient(run, lambda item=item, n=passes: coin_day(run, item, n))  # type: ignore[misc]
+            try:
+                patient(run, lambda item=item, n=passes: coin_day(run, item, n))  # type: ignore[misc]
+            except OverTheLimit as exc:
+                run.say(str(exc))
+                return None
     timings = [run.read(item, "timing") for item in order[: len(FIRST_COINS)]]
     if any("missing" in timing for timing in timings):
         raise ReadOnlyError("NOT_OFFERED: a timed coin-day is not offered")
@@ -513,7 +612,8 @@ def add_command(commands: Any) -> None:
     command.add_argument(
         "--progress",
         action="store_true",
-        help="show how many coin-days of --commit are done. No counts",
+        help="show how many coin-days of --commit are done and how far the present"
+        " file is. No counts",
     )
     command.add_argument(
         "--stop",
@@ -541,11 +641,26 @@ def self_check(commit: str) -> None:
     print("self-check passed. Nothing was downloaded, read or started")
 
 
+def now_text(path: Path) -> str:
+    """The coin-day in work, as the run last noted it, at most seconds ago."""
+    try:
+        now = json.loads(path.read_text("utf-8"))
+        when = time.strftime("%H:%M:%S", time.localtime(path.stat().st_mtime))
+        return (
+            f"now: {now['coin_day']}, pass {now['pass']} of {now['passes']}:"
+            f" {now['share_read']:.1%} of the book file read in"
+            f" {clock_text(now['seconds'])} (noted at {when})"
+        )
+    except (OSError, ValueError, KeyError):  # none, or being written
+        return "now: between two files, or downloading"
+
+
 def show_progress(root: Path, commit: str, plan: str) -> None:
     """How far a run is, from file names and dates alone."""
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ReadOnlyError("--progress needs --commit, the run's full commit")
-    state = "running" if is_running(root / "stage1.lock") else "not running"
+    running = is_running(root / "stage1.lock")
+    state = "running" if running else "not running"
     listing = root / "stage1" / commit / "sizes.json"
     if not listing.is_file():
         print(f"{state}; no coin-day done yet")
@@ -562,6 +677,8 @@ def show_progress(root: Path, commit: str, plan: str) -> None:
         latest = max(done, key=lambda path: path.stat().st_mtime)
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(latest.stat().st_mtime))
         print(f"last finished: {latest.stem} at {when}")
+    if running:
+        print(now_text(root / "stage1" / commit / "now.json"))
 
 
 def run_command(args: Any, vendor: Vendor | None = None) -> int:

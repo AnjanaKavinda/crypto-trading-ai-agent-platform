@@ -2673,6 +2673,8 @@ $env:PYTHONPATH = "$run\apps\api\src"
 ```
 
 - **Order:** BTCUSDT 2026-10-01 twice (the files must be the same), ETHUSDT 2026-10-01, then only the timings and the projection. Over 10 days it stops (exit 1). To go on after the owner's choice, add `--owner-choice <address>`, and `--plan quarterly` for January, April, July and October only.
+- **Far too slow?** During the first pass of the first day it stops with exit 1 as soon as the time already spent, by itself, puts the whole plan over 10 days; or, from 5% of the file on, when its pace means more than 20 days.
+- **`--progress`** shows how many coin-days are done and, for a running one, how much of the book file is read and the time so far. Timings only.
 - **Until every coin-day is done** it prints progress only. Do not open the folder `stage1` in the data folder: the counts and the saved mids are there.
 - **Stopping:** `--stop` or Ctrl+C. The same command goes on; only the coin-day in work is done again. A finished coin-day of the same commit is never repeated.
 - **Guards:** one run at a time (the lock ends with the process), below-normal priority, one raw day on disk, 20 GB kept free. Six hours without the vendor end the run; the same command goes on.

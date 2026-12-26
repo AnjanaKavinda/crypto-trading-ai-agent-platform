@@ -11,10 +11,13 @@ side, with every run of every detector fed from the same book.
 
 from __future__ import annotations
 
+import gc
 import hashlib
+import io
 import json
+from array import array
 from collections import Counter, deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -62,6 +65,7 @@ SHIFTS = (0, 100_000, -100_000)  # the main run and the two shifted repeats
 RUNS = ("main", "plus_100ms", "minus_100ms")
 OTHER_SIZES = {5: "large_5x", 20: "large_20x"}  # the one sensitivity table
 SMALLEST_MULTIPLE = min(OTHER_SIZES)
+VIEWS = ("recorder_certain", "recorder_possible")
 TOGETHER = 60 * SECOND  # an A and a B event of one price (Q8)
 MATCH = 600 * SECOND  # the two views (clarification 1, A5)
 MAX_TRIES = 1000
@@ -73,17 +77,68 @@ STOP_EVERY = 2_000  # updates between two looks at the stop request
 @dataclass
 class DayResult:
     counts: dict[str, Any]
-    mids: list[str]
+    mids_file: bytes  # one line of JSON per saved event
     facts: dict[str, Any]
 
+    @property
+    def mids(self) -> list[str]:
+        return self.mids_file.decode().splitlines()
 
-@dataclass
+
+UNSEEN = -1  # in place of twice a mid
+
+
+class Kept:
+    """Keys and times of one run's kept events, by side: what the tables of matches
+    and overlaps need. Millions can come in a day, so they are plain numbers."""
+
+    def __init__(self) -> None:
+        self.sides = ((array("q"), array("q")), (array("q"), array("q")))
+
+    def add(self, which: int, event: Event) -> None:
+        keys, times = self.sides[which]
+        keys.append(event.key)
+        times.append(event.time)
+
+    def each(self) -> Iterator[tuple[int, int, int]]:
+        """Side, key and time, each side in time order."""
+        for which, (keys, times) in enumerate(self.sides):
+            for key, time in sorted(
+                zip(keys, times, strict=True), key=lambda one: one[1]
+            ):
+                yield which, key, time
+
+    def times(self) -> dict[tuple[int, int], list[int]]:
+        found: dict[tuple[int, int], list[int]] = {}
+        for which, key, time in self.each():
+            found.setdefault((which, key), []).append(time)
+        return found
+
+
 class Saved:
-    """One main event and its five mids, filled as the day goes on."""
+    """The main events and the mids at and after each, filled as the day goes on."""
 
-    side: int
-    event: Event
-    mids: list[int | None]  # twice the mid
+    def __init__(self) -> None:
+        self.detectors, self.sides = array("b"), array("b")
+        self.keys, self.times = array("q"), array("q")
+        self.twice_mids = [array("q") for _ in (0, *SPANS)]
+
+    def __len__(self) -> int:
+        return len(self.keys)
+
+    def add(self, which: int, event: Event, twice_mid: int | None) -> int:
+        self.detectors.append(ord(event.detector))
+        self.sides.append(which)
+        self.keys.append(event.key)
+        self.times.append(event.time)
+        for column in self.twice_mids:
+            column.append(UNSEEN)
+        self.see(len(self) - 1, 0, twice_mid)
+        return len(self) - 1
+
+    def see(self, number: int, column: int, twice_mid: int | None) -> None:
+        if twice_mid is not None:
+            self.twice_mids[column][number] = twice_mid
 
 
 class Integrity:
@@ -181,13 +236,22 @@ class Stream:
 
 
 def comparison_second(
-    integrity: Integrity, coin: str, day: str, detector: str, side: str, event: Event
+    integrity: Integrity,
+    coin: str,
+    day: str,
+    detector: str,
+    side: str,
+    key: int,
+    time: int,
 ) -> int | None:
     """Clarification 2, section 1: chosen by a hash, without looking at a price."""
-    price = plain(abs(event.key))
+    price = plain(abs(key))
+    text = f"{SEED}|{coin}|{day}|{detector}|{side}|{price}|{time}|"
+    start = hashlib.sha256(text.encode())  # each try only adds its number
     for n in range(MAX_TRIES):
-        text = f"{SEED}|{coin}|{day}|{detector}|{side}|{price}|{event.time}|{n}"
-        second = int.from_bytes(hashlib.sha256(text.encode()).digest()) % SECONDS
+        digest = start.copy()
+        digest.update(str(n).encode())
+        second = int.from_bytes(digest.digest()) % SECONDS
         if integrity.twice_mids[second] is not None:
             return second
     return None
@@ -246,11 +310,10 @@ class RecorderView:
                     yield name, which, event
             self.past[which].add(due, self.snapshot, typical, changed)
             risen = near_and_large(side, changed, typical, LARGE)
-            for wall in self.walls[which].update(
+            for _, wall in self.walls[which].update(
                 due, self.snapshot, typical, risen, changed
             ):
-                if wall is not None:
-                    yield "certain", which, wall
+                yield "certain", which, wall
         self.before, self.snapshot = ({}, {}), False
 
     def lose(self, time: int) -> None:
@@ -263,7 +326,7 @@ class RecorderView:
             for refill in refills:
                 refill.key = None
         for walls in self.walls:
-            walls.walls.clear()
+            walls.clear()
 
     def pass_trades(self, time: int) -> Iterator[tuple[str, int, Event]]:
         for trade in self.stream.until(time):
@@ -296,7 +359,15 @@ def near_and_large(
 def process(
     book_file: Source, trade_file: Source, check_stop: Callable[[], None]
 ) -> DayResult:
-    return Day(book_file, trade_file, check_stop).run()
+    # Millions of small objects come and go and none of them forms a cycle: Python's
+    # search for cycles would only look at the held minute again and again.
+    searching = gc.isenabled()
+    gc.disable()
+    try:
+        return Day(book_file, trade_file, check_stop).run()
+    finally:
+        if searching:
+            gc.enable()
 
 
 class Day:
@@ -331,25 +402,37 @@ class Day:
         ]
         self.refill = [[Refill(side, clock) for side in sides] for clock in clocks]
         self.past = [Past(), Past()]
+        self.quiet = {
+            (detector, run, which): TenMinutes()
+            for detector in "ABC"
+            for run in (*RUNS, *OTHER_SIZES.values(), *VIEWS)
+            for which in (ASK, BID)
+        }
         self.walls = [
-            Walls(side, past, clocks)
-            for side, past in zip(sides, self.past, strict=True)
+            Walls(side, past, clocks, LARGE, self.quiet_of(RUNS, which))
+            for which, (side, past) in enumerate(zip(sides, self.past, strict=True))
         ]
         self.walls_other = {
             multiple: [
-                Walls(side, past, clocks[:1], multiple)
-                for side, past in zip(sides, self.past, strict=True)
+                Walls(side, past, clocks[:1], multiple, self.quiet_of([run], which))
+                for which, (side, past) in enumerate(zip(sides, self.past, strict=True))
             ]
-            for multiple in OTHER_SIZES
+            for multiple, run in OTHER_SIZES.items()
         }
-        self.quiet: dict[tuple[str, str, int], TenMinutes] = {}
-        self.kept: dict[tuple[str, str], list[tuple[int, Event]]] = {}
-        self.saved: list[Saved] = []
-        self.moments: list[deque[tuple[int, Saved]]] = [deque() for _ in SPANS]
+        self.numbers: Counter[tuple[str, str, int]] = Counter()
+        self.kept = {
+            (detector, run): Kept() for detector in "ABC" for run in (RUNS[0], VIEWS[0])
+        }
+        self.saved = Saved()
+        # When a mid is due, and for which saved event.
+        self.moments: list[deque[tuple[int, int]]] = [deque() for _ in SPANS]
         self.gaps: Counter[int] = Counter()
         self.snapshots: list[dict[str, Any]] = []
         self.typical_checks = self.events = self.next_second = 0
         self.unknown: dict[str, int] = {}  # seconds without a known book, by reason
+
+    def quiet_of(self, runs: Iterable[str], which: int) -> list[TenMinutes]:
+        return [self.quiet[("C", run, which)] for run in runs]
 
     # ---- events ---------------------------------------------------------------------
 
@@ -364,8 +447,7 @@ class Day:
         grid: bool = False,
     ) -> None:
         """The ten-minute rule, then check 7, and only then is the event written."""
-        name = (event.detector, run)
-        if not self.quiet.setdefault((*name, which), TenMinutes()).keep(event):
+        if not self.quiet[(event.detector, run, which)].keep(event):
             return
         if not holds(event, which, self.tape, trades, multiple, lag, grid):
             raise StageStop(
@@ -374,14 +456,14 @@ class Day:
                 f"a detector {event.detector} event is not found again ({run})",
             )
         self.events += 1
-        self.kept.setdefault(name, []).append((which, event))
+        self.numbers[(event.detector, run, which)] += 1
+        kept = self.kept.get((event.detector, run))
+        if kept is not None:
+            kept.add(which, event)
         if run == RUNS[0]:
-            saved = Saved(
-                which, event, [self.book.good_twice_mid, *[None] * len(SPANS)]
-            )
-            self.saved.append(saved)
+            number = self.saved.add(which, event, self.book.good_twice_mid)
             for span, waiting in zip(SPANS, self.moments, strict=True):
-                waiting.append((event.time + span * SECOND, saved))
+                waiting.append((event.time + span * SECOND, number))
 
     def take_recorder(self, found: Iterator[tuple[str, int, Event]]) -> None:
         for name, which, event in found:
@@ -441,7 +523,7 @@ class Day:
             while waiting and (waiting[0][0] < time or last and waiting[0][0] == time):
                 moment, saved = waiting.popleft()
                 if seen is None or moment <= seen:
-                    saved.mids[at] = self.book.good_twice_mid
+                    self.saved.see(saved, at, self.book.good_twice_mid)
         if not self.book.known:
             self.next_second = max(self.next_second, -(-(time - self.start) // SECOND))
             return
@@ -472,26 +554,23 @@ class Day:
             self.past[which].add(time, snapshot, typical, changed)
             risen = near_and_large(side, changed, typical, SMALLEST_MULTIPLE)
             walls = self.walls[which].update(time, snapshot, typical, risen, changed)
-            for number, wall in enumerate(walls):
-                if wall is not None:
-                    run = number % len(RUNS)
-                    self.take(RUNS[run], which, wall, self.held_trades[run])
+            for run, wall in walls:
+                self.take(RUNS[run], which, wall, self.held_trades[run])
             for multiple, others in self.walls_other.items():
-                for wall in others[which].update(
+                for _, wall in others[which].update(
                     time, snapshot, typical, risen, changed
                 ):
-                    if wall is not None:
-                        self.take(
-                            OTHER_SIZES[multiple],
-                            which,
-                            wall,
-                            self.held_trades[0],
-                            multiple,
-                        )
+                    self.take(
+                        OTHER_SIZES[multiple],
+                        which,
+                        wall,
+                        self.held_trades[0],
+                        multiple,
+                    )
 
     def note_snapshot(self, time: int) -> None:
         ask, bid = self.book.sides
-        reaches = (reach(ask.prices), reach(bid.prices))
+        reaches = (reach(ask.sizes), reach(bid.sizes))
         self.integrity.reach = reaches
         twice_mid = self.book.twice_mid
         shown = [
@@ -505,7 +584,7 @@ class Day:
         self.snapshots.append(
             {
                 "second": (time - self.start) // SECOND,
-                "levels": [len(ask.prices), len(bid.prices)],
+                "levels": [len(ask.sizes), len(bid.sizes)],
                 "reach_of_nearest_1000_percent": shown,
             }
         )
@@ -543,7 +622,7 @@ class Day:
             for absorption in self.every_absorption:
                 absorption.pass_time(time)
             before = self.book.apply(update)
-            self.tape.add(update, self.book)
+            self.tape.add(update)
             self.integrity.quote(time, self.book)
             if update.snapshot:
                 self.note_snapshot(time)
@@ -573,24 +652,22 @@ class Day:
     # ---- the result -----------------------------------------------------------------
 
     def by_side(self, detector: str, run: str) -> dict[str, int]:
-        found = Counter(which for which, _ in self.kept.get((detector, run), ()))
-        return {name: found[which] for which, name in enumerate(SIDE_NAMES)}
+        return {
+            name: self.numbers[(detector, run, which)]
+            for which, name in enumerate(SIDE_NAMES)
+        }
 
     def overlap(self) -> dict[str, int]:
-        a, b = (self.kept.get((d, RUNS[0]), []) for d in ("A", "B"))
+        a, b = (self.kept[(detector, RUNS[0])] for detector in ("A", "B"))
 
-        def with_one(
-            events: list[tuple[int, Event]], others: list[tuple[int, Event]]
-        ) -> int:
-            times: dict[tuple[int, int], list[int]] = {}
-            for which, event in others:
-                times.setdefault((which, event.key), []).append(event.time)
+        def with_one(events: Kept, others: Kept) -> int:
+            times = others.times()
             return sum(
                 any(
-                    abs(event.time - time) <= TOGETHER
-                    for time in times.get((which, event.key), ())
+                    abs(time - other) <= TOGETHER
+                    for other in times.get((which, key), ())
                 )
-                for which, event in events
+                for which, key, time in events.each()
             )
 
         return {
@@ -601,53 +678,54 @@ class Day:
     def matches(self, detector: str) -> dict[str, Any]:
         """Clarification 1, A5: one to one, in time order, the nearest within ten
         minutes; a tie goes to the earlier one."""
-        free: dict[tuple[int, int], list[int]] = {}
-        for which, event in self.kept.get((detector, "recorder_certain"), ()):
-            free.setdefault((which, event.key), []).append(event.time)
+        free = self.kept[(detector, VIEWS[0])].times()
         apart = []
-        for which, event in sorted(
-            self.kept.get((detector, RUNS[0]), ()), key=lambda item: item[1].time
-        ):
-            times = free.get((which, event.key), [])
-            near = [t for t in times if abs(t - event.time) <= MATCH]
+        for which, key, time in self.kept[(detector, RUNS[0])].each():
+            times = free.get((which, key), [])
+            near = [t for t in times if abs(t - time) <= MATCH]
             if near:
-                chosen = min(near, key=lambda t: (abs(t - event.time), t))
+                chosen = min(near, key=lambda t: (abs(t - time), t))
                 times.remove(chosen)
-                apart.append(abs(chosen - event.time))
+                apart.append(abs(chosen - time))
         return {"pairs": len(apart), "apart_us": sorted(apart)}
 
-    def saved_lines(self) -> tuple[list[str], int]:
-        lines, without = [], 0
-        day = self.day.isoformat()
-        for saved in self.saved:
-            event, side = saved.event, SIDE_NAMES[saved.side]
+    def saved_lines(self) -> tuple[bytes, int]:
+        """The mids' file, written piece by piece so that it is held only once, and
+        how many events have no comparison second."""
+        lines, without = io.BytesIO(), 0
+        day, saved = self.day.isoformat(), self.saved
+        known = self.integrity.twice_mids
+        for number, (key, time) in enumerate(zip(saved.keys, saved.times, strict=True)):
+            side = SIDE_NAMES[saved.sides[number]]
+            detector = chr(saved.detectors[number])
             second = comparison_second(
-                self.integrity, self.coin, day, event.detector, side, event
+                self.integrity, self.coin, day, detector, side, key, time
             )
             without += second is None
-            mids = self.integrity.twice_mids
             others = [
                 None
                 if second is None or second + span >= SECONDS
-                else mids[second + span]
+                else known[second + span]
                 for span in (0, *SPANS)
             ]
-            lines.append(
+            mids = (column[number] for column in saved.twice_mids)
+            lines.write(
                 json.dumps(
                     {
                         "coin": self.coin,
                         "day": day,
-                        "detector": event.detector,
+                        "detector": detector,
                         "side": side,
-                        "price": plain(abs(event.key)),
-                        "time_us": event.time,
-                        "mids": [mid_text(mid) for mid in saved.mids],
+                        "price": plain(abs(key)),
+                        "time_us": time,
+                        "mids": [mid_text(None if m == UNSEEN else m) for m in mids],
                         "second": second,
                         "second_mids": [mid_text(mid) for mid in others],
                     }
-                )
+                ).encode()
+                + b"\n"
             )
-        return lines, without
+        return lines.getvalue(), without
 
     def result(self) -> DayResult:
         book, trades = self.files[BOOK].counts, self.files[TRADES].counts
@@ -710,7 +788,7 @@ class Day:
             "matches": {detector: self.matches(detector) for detector in ("B", "C")},
             "overlap": self.overlap(),
             "saved_mids": {
-                "events": len(lines),
+                "events": len(self.saved),
                 "without_a_comparison_second": without,
             },
             "checks": {"typical_size": self.typical_checks, "events": self.events},
