@@ -22,7 +22,12 @@ test("rendered notes and reasons are text, not HTML", () => {
   assert.ok(flatten(parent).some(n => n.textContent.includes(value.note)));
   assert.equal(flatten(parent).filter(n => n.tag === "img").length,0);
 });
-test("explicit save freezes content and preserves request identity across an uncertain retry", async () => {
+// The synthetic entries are recorded at a fixed time, and a declaration may not be
+// later than its record. So a saving test runs on a clock just before that time;
+// the test context restores the real clock when the test ends.
+const beforeRecorded = t => t.mock.timers.enable({apis:["Date"], now:Date.parse("2026-12-24T23:30:00Z")});
+test("explicit save freezes content and preserves request identity across an uncertain retry", async t => {
+  beforeRecorded(t);
   const parent = new Node("div"); const calls = []; let accepted = 0;
   const form = renderJournalForm(document,parent,{contract_id:"C-026",artifact_id:id(1),schema_version:"2",content_sha256:source.content_sha256},{uuid:()=>id(7),saved:()=>accepted++,fetcher:async(url,options)=>{ const body = JSON.parse(options.body); calls.push({url,options,body}); if(calls.length===1) throw new TypeError("network lost"); return {ok:true,json:async()=>entry(body)}; }});
   assert.equal(calls.length,0);
@@ -59,7 +64,8 @@ test("record-my-decision is only offered for a CURRENT, quality-VALID snapshot",
   assert.match(snapshotDecisionEligibility({...snap, temporal_context:"HISTORICAL"}).reason, /cutoff/);
   assert.match(snapshotDecisionEligibility({...snap, data_quality:{status:"STALE", report_id:id(21)}}).reason, /STALE/);
 });
-test("a correction of a snapshot entry posts the v2 snapshot shape with a v2 parent", async () => {
+test("a correction of a snapshot entry posts the v2 snapshot shape with a v2 parent", async t => {
+  beforeRecorded(t);
   const parent = new Node("div"); const calls = []; const previous = snapshotEntry();
   const form = renderJournalForm(document, parent, null, {previous, snapshot:snapshotTarget(previous), uuid:()=>id(30), fetcher:async(url, options) => { const body = JSON.parse(options.body); calls.push(body); return {ok:true, json:async()=>snapshotEntry({entry_id:id(31), request_id:body.request_id, declared_action:body.declared_action, declared_at:body.declared_at, note:body.note, supersedes:{artifact_type:"C-107", artifact_id:previous.entry_id, version:"2", content_sha256:previous.content_sha256}, correction_reason:body.correction_reason})}; }});
   const nodes = flatten(form); nodes.find(n=>n.tag==="select").value = "EXTERNAL_TRADE_INTENT";
