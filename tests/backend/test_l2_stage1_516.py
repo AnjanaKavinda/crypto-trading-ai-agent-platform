@@ -1027,6 +1027,10 @@ def world(tmp_path: Path, monkeypatch: Any) -> Any:
     monkeypatch.setattr(l1, "check_space", lambda root, floor: None)
     monkeypatch.setattr(l1, "ANY_DAY", Decimal(0))
     monkeypatch.setattr(l1, "GOOD_DAY", Decimal(0))
+    # These small days hold one trade: the limits have their own tests.
+    monkeypatch.setattr(l1, "KNOWN", {})
+    monkeypatch.setattr(l1, "MAX_FAR", Decimal(1))
+    monkeypatch.setattr(l1, "BEST_USED", 0)
     return World(tmp_path / "vendor")
 
 
@@ -1157,6 +1161,25 @@ def test_two_different_passes_stop_the_run(
     assert not (run.folder / "counts").exists()
 
 
+def quality(**change: int) -> dict[str, Any]:
+    """A day's figures, SYNTHETIC: all good, then changed."""
+    seconds = {"seconds": 10, "seconds_good": 10, "trades": 9, "trades_good": 4}
+    trades = {
+        "rows": 20_000,
+        "orders": 10_000,
+        "used_orders": 5_000,
+        "matched": 5_000,
+        "matched_before": 4_000,
+        "window_rows": 10_000,
+        "window_good": 10_000,
+        "far_100ms": 0,
+        "far_1000ms": 0,
+    }
+    for name, value in change.items():
+        (seconds if name in seconds else trades)[name] = value
+    return {"integrity": seconds, "trade_check": trades}
+
+
 def test_a_poor_day_stops_before_anything_is_written(
     world: World, tmp_path: Path, monkeypatch: Any
 ) -> None:
@@ -1165,20 +1188,23 @@ def test_a_poor_day_stops_before_anything_is_written(
     with pytest.raises(lb.StageStop, match="STOP 3 the best days") as stop:
         l1.run_stage1(run, CHOICE)
     assert "good seconds 0.07%" in str(stop.value)
-    poor = {
-        "integrity": {"seconds": 10, "seconds_good": 4, "trades": 1, "trades_good": 1}
-    }
+    poor = quality(seconds_good=4)
     day = ("SOLUSDT", date(2021, 5, 1))
     monkeypatch.setattr(l1, "ANY_DAY", Decimal("0.5"))
     with pytest.raises(lb.StageStop, match="STOP 4"):
         l1.check_quality(run, day, poor)
-    trades = {"seconds": 10, "seconds_good": 9, "trades": 9, "trades_good": 4}
-    with pytest.raises(lb.StageStop, match="STOP 5 .* good trades 44.44%"):
-        l1.check_quality(run, day, {"integrity": trades})
+    outside = quality(window_good=4999)
+    with pytest.raises(lb.StageStop, match="STOP 5 .* W 49.99%"):
+        l1.check_quality(run, day, outside)
+    l1.check_quality(run, day, quality(window_good=5000))
+    # Under 1,000 used orders check 5 does not judge; M and F never stop such a day.
+    l1.check_quality(run, day, quality(window_good=0, used_orders=999))
+    l1.check_quality(run, day, quality(matched=0, far_100ms=20_000, far_1000ms=20_000))
     accepted = l1.Run(
         tmp_path, COMMIT, run.vendor, print, frozenset({"SOLUSDT-2021-05-01"})
     )
     l1.check_quality(accepted, day, poor)
+    l1.check_quality(accepted, day, outside)
 
 
 def test_the_projection_uses_the_slower_figures() -> None:
@@ -1283,30 +1309,36 @@ def test_the_note_for_progress_holds_timings_only(
 
 
 @pytest.mark.parametrize(
-    ("detector", "runs", "good", "gap", "wanted"),
+    ("detector", "runs", "book_met", "gap", "wanted"),
     [
-        ("B", (100, 120, 80), "0.95", 250_000, ("RELIABLE", [])),
-        ("B", (100, 121, 100), "0.95", 26_000, ("FRAGILE", [])),
-        ("B", (100, 100, 100), "0.95", 250_001, ("FRAGILE", [])),
-        ("A", (100, 100, 100), "0.95", 250_001, ("RELIABLE", [])),
-        ("C", (100, 100, 100), "0.9499", 26_000, ("NOT_DETECTABLE", [])),
-        ("A", (0, 0, 0), "1", 26_000, ("RELIABLE", ["no events", "few events"])),
-        ("A", (0, 1, 0), "1", 26_000, ("FRAGILE", ["few events"])),
-        ("A", (29, 29, 29), "1", 26_000, ("RELIABLE", ["few events"])),
+        ("B", (100, 120, 80), True, 250_000, ("RELIABLE", [])),
+        ("B", (100, 121, 100), True, 26_000, ("FRAGILE", [])),
+        ("B", (100, 100, 100), True, 250_001, ("FRAGILE", [])),
+        ("A", (100, 100, 100), True, 250_001, ("RELIABLE", [])),
+        ("C", (100, 100, 100), False, 26_000, ("NOT_DETECTABLE", [])),
+        (
+            "A",
+            (0, 0, 0),
+            True,
+            26_000,
+            ("RELIABLE", ["no events", "timing untested", "few events"]),
+        ),
+        ("A", (0, 1, 0), True, 26_000, ("FRAGILE", ["few events"])),
+        ("A", (29, 29, 29), True, 26_000, ("RELIABLE", ["few events"])),
     ],
 )
 def test_the_label_rule(
-    detector: str, runs: Any, good: str, gap: int, wanted: tuple[str, list[str]]
+    detector: str, runs: Any, book_met: bool, gap: int, wanted: tuple[str, list[str]]
 ) -> None:
-    assert lr.label(detector, runs, (Decimal(good), Decimal(1)), gap) == wanted
+    assert lr.label(detector, runs, book_met, gap) == wanted
 
 
 # ---- the right code, once at a time -------------------------------------------------------
 
 
-def test_the_four_texts_are_pinned(monkeypatch: Any) -> None:
+def test_the_texts_are_pinned(monkeypatch: Any) -> None:
     l1.check_texts(REPO)
-    assert len(l1.TEXTS) == 4
+    assert len(l1.TEXTS) == 9
     monkeypatch.setitem(l1.TEXTS, stage0.PREREG_PATH, "0" * 64)
     with pytest.raises(ReadOnlyError, match="PROTOCOL_CHANGED"):
         l1.check_texts(REPO)
@@ -1366,6 +1398,8 @@ def command(tmp_path: Path, **change: Any) -> SimpleNamespace:
         "plan": "all",
         "owner_choice": None,
         "accept_day": [],
+        "continue_alignment": [],
+        "alignment_choice": None,
         "data": tmp_path / "data",
         "env_file": tmp_path / ".env",
         "out": tmp_path / "out",
@@ -1414,6 +1448,7 @@ def test_the_self_check_needs_no_yes_and_touches_nothing(
     assert calls == ["code", "texts"] and not (tmp_path / "data").exists()
     assert "refused to a second holder, released" in shown
     assert "priority: below normal" in shown and "self-check passed" in shown
+    assert shown.count("SYNTHETIC, sizes: ") == 8 and "1 of 5 and 1 of 2" in shown
     monkeypatch.setattr(l1, "is_running", lambda lock: False)
     assert l1.run_command(given) == 2
     assert "LOCK_FAILED" in capsys.readouterr().err

@@ -25,12 +25,13 @@ class Made:
     updates: int = 4000
     orders: float = 1.5  # mean between two updates
     sweeps: float = 0.0  # share of orders through 30 more prices, which all come back
-    moves: int = 0  # times the quote moves between two updates, by up to 2 ticks
+    moves: float = 0  # times the quote moves between two updates, by up to 2 ticks
+    steps: tuple[int, ...] = (-2, -1, 1, 2)  # by how much, in ticks
     late_ms: int = 0  # the book's rows carry times this much too late
     swapped: bool = False  # buys written as sells and sells as buys
     ticks_off: int = 0  # every book price is this many ticks too high
     frozen: bool = False  # half of the time the best prices stand still in the book
-    holes: bool = False  # half of the time, 10 s at a stretch, the book has no rows
+    holes: int = 0  # so many updates in a row are missing, then as many are there
     seed: int = 1
 
 
@@ -59,13 +60,13 @@ def make(made: Made, folder: Path) -> dict[str, Path]:
             (at + chance.randint(1, EVERY - 1), what)
             for what, count in (
                 ("order", sum(chance.random() < made.orders / 10 for _ in range(10))),
-                ("move", made.moves),
+                ("move", int(made.moves + chance.random())),
             )
             for _ in range(count)
         )
         for time, what in moments:
             if what == "move":
-                ask += chance.choice((-2, -1, 1, 2))
+                ask += chance.choice(made.steps)
                 continue
             buy = chance.random() < 0.5
             step, first = (1, ask) if buy else (-1, ask - 1)
@@ -78,7 +79,7 @@ def make(made: Made, folder: Path) -> dict[str, Path]:
                 )
         at += EVERY
         ask += chance.choice((-1, 0, 0, 1))
-        if made.holes and number // 400 % 2:
+        if made.holes and number // made.holes % 2:
             continue
         if made.frozen and number // 400 % 2:
             level(at, "false", "ask", shown + 50, 5 + number % 2)  # only a far level
