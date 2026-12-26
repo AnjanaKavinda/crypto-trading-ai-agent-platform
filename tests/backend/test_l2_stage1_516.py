@@ -508,8 +508,7 @@ def test_random_books_have_no_missed_wall_and_no_missed_refill() -> None:
             risen = ld.near_and_large(side, before, typical, 5)
             got_walls += [
                 (e.key, e.start, e.time)
-                for e in walls.update(time, reset, typical, risen, before)
-                if e
+                for _, e in walls.update(time, reset, typical, risen, before)
             ]
             if reset or side.best != best:
                 best = side.best
@@ -714,9 +713,11 @@ def match(full: list[int], recorder: list[int], price: int = 5) -> dict[str, Any
     """Seconds of full-view events at price 5, and of recorder-like ones."""
     held = ld.Day.__new__(ld.Day)
 
-    def of(times: list[int], key: int) -> list[tuple[int, de.Event]]:
-        marks = ((0, 0), (0, 0))
-        return [(0, de.Event("B", key, 0, t * de.SECOND, *marks)) for t in times]
+    def of(times: list[int], key: int) -> ld.Kept:
+        kept, marks = ld.Kept(), ((0, 0), (0, 0))
+        for time in times:
+            kept.add(0, de.Event("B", key, 0, time * de.SECOND, *marks))
+        return kept
 
     held.kept = {
         ("B", "main"): of(full, 5),
@@ -780,26 +781,32 @@ def test_the_fast_typical_size_equals_the_plain_one_at_every_step() -> None:
     chance = random.Random(516)
     book, unit = lb.Book(), lb.UNIT
     middle = 10_000
-    rows = [
-        (side, (middle + n if side == lb.ASK else -(middle - n)) * unit, unit * n)
-        for side in (lb.ASK, lb.BID)
-        for n in range(1, 60)
-    ]
+    rows = (
+        [((middle + n) * unit, unit * n) for n in range(1, 60)],
+        [((n - middle) * unit, unit * n) for n in range(1, 60)],
+    )
     book.apply(lb.Update(0, True, rows))
-    crossed = 0
+    crossed = hidden = 0
     for step in range(3000):
-        rows = []
+        rows = ([], [])
+        if step % 500 == 499:  # a jump: far levels become near, near ones far
+            middle += chance.choice([-90, 90])
         for _ in range(chance.randint(1, 8)):
             side = chance.randint(0, 1)
-            price = middle + chance.randint(-60, 60) + step // 100
+            wide = 60 if chance.random() < 0.9 else 400
+            price = middle + chance.randint(-wide, wide) + step // 100
             size = chance.choice([0, 0, chance.randint(1, 9) * unit // 4])
-            rows.append((side, (price if side == lb.ASK else -price) * unit, size))
+            key = price if side == lb.ASK else -price
+            rows[side].append((key * unit, size))
         book.apply(lb.Update(step + 1, False, rows))
         crossed += book.crossed
         for held in book.sides:
-            assert held.prices == sorted(held.sizes)
+            sorted_part = sorted(key for key in held.sizes if key <= held.edge)
+            assert held.prices == sorted_part and held.best == min(held.sizes)
+            hidden += len(sorted_part) < len(held.sizes)
             assert held.twice_typical == held.plain_twice_typical()
     assert 0 < crossed < 3000  # both kinds of book were tried
+    assert hidden > 1000  # and books with far levels out of sight
 
 
 def test_an_even_number_of_levels_takes_the_mean_of_the_two_middle_sizes() -> None:
@@ -902,11 +909,7 @@ def test_every_event_is_worked_out_again(tmp_path: Path, monkeypatch: Any) -> No
 
 def test_the_plain_derivation_refuses_a_wrong_event() -> None:
     tape, trades = lp.Tape(), lp.Trades()
-    book = lb.Book()
-    rows = [(s, k * 1 if s == 0 else -k, 10) for s, k in ((0, 11), (0, 12), (1, 9))]
-    update = lb.Update(ZERO, True, rows)
-    book.apply(update)
-    tape.add(update, book)
+    tape.add(lb.Update(ZERO, True, ([(11, 10), (12, 10)], [(-9, 10)])))
     for detector in "ABC":
         event = de.Event(detector, 11, ZERO, ZERO, (ZERO, 0), (ZERO, 0))
         assert not lp.holds(event, lb.ASK, tape, trades)
@@ -927,6 +930,9 @@ def test_a_wrong_typical_size_stops_the_run(tmp_path: Path, monkeypatch: Any) ->
         ("book", lambda t: t.replace(",1.0\n", ",-1.0\n", 1), "STOP 8"),
         ("trades", lambda t: t.replace(",1\n", ",x\n", 1), "STOP 8"),
         ("trades", lambda t: t.replace("BTCUSDT", "ETHUSDT"), "STOP 1"),
+        ("book", lambda t: t.replace(f",{ZERO},", ",,", 1), "STOP 8"),
+        ("book", lambda t: t.replace(",ask,", ",asks,"), "STOP 8"),
+        ("book", lambda t: t.replace(",1.0\n", ",1.0,2\n"), "STOP 1"),
     ],
 )
 def test_a_bad_file_stops_the_run(
@@ -1205,6 +1211,74 @@ def test_the_projection_uses_the_slower_figures() -> None:
     assert l1.project(listing, "quarterly", timings)["coin_days"] == 196
 
 
+def test_a_plan_over_the_limit_shows_during_the_first_file() -> None:
+    listing = {
+        coin: {
+            kind: {d.isoformat(): [200, 10**9] for d in stage0.DAYS}
+            for kind in stage0.KINDS
+        }
+        for coin in stage0.COINS
+    }
+    run = l1.Run(Path(), COMMIT, stage0.Vendor(), print, listing=listing)
+    fetched = {
+        "download_seconds": 0,
+        "bytes": dict.fromkeys(stage0.KINDS, 10**9),
+        "compressed_bytes": 2 * 10**9,
+    }
+    # 587 coin-days of the same size: 10 days are 1,472 s for each.
+    assert l1.too_slow(run, fetched, 1460, 0.99) == ""
+    assert l1.too_slow(run, fetched, 1480, 0.001) == "at least 10.06 days"
+    # A pace of more than 20 days counts from 5% of the file on, not before.
+    assert l1.too_slow(run, fetched, 200, 0.049) == ""
+    assert l1.too_slow(run, fetched, 200, 0.05) == "about 27 days at this pace"
+    assert l1.too_slow(run, fetched, 100, 0.05) == ""  # 13.6 days: not clear yet
+    run.plan = "quarterly"
+    assert l1.too_slow(run, fetched, 200, 0.05) == ""
+
+
+def test_the_first_timed_day_ends_a_run_that_is_far_too_slow(
+    world: World, tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(ld, "STOP_EVERY", 1)
+    run, said = a_run(world, tmp_path, 1e6)
+    assert l1.run_stage1(run, CHOICE) is None
+    assert len(world.gets) == 2  # the first coin-day's two files and no other
+    assert "BTCUSDT-2026-10-01: " in said[-1] and "of the book file read in" in said[-1]
+    assert "The whole plan would take at least" in said[-1]
+    assert not (tmp_path / "tmp" / "stage1").exists()
+    assert [path.name for path in run.folder.rglob("*")] == ["sizes.json"]
+    # The owner's choice after a stop holds: the same run goes on.
+    chosen = l1.Choice("all", CHOICE.run_approval, CHOICE.run_approval)
+    assert l1.run_stage1(run, chosen) is not None
+
+
+def test_the_note_for_progress_holds_timings_only(
+    world: World, tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(ld, "STOP_EVERY", 1)
+    monkeypatch.setattr(l1, "MAX_DAYS", Decimal(10**9))
+    monkeypatch.setattr(l1, "PACE_LIMIT", Decimal(10**9))
+    notes: list[dict[str, Any]] = []
+    original = l1.Run.note
+
+    def note(run: l1.Run, found: dict[str, Any]) -> None:
+        original(run, found)
+        notes.append(json.loads(run.now_file.read_text()))
+
+    monkeypatch.setattr(l1.Run, "note", note)
+    run, _ = a_run(world, tmp_path, 4.0)
+    assert l1.run_stage1(run, CHOICE) is not None
+    first = [n for n in notes if n["coin_day"] == "BTCUSDT-2026-10-01"]
+    assert {n["pass"] for n in first} == {1, 2} and first[0]["passes"] == 2
+    assert {tuple(n) for n in notes} == {
+        ("coin_day", "pass", "passes", "share_read", "seconds")
+    }
+    seconds = [n["seconds"] for n in first if n["pass"] == 1]
+    assert min(b - a for a, b in zip(seconds, seconds[1:], strict=False)) >= 10
+    assert 0 < first[-1]["share_read"] <= 1
+    assert not run.now_file.exists()  # none is left when a file is done
+
+
 # ---- the labels -------------------------------------------------------------------------
 
 
@@ -1354,9 +1428,24 @@ def test_progress_shows_how_far_and_no_count(
     assert capsys.readouterr().out == "not running; no coin-day done yet\n"
     run, _ = a_run(world, tmp_path / "data", 1e6)
     assert l1.run_stage1(run, CHOICE) is None
+    run.note(
+        {
+            "coin_day": "BTCUSDT-2026-11-01",
+            "pass": 1,
+            "passes": 1,
+            "share_read": 0.375,
+            "seconds": 754,
+        }
+    )
     with long_run.only_one(tmp_path / "data" / "stage1.lock"):
         assert l1.run_command(given) == 0
     shown = capsys.readouterr().out
+    assert (
+        "\nnow: BTCUSDT-2026-11-01, pass 1 of 1: 37.5% of the book file read in"
+        " 00:12:34 (noted at "
+    ) in shown
+    assert l1.run_command(given) == 0  # a run that ended has no present file
+    assert "now:" not in capsys.readouterr().out
     assert shown.startswith("running; 2 of 21 coin-days done\nlast finished: ")
     assert "event" not in shown and str(tmp_path) not in shown
 

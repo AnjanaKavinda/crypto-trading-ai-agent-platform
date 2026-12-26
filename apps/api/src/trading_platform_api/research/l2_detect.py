@@ -14,10 +14,11 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
-from trading_platform_api.research.l2_book import MASK, OFFSET, SHIFT, Side
+from trading_platform_api.research.l2_book import FAR, MASK, OFFSET, SHIFT, Side
 
 SECOND = 1_000_000  # microseconds
 WINDOW = 60 * SECOND
@@ -48,8 +49,7 @@ class Clock:
         return self.update, self.trades
 
 
-@dataclass(frozen=True, slots=True)
-class Event:
+class Event(NamedTuple):
     """One detected event. ``start`` is A's t0, the start of B's evidence or the
     moment C's wall became large. The marks say which updates and trades lie
     between the two, so that the event can be worked out again."""
@@ -272,20 +272,23 @@ class Wall:
     peak: int
     since: list[Mark]  # one mark and one figure per run: main, +100 ms, -100 ms
     traded: list[int]
+    number: int  # in the order they were placed
 
 
 class Past:
     """The last second of updates of one side: when, the typical size after it, and
     what the changed levels held before it."""
 
-    __slots__ = ("steps",)
+    __slots__ = ("rose", "steps")
 
     def __init__(self) -> None:
+        self.rose: dict[int, bool] = {}  # asked since the last update, by level
         self.steps: deque[tuple[int, int | None, Mapping[int, int]]] = deque()
 
     def add(
         self, time: int, snapshot: bool, typical: int | None, before: Mapping[int, int]
     ) -> None:
+        self.rose.clear()
         if snapshot:  # a reset is not a rise: nothing before it counts
             self.steps.clear()
         self.steps.append((time, typical, before))
@@ -293,20 +296,40 @@ class Past:
         while len(self.steps) > 2 and self.steps[1][0] < time - SECOND:
             self.steps.popleft()
 
-    def states(self, key: int, size: int) -> Iterator[tuple[int, int, int | None]]:
-        """Earlier states of a level, latest first: until when, its size, and twice
-        the typical size then."""
-        steps = self.steps
-        for at in range(len(steps) - 1, 0, -1):
-            until, _, before = steps[at]
-            size = before.get(key, size)
-            yield until, size, steps[at - 1][1]
+    def has_risen(self, key: int, size: int, time: int) -> bool:
+        """Was there a moment in the second before now at which the size then in
+        force was below twice the typical size then in force, and smaller than now?
+        Both hold from one update until the next (clarification 3, P3)."""
+        found = self.rose.get(key)
+        if found is None:
+            found = self.rose[key] = self._look_back(key, size, time)
+        return found
+
+    def _look_back(self, key: int, size: int, time: int) -> bool:
+        earlier = size
+        later: tuple[int, int | None, Mapping[int, int]] | None = None
+        for step in reversed(self.steps):
+            if later is not None:
+                until, _, before = later
+                if time - until >= SECOND:  # replaced before that second began
+                    return False
+                earlier = before.get(key, earlier)
+                typical = step[1]
+                if typical is not None and earlier < typical and earlier < size:
+                    return True
+            later = step
+        return False
 
 
 class Walls:
-    """Walls of one side for one large-level multiple, on either view."""
+    """Walls of one side for one large-level multiple, on either view.
 
-    __slots__ = ("clocks", "multiple", "past", "side", "typical", "walls")
+    Hundreds can stand at once. An update looks only at those it can end: the ones
+    whose level changed, whose minute is over, that the best price has reached, or
+    that lie below their peak when the typical size has come above them."""
+
+    __slots__ = ("clocks", "count", "dented", "lowest", "multiple", "nearest", "order",
+                 "past", "quiet", "side", "typical", "walls")  # fmt: skip
 
     def __init__(
         self,
@@ -314,27 +337,79 @@ class Walls:
         past: Past,
         clocks: list[Clock],
         multiple: int = LARGE,
+        quiet: Sequence[TenMinutes] | None = None,
     ) -> None:
         self.side, self.past, self.clocks = side, past, clocks
+        # What each run has kept: an event that it would drop is not made.
+        self.quiet = quiet or [TenMinutes() for _ in clocks]
         self.multiple = multiple
-        self.walls: dict[int, Wall] = {}
         self.typical: int | None = None  # twice the typical size at the last update
+        self.count = 0
+        self.clear()
+
+    def clear(self) -> None:
+        self.walls: dict[int, Wall] = {}
+        self.order: deque[tuple[int, int]] = deque()  # start and key, oldest first
+        self.dented: dict[int, int] = {}  # walls below their peak: the size now
+        # At or below every wall's price, and every dented size: nothing can have
+        # been reached, or have fallen, while the best or the typical size is not
+        # beyond it.
+        self.nearest = self.lowest = FAR
+
+    def drop(self, key: int) -> None:
+        del self.walls[key]
+        self.dented.pop(key, None)
 
     def trade(self, key: int, size: int, run: int) -> None:
         wall = self.walls.get(key)
         if wall is not None:
             wall.traded[run] += size
 
-    def _rose(self, key: int, size: int, time: int) -> bool:
-        """Was there a moment in the second before now at which the size then in
-        force was below twice the typical size then in force, and smaller than now?
-        Both hold from one update until the next (clarification 3, P3)."""
-        for until, earlier, typical in self.past.states(key, size):
-            if time - until >= SECOND:  # it was replaced before that second began
-                return False
-            if typical is not None and earlier < typical and earlier < size:
-                return True
-        return False
+    def _end(
+        self, time: int, typical: int | None, before: Mapping[int, int]
+    ) -> list[tuple[int, Event]]:
+        """The walls that this update ends; those that fell are the events."""
+        walls, dented, order = self.walls, self.dented, self.order
+        best, sizes = self.side.best, self.side.sizes
+        if best is None:
+            self.clear()
+            return []
+        for key in [key for key in before if key in walls]:
+            size, wall = sizes.get(key, 0), walls[key]
+            if size >= wall.peak:
+                wall.peak = size
+                dented.pop(key, None)
+            else:
+                dented[key] = size
+                if size < self.lowest:
+                    self.lowest = size
+        while order and time > order[0][0] + WINDOW:
+            start, key = order.popleft()
+            old = walls.get(key)
+            if old is not None and old.start == start:
+                self.drop(key)
+        if best >= self.nearest:
+            for key in [key for key in walls if key <= best]:
+                self.drop(key)
+            self.nearest = min(walls, default=FAR)
+        if typical is None or self.lowest >= typical:
+            return []
+        found: list[tuple[int, Event]] = []
+        fallen = [key for key, size in dented.items() if size < typical]
+        for key in sorted(fallen, key=lambda key: walls[key].number):
+            wall = walls[key]
+            for run, quiet in enumerate(self.quiet):
+                kept = quiet.last.get(key)
+                if kept is not None and time - kept < QUIET:
+                    continue
+                if PULLED_TRADED * wall.traded[run] > wall.peak:
+                    continue
+                mark = self.clocks[run].mark
+                event = Event("C", key, wall.start, time, wall.since[run], mark)
+                found.append((run, event))
+            self.drop(key)
+        self.lowest = min(dented.values(), default=FAR)
+        return found
 
     def update(
         self,
@@ -343,44 +418,29 @@ class Walls:
         typical: int | None,
         risen: list[tuple[int, int]],
         before: Mapping[int, int],
-    ) -> list[Event | None]:
+    ) -> list[tuple[int, Event]]:
         """After an update; ``past`` already holds it. ``risen``: changed near levels
-        that may be large. Returns, wall by wall, one entry per run: the event, or
-        None where too much was traded at the price."""
-        side, walls = self.side, self.walls
-        found: list[Event | None] = []
+        that may be large. Returns the events, wall by wall, each with its run. There
+        is none where too much was traded at the price, or within the ten minutes."""
+        side = self.side
+        found: list[tuple[int, Event]] = []
         if snapshot:
-            walls.clear()
-        elif walls:
-            best, sizes = side.best, side.sizes
-            ended = []
-            for key, wall in walls.items():
-                size = sizes.get(key, 0)
-                if size > wall.peak:
-                    wall.peak = size
-                if best is None or best >= key or time > wall.start + WINDOW:
-                    ended.append(key)
-                elif typical is not None and size < typical and size < wall.peak:
-                    ended.append(key)
-                    found += [
-                        Event("C", key, wall.start, time, since, clock.mark)
-                        if PULLED_TRADED * traded <= wall.peak
-                        else None
-                        for clock, since, traded in zip(
-                            self.clocks, wall.since, wall.traded, strict=True
-                        )
-                    ]
-            for key in ended:
-                del walls[key]
+            self.clear()
+        elif self.walls:
+            found = self._end(time, typical, before)
         previous, self.typical = self.typical, typical
         if typical is None or snapshot:
             return found
-        multiple = self.multiple
+        multiple, walls = self.multiple, self.walls
+        # Large: at least this size now; it was large before from that size on.
+        now, then = (
+            multiple * typical,
+            None if previous is None else multiple * previous,
+        )
         for key, size in risen:
-            if 2 * size >= multiple * typical and not is_large(
-                before[key], previous, multiple
-            ):
-                self._place(key, size, time)
+            if 2 * size >= now and (then is None or 2 * before[key] < then):
+                if key not in walls:
+                    self._place(key, size, time)
         if previous is not None and typical < previous:
             # Levels that became large because the typical size fell.
             near = side.near
@@ -390,17 +450,22 @@ class Walls:
                 bisect_left(near, lowest << SHIFT) : bisect_left(near, highest << SHIFT)
             ]:
                 key = (entry & MASK) - OFFSET
-                if key not in before:
+                if key not in before and key not in walls:
                     self._place(key, entry >> SHIFT, time)
         return found
 
     def _place(self, key: int, size: int, time: int) -> None:
         """The level has just become large: is it a wall?"""
         side = self.side
-        if key in self.walls or not side.low <= key <= side.high:
+        if not side.low <= key <= side.high:
             return
-        if bisect_left(side.prices, key) < LEVELS_BEHIND:
+        prices = side.prices
+        if len(prices) < LEVELS_BEHIND or prices[LEVELS_BEHIND - 1] >= key:
             return
-        if self._rose(key, size, time):
+        if self.past.has_risen(key, size, time):
             marks = [clock.mark for clock in self.clocks]
-            self.walls[key] = Wall(time, size, marks, [0] * len(marks))
+            self.count += 1
+            self.walls[key] = Wall(time, size, marks, [0] * len(marks), self.count)
+            self.order.append((time, key))
+            if key < self.nearest:
+                self.nearest = key
