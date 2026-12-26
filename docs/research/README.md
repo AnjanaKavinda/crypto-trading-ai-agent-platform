@@ -2648,7 +2648,7 @@ The corrected report replaces the first one (issuecomment-8029880979). Results o
 
 ## Free L2 pilot, stage 1 (`l2-free-pilot-v1`, Lane R)
 
-Built from four fixed texts, each pinned by hash in `l2_pilot1.py`: [the approved text](data/l2-free-pilot-v1-prereg.md), clarifications [1](data/l2-free-pilot-v1-clarification-1.md), [2](data/l2-free-pilot-v1-clarification-2.md) and [3](data/l2-free-pilot-v1-clarification-3.md). Counts and labels about measurement only: no price move, ranking, verdict or ledger row. **The run needs its own yes from the owner** (`--run-approval`).
+Built from fixed texts, each pinned by hash in `l2_pilot1.py`: [the approved text](data/l2-free-pilot-v1-prereg.md), clarifications [1](data/l2-free-pilot-v1-clarification-1.md), [2](data/l2-free-pilot-v1-clarification-2.md) and [3](data/l2-free-pilot-v1-clarification-3.md). Changes [1](data/l2-free-pilot-v1-change-1.md) ([approval](data/l2-free-pilot-v1-change-1-approval.md)) and [2](data/l2-free-pilot-v1-change-2.md) ([approval](data/l2-free-pilot-v1-change-2-approval.md)) to its checks are pinned too. Counts and labels about measurement only: no price move, ranking, verdict or ledger row. **The run needs its own yes from the owner** (`--run-approval`).
 
 **Its own checkout.** The shared `.venv` is an editable install: Python imports the package from the *normal* checkout, even when the command is started in another folder. `PYTHONPATH` puts the run's own checkout first, and the run refuses if any part of the package came from elsewhere, if the checkout is not at `--commit`, or if a file in it was changed. This is checked again before every coin-day.
 
@@ -2658,7 +2658,8 @@ $commit = "<the full merge commit>"
 $run = "<full path of a new folder for the run>"
 git worktree add --detach $run $commit
 
-# once on this PC: checks code, texts, lock and priority. Contacts nobody, needs no yes
+# once on this PC: checks code, texts, lock and priority, and the new checks on synthetic
+# data. Contacts nobody, needs no yes
 $env:PYTHONPATH = "$run\apps\api\src"
 .venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --self-check --checkout $run --commit $commit
 
@@ -2678,28 +2679,11 @@ $env:PYTHONPATH = "$run\apps\api\src"
 - **Until every coin-day is done** it prints progress only. Do not open the folder `stage1` in the data folder: the counts and the saved mids are there.
 - **Stopping:** `--stop` or Ctrl+C. The same command goes on; only the coin-day in work is done again. A finished coin-day of the same commit is never repeated.
 - **Guards:** one run at a time (the lock ends with the process), below-normal priority, one raw day on disk, 20 GB kept free. Six hours without the vendor end the run; the same command goes on.
+- **The two timed days** are also checked for sizes, by a simple second reader (stop check 10: "pass", or the first failing file, row and field), and by check 3 as changed: good seconds and W at least 95%, M at least 90%, F at 100 ms at most 5%, and at least 50,000 used orders and 10% of all orders. BTCUSDT 2026-10-01 must also give the diagnostic's figures again.
+- **Paused, exit 4: "price alignment unresolved".** Only M is low on a timed day. The run measures the match at 15 shifts, prints it, deletes the raw files and ends. The same command says the same again and downloads nothing. If the owner chooses to go on, add `--continue-alignment COIN-2026-10-01 --alignment-choice <address of the choice>`. It is refused if the match is highest beyond 20 ms from no shift or the other side's share is 5% or more, and it holds for this commit, that day and the same files only. `--accept-day` does not cover it.
 - **Automatic stops** (clarification 2, section 7) end the run with exit 2 and name the check, the coin-day and its value. After a person has looked at a day that is honestly bad (checks 4 and 5): `--accept-day COIN-YYYY-MM-DD`.
 - **Exit 0:** complete, the report is in `research-output/l2-free-pilot-v1`. **1:** back to the owner. **2:** refused or an automatic stop. **3:** stopped on request.
 
-## Free L2 pilot, trade-check diagnostic (`l2-free-pilot-v1`, Lane R)
+## Free L2 pilot, trade-check diagnostic (`l2-free-pilot-v1`, finished)
 
-Stage 1 stopped on BTCUSDT 2026-10-01 because 55.85% of the trades passed the trade check. This one run measures whether that rule is too strict or the book is wrong. It follows [the text](data/l2-free-pilot-v1-trade-check.md) and [the owner's approval with one change](data/l2-free-pilot-v1-trade-check-approval.md), both pinned by hash in `l2_trade_check.py`. **Approved: one download, one run, BTCUSDT 2026-10-01 only.** Shares only: no price, direction, hour or detector.
-
-```powershell
-# once, from the normal checkout
-$commit = "<the full merge commit>"
-$run = "<full path of a new folder for this run>"
-git worktree add --detach $run $commit
-$env:PYTHONPATH = "$run\apps\api\src"
-
-# the self-check: synthetic data only, contacts nobody
-.venv\Scripts\python -m trading_platform_api.research l2-pilot-trade-check --self-check --checkout $run --commit $commit
-
-# only if that ended with "self-check passed": the one run
-.venv\Scripts\python -m trading_platform_api.research l2-pilot-trade-check --checkout $run --commit $commit --env-file .env
-```
-
-- **Same code as the stopped run:** the reader, the book and the trade rule are pinned to commit `d5d3196c`. If the rule does not give 55.85% on all raw rows again, it stops, shows no table and writes no report.
-- **The report** is in `trade-check` inside the pilot's data folder and is printed. Once it exists, a second run is refused. The folder `stage1` is neither read nor written.
-- **Both raw files** are checked against the approved size and the vendor's MD5, and deleted at the end and after a stop.
-- **Exit 0:** the report is written. **2:** refused or stopped. **3:** Ctrl+C.
+Stage 1 stopped on BTCUSDT 2026-10-01 because 55.85% of the trade rows passed the old trade check. One approved run ([the text](data/l2-free-pilot-v1-trade-check.md), [the approval](data/l2-free-pilot-v1-trade-check-approval.md)) at commit `94be1b9f` found the rule too strict (issuecomment-8099427163 on #516). It must not run again: `l2-pilot-trade-check` only refuses. Its measuring code stays in `l2_trade_check.py`, for the pause of stage 1.
