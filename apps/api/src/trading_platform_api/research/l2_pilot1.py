@@ -103,8 +103,8 @@ CoinDay = tuple[str, date]
 Say = Callable[[str], None]
 
 
-def check_texts(repo: Path) -> None:
-    for path, wanted in TEXTS.items():
+def check_texts(repo: Path, texts: Mapping[Path, str] = TEXTS) -> None:
+    for path, wanted in texts.items():
         text = (repo / path).read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(text).hexdigest() != wanted:
             raise ReadOnlyError(f"PROTOCOL_CHANGED: {path.name} is not the fixed text")

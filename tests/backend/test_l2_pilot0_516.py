@@ -10,6 +10,7 @@ import base64
 import gzip
 import hashlib
 import json
+import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -214,8 +215,9 @@ def test_stage_0_measures_two_days_and_projects_the_rest(
     assert f"This report replaces {l2.ISSUE}#issuecomment-8029880979" in text
     assert "182 files for days before a coin existed" in text
     assert "an assumption, not a measurement" in " ".join(text.split())
+    unhashed = re.sub(r"[0-9a-f]{40,64}", "", text)  # a hash can hold any digits
     for price in ("9999", "10001", "10000"):  # no price is reported
-        assert price not in text
+        assert price not in unhashed
 
     world.asked.clear()  # a finished day is not downloaded again
     assert l2.run_command(args, world.vendor()) == 1 and world.asked == []

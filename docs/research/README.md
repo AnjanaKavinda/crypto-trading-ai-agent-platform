@@ -2680,3 +2680,26 @@ $env:PYTHONPATH = "$run\apps\api\src"
 - **Guards:** one run at a time (the lock ends with the process), below-normal priority, one raw day on disk, 20 GB kept free. Six hours without the vendor end the run; the same command goes on.
 - **Automatic stops** (clarification 2, section 7) end the run with exit 2 and name the check, the coin-day and its value. After a person has looked at a day that is honestly bad (checks 4 and 5): `--accept-day COIN-YYYY-MM-DD`.
 - **Exit 0:** complete, the report is in `research-output/l2-free-pilot-v1`. **1:** back to the owner. **2:** refused or an automatic stop. **3:** stopped on request.
+
+## Free L2 pilot, trade-check diagnostic (`l2-free-pilot-v1`, Lane R)
+
+Stage 1 stopped on BTCUSDT 2026-10-01 because 55.85% of the trades passed the trade check. This one run measures whether that rule is too strict or the book is wrong. It follows [the text](data/l2-free-pilot-v1-trade-check.md) and [the owner's approval with one change](data/l2-free-pilot-v1-trade-check-approval.md), both pinned by hash in `l2_trade_check.py`. **Approved: one download, one run, BTCUSDT 2026-10-01 only.** Shares only: no price, direction, hour or detector.
+
+```powershell
+# once, from the normal checkout
+$commit = "<the full merge commit>"
+$run = "<full path of a new folder for this run>"
+git worktree add --detach $run $commit
+$env:PYTHONPATH = "$run\apps\api\src"
+
+# the self-check: synthetic data only, contacts nobody
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-trade-check --self-check --checkout $run --commit $commit
+
+# only if that ended with "self-check passed": the one run
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-trade-check --checkout $run --commit $commit --env-file .env
+```
+
+- **Same code as the stopped run:** the reader, the book and the trade rule are pinned to commit `d5d3196c`. If the rule does not give 55.85% on all raw rows again, it stops, shows no table and writes no report.
+- **The report** is in `trade-check` inside the pilot's data folder and is printed. Once it exists, a second run is refused. The folder `stage1` is neither read nor written.
+- **Both raw files** are checked against the approved size and the vendor's MD5, and deleted at the end and after a stop.
+- **Exit 0:** the report is written. **2:** refused or stopped. **3:** Ctrl+C.
