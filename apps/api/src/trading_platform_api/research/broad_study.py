@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from trading_platform_api.research import broad_approved as library
+from trading_platform_api.research.broad_books import Builder, books_of, choose
 from trading_platform_api.research.broad_data import Market
 from trading_platform_api.research.broad_extra import (
     RULES_FILE,
@@ -121,6 +122,12 @@ READINGS = (
     " open; for a hedged trade half the coin's less half BTC's. No funding in it. A trade"
     " ended by a stop or a target is open to the end of that 15m candle.",
     "X0 is shown long and short, not both together, and is left out of the luck line.",
+    "Family books (addendum 3): a book's figures are those of all its members' trades,"
+    " each one seventh of the member's equal share. Its row covers both sides; the split"
+    " table has it by coin, year, market type and session. The small-account mark uses"
+    " that smaller size. The ranking uses trades entered in 2022-2024 and is shown only"
+    " with the yes to the pick and the choice of books. A book with a member that is"
+    " UNAVAILABLE is UNAVAILABLE itself. Books have a luck line of their own.",
     "For the pick, later: best hold means the highest score on trades that ended before"
     " the test year, and the own exit is one of the choices. A rare unit needs above"
     " zero in 3 of 5 years in place of every test year; the other conditions stay. Not"
@@ -204,6 +211,8 @@ def run(
     codes = [signal.code for signal in signals]
     if len({*codes, X0.code}) != len(codes) + 1:
         raise ReadOnlyError("LIBRARY: two signals share a code")
+    with_books = {signal.part for signal in signals} == library.PARTS
+    library_of_books = list(signals)
     unavailable = {
         signal.code: "; ".join(
             f"{name}: {market.missing.get(name, 'not in this market')}"
@@ -227,8 +236,22 @@ def run(
             del row["by"]
         rows.append(row)  # not in the luck line: it is no try of the library
     say(f"X0 {ANY_TIME}: {time.monotonic() - started:.0f} s")
+    # The books need the whole library, so a run of part 1 alone has none. A member
+    # without its data would quietly change its book: such a book is UNAVAILABLE.
+    books = books_of(library_of_books) if with_books else {}
+    lost = {key: [c for c in codes if c in unavailable] for key, codes in books.items()}
+    for (family, timeframe), codes in lost.items():
+        if codes:
+            name = f"BOOK {family} {timeframe}"
+            unavailable[name] = f"its members {', '.join(codes)} are"
+    builder = Builder({k: c for k, c in books.items() if not lost[k]}, tools.slots)
+    book_series: list[Sequence[int]] = []
+    summaries: list[dict[str, Any]] = []
     for timeframe in TIMEFRAMES:
-        for group in _groups_of(signals, timeframe):
+        ordered = signals
+        if with_books:  # family after family, so that few trades stay in memory
+            ordered = sorted(signals, key=lambda signal: signal.code[0])
+        for group in _groups_of(ordered, timeframe):
             bases = {signal.related_to for signal in group} - {s.code for s in group}
             others = [signal for signal in signals if signal.code in bases]
             heard = listen(market, [*group, *others], timeframe)
@@ -246,6 +269,14 @@ def run(
                         del row["by"]
                     rows.append(row)
                     daily_series.append(compact(days))
+                if book := builder.add(bench):
+                    row, days = builder.row(book, types)
+                    if splits is not None:
+                        splits.add(row)
+                        del row["by"]
+                    rows.append(row)
+                    book_series.append(compact(days))
+                    summaries.append(book.summary())
                 if with_pick:
                     units.append(unit(bench))
                 say(f"{signal.code} {timeframe}: {time.monotonic() - started:.0f} s")
@@ -253,6 +284,9 @@ def run(
         "rows": len(rows),
         "luck": luck_line(daily_series),
         "pick": None,
+        "books": len(summaries),
+        "books_luck": luck_line(book_series),
+        "book_ranking": choose(summaries) if with_pick else None,
         "unavailable": unavailable,
         "coincide": coincide,
         "data_from": {
@@ -414,6 +448,27 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 + ", ".join(f"{y} {v}" for y, v in years)
                 + f", score {final['for_information']['score_2022_2024']}."
             ]
+        lines.append("")
+    if report["books"]:
+        best = report["books_luck"]
+        lines += [
+            f"**Family books:** {report['books']}, each with its row in the table"
+            f" (`BOOK`). By luck alone the best score of {best['rows']} books would be"
+            f" about {best.get('best_score_by_luck_median', 'n/a')}, and"
+            f" {best.get('best_score_by_luck_1_in_20', 'n/a')} or more one time in 20.",
+            "",
+        ]
+    if report["book_ranking"] is not None:
+        lines += [
+            "| Book | Timeframe | Members | Score 2022-2024 | Chosen | Why not |",
+            "|---|---|---|---:|---|---|",
+        ]
+        lines += [
+            f"| {one['book']} | {one['timeframe']} | {' '.join(one['members'])} | "
+            f"{one['score_2022_2024'] or '-'} | {'**yes**' if one['chosen'] else 'no'}"
+            f" | {'; '.join(one['why_not']) or '-'} |"
+            for one in report["book_ranking"]
+        ]
         lines.append("")
     if report["unavailable"]:
         lines += ["**UNAVAILABLE,** and not in the table:", ""]

@@ -309,6 +309,7 @@ class Tools:
     ) -> None:
         self.market, self.minimums = market, minimums
         self.slots = slots(market)
+        self.members = 1  # of a family book, each with an equal share of it
         # The day's end that a trade may not pass: no row from 2025 on exists.
         self.end = max(
             data.tapes["15m"].time(len(data.tapes["15m"]))
@@ -434,7 +435,7 @@ def _small(
 ) -> bool | None:
     if tools.minimums is None:
         return None
-    size = ACCOUNT / tools.slots * share
+    size = ACCOUNT / tools.slots / tools.members * share
     return any(
         too_small(size, leg.price.scaleb(-PRICE_DIGITS), tools.minimums[name])
         for name, leg in zip(names, legs, strict=True)
