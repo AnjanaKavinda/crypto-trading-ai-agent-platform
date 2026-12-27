@@ -176,13 +176,40 @@ def test_the_taker_volume_is_taken_only_where_the_candles_agree() -> None:
     rows = own()
     rows[5][5] = "7.001"
     found = be.match(rows, archive)
-    assert found.fault is None and found.other_volume == 1
+    assert found.fault is None and found.other_volume == [int(rows[5][0])]
     assert int(rows[5][0]) not in found.taker and len(found.taker) == 47
-    rows[9][2] = "10.51"
+
+
+def quarters(count: int) -> tuple[list[list[str]], be.Bars]:
+    """15m candles before 2025, and the same in the archive."""
+    first = bf.SCREEN_END - count * Q
+    rows = [[str(first + k * Q), *["10.5"] * 4, "7", "0"] for k in range(count)]
+    prices = (105 * 10**7,) * 4
+    volume = 10**bd.VOLUME_DIGITS
+    return rows, {int(r[0]): (*prices, 7 * volume, 3 * volume) for r in rows}
+
+
+def test_a_few_differing_candles_are_left_out_and_too_many_refuse_the_set() -> None:
+    rows, archive = quarters(3_000)
+    for k in (10, 11, 500):  # 0.1% exactly: not more than 0.1%
+        rows[k][2] = "10.51"
+    found = be.match(rows, archive)
+    assert found.fault is None and len(found.taker) == 2_997
+    assert not {int(rows[k][0]) for k in (10, 11, 500)} & set(found.taker)
+    days = [bf.stamp(int(rows[k][0]))[:10] for k in (10, 500)]
+    assert found.report()["other_prices"] == {days[0]: 2, days[1]: 1}
+    rows[900][4] = "10.49"
     fault = be.match(rows, archive).fault
-    assert fault == "1 candles with other prices, the first at 2024-12-30 09:00"
-    del archive[FIRST]
-    assert be.match(own(), archive).fault == "1 of 48 candles are not in it"
+    assert fault is not None and fault.startswith(
+        "4 of 3,000 candles with other prices"
+    )
+    # Missing ones have their own limit, 1%.
+    rows, archive = quarters(3_000)
+    for row in rows[:30]:
+        del archive[int(row[0])]
+    assert be.match(rows, archive).fault is None
+    del archive[int(rows[30][0])]
+    assert be.match(rows, archive).fault == "31 of 3,000 candles are not in it"
 
 
 def study(tmp_path: Path) -> tuple[Path, str]:
@@ -254,7 +281,7 @@ def test_what_is_missing_is_named_and_stops_nothing(tmp_path: Path) -> None:
     perp = folder_of(PERP, tmp_path / "perp", Archive(other))
     market, _ = be.load_all(tmp_path, files, sha, be.Extras(perp, None))
     assert bd.TAKER not in market.has
-    assert "XRPUSDT 1h: 1 candles with other prices" in market.missing[bd.TAKER]
+    assert "XRPUSDT 1h: 1 of 48 candles with other" in market.missing[bd.TAKER]
 
     def far(name: str, text: str) -> str:
         return text.replace("10.5", "12") if name.startswith("BNB") else text
@@ -262,6 +289,48 @@ def test_what_is_missing_is_named_and_stops_nothing(tmp_path: Path) -> None:
     spot = folder_of(SPOT, tmp_path / "spot", Archive(far))
     market, _ = be.load_all(tmp_path, files, sha, be.Extras(None, spot))
     assert market.missing[bd.SPOT].startswith("BNBUSDT: the prices do not fit")
+
+
+def test_a_candle_without_a_value_stays_silent_up_to_4h(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One 1h candle of XRP differs: it, and the 4h candle that holds it, have no
+    taker-buy value; every other coin and candle keeps its own."""
+    monkeypatch.setattr(be, "MOST_OTHER_PRICES", D("0.05"))
+    files, sha = study(tmp_path)
+    at = FIRST + 5 * HOUR
+
+    def other(name: str, text: str) -> str:
+        if name == "XRPUSDT-1h-2024-12.zip":
+            return text.replace(line(at, HOUR), line(at, HOUR, price="10.6"))
+        if name == "ADAUSDT-15m-2024-12.zip":
+            return text.replace(
+                line(at, Q), line(at, Q, volume="0").replace(",3,30", ",0,0")
+            )
+        return text
+
+    perp = folder_of(PERP, tmp_path / "perp", Archive(other))
+    market, counts = be.load_all(tmp_path, files, sha, be.Extras(perp, None))
+    assert bd.TAKER in market.has
+    assert counts["XRPUSDT"]["perp 1h"]["other_prices"] == {"2024-12-30": 1}
+    # A candle that the archive shows without volume has another volume: no value.
+    assert counts["ADAUSDT"]["perp 15m"]["other_volume_only"] == {"2024-12-30": 1}
+
+    def values(coin: str, timeframe: str) -> dict[int, bool]:
+        tape = market.tape(coin, timeframe)
+        return {
+            tape.time(k): tape.candle(k).taker_buy is not None for k in range(len(tape))
+        }
+
+    assert [t for t, known in values("XRPUSDT", "1h").items() if not known] == [at]
+    four = [t for t, known in values("XRPUSDT", "4h").items() if not known]
+    assert four == [FIRST + 4 * HOUR]
+    day = [t for t, known in values("XRPUSDT", "1d").items() if not known]
+    assert day == [FIRST]
+    assert all(values("XRPUSDT", "15m").values())
+    assert [t for t, known in values("ADAUSDT", "15m").items() if not known] == [at]
+    assert all(values("ADAUSDT", "1h").values())
+    assert all(values("BTCUSDT", "4h").values())
 
 
 def test_a_changed_download_is_refused(tmp_path: Path) -> None:

@@ -2756,8 +2756,9 @@ Two approved free downloads for the seven design coins, each into a new folder, 
 .venv\Scripts\python -m trading_platform_api.research broad-extra --stage rules
 ```
 
-- **Size (estimates, not measured):** perpetual about 760 files and 60 to 100 MB; spot about 377 files and 10 to 20 MB. About 10 to 25 minutes and 5 to 10 minutes.
 - **Folders:** `research-data/broad-perp-taker` and `research-data/broad-spot` (`--perp`, `--spot`). The if1-study folder is only read.
+- **A few differing candles** are left out, not the whole set (`owner-answer:broad-taker-few-candles`): a candle whose price or volume differs has no taker-buy value. The set is refused if over 0.1% of a coin's candles on one timeframe have other prices, or over 1% are missing. The report lists them by date.
+- **The operator's downloads of 2026-12-27:** perpetual 762 files, 63.5 MB; spot 377 files, 14.2 MB. Their hashes are in the command for the full run below.
 - **Exit 0:** done. **1:** compare found something that makes the data unusable, and names it. **2:** refused.
 
 ## Broad signal study: the count for F2 (`broad-f2-count`, Lane R)
@@ -2776,3 +2777,18 @@ Of the daily 14:00 moments at which the 28-day condition holds, the share at whi
 Remove-Item docs\research\data\broad-signal-*.md
 git checkout -- docs/research/data
 ```
+
+## Broad signal study: the full run (after the owner's yes to it)
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research broad-study --parts all `
+  --run-approval <address of the owner's yes on #516> `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00 `
+  --perp-sha256 7defff146dc5a5e53869e9521e878ad730990b4b9eba6dcb905ccd8adf37492b `
+  --spot-sha256 d0284e1935479880b08933e6054bdf87dc6c146ecf76bff453265fbd798a52fa `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d `
+  --out research-output/broad-signal-study-v1-full
+```
+
+`--rules` defaults to `research-output/broad-signal-study-v1/binance-usdm-rules.json`, `--perp` and `--spot` to the download folders. A folder of its own for `--out` keeps the first run's files.

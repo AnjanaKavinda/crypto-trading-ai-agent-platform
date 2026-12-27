@@ -67,6 +67,10 @@ TEXTS = {
         "issuecomment-8121600598",
         "9c18394f215d5b4daf4eeb4c937edb9c5a617ef492eee6e4e04cdf548882515a",  # pragma: allowlist secret
     ),
+    "broad-signal-study-v1-taker-few-candles-approval.md": (
+        "issuecomment-8122349280",
+        "e6a7e97dfe8943e27e8790baff8db9299743c09878612bca8cfc02cc0760e098",  # pragma: allowlist secret
+    ),
     "broad-signal-study-v1-data-approval.md": (
         "issuecomment-8113529896",
         "da14a77c6b57ebd6e9be3aeceba0031b2dfc0f4f97e5b8992c87a5642c3b7844",  # pragma: allowlist secret
