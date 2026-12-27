@@ -1,12 +1,12 @@
-"""`broad-signal-study-v1`: how a signal is written, and the library of them.
+"""`broad-signal-study-v1`: how a signal is written.
 
-**To add a signal: write one class and one ``Signal`` line, and its test.** The class
-sees each candle once, when it is complete, in order. It has no way to ask for a later
+**To add a signal: write one class and one ``Signal`` line in ``broad_signals``, and its
+test.** The class sees each candle once, when it is complete, in order. It has no way to ask for a later
 one, so it cannot look ahead.
 
     class Break(OneCoin):
-        def __init__(self, coin):
-            super().__init__(coin)
+        def __init__(self, coin, timeframe):
+            super().__init__(coin, timeframe)
             self.high = PriorExtreme(48, highest=True)
 
         def candle(self, c):
@@ -14,7 +14,7 @@ one, so it cannot look ahead.
             if high is not None and c.close > high:
                 yield self.enter(LONG)
 
-    Signal("B9", "48-candle break", ("15m", "1h"), Break, {"15m": 8, "1h": 24})
+    Signal("B9", "48-candle break", ("15m", "1h"), Break)
 
 Ready-made indicators with the platform's own arithmetic: ``Ema``, ``WilderAtr``,
 ``WilderRsi`` and ``PriorExtreme`` in ``intraday_futures``.
@@ -22,36 +22,49 @@ Ready-made indicators with the platform's own arithmetic: ``Ema``, ``WilderAtr``
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
-from pathlib import Path
 
-from trading_platform_api.research.broad_data import STEP, Candle, Market
+from trading_platform_api.research.broad_data import STEP, Candle
 from trading_platform_api.research.read_only_report import ReadOnlyError
 
 LONG, SHORT = 1, -1
-HOLDS = {  # hours. The approved text fixes 15m; the others only from and to
+FIXED = "fixed time"  # decided at one time of the day or week, on 1h candles
+TIMEFRAMES = ("15m", "1h", "4h", "1d", FIXED)
+# Library, section A: rules 5 and 6. In hours.
+HOLDS = {
     "15m": (2, 4, 8, 24, 48),
     "1h": (4, 8, 24, 48, 120),
     "4h": (8, 24, 48, 120, 240),
-    "1d": (24, 48, 72, 120, 240),
+    "1d": (24, 48, 120, 240),
+    FIXED: (24, 48, 120, 240),
 }
+DEFAULT_HOLD = {"15m": 8, "1h": 24, "4h": 48, "1d": 120, FIXED: 120}
+
+
+def clock(timeframe: str) -> str:
+    """The candles at whose close the signal is judged."""
+    return "1h" if timeframe == FIXED else timeframe
 
 
 @dataclass(frozen=True, slots=True)
 class Enter:
-    """A signal. ``stop`` and ``target`` are prices of the signal's own exit;
-    ``pair_stop`` is the same for a hedged trade: the move of the coin against the
-    hedge, as a share, at which it ends."""
+    """A signal. Everything after ``hedge`` belongs to the signal's own exit alone.
+
+    ``stop`` and ``target`` are prices; ``stop_distance`` is the same stop as a
+    distance from the entry price; ``pair_stop`` is that of a hedged trade: how far,
+    as a share, the coin may move against its hedge. ``until``: the time at which the
+    own exit ends the trade in any case."""
 
     coin: str
     side: int
     hedge: str | None = None
     stop: Decimal | None = None
-    target: Decimal | None = None
+    stop_distance: Decimal | None = None
     pair_stop: Decimal | None = None
+    target: Decimal | None = None
+    until: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,8 +81,8 @@ Say = Enter | Leave
 class ManyCoins:
     """A signal that looks at several coins together."""
 
-    def __init__(self, coins: tuple[str, ...]) -> None:
-        self.coins = coins
+    def __init__(self, coins: tuple[str, ...], timeframe: str) -> None:
+        self.coins, self.timeframe = coins, timeframe
 
     def also(self, timeframe: str, candles: Mapping[str, Candle]) -> None:
         """Complete candles of the signal's other timeframes (``Signal.also``)."""
@@ -85,8 +98,8 @@ class ManyCoins:
 class OneCoin:
     """A signal that looks at one coin. One object per coin."""
 
-    def __init__(self, coin: str) -> None:
-        self.coin = coin
+    def __init__(self, coin: str, timeframe: str) -> None:
+        self.coin, self.timeframe = coin, timeframe
 
     def also(self, timeframe: str, candle: Candle) -> None:
         """A complete candle of another timeframe, before ``candle`` is called."""
@@ -98,9 +111,22 @@ class OneCoin:
         raise NotImplementedError
 
     def enter(
-        self, side: int, stop: Decimal | None = None, target: Decimal | None = None
+        self,
+        side: int,
+        *,
+        stop: Decimal | None = None,
+        stop_distance: Decimal | None = None,
+        target: Decimal | None = None,
+        until: int | None = None,
     ) -> Enter:
-        return Enter(self.coin, side, None, stop, target)
+        return Enter(
+            self.coin,
+            side,
+            stop=stop,
+            stop_distance=stop_distance,
+            target=target,
+            until=until,
+        )
 
     def leave(self, side: int) -> Leave:
         return Leave(self.coin, side)
@@ -109,9 +135,11 @@ class OneCoin:
 class EachCoin(ManyCoins):
     """Runs a ``OneCoin`` signal for every coin."""
 
-    def __init__(self, coins: tuple[str, ...], make: Callable[[str], OneCoin]) -> None:
-        super().__init__(coins)
-        self.each = {coin: make(coin) for coin in coins}
+    def __init__(
+        self, coins: tuple[str, ...], timeframe: str, make: type[OneCoin]
+    ) -> None:
+        super().__init__(coins, timeframe)
+        self.each = {coin: make(coin, timeframe) for coin in coins}
 
     def also(self, timeframe: str, candles: Mapping[str, Candle]) -> None:
         for coin, candle in candles.items():
@@ -128,17 +156,13 @@ class EachCoin(ManyCoins):
 
 @dataclass(frozen=True)
 class OwnExit:
-    """The signal's own exit, one more column beside the holds.
+    """The signal's own exit, one more column beside the holds (section A, rule 7).
 
-    ``limit``: the longest hold in hours. Without a stop of its own the standard stop
-    applies, reckoned for this hold. ``None`` needs a stop of its own."""
+    The trade ends at the own exit, at the own stop (or else the standard stop for the
+    default hold), after ``candles`` candles if given, or at the longest hold shown."""
 
-    limit: int | None
-    own_stop: bool = False
-
-    def __post_init__(self) -> None:
-        if self.limit is None and not self.own_stop:
-            raise ReadOnlyError("LIBRARY: an own exit needs a limit or its own stop")
+    own_stop: bool
+    candles: int | None = None
 
 
 @dataclass(frozen=True)
@@ -147,54 +171,24 @@ class Signal:
     name: str
     timeframes: tuple[str, ...]
     formula: type[OneCoin] | type[ManyCoins]
-    default_hold: Mapping[str, int]  # used for a rare unit (section 7)
     also: tuple[str, ...] = ()  # other timeframes it reads
     own_exit: OwnExit | None = None
-    comparison: bool = False  # shown, never picked
+    comparison: tuple[str, ...] = ()  # on these timeframes: shown, never picked
     seen: str = ""  # where it, or a near twin, was read on the unseen window
+    defaults: Mapping[str, int] = field(default_factory=dict)  # not the standard ones
     part: int = 1
-    holds: Mapping[str, tuple[int, ...]] = field(default_factory=lambda: HOLDS)
 
     def __post_init__(self) -> None:
-        for timeframe in self.timeframes:
-            if self.default_hold.get(timeframe) not in self.holds[timeframe]:
-                raise ReadOnlyError(
-                    f"LIBRARY: {self.code} needs a default hold on {timeframe}, one"
-                    " of the holds"
-                )
-        if unknown := {*self.timeframes, *self.also} - set(STEP):
-            raise ReadOnlyError(f"LIBRARY: {self.code}: unknown {sorted(unknown)}")
+        named = {*self.timeframes, *self.comparison, *self.defaults}
+        if named != set(self.timeframes) or not named <= set(TIMEFRAMES):
+            raise ReadOnlyError(f"LIBRARY: {self.code}: a wrong timeframe")
+        if not set(self.also) <= set(STEP):
+            raise ReadOnlyError(f"LIBRARY: {self.code}: a wrong timeframe to read")
 
-    def start(self, coins: tuple[str, ...]) -> ManyCoins:
+    def default_hold(self, timeframe: str) -> int:
+        return self.defaults.get(timeframe, DEFAULT_HOLD[timeframe])
+
+    def start(self, coins: tuple[str, ...], timeframe: str) -> ManyCoins:
         if issubclass(self.formula, OneCoin):
-            return EachCoin(coins, self.formula)
-        return self.formula(coins)
-
-
-# The library, version 1. Empty until the library file is approved: the formulas of
-# part 1 come from that file and from nowhere else.
-LIBRARY: tuple[Signal, ...] = ()
-LIBRARY_FILE = Path("docs/research/data/broad-signal-library-v1.md")
-LIBRARY_SHA256: str | None = None
-LIBRARY_APPROVAL: str | None = None  # the address of the owner's yes
-
-
-def require(library: Path) -> str:
-    """Before any real file is opened and any real result exists."""
-    if LIBRARY_SHA256 is None or LIBRARY_APPROVAL is None or not LIBRARY:
-        raise ReadOnlyError(
-            "LIBRARY_NOT_APPROVED: no real result before the owner has approved the"
-            " library file and its hash is pinned"
-        )
-    if hashlib.sha256(library.read_bytes()).hexdigest() != LIBRARY_SHA256:
-        raise ReadOnlyError("WRONG_LIBRARY: not the approved library file")
-    return LIBRARY_SHA256
-
-
-def require_for(market: Market, signals: Iterable[Signal], library: Path) -> None:
-    """The same guard inside the engine, whoever calls it."""
-    if market.synthetic:
-        return
-    require(library)
-    if any(signal not in LIBRARY for signal in signals):
-        raise ReadOnlyError("NOT_IN_LIBRARY: a signal outside the approved library")
+            return EachCoin(coins, timeframe, self.formula)
+        return self.formula(coins, timeframe)

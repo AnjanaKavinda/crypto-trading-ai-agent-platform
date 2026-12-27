@@ -1,6 +1,7 @@
 """`broad-signal-study-v1`: the engine, the table, the pick and the guards.
 
-ALL DATA SYNTHETIC. The signals here are made up for the tests; none is in the library.
+ALL DATA SYNTHETIC. The signals here are made up for the tests; those of the library
+are tested in ``test_broad_signals_516``.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import pytest
 from trading_platform_api.research import broad_data as bd
 from trading_platform_api.research import broad_files as bf
 from trading_platform_api.research import broad_library as bl
+from trading_platform_api.research import broad_signals as sig
 from trading_platform_api.research import broad_study as bs
 from trading_platform_api.research import broad_table as bt
 from trading_platform_api.research import broad_trades as tr
@@ -39,7 +41,6 @@ D = Decimal
 Q, HOUR, DAY = bd.QUARTER, bd.HOUR_MS, bd.DAY_MS
 START = bf.ms("2022-03-01")
 Path4 = tuple[int, int, int, int]  # open, high, low, close
-DEFAULT = {"15m": 2, "1h": 4, "4h": 8, "1d": 24}
 
 
 # ---- made-up markets ------------------------------------------------------------------
@@ -104,12 +105,12 @@ def one(
     hours: int = 4,
     *,
     stopped: bool = True,
-    own: OwnExit | None = None,
+    own: tr.Column | None = None,
     leaves: Sequence[int] = (),
     funding: Iterable[tuple[int, str]] = (),
 ) -> tr.Trade | str:
     tools = tr.Tools(market(**{enter.coin: coin_from(enter.coin, candles, funding)}))
-    column = tr.Column(None if own else hours, own)
+    column = own or tr.hold(hours)
     return tr.make_trade(tools, NOW, enter, column, stopped=stopped, leaves=leaves)
 
 
@@ -186,7 +187,7 @@ def test_the_stop_grows_with_the_root_of_the_hold() -> None:
 
 def test_an_own_exit_with_its_own_stop_and_target() -> None:
     enter = Enter("BTCUSDT", LONG, stop=D(990), target=D(1050))
-    own = OwnExit(12, own_stop=True)
+    own = tr.Column(12, 4, own=True, own_stop=True)
     hit = ENTRY + 7 * Q
     made = trade(flat() | {hit: (1000, 1050, 995, 1000)}, enter, own=own)
     assert (made.why, made.gross, made.risk) == ("target", D("0.05"), D("0.01"))
@@ -201,26 +202,33 @@ def test_an_own_exit_with_its_own_stop_and_target() -> None:
     assert trade(flat(), enter, own=own).out == ENTRY + 12 * HOUR
     for passed in (replace(enter, stop=D(1000)), replace(enter, target=D(1000))):
         assert one(flat(), passed, own=own) == "own level already passed"
+    # The same stop, said as a distance from the entry price.
+    away = Enter("BTCUSDT", LONG, stop_distance=D(10))
+    made = trade(flat() | {hit: (1000, 1005, 990, 1000)}, away, own=own)
+    assert (made.why, made.gross) == ("stop", D("-0.01"))
+    with pytest.raises(ReadOnlyError, match="BAD_SIGNAL"):
+        one(flat(), Enter("BTCUSDT", LONG), own=own)
     short = Enter("BTCUSDT", SHORT, stop=D(1010), target=D(950))
     made = trade(flat() | {hit: (1000, 1005, 950, 1000)}, short, own=own)
     assert (made.why, made.gross) == ("target", D("0.05"))
 
 
-def test_an_own_exit_by_a_condition() -> None:
-    enter, own = Enter("BTCUSDT", LONG), OwnExit(24)
+def test_an_own_exit_by_a_condition_or_a_time() -> None:
+    enter, own = Enter("BTCUSDT", LONG), tr.Column(36, 9, own=True)
     leaves = [NOW - HOUR, NOW, NOW + 2 * HOUR, NOW + 3 * HOUR]
     made = trade(flat(), enter, own=own, leaves=leaves)
     # The first one after the signal, acted on 15 minutes later.
     assert (made.why, made.out) == ("own exit", NOW + 2 * HOUR + Q)
-    assert made.risk == D("0.015") * D(24).sqrt()  # the standard stop for 24 hours
-    # The holds do not listen to it.
-    assert trade(flat(), enter, 4, leaves=leaves).out == ENTRY + 4 * HOUR
-    # No longest hold and no condition: the last close.
-    unlimited = OwnExit(None, own_stop=True)
-    made = trade(flat(), replace(enter, stop=D(900)), own=unlimited)
-    assert (made.why, made.free) == ("end of data", START + 4 * DAY)
-    with pytest.raises(ReadOnlyError, match="LIBRARY"):
-        OwnExit(None)
+    assert made.risk == D("0.045")  # the standard stop for the default hold, 9 hours
+    # The holds do not listen to it, nor to a time.
+    until = replace(enter, until=NOW + HOUR)
+    assert trade(flat(), until, 4, leaves=leaves).out == ENTRY + 4 * HOUR
+    # A stated time is that time, without the 15 minutes; else the longest hold.
+    made = trade(flat(), until, own=own, leaves=leaves)
+    assert (made.why, made.out) == ("own exit", NOW + HOUR)
+    assert trade(flat(), enter, own=own).out == ENTRY + 36 * HOUR
+    late = replace(enter, until=ENTRY)
+    assert one(flat(), late, own=own) == "own exit already passed"
 
 
 def pair_tools(eth: dict[int, Path4], btc: dict[int, Path4]) -> tr.Tools:
@@ -239,7 +247,7 @@ def test_a_hedged_trade_by_hand() -> None:
     eth = flat() | {out: (1040, 1045, 1035, 1040)}
     btc = flat(price=2000) | {out: (2020, 2025, 2015, 2020)}
     tools = pair_tools(eth, btc)
-    made = tr.make_trade(tools, NOW, enter, tr.Column(4), stopped=True)
+    made = tr.make_trade(tools, NOW, enter, tr.hold(4), stopped=True)
     assert isinstance(made, tr.Trade)
     # Half of +4% and half of -1%; BTC's short leg receives half of 0.1%.
     assert made.gross == D("0.015") and made.funding == D("0.0005")
@@ -253,7 +261,7 @@ def test_the_stop_of_a_hedged_trade() -> None:
     # Both fall 5%: no loss against the hedge, so no stop.
     eth = flat() | {hit: (950, 955, 945, 950)}
     btc = flat(price=2000) | {hit: (1900, 1905, 1895, 1900)}
-    column = tr.Column(4)
+    column = tr.hold(4)
     made = tr.make_trade(pair_tools(eth, btc), NOW, enter, column, stopped=True)
     assert isinstance(made, tr.Trade) and made.why == "time"
     # The coin alone falls 3%, read at the close; out at the next open of both.
@@ -266,6 +274,14 @@ def test_the_stop_of_a_hedged_trade() -> None:
         made = tr.make_trade(tools, NOW, enter, column, stopped=True)
         assert isinstance(made, tr.Trade) and made.why == why
     assert made.gross == D("-0.01") and made.out == made.free == hit + Q
+    # A stop of its own: 1% against the hedge.
+    own = tr.Column(4, 4, own=True, own_stop=True)
+    eth = flat() | {hit: (1000, 1005, 985, 990)}
+    tools = pair_tools(eth, flat(price=2000))
+    near = replace(enter, pair_stop=D("0.01"))
+    made = tr.make_trade(tools, NOW, near, own, stopped=True)
+    assert isinstance(made, tr.Trade) and made.why == "stop"
+    assert (made.out, made.risk) == (hit + Q, D("0.005"))
 
 
 # ---- missing candles and the end of the data --------------------------------------------
@@ -294,7 +310,7 @@ def test_no_trade_that_cannot_run_its_hold() -> None:
 def test_no_trade_before_the_atr_exists() -> None:
     tools = tr.Tools(market(BTCUSDT=coin_from("BTCUSDT", flat())))
     early, enter = START + 14 * HOUR, Enter("BTCUSDT", LONG)
-    column = tr.Column(4)
+    column = tr.hold(4)
     assert tr.make_trade(tools, early, enter, column, stopped=True) == "no ATR yet"
     made = tr.make_trade(tools, early + HOUR, enter, column, stopped=True)
     assert isinstance(made, tr.Trade)
@@ -330,7 +346,7 @@ class Listed(OneCoin):
 
 
 def signal(formula: Any, code: str = "X1", timeframes=("15m",), **more: Any) -> Signal:
-    return Signal(code, "synthetic", timeframes, formula, DEFAULT, **more)
+    return Signal(code, "synthetic", timeframes, formula, **more)
 
 
 def bench(
@@ -344,13 +360,13 @@ def test_one_open_trade_per_coin_and_cell(monkeypatch: pytest.MonkeyPatch) -> No
     times = {NOW: LONG, NOW + HOUR: SHORT, NOW + 2 * HOUR: LONG, NOW + 3 * HOUR: LONG}
     monkeypatch.setattr(Listed, "at", times)
     b = bench(market(BTCUSDT=coin_from("BTCUSDT", flat())), signal(Listed))
-    make = b.maker(tr.Column(2), True)
+    make = b.maker(tr.hold(2), True)
     trades, why, signals = tr.cell(b.said, make)
     # The entry at the very moment of the exit is allowed.
     assert [t.now for t in trades] == [NOW, NOW + 2 * HOUR]
     assert why == {"a trade was open": 2} and len(signals) == 4
     assert [t.now for t in tr.cell(b.said, make, side=SHORT)[0]] == [NOW + HOUR]
-    make = b.maker(tr.Column(4), True)
+    make = b.maker(tr.hold(4), True)
     assert [t.now for t in tr.cell(b.said, make, side=LONG)[0]] == [NOW]
 
 
@@ -366,7 +382,7 @@ def test_a_trade_outside_the_hours_does_not_block_one_inside(
     night, morning = START + 2 * DAY + 2 * HOUR, START + 2 * DAY + 3 * HOUR
     monkeypatch.setattr(Listed, "at", {night: LONG, morning: LONG})
     b = bench(market(BTCUSDT=coin_from("BTCUSDT", flat())), signal(Listed))
-    make = b.maker(tr.Column(4), True)
+    make = b.maker(tr.hold(4), True)
     assert [t.now for t in tr.cell(b.said, make)[0]] == [night]
     assert [t.now for t in tr.cell(b.said, make, owner_hours=True)[0]] == [morning]
 
@@ -411,8 +427,8 @@ def test_a_formula_hears_everything_in_time_and_nothing_early(
 class Jumpy(OneCoin):
     """Trades both ways, often, from the last candles, the day and the funding."""
 
-    def __init__(self, coin: str) -> None:
-        super().__init__(coin)
+    def __init__(self, coin: str, timeframe: str) -> None:
+        super().__init__(coin, timeframe)
         self.last: list[Decimal] = []
         self.day = self.rate = D(0)
 
@@ -427,15 +443,15 @@ class Jumpy(OneCoin):
         if len(self.last) == 8:
             move = c.close - self.last[0] + self.day / 50 + self.rate
             if move > 60:
-                yield self.enter(LONG, c.close - 150, c.close + 200)
+                yield self.enter(LONG, stop=c.close - 150, target=c.close + 200)
             elif move < -60:
-                yield self.enter(SHORT, c.close + 150, c.close - 200)
+                yield self.enter(SHORT, stop=c.close + 150, target=c.close - 200)
             else:
                 yield self.leave(LONG if self.last[-2] > c.close else SHORT)
 
 
 JUMPY = signal(
-    Jumpy, timeframes=("15m", "1h"), also=("1d",), own_exit=OwnExit(6, own_stop=True)
+    Jumpy, timeframes=("15m", "1h"), also=("1d",), own_exit=OwnExit(own_stop=True)
 )
 
 
@@ -518,8 +534,7 @@ def recount(m: bd.Market, said: tr.Said, column: tr.Column, stopped: bool) -> li
         if entry < free.get(e.coin, 0) or entry not in candles or not known:
             continue
         price = candles[entry].open
-        span = column.own.limit if column.own else column.hours
-        assert span is not None
+        span = column.hours
         limit = entry + span * HOUR
         if limit > max(candles):
             continue
@@ -559,8 +574,8 @@ def recount(m: bd.Market, said: tr.Said, column: tr.Column, stopped: bool) -> li
 class Coin(OneCoin):
     """A coin toss: knows nothing."""
 
-    def __init__(self, coin: str) -> None:
-        super().__init__(coin)
+    def __init__(self, coin: str, timeframe: str) -> None:
+        super().__init__(coin, timeframe)
         self.rng = random.Random(coin)
 
     def candle(self, c: bd.Candle) -> Iterable[bl.Say]:
@@ -573,7 +588,7 @@ def test_a_random_signal_earns_about_nothing_before_costs() -> None:
     b = bench(market(**coins), signal(Coin))
     for hours in (2, 8):
         for stopped in (True, False):
-            trades = tr.cell(b.said, b.maker(tr.Column(hours), stopped))[0]
+            trades = tr.cell(b.said, b.maker(tr.hold(hours), stopped))[0]
             values = [float(t.gross) for t in trades]
             n, mean = len(values), sum(values) / len(values)
             error = (sum((v - mean) ** 2 for v in values)) ** 0.5 / n
@@ -862,7 +877,7 @@ def test_the_hold_is_chosen_on_earlier_data_only() -> None:
     early = trending("2020-06-20", "2022-01-01", 4)
     b = bench(market(BTCUSDT=hourly("BTCUSDT", early)), s, "1h")
     chosen = bt.best_hold(b, 2022)
-    assert chosen == tr.Column(4)
+    assert chosen == tr.hold(4)
     # What happens from 2022 on, whatever it is, does not change the choice for 2022.
     for best, win in ((4, 1), (8, -3)):
         last = early[max(early)][3]
@@ -885,7 +900,7 @@ def test_the_hold_is_chosen_on_earlier_data_only() -> None:
 def test_a_rare_signal_uses_the_default_hold() -> None:
     m = market(BTCUSDT=hourly("BTCUSDT", trending("2020-06-20", "2022-04-01", 4)))
     found = bt.unit(bench(m, signal(Weekly, timeframes=("1h",)), "1h"))
-    assert found.rare and set(found.holds.values()) == {"4h"}
+    assert found.rare and set(found.holds.values()) == {"24h"}
     assert sorted(found.holds) == [2020, 2021, 2022, 2023, 2024]
     assert {bt.year(t.entry) for t in found.trades} == {2020, 2021, 2022}
 
@@ -910,28 +925,42 @@ def test_no_check_coin(coin: str) -> None:
         bd.Tape(coin, "15m")
 
 
-def test_no_real_result_before_the_library_is_approved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert bl.LIBRARY == () and bl.LIBRARY_SHA256 is None
-    s = signal(Listed)
+TEXTS = Path(__file__).parents[2] / "docs/research/data"
+
+
+def test_the_approved_texts_are_the_pinned_ones(tmp_path: Path) -> None:
+    sig.require(TEXTS)
+    assert (
+        sig.TEXTS["broad-signal-study-v1-prereg.md"]
+        == (bf.TEXTS["broad-signal-study-v1-prereg.md"])
+    )
+    # The owner's answer names the hashes of both parts.
+    answer = (TEXTS / "broad-signal-library-v1-approval.md").read_text("utf-8")
+    for part in (1, 2):
+        at, sha = sig.TEXTS[f"broad-signal-library-v1-part-{part}.md"]
+        assert at in answer and sha in answer
+    for name in sig.TEXTS:
+        for other in sig.TEXTS:
+            (tmp_path / other).write_bytes((TEXTS / other).read_bytes())
+        sig.require(tmp_path)
+        (tmp_path / name).write_bytes((TEXTS / name).read_bytes() + b" ")
+        with pytest.raises(ReadOnlyError, match="WRONG_LIBRARY"):
+            sig.require(tmp_path)
+        (tmp_path / name).unlink()
+        with pytest.raises(ReadOnlyError, match="LIBRARY_NOT_APPROVED"):
+            sig.require(tmp_path)
+
+
+def test_no_real_result_outside_the_approved_library(tmp_path: Path) -> None:
     real = replace(market(BTCUSDT=coin_from("BTCUSDT", flat())), synthetic=False)
-    file = tmp_path / "library.md"
-    file.write_bytes(b"synthetic library")
     with pytest.raises(ReadOnlyError, match="LIBRARY_NOT_APPROVED"):
-        bs.run(real, [s], file)
-    sha = hashlib.sha256(b"synthetic library").hexdigest()
-    monkeypatch.setattr(bl, "LIBRARY", (s,))
-    monkeypatch.setattr(bl, "LIBRARY_SHA256", sha)
-    with pytest.raises(ReadOnlyError, match="LIBRARY_NOT_APPROVED"):
-        bl.require(file)  # a hash without the owner's yes
-    monkeypatch.setattr(bl, "LIBRARY_APPROVAL", "issuecomment-0")
-    assert bl.require(file) == sha
-    with pytest.raises(ReadOnlyError, match="NOT_IN_LIBRARY"):
-        bs.run(real, [signal(Listed, code="X2")], file)
-    file.write_bytes(b"another")
-    with pytest.raises(ReadOnlyError, match="WRONG_LIBRARY"):
-        bs.run(real, [s], file)
+        bs.run(real, sig.LIBRARY, tmp_path)
+    for signals in ([signal(Listed)], [replace(sig.LIBRARY[0], comparison=ALL)]):
+        with pytest.raises(ReadOnlyError, match="NOT_IN_LIBRARY"):
+            bs.run(real, signals, TEXTS)
+
+
+ALL = ("15m", "1h", "4h", "1d")
 
 
 def test_the_command_refuses_before_it_opens_a_file(
@@ -943,10 +972,12 @@ def test_the_command_refuses_before_it_opens_a_file(
     monkeypatch.setattr(bs, "load", lambda *_: pytest.fail("a file was opened"))
     out = tmp_path / "out"
     args = _parser().parse_args(
-        ["broad-study", "--files-sha256", "0" * 64, "--out", str(out)]
+        ["broad-study", "--files-sha256", "0" * 64]
+        + ["--out", str(out), "--texts", str(tmp_path)]
     )
     assert bs.run_command(args) == 2 and not out.exists()
-    assert "LIBRARY_NOT_APPROVED" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "LIBRARY_NOT_APPROVED" in said and str(tmp_path) not in said
 
 
 def saved(folder: Path, *, later: bytes) -> tuple[Path, str]:
@@ -1011,10 +1042,14 @@ def test_a_file_check_cannot_lead_to_a_check_coin(tmp_path: Path) -> None:
 
 
 def test_a_signal_must_be_whole() -> None:
-    with pytest.raises(ReadOnlyError, match="default hold"):
-        Signal("X", "x", ("1h",), Listed, {"1h": 5})
-    with pytest.raises(ReadOnlyError, match="unknown"):
-        Signal("X", "x", ("1h",), Listed, DEFAULT, also=("5m",))
+    for wrong in (
+        {"timeframes": ("2h",)},
+        {"timeframes": ("1h",), "comparison": ("4h",)},
+        {"timeframes": ("1h",), "defaults": {"4h": 8}},
+        {"also": ("5m",)},
+    ):
+        with pytest.raises(ReadOnlyError, match="LIBRARY"):
+            signal(Listed, **wrong)
 
     class Wrong(OneCoin):
         def candle(self, c: bd.Candle) -> Iterable[bl.Say]:

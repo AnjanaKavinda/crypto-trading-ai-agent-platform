@@ -19,9 +19,16 @@ from itertools import accumulate
 from operator import itemgetter
 from typing import Any
 
-from trading_platform_api.research.broad_data import DAY_MS, Market
+from trading_platform_api.research.broad_data import DAY_MS, STEP, Market
 from trading_platform_api.research.broad_files import DESIGN_COINS, SCREEN_END, ms
-from trading_platform_api.research.broad_library import LONG, SHORT, Enter, Signal
+from trading_platform_api.research.broad_library import (
+    HOLDS,
+    LONG,
+    SHORT,
+    Enter,
+    Signal,
+    clock,
+)
 from trading_platform_api.research.broad_trades import (
     ENTRY_DELAY,
     SCREEN_START,
@@ -31,8 +38,10 @@ from trading_platform_api.research.broad_trades import (
     Tools,
     Trade,
     cell,
+    hold,
     make_trade,
 )
+from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.intraday_futures import WilderAtr
 
 D = Decimal
@@ -298,9 +307,14 @@ class Bench:
     def __init__(self, tools: Tools, signal: Signal, timeframe: str, said: Said):
         self.tools, self.signal, self.timeframe = tools, signal, timeframe
         self.said = said
-        self.columns = [Column(hours) for hours in signal.holds[timeframe]]
-        if signal.own_exit:
-            self.columns.append(Column(None, signal.own_exit))
+        self.columns = [hold(hours) for hours in HOLDS[timeframe]]
+        if own := signal.own_exit:
+            longest = HOLDS[timeframe][-1]
+            if own.candles is not None:
+                candles = own.candles * STEP[clock(timeframe)] // HOUR_MS
+                longest = min(longest, candles)
+            default = signal.default_hold(timeframe)
+            self.columns.append(Column(longest, default, True, own.own_stop))
         # Trades are kept for one way to end at a time, or the memory would grow.
         self.made: dict[tuple[int, Column, bool], Trade | str] = {}
 
@@ -344,7 +358,7 @@ class Bench:
                                 "hold": column.name,
                                 "stop": "with stop" if stopped else "time exit alone",
                                 "hours": "owner's hours" if owner_hours else "all",
-                                "comparison": self.signal.comparison,
+                                "comparison": self.timeframe in self.signal.comparison,
                                 **measures(trades, times),
                                 "score_1_5x": _show(score(days), 3),
                                 "not_traded": not_traded,
@@ -435,7 +449,7 @@ def unit(bench: Bench) -> Unit:
         if year(at) in TEST_YEARS
     }
     rare = len(test_days) < RARE_BELOW
-    default = Column(signal.default_hold[timeframe])
+    default = hold(signal.default_hold(timeframe))
     if rare:
         years = tuple(range(year(SCREEN_START), TEST_YEARS[-1] + 1))
         holds = dict.fromkeys(years, default)
@@ -454,7 +468,7 @@ def unit(bench: Bench) -> Unit:
     return Unit(
         code=signal.code,
         timeframe=timeframe,
-        comparison=signal.comparison,
+        comparison=timeframe in signal.comparison,
         rare=rare,
         holds={y: column.name for y, column in holds.items()},
         trades=trades,
@@ -504,7 +518,7 @@ def pick(units: Sequence[Unit]) -> tuple[list[Unit], list[dict[str, Any]]]:
                 "timeframe": one.timeframe,
                 "score": _show(one.score, 3),
                 "rare": one.rare,
-                "holds": {str(y): hold for y, hold in one.holds.items()},
+                "holds": {str(y): name for y, name in one.holds.items()},
                 "trades": len(one.trades),
                 "days_with_a_signal": one.signal_days,
                 "by_year": {str(y): _show(v) for y, v in one.by_year().items()},

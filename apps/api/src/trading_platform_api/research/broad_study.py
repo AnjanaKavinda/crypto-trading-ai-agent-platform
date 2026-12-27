@@ -1,8 +1,8 @@
 """`broad-signal-study-v1`: the screen on the seven design coins before 2025.
 
 Runs every signal of the library through one method (``broad_trades``) and keeps every
-row (``broad_table``). It refuses to open a real file before the library file is
-approved and pinned. The pick is made once, after part 2: with part 1 alone the
+row (``broad_table``). It opens no real file unless the study text and both parts of
+the library are the approved ones. The pick is made once, after part 2: with part 1 alone the
 report holds the table and names no pick.
 """
 
@@ -18,11 +18,11 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from trading_platform_api.research import broad_library as library
-from trading_platform_api.research.broad_data import STEP, Market, load
+from trading_platform_api.research import broad_signals as library
+from trading_platform_api.research.broad_data import Market, load
 from trading_platform_api.research.broad_files import REPORT as FILES_REPORT
-from trading_platform_api.research.broad_files import STUDY, TEXTS
-from trading_platform_api.research.broad_library import Signal
+from trading_platform_api.research.broad_files import STUDY
+from trading_platform_api.research.broad_library import TIMEFRAMES, Signal
 from trading_platform_api.research.broad_table import (
     Bench,
     Unit,
@@ -39,35 +39,46 @@ from trading_platform_api.research.read_only_report import guarded, write_pair
 REPORT, TABLE = "broad-signal-report", "broad-signal-table"
 PARTS = {1, 2}
 
-# How this program reads the text where the text leaves room. The library file, or a
-# note on #516, may settle any of them before the first real result.
+# How this program reads the texts where they leave room. A correction on #516 may
+# settle any of them before the first real result.
 READINGS = (
     "Entry: the open of the 15m candle that starts 15 minutes after the signal candle"
     " closes. No candle there: no trade, counted.",
-    "Holds between the stated ends: 1h 4, 8, 24, 48, 120 hours; 4h 8, 24, 48, 120, 240"
-    " hours; 1D 1, 2, 3, 5, 10 days.",
-    "ATR is the platform's Wilder ATR over 14 complete candles. The stop is measured"
-    " from the market price at entry and does not move with the cost level.",
+    "The standard stop uses the platform's Wilder ATR over 14 complete 1h candles. It"
+    " is measured from the market price at entry and does not move with the cost level.",
     "A stop fills at its price, or at the 15m candle's open if that is worse. Stop and"
     " target in one candle: the stop. A target never fills better than its price.",
     "The condition of an own exit is acted on 15 minutes after the candle that shows"
-    " it, like an entry. An own exit without a stop of its own uses the standard stop"
-    " for its longest hold.",
-    "A hedged trade ends when the coin has lost, against its hedge, the standard stop"
-    " distance of the coin. It is read when a 15m candle is complete and both legs end"
-    " at the next open. The trade belongs to its first coin; the hedge does not occupy"
-    " its own coin. M3 is not in the text's list of hedged trades.",
+    " it, like an entry. An own exit at a stated time is at that time's open.",
+    "HEDGED TRADES: a stop is measured as the move of the coin against its hedge. The"
+    " trade ends when that move reaches the standard distance of the coin (or, for M1"
+    " and M2, BTC's move or half the gap). Each leg is half, so the loss at the stop,"
+    " and the risk, is half that distance. Read at 15m closes; both legs end at the"
+    " next open. The trade belongs to its first coin; BTC is not occupied by it.",
+    "M1 and M2 have a stop of their own but no other own exit. Their column 'own exit'"
+    " uses that stop and else the longest hold shown.",
+    "M3 uses XS-28's score as the code has it, which skips the last day: at Monday"
+    " 00:00 it compares the close of Sunday 00:00 with the one 28 days before. Its"
+    " trades are not hedged pairs: the text does not list it among them.",
+    "U4: the 28-day return and the mean daily volumes run up to Monday 14:00, on 1h"
+    " candles; a missing hour in them means no word that Monday. The volume condition"
+    " is the same for a short.",
+    "M1: a candle's return is its close against its own open. Of equals, the first name"
+    " is taken.",
+    "R2 takes no signal from the day's last candle, as in IF1. Its own exit takes no"
+    " trade whose entry would fall on the next day.",
+    "R4: yesterday is the day before the day in which the candle opened; the 48 hours"
+    " end where the candle starts and must be whole.",
     "Before costs means price alone. After costs adds fee, slippage and funding; 1.5x"
     " applies to fee and slippage. Funding is charged at the 15m open of its time; one"
     " at the moment of entry is not charged, one at the moment of exit is.",
     "One seventh of the starting book per trade, not compounded. A result is booked on"
     " the day the trade ends; a trade belongs to the year of its entry.",
-    "No trade is opened that cannot run its whole hold before 2025. A trade with no"
-    " longest hold ends at the last close.",
-    "A signal while the coin has an open trade in the same cell is counted and not"
-    " traded. Long, short and both sides are three cells; the pick uses both.",
+    "No trade is opened that cannot run its whole hold before 2025.",
+    "Long, short and both sides are three cells, each with one open trade per coin; the"
+    " pick uses both sides.",
     "The owner's hours hold a signal whose candle closes from 03:00 to 17:00 UTC. A 1D"
-    " candle closes at 00:00 UTC, so 1D signals are never in them.",
+    " candle closes at 00:00 UTC, so 1D signals and M3 are never in them.",
     "The market type is that of the last complete UTC day before the signal. Calm or"
     " wild compares BTC's daily ATR in USDT with the middle of its last 365 values;"
     " before those exist it is 'not known'.",
@@ -76,22 +87,21 @@ READINGS = (
     "4h and 1D candles that lack one of their hours are not built.",
     "The uncertainty of the score is the standard error under the stationary block"
     " bootstrap with a mean block of 10 days, reckoned exactly, not drawn.",
-    "Best hold means the highest score on trades that ended before the test year; the"
-    " own exit is one of the choices.",
-    "A rare unit needs above zero in 3 of 5 years in place of every test year; the"
-    " other conditions stay, over 2020-07 to 2024-12.",
-    "Not tradable by hand: the unit's owner's-hours trades sum to zero or less.",
+    "For the pick, later: best hold means the highest score on trades that ended before"
+    " the test year, and the own exit is one of the choices. A rare unit needs above"
+    " zero in 3 of 5 years in place of every test year; the other conditions stay. Not"
+    " tradable by hand: its owner's-hours trades sum to zero or less.",
 )
 
 
 def run(
     market: Market,
     signals: Sequence[Signal],
-    library_file: Path = library.LIBRARY_FILE,
+    texts: Path = library.TEXTS_FOLDER,
     say: Callable[[str], None] = lambda text: None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The whole table, and the figures beside it."""
-    library.require_for(market, signals, library_file)
+    library.require_for(market, signals, texts)
     codes = [signal.code for signal in signals]
     if len(set(codes)) != len(codes):
         raise library.ReadOnlyError("LIBRARY: two signals share a code")
@@ -100,7 +110,7 @@ def run(
     rows: list[dict[str, Any]] = []
     daily_series: list[Sequence[int]] = []
     units: list[Unit] = []
-    for timeframe in STEP:
+    for timeframe in TIMEFRAMES:
         heard = listen(market, signals, timeframe)
         for signal in signals:
             if timeframe not in signal.timeframes:
@@ -205,7 +215,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     lines += ["", "**Hashes (sha256):**", ""]
     lines += [f"- `{name}`: `{sha}`" for name, sha in report["tables"].items()]
     lines += [
-        f"- Library file: `{report['library_sha256']}`",
+        *(f"- `{name}`: `{t['sha256']}`" for name, t in report["texts"].items()),
         f"- Report json: `{digest}`",
         f"- Code commit: `{report['code_commit']}`",
         "",
@@ -232,8 +242,9 @@ def write(
         if market.synthetic
         else "Screened data. Nothing here is called good: only the unseen test says"
         " anything",
-        "texts": {name: {"at": at, "sha256": sha} for name, (at, sha) in TEXTS.items()},
-        "library_sha256": library.LIBRARY_SHA256,
+        "texts": {
+            name: {"at": at, "sha256": sha} for name, (at, sha) in library.TEXTS.items()
+        },
         "signals": {
             signal.code: {
                 "name": signal.name,
@@ -260,7 +271,7 @@ def add_command(commands: Any) -> None:
     command = commands.add_parser(
         "broad-study",
         help=f"{STUDY} (#516): the screen on the seven design coins before 2025."
-        " Refuses until the library file is approved and pinned.",
+        " Refuses unless the approved texts are the pinned ones.",
     )
     command.add_argument("--data", type=Path, default=Path("research-data/futures"))
     out = Path(f"research-output/{STUDY}")
@@ -268,13 +279,13 @@ def add_command(commands: Any) -> None:
     command.add_argument(
         "--files-sha256", required=True, help="Of the file check's json, as posted"
     )
-    command.add_argument("--library", type=Path, default=library.LIBRARY_FILE)
+    command.add_argument("--texts", type=Path, default=library.TEXTS_FOLDER)
     command.add_argument("--out", type=Path, default=out)
 
 
 def run_command(args: Any) -> int:
     def work(commit: str) -> None:
-        library.require(args.library)  # before any data file is touched
+        library.require(args.texts)  # before any data file is touched
         low_priority()
         started = time.monotonic()
         market = load(args.data, args.files, args.files_sha256)
@@ -283,11 +294,11 @@ def run_command(args: Any) -> int:
         def say(text: str) -> None:
             print(text, flush=True)
 
-        rows, beside = run(market, library.LIBRARY, args.library, say)
+        rows, beside = run(market, library.LIBRARY, args.texts, say)
         write(args.out, market, library.LIBRARY, rows, beside, commit)
         sys.stdout.write(
             f"{len(rows):,} rows in {time.monotonic() - started:.0f} s. Wrote"
             f" {REPORT}.md, {REPORT}.json and two tables in the output folder.\n"
         )
 
-    return guarded(work, (args.data, args.files, args.library, args.out))
+    return guarded(work, (args.data, args.files, args.texts, args.out))

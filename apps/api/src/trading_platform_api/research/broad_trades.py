@@ -26,8 +26,8 @@ from trading_platform_api.research.broad_library import (
     Enter,
     Leave,
     ManyCoins,
-    OwnExit,
     Signal,
+    clock,
 )
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.intraday_futures import MAJORS, WilderAtr
@@ -100,16 +100,16 @@ def listen(
 
     A formula is handed a candle only when it is complete, and hears of its other
     timeframes and of funding up to that moment first."""
-    coins = tuple(market.coins)
+    coins, ticks = tuple(market.coins), clock(timeframe)
     chosen = [signal for signal in signals if timeframe in signal.timeframes]
     running: list[tuple[Signal, ManyCoins, Said]] = [
-        (signal, signal.start(coins), Said()) for signal in chosen
+        (signal, signal.start(coins, timeframe), Said()) for signal in chosen
     ]
     others = sorted({name for signal in chosen for name in signal.also})
     streams = {name: _closes(market, name) for name in others}
     waiting = {name: next(stream, None) for name, stream in streams.items()}
     settled, place = _settlements(market), 0
-    for now, candles in _closes(market, timeframe):
+    for now, candles in _closes(market, ticks):
         while place < len(settled) and settled[place][0] <= now:
             for _, formula, _ in running:
                 formula.funding(*settled[place])
@@ -170,14 +170,21 @@ class Trade:
 
 @dataclass(frozen=True, slots=True)
 class Column:
-    """How a trade ends: after ``hours``, or by the signal's own exit."""
+    """How a trade ends: after ``hours`` at the latest, and before that by the
+    standard stop for ``stop_hours`` or by the signal's own exit."""
 
-    hours: int | None
-    own: OwnExit | None = None
+    hours: int
+    stop_hours: int
+    own: bool = False
+    own_stop: bool = False
 
     @property
     def name(self) -> str:
         return "own exit" if self.own else f"{self.hours}h"
+
+
+def hold(hours: int) -> Column:
+    return Column(hours, hours)
 
 
 class _Leg:
@@ -280,9 +287,8 @@ def make_trade(
         legs.append(_Leg(tools, enter.hedge, -enter.side, entry))
 
     own = column.own
-    hours = own.limit if own else column.hours
-    distance = _distance(enter, own, first, atr, hours)
-    if distance is None or distance <= 0:
+    distance = _distance(enter, column, first, atr)
+    if distance <= 0:
         return "own level already passed"
     target = None
     if own and enter.target is not None:
@@ -290,7 +296,9 @@ def make_trade(
         if enter.side * (target - first.price) <= 0:
             return "own level already passed"
 
-    planned = _planned(tools, tapes, entry, hours, leaves if own else (), now)
+    if own and enter.until is not None and enter.until <= entry:
+        return "own exit already passed"
+    planned = _planned(tools, tapes, entry, enter, column, leaves, now)
     if planned is None:
         return "too late for this hold"
     out, why = planned
@@ -300,9 +308,6 @@ def make_trade(
         end = _by_pair(legs, entry, out, distance / first.price if stopped else None)
     if end is not None:
         out, free, prices, why = end
-    elif why == "end of data":
-        prices = [D(last_close(tape, out)) for tape in tapes]
-        out, free = out - QUARTER, out
     else:
         free, prices = out, [D(tape.open[tape.index(out)]) for tape in tapes]
 
@@ -340,46 +345,48 @@ def make_trade(
     )
 
 
-def _distance(
-    enter: Enter, own: OwnExit | None, leg: _Leg, atr: Decimal, hours: int | None
-) -> Decimal | None:
+def _distance(enter: Enter, column: Column, leg: _Leg, atr: Decimal) -> Decimal:
     """From the entry price to the stop."""
-    if own and own.own_stop:
-        if enter.hedge is not None and enter.pair_stop is not None:
-            return enter.pair_stop * leg.price
-        if enter.hedge is None and enter.stop is not None:
-            return enter.side * (leg.price - enter.stop.scaleb(PRICE_DIGITS))
-        raise ReadOnlyError("BAD_SIGNAL: an own stop was promised and not given")
-    assert hours is not None  # ``OwnExit`` and ``Column`` see to it
-    return STOP_ATR * atr * D(hours).sqrt()
+    if not column.own_stop:
+        return STOP_ATR * atr * D(column.stop_hours).sqrt()
+    if enter.hedge is not None and enter.pair_stop is not None:
+        return enter.pair_stop * leg.price
+    if enter.hedge is None and enter.stop_distance is not None:
+        return enter.stop_distance.scaleb(PRICE_DIGITS)
+    if enter.hedge is None and enter.stop is not None:
+        return enter.side * (leg.price - enter.stop.scaleb(PRICE_DIGITS))
+    raise ReadOnlyError("BAD_SIGNAL: an own stop was promised and not given")
 
 
 def _planned(
     tools: Tools,
     tapes: Sequence[Tape],
     entry: int,
-    hours: int | None,
+    enter: Enter,
+    column: Column,
     leaves: Sequence[int],
     now: int,
 ) -> tuple[int, str] | None:
-    """When it ends if no price ends it: the hold, or the own exit's condition."""
+    """When it ends if no price ends it: the hold, or the own exit's time or
+    condition. A condition is acted on 15 minutes after the candle that shows it."""
 
     def traded(at: int) -> int | None:
         while at < tools.end and not all(tape.held(tape.index(at)) for tape in tapes):
             at += QUARTER
         return at if at < tools.end else None
 
-    out, why = None, "time"
-    if hours is not None:
-        out = traded(entry + hours * HOUR_MS)
-        if out is None:
-            return None
-    place = bisect_right(leaves, now)
+    last, why = entry + column.hours * HOUR_MS, "time"
+    if column.own and enter.until is not None and enter.until < last:
+        last, why = enter.until, "own exit"
+    out = traded(last)
+    if out is None:
+        return None
+    place = bisect_right(leaves, now) if column.own else len(leaves)
     if place < len(leaves):
         left = traded(leaves[place] + ENTRY_DELAY)
-        if left is not None and (out is None or left < out):
+        if left is not None and left < out:
             out, why = left, "own exit"
-    return (tools.end, "end of data") if out is None else (out, why)
+    return out, why
 
 
 End = tuple[int, int, list[Decimal], str]
