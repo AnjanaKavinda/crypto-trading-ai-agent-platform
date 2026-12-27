@@ -31,6 +31,7 @@ import httpx
 
 from trading_platform_api.research import (
     broad_files,
+    broad_study,
     daily_check,
     design_coin,
     execution_costs,
@@ -638,6 +639,7 @@ def _parser() -> argparse.ArgumentParser:
     l2_pilot1.add_command(commands)
     l2_trade_check.add_command(commands)
     broad_files.add_command(commands)
+    broad_study.add_command(commands)
 
     puller = commands.add_parser(
         "recorder-pull",
@@ -973,6 +975,8 @@ def main(argv: list[str] | None = None) -> int:
         return l2_trade_check.run_command(args)
     if args.command == "broad-files":
         return broad_files.run_command(args)
+    if args.command == "broad-study":
+        return broad_study.run_command(args)
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":

@@ -2700,3 +2700,17 @@ Approved text: [`data/broad-signal-study-v1-prereg.md`](data/broad-signal-study-
 - **Beside another run:** one line of a file in memory at a time, one core, below-normal priority. About 15 seconds here on files of full size and 50 MB of memory; allow a minute or two on the PC.
 - **Two hashes per file:** the whole file, and only its rows before 2025-01-01. The screen will check the second one, so it never has to open a row from 2025 on, and a later refresh of the file does not disturb it.
 - **Exit 0:** all files present and whole. **1:** see the list of missing or faulty files. **2:** refused.
+
+## Broad signal study: the screen (`broad-signal-study-v1`, Lane R)
+
+One method for every signal of one library, on the seven design coins, 2020-07 to 2024-12. Every row is kept, good or bad; nothing here is called good. **It refuses to run until the library file is approved by the owner and pinned by its hash** (`LIBRARY_SHA256`, `LIBRARY_APPROVAL` in `broad_library.py`; both empty now, as is `LIBRARY`).
+
+- **To add a signal:** one class and one `Signal` line in `broad_library.py`, and its test. The example is at the top of that file. A formula is handed each candle once, when it is complete, so it cannot look ahead. Holds, stops, sizes, costs, funding, hours and market types come from the engine.
+- **`broad_data.py`** loads the files, **`broad_trades.py`** makes the trades, **`broad_table.py`** holds the table, the score, the luck line and the pick, **`broad_study.py`** runs them. The readings of the text, where it leaves room, are listed in `broad_study.READINGS` and printed in every report.
+- **Guards:** no row from 2025 on (only the bytes before it are read, checked against the file check), no check-coin file, no real result without the approved library, no signal outside it.
+- **Output,** in `research-output/broad-signal-study-v1`: `broad-signal-table.csv` (one line per signal, timeframe, side, hold, stop and hours view), the same by coin, year and market type, and the report with every hash. With part 1 alone it names no pick; the pick is made once, after part 2.
+- **Beside another run:** one core, below-normal priority, about 300 MB. Part 1: about 15 to 30 minutes on the PC (estimate; a stand-in library on synthetic data of full size took 3 minutes for 12 signal-and-timeframe units).
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research broad-study --files-sha256 <sha256 of the file check's json>
+```
