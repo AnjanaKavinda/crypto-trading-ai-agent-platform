@@ -206,16 +206,20 @@ def run(
     with_pick: bool = False,
     minimums: Mapping[str, Minimums] | None = None,
     splits: SplitTable | None = None,
+    books_only: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The whole table, and the figures beside it. With ``splits`` each row's split by
     coin, year, market type and session goes there at once instead of staying in
-    memory."""
+    memory. ``books_only``: the rows of the family books alone, the same as in a whole
+    run; the other rows are neither made nor shown."""
     library.require_for(market, signals, texts, run_approval, pick_approval, with_pick)
     codes = [signal.code for signal in signals]
     if len({*codes, X0.code}) != len(codes) + 1:
         raise ReadOnlyError("LIBRARY: two signals share a code")
     with_books = {signal.part for signal in signals} == library.PARTS
     library_of_books = list(signals)
+    if books_only and not with_books:
+        raise ReadOnlyError("NEEDS_ALL_PARTS: the books are made of the whole library")
     unavailable = {
         signal.code: "; ".join(
             f"{name}: {market.missing.get(name, 'not in this market')}"
@@ -233,7 +237,8 @@ def run(
     daily_series: list[Sequence[int]] = []
     units: list[Unit] = []
     started = time.monotonic()
-    for row, _ in any_time_rows(tools, baseline, types):
+    x0_rows = () if books_only else any_time_rows(tools, baseline, types)
+    for row, _ in x0_rows:
         if splits is not None:
             splits.add(row)
             del row["by"]
@@ -254,6 +259,8 @@ def run(
         ordered = signals
         if with_books:  # family after family, so that few trades stay in memory
             ordered = sorted(signals, key=lambda signal: signal.code[0])
+        if books_only:
+            ordered = [one for one in ordered if builder.wants(one, timeframe)]
         for group in _groups_of(ordered, timeframe):
             bases = {signal.related_to for signal in group} - {s.code for s in group}
             others = [signal for signal in signals if signal.code in bases]
@@ -266,7 +273,7 @@ def run(
             for signal in group:
                 started = time.monotonic()
                 bench = Bench(tools, signal, timeframe, heard[signal.code], baseline)
-                for row, days in bench.rows(types):
+                for row, days in () if books_only else bench.rows(types):
                     if splits is not None:
                         splits.add(row)
                         del row["by"]
@@ -280,13 +287,14 @@ def run(
                     rows.append(row)
                     book_series.append(compact(days))
                     summaries.append(book.summary())
-                if with_pick:
+                if with_pick and not books_only:
                     units.append(unit(bench))
                 say(f"{signal.code} {timeframe}: {time.monotonic() - started:.0f} s")
     beside: dict[str, Any] = {
         "rows": len(rows),
         "luck": luck_line(daily_series),
         "pick": None,
+        "books_only": books_only,
         "books": len(summaries),
         "books_luck": luck_line(book_series),
         "book_ranking": choose(summaries) if with_pick else None,
@@ -313,7 +321,7 @@ def run(
             for timeframe in signal.timeframes
         },
     }
-    if with_pick:
+    if with_pick and not books_only:
         beside["pick"] = pick(units)[1]
     return rows, beside
 
@@ -407,10 +415,17 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f"_{report['label']}_",
         "",
         f"- **Rows:** {report['rows']:,}, good and bad, in `{TABLE}.csv`.",
-        "- **The best of them by luck alone:** if no row were worth anything, the best"
-        f" score of {luck['rows']:,} rows would be about"
-        f" {luck.get('best_score_by_luck_median', 'n/a')}, and"
-        f" {luck.get('best_score_by_luck_1_in_20', 'n/a')} or more one time in 20.",
+    ]
+    if report["books_only"]:
+        lines += ["- **Family books only.** The other rows are in the whole run."]
+    else:
+        lines += [
+            "- **The best of them by luck alone:** if no row were worth anything, the"
+            f" best score of {luck['rows']:,} rows would be about"
+            f" {luck.get('best_score_by_luck_median', 'n/a')}, and"
+            f" {luck.get('best_score_by_luck_1_in_20', 'n/a')} or more one time in 20.",
+        ]
+    lines += [
         "",
     ]
     if report["pick"] is None:
@@ -428,10 +443,6 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             for mark in (one["market_mark"], one["fall_mark"]):
                 if one["picked"] and mark:
                     picked += f", {mark}"
-            if one["remark"]:
-                holds += f" ({one['remark']})"
-            if one["picked"] and one["market_mark"]:
-                picked += f", {one['market_mark']}"
             if one["remark"]:
                 holds += f" ({one['remark']})"
             lines.append(
@@ -615,6 +626,11 @@ def add_command(commands: Any) -> None:
         default="1",
         help="all: with part 2 and addendum 1. Needs --run-approval",
     )
+    command.add_argument(
+        "--books-only",
+        action="store_true",
+        help="Only the rows of the family books. Needs --parts all",
+    )
     command.add_argument("--run-approval", help="Address of the owner's yes on #516")
     command.add_argument(
         "--pick-approval", help="Address of the owner's yes to the pick; makes it"
@@ -637,6 +653,8 @@ def run_command(args: Any) -> int:
         ]
         if args.parts == "all":
             library.require_yes(args.run_approval, "the run of part 2 and addendum 1")
+        if args.books_only and args.parts != "all":
+            raise ReadOnlyError("NEEDS_ALL_PARTS: --books-only goes with --parts all")
         if args.pick_approval is not None:
             library.require_yes(args.pick_approval, "the pick")
             if args.parts != "all":
@@ -672,6 +690,7 @@ def run_command(args: Any) -> int:
                 with_pick=args.pick_approval is not None,
                 minimums=rules,
                 splits=splits,
+                books_only=args.books_only,
             )
         os.replace(part, args.out / SplitTable.NAME)
         write(

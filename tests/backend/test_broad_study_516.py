@@ -1026,6 +1026,7 @@ def test_the_command_refuses_before_it_opens_a_file(
     assert "NEEDS_A_YES" in refusal("--parts", "all", "--run-approval", "yes")
     assert "NEEDS_A_YES: the pick" in refusal("--pick-approval", "yes")
     assert "PICK_TOO_EARLY" in refusal("--pick-approval", YES)
+    assert "NEEDS_ALL_PARTS" in refusal("--books-only")
 
 
 def saved(folder: Path, *, later: bytes) -> tuple[Path, str]:

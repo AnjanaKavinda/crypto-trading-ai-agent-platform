@@ -133,6 +133,9 @@ class Builder:
         self.signals: dict[Key, list[tuple[int, str]]] = defaultdict(list)
         self.come: dict[Key, list[str]] = defaultdict(list)
 
+    def wants(self, signal: Signal, timeframe: str) -> bool:
+        return signal.code in self.wanted.get((signal.code[0], timeframe), ())
+
     def add(self, bench: Bench) -> Book | None:
         key = (bench.signal.code[0], bench.timeframe)
         members = self.wanted.get(key, ())

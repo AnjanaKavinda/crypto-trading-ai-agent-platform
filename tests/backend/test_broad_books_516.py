@@ -6,6 +6,7 @@ import random
 from collections.abc import Iterable
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from trading_platform_api.research import broad_study as bs
 from trading_platform_api.research import broad_table as bt
 from trading_platform_api.research import broad_trades as tr
 from trading_platform_api.research.broad_approved import LIBRARY
+from trading_platform_api.research.read_only_report import ReadOnlyError
 
 D = Decimal
 HOUR, DAY = bd.HOUR_MS, bd.DAY_MS
@@ -155,6 +157,19 @@ def test_books_need_the_whole_library_and_change_no_other_row() -> None:
     assert len(bs.run(m, FAMILY, with_pick=True)[1]["book_ranking"]) == 1
 
 
+def test_the_books_alone_are_the_books_of_the_whole_run(tmp_path: Path) -> None:
+    m = market(20)
+    whole, beside = bs.run(m, FAMILY, with_pick=True)
+    alone, only = bs.run(m, FAMILY, with_pick=True, books_only=True)
+    assert alone == [row for row in whole if row["signal"].startswith("BOOK")]
+    assert only["book_ranking"] == beside["book_ranking"] and only["pick"] is None
+    assert only["books_luck"] == beside["books_luck"]
+    text = bs.write(tmp_path, m, FAMILY, alone, only, "c" * 40, splits_sha256="s" * 64)
+    assert "**Family books only.**" in text
+    with pytest.raises(ReadOnlyError, match="NEEDS_ALL_PARTS"):
+        bs.run(m, [replace(one, part=1) for one in FAMILY], books_only=True)
+
+
 def test_a_book_with_a_member_without_data_is_unavailable() -> None:
     needy = replace(FAMILY[1], needs=(bd.TAKER,))
     rows, beside = bs.run(market(20), [FAMILY[0], needy, *FAMILY[2:]])
@@ -266,3 +281,26 @@ def test_the_ranking_takes_three_and_one_a_family() -> None:
     assert why["R1h"] == ["three are chosen already"]
     assert why["B4h"] == ["not above the market"]
     assert "_score" not in ranking[0] and len(ranking) == 7
+
+
+def test_the_report_says_each_mark_once_and_shows_the_ranking(tmp_path: Path) -> None:
+    m = market(20)
+    rows, beside = bs.run(m, FAMILY, with_pick=True)
+    marks = {
+        "market_mark": "no better than being in the market",
+        "fall_mark": "large fall",
+        "by_hand": "not tradable by hand",
+        "remark": "2024 holds entries to 2024-10-02 only",
+    }
+    one = (
+        beside["pick"][0] | {"picked": True, "why_not": [], "final_hold": None} | marks
+    )
+    ranked = beside["book_ranking"][0] | {"chosen": True, "why_not": []}
+    beside |= {"pick": [one], "book_ranking": [ranked]}
+    text = bs.write(tmp_path, m, FAMILY, rows, beside, "c" * 40, splits_sha256="s" * 64)
+    row = next(
+        x for x in text.splitlines() if x.startswith(f"| {one['signal']} | 1h |")
+    )
+    assert [row.count(mark) for mark in marks.values()] == [1, 1, 1, 1]
+    assert "| BOOK Z | 1h | Z1 Z2 Z3 |" in text and "| **yes** | - |" in text
+    assert "**Family books:** 1, each with its row in the table" in text

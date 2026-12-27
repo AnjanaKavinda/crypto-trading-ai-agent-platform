@@ -2793,3 +2793,5 @@ git checkout -- docs/research/data
 ```
 
 `--rules` defaults to `research-output/broad-signal-study-v1/binance-usdm-rules.json`, `--perp` and `--spot` to the download folders. A folder of its own for `--out` keeps the first run's files.
+
+**Only the family books,** when the other rows exist already: the same command with `--books-only`, and a folder of its own, `--out research-output/broad-signal-study-v1-books`. Their rows are the same as in a whole run.
