@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, localcontext
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import accumulate
 from operator import itemgetter
 from typing import Any
@@ -61,8 +61,13 @@ SIDES = {"long": LONG, "short": SHORT, "both": None}
 ONE, ZERO = D(1), D(0)
 
 
+@cache
+def _year(day: int) -> int:
+    return datetime.fromtimestamp(day * 86_400, UTC).year
+
+
 def year(at: int) -> int:
-    return datetime.fromtimestamp(at / 1000, UTC).year
+    return _year(at // DAY_MS)
 
 
 def day_of(day: str) -> int:
@@ -228,6 +233,9 @@ def drawdown(trades: Iterable[Trade], stress: Decimal, places: int = 7) -> Decim
     starting book. Open trades are valued at each day's end."""
     change: dict[int, Decimal] = defaultdict(Decimal)
     for trade in trades:
+        if not trade.marks:  # it began and ended on one day
+            change[trade.out // DAY_MS] += trade.net(stress)
+            continue
         day, before = trade.entry // DAY_MS, D(0)
         paid = stress * trade.cost_in
         for mark in trade.marks:
@@ -299,16 +307,16 @@ def _groups(
 def splits(
     trades: Sequence[Trade],
     signals: Sequence[tuple[int, Enter]],
-    types: Mapping[int, tuple[str, str]],
+    where: Callable[[str, int], tuple[str, ...]],
     places: int = 7,
 ) -> dict[str, dict[str, Any]]:
     by_trade: dict[str, list[Trade]] = defaultdict(list)
     by_signal: dict[str, list[int]] = defaultdict(list)
     for trade in trades:
-        for key in _groups(trade.coin, trade.now, types):
+        for key in where(trade.coin, trade.now):
             by_trade[key].append(trade)
     for now, enter in signals:
-        for key in _groups(enter.coin, now, types):
+        for key in where(enter.coin, now):
             by_signal[key].append(now)
     found = {}
     for key in sorted(by_signal):
@@ -366,6 +374,11 @@ class Bench:
         self, types: Mapping[int, tuple[str, str]]
     ) -> Iterator[tuple[dict[str, Any], list[Decimal]]]:
         """Every row of the table, good or bad, with its daily series."""
+
+        @cache
+        def where(coin: str, now: int) -> tuple[str, ...]:
+            return _groups(coin, now, types)
+
         for column in self.columns:
             for stopped in (True, False):
                 self.made.clear()
@@ -392,7 +405,7 @@ class Bench:
                                 **measures(trades, times, places),
                                 "score_1_5x": _show(score(days), 3),
                                 "not_traded": not_traded,
-                                "by": splits(trades, signals, types, places),
+                                "by": splits(trades, signals, where, places),
                             },
                             days,
                         )

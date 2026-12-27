@@ -195,6 +195,8 @@ class Trade:
         object.__setattr__(self, "cost_share", costs / self.risk)
 
     def net(self, stress: Decimal) -> Decimal:
+        if stress is STRESS:
+            return self.net_stress
         return self.gross + self.funding - stress * (self.cost_in + self.cost_out)
 
 

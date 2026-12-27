@@ -119,6 +119,54 @@ READINGS = (
     " tradable by hand: its owner's-hours trades sum to zero or less.",
 )
 
+# The same for part 2 and addendum 1. Not confirmed yet.
+READINGS_2 = (
+    "M4 and M5 are not hedged pairs (confirmed, issuecomment-8114727313): two coins"
+    " long, two short, each a trade of its own. M4 is ranked on the 1h close at Monday"
+    " 14:00, without a skipped day.",
+    "Long trend: the trade runs until the signal's own exit, at most 90 days, with the"
+    " standard stop of 10 days; the row's own stop is not used. No trade is opened that"
+    " cannot run its whole hold before 2025, so this column takes no entry after"
+    " 2024-10-02.",
+    "Moves through a line: from at or on it to beyond it (T2, T3, T5, P3). An own exit"
+    " at a line is met by every close beyond it (T5: 50; T2: zero, or on it).",
+    "T4: the closes of the higher timeframes' last finished candles make their EMA50;"
+    " the signal's own close is compared with all three.",
+    "T6, T7, T8, F2 speak at the first moment at which all their inputs exist, if the"
+    " rule holds then, and after that when it begins to hold.",
+    "B2: the 20th percentile of 120 widths is the 24th smallest. The band is reckoned"
+    " with the candle itself. B4: a range equal to the smallest of the seven counts.",
+    "P2: a candle touched EMA20 if EMA20 lay between its low and its high.",
+    "R6: the highest volume of 20 days, the day itself among them. U2: the highest"
+    " close of 20 candles, the candle itself among them; an equal one counts.",
+    "L1 and L3 give one signal a side in each day or week. L4 follows every break for"
+    " 12 candles, each with its own level; ATR is that of the retest candle.",
+    "L5: inside means on or between VAL and VAH. Only the first pair of closes inside"
+    " in the day counts, also when the far edge is then too near.",
+    "D2, D4, D5 to D8 are judged on 15m candles and use the 15m holds. D4: the median"
+    " needs the same hour on all 20 days before, weekends too; the first close outside"
+    " the range decides, also when it comes 15 minutes before the 12 hours end.",
+    "Weekdays are Monday to Friday in the city's time. Holidays are not left out.",
+    "D8: the one hour runs from the entry at 08:15 to 09:15 UTC. Its own exit has the"
+    " standard stop of its default hold, 8 hours.",
+    "U5: a share needs volume in both candles. U5c: a spot share of exactly 0.50 is"
+    " neither side.",
+    "M7: equal values share the mean of their places; equal averages go by name, as in"
+    " XS-28. Returns and volumes run to Monday 14:00, the SMAs over finished days.",
+    "R7, C1 and C3 use the entry of R4, B1 and R1 alone, not B1's own exit.",
+    "Session: that of the entry time. Its 'too few to judge' mark counts days with a"
+    " signal, in that row's cell.",
+    "Small account: 1,000 USDT, one seventh a trade, half of it on each leg of a pair."
+    " The quantity is rounded down to the step at the entry price. A pair is too small"
+    " if either leg is. Binance's minimums of the day they were read are used for all"
+    " years.",
+    "Taker-buy volume is taken from the download only where its prices and its volume"
+    " equal the study's own candle. One different price in any coin makes U3, U5 and"
+    " U5c UNAVAILABLE until it is explained.",
+    "Coinciding candles are reported where the related rule is in this library: T6 with"
+    " T7, L4 and M6 with B1. The rules behind U3, L5 and F2 are not in it.",
+)
+
 
 def run(
     market: Market,
@@ -383,7 +431,8 @@ def write(
         "extra_data": dict(extra or {}),
         "files": dict(market.files),
         "tables": {name: hashlib.sha256(b).hexdigest() for name, b in tables.items()},
-        "readings": READINGS,
+        "readings": READINGS
+        + (READINGS_2 if any(signal.part > 1 for signal in signals) else ()),
         "not_traded": [
             {name: row[name] for name in COLUMNS[:6]} | {"why": row["not_traded"]}
             for row in rows

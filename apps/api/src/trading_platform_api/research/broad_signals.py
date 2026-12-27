@@ -345,7 +345,13 @@ class R4(WithAtr):
     def __init__(self, coin: str, timeframe: str) -> None:
         super().__init__(coin, timeframe)
         self.size = STEP[clock(timeframe)]
-        self.window: deque[Candle] = deque(maxlen=2 * DAY_MS // self.size)
+        size = 2 * DAY_MS // self.size
+        self.opens: deque[int] = deque(maxlen=size)
+        self.low, self.high = (
+            PriorExtreme(size, highest=False),
+            PriorExtreme(size, highest=True),
+        )
+        self.before: Candle | None = None
         self.days: dict[int, Candle] = {}
 
     def also(self, timeframe: str, candle: Candle) -> None:
@@ -355,16 +361,17 @@ class R4(WithAtr):
 
     def candle(self, c: Candle) -> Iterable[Say]:
         self.step(c)
-        window, room = self.window, self.atr_before
-        if window and room is not None and window[-1].close_ms == c.open_ms:
+        prior, room = self.before, self.atr_before
+        low48, high48 = self.low.update(c.low), self.high.update(c.high)
+        if prior is not None and room is not None and prior.close_ms == c.open_ms:
             yesterday = self.days.get(c.open_ms - c.open_ms % DAY_MS - DAY_MS)
-            whole = window[0].open_ms == c.open_ms - 2 * DAY_MS
+            whole = self.opens[0] == c.open_ms - 2 * DAY_MS
             lows = [yesterday.low] if yesterday else []
             highs = [yesterday.high] if yesterday else []
-            if whole:
-                lows.append(min(bar.low for bar in window))
-                highs.append(max(bar.high for bar in window))
-            before = window[-1].close
+            if whole and low48 is not None and high48 is not None:
+                lows.append(low48)
+                highs.append(high48)
+            before = prior.close
             if any(
                 before > low and c.low < low < c.close and low - c.low <= room
                 for low in lows
@@ -375,7 +382,8 @@ class R4(WithAtr):
                 for high in highs
             ):
                 yield self.enter(SHORT)
-        window.append(c)
+        self.before = c
+        self.opens.append(c.open_ms)
 
 
 class T1(WithAtr):
