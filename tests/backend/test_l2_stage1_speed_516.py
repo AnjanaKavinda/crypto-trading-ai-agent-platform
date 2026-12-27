@@ -273,5 +273,11 @@ def test_the_files_are_those_of_149283dd(tmp_path: Path, seed: int) -> None:
 def files_sha256(folder: Path, seed: int) -> str:
     steps, trades, snapshots = rough_day(seed, 4000)
     found = t.process(t.write_files(folder, steps, trades, tuple(snapshots)))
-    text = json.dumps(found.counts, sort_keys=True) + "\n".join(found.mids)
+    # Changes 1 and 2 added these two; everything else is as it was.
+    counts = {
+        name: value
+        for name, value in found.counts.items()
+        if name not in ("trade_check", "shifted_pairs")
+    }
+    text = json.dumps(counts, sort_keys=True) + "\n".join(found.mids)
     return hashlib.sha256(text.encode()).hexdigest()

@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from statistics import median
@@ -31,6 +32,18 @@ MAX_CHANGE = Decimal("0.20")  # the timing check
 MAX_GAP_US = 250_000
 FEW = 30  # clarifications 1 (A7) and 2 (section 4)
 SECOND_US = 1_000_000
+# Changes 1 and 2: the trade check. Limits are tested on unrounded values.
+MIN_MATCH = Decimal("0.90")  # M
+MAX_FAR = Decimal("0.05")  # F
+MIN_USED = 1_000  # used orders of a day or a coin-year
+MATCH_GAP_US = 50_000  # a slower coin-year's exact match is not judged
+FLAG_COINS = ("BTCUSDT", "ETHUSDT")  # change 2, section 4
+FLAG_YEARS = (2025, 2026)
+SLOW = "slow book: exact match not judged"
+SLOW_WINDOW = "slow book: the check itself may be the cause"
+FEW_ORDERS = "too few orders to check the book"
+UNTESTED = "timing untested"
+UNVERIFIED = "exact alignment unverified"
 ALL = "all coins"
 
 CoinDayResult = tuple[str, date, Mapping[str, Any], Mapping[str, Any] | None]
@@ -40,16 +53,105 @@ def percent(part: int, whole: int) -> str:
     return f"{Decimal(100 * part) / whole:.2f}%" if whole else "n/a"
 
 
+# ---- the trade check (changes 1 and 2) --------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Share:
+    """How many, of how many that could be counted."""
+
+    part: int
+    whole: int
+
+    def at_least(self, limit: Decimal) -> bool:
+        """Not met when there is nothing to count."""
+        return self.whole > 0 and self.part >= limit * self.whole
+
+    def at_most(self, limit: Decimal) -> bool:
+        return self.whole > 0 and self.part <= limit * self.whole
+
+    def __str__(self) -> str:
+        return percent(self.part, self.whole) if self.whole else "not available"
+
+
+@dataclass(frozen=True)
+class TradeFigures:
+    """W, M, F and N of one day or of several days added up."""
+
+    window: Share  # W
+    match: Share  # M
+    match_before: Share  # M against the quote before the order alone, information
+    far_100ms: Share  # F
+    far_1000ms: Share
+    used: Share  # N: used orders, of all orders
+    all_rows: Share  # the old figure, information
+
+    def judged(self, gap: int | None) -> bool:
+        return gap is not None and gap <= MATCH_GAP_US
+
+    def met(self, gap: int | None) -> bool:
+        """The label's trade part (change 1, section 2)."""
+        return (
+            self.window.at_least(MIN_SHARE)
+            and self.far_1000ms.at_most(MAX_FAR)
+            and self.used.part >= MIN_USED
+            and (self.match.at_least(MIN_MATCH) or not self.judged(gap))
+        )
+
+    def words(self, gap: int | None) -> list[str]:
+        slow = gap is not None and gap > MATCH_GAP_US
+        return [
+            words
+            for words, apply in (
+                (SLOW, slow),
+                (SLOW_WINDOW, slow and not self.window.at_least(MIN_SHARE)),
+                (FEW_ORDERS, self.used.part < MIN_USED),
+            )
+            if apply
+        ]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "W": str(self.window),
+            "M": str(self.match),
+            "M_against_the_quote_before": str(self.match_before),
+            "F_100ms": str(self.far_100ms),
+            "F_1000ms": str(self.far_1000ms),
+            "used_orders": self.used.part,
+            "used_orders_of_all": str(self.used),
+            "all_rows_for_information": str(self.all_rows),
+        }
+
+
+def trade_figures(days: Sequence[Mapping[str, Any]]) -> TradeFigures:
+    def of(name: str) -> int:
+        return total(days, "trade_check", name)
+
+    used = of("used_orders")
+    return TradeFigures(
+        window=Share(of("window_good"), of("window_rows")),
+        match=Share(of("matched"), used),
+        match_before=Share(of("matched_before"), used),
+        far_100ms=Share(of("far_100ms"), of("rows")),
+        far_1000ms=Share(of("far_1000ms"), of("rows")),
+        used=Share(used, of("orders")),
+        all_rows=Share(
+            total(days, "integrity", "trades_good"), total(days, "integrity", "trades")
+        ),
+    )
+
+
 # ---- labels (section 4 of the text; clarification 2, section 4) -------------------------
 
 
 def label(
     detector: str,
     runs: tuple[int, int, int],
-    good: tuple[Decimal, Decimal],
+    book_met: bool,
     gap: int | None,
 ) -> tuple[str, list[str]]:
-    """The rule's label and the words beside it. ``runs``: main, +100, -100 ms."""
+    """The rule's label and the words beside it. ``runs``: main, +100, -100 ms.
+    ``book_met``: good seconds and the trade check, as changed."""
     main, *shifted = runs
     if main:
         timing = all(abs(n - main) <= MAX_CHANGE * main for n in shifted)
@@ -58,10 +160,10 @@ def label(
     resolution = detector == "A" or (gap is not None and gap <= MAX_GAP_US)
     words = []
     if not any(runs):
-        words.append("no events")
+        words += ["no events", UNTESTED]
     if main < FEW:
         words.append("few events")
-    if min(good) < MIN_SHARE:
+    if not book_met:
         return "NOT_DETECTABLE", words
     return ("RELIABLE" if timing and resolution else "FRAGILE"), words
 
@@ -110,11 +212,8 @@ def compare(days: Sequence[Mapping[str, Any]], detector: str) -> dict[str, Any]:
 
 def coin_year(days: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     seconds = total(days, "integrity", "seconds")
-    trades = total(days, "integrity", "trades")
-    good = (
-        Decimal(total(days, "integrity", "seconds_good")) / seconds,
-        Decimal(total(days, "integrity", "trades_good")) / max(trades, 1),
-    )
+    good_seconds = Share(total(days, "integrity", "seconds_good"), seconds)
+    trades = trade_figures(days)
     gaps: Counter[int] = Counter()
     for day in days:
         gaps.update({int(gap): n for gap, n in day["update_gaps_us"].items()})
@@ -122,13 +221,14 @@ def coin_year(days: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     seen = {
         k: total(days, "coverage", k) for k in ("covered", "not_covered", "unknown")
     }
+    book_met = good_seconds.at_least(MIN_SHARE) and trades.met(gap)
     known = sum(seen.values())  # seconds whose book is known at their start
     incomplete = not known or Decimal(seen["covered"]) / known < MIN_SHARE
     reasons = days[0]["seconds_not_known"]
     found: dict[str, Any] = {
         "coin_days": len(days),
-        "good_seconds": percent(total(days, "integrity", "seconds_good"), seconds),
-        "good_trades": percent(total(days, "integrity", "trades_good"), trades),
+        "good_seconds": str(good_seconds),
+        "trade_check": trades.as_dict(),
         "median_update_gap_ms": None if gap is None else f"{Decimal(gap) / 1000:.3f}",
         "coverage": {k: percent(n, known) for k, n in seen.items()},
         "near_book_incomplete": incomplete,
@@ -152,7 +252,8 @@ def coin_year(days: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             total(days, "events", detector, "plus_100ms"),
             total(days, "events", detector, "minus_100ms"),
         )
-        name, words = label(detector, runs, good, gap)
+        name, words = label(detector, runs, book_met, gap)
+        words += trades.words(gap)
         if incomplete and detector != "B":
             words.append("near book incomplete")
         per_day = {
@@ -186,7 +287,34 @@ def coin_year(days: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         for name in ("A_events_with_a_B_event", "B_events_with_an_A_event")
     }
     found["recorder_like"] = {d: compare(days, d) for d in ("B", "C")}
+    main = total(days, "events", "B", "main")
+    found["detector_b_shifted"] = {}
+    for run in ("plus_100ms", "minus_100ms"):
+        pairs = total(days, "shifted_pairs", run)
+        found["detector_b_shifted"][run] = {
+            "share_of_main_with_a_partner": str(Share(pairs, main)),
+            "share_of_shifted_with_a_partner": str(
+                Share(pairs, total(days, "events", "B", run))
+            ),
+        }
     return found
+
+
+def flags(done: Sequence[CoinDayResult], years: Mapping[str, Any]) -> dict[str, Any]:
+    """Change 2, section 4. They change no figure, no label and no choice of days."""
+    days, slow = [], []
+    for coin, day, _, counts in done:
+        if coin in FLAG_COINS and day.year in FLAG_YEARS and counts is not None:
+            far = trade_figures([counts]).far_100ms
+            if not far.at_most(MAX_FAR):  # also when there is nothing to count
+                days.append({"coin": coin, "day": day.isoformat(), "F_100ms": str(far)})
+    for coin in FLAG_COINS:
+        for year in FLAG_YEARS:
+            found = years.get(coin, {}).get(str(year))
+            gap = found and found["median_update_gap_ms"]
+            if gap is not None and Decimal(gap) * 1000 > MATCH_GAP_US:
+                slow.append({"coin": coin, "year": year, "words": UNVERIFIED})
+    return {"days": days, "coin_years": slow}
 
 
 def size_and_time(timings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -260,6 +388,7 @@ def build_report(
             for coin, plan in plans.items()
         },
         "coins": years,
+        "flags": flags(done, years),
         "recorder_like_all_coins": {
             year: {d: compare(days, d) for d in ("B", "C")}
             for year, days in together.items()
@@ -310,6 +439,28 @@ def comparison_rows(name: str, year: str, found: Mapping[str, Any]) -> list[list
     ]
 
 
+def beside(found: Mapping[str, Any]) -> str:
+    t = found["trade_check"]
+    return " / ".join(
+        (
+            t["W"],
+            t["M"],
+            t["F_1000ms"],
+            t["F_100ms"],
+            f"{t['used_orders']:,} ({t['used_orders_of_all']})",
+            found["median_update_gap_ms"] or "none",
+        )
+    )
+
+
+def flag_lines(found: Mapping[str, Any]) -> list[str]:
+    lines = [
+        f"- {f['coin']} {f['day']}: F at 100 ms is {f['F_100ms']}"
+        for f in found["days"]
+    ] + [f"- {f['coin']} {f['year']}: {f['words']}" for f in found["coin_years"]]
+    return lines or ["- None."]
+
+
 def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     years = rows_of(report)
     mids = report["saved_mids"]
@@ -338,6 +489,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 "-100 ms",
                 "Label",
                 "Words",
+                "Trade check: W / M / F 1,000 ms / F 100 ms / used orders (of all)"
+                " / median gap ms",
                 "Near book covered / not / unknown",
             ),
             [
@@ -351,6 +504,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                     f"{d['minus_100ms']:,}",
                     d["label"],
                     "; ".join(d["words"]) or "-",
+                    beside(found),
                     "-" if detector == "B" else " / ".join(found["coverage"].values()),
                 )
                 for detector in DETECTORS
@@ -369,7 +523,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 "Coin",
                 "Year",
                 "Good seconds",
-                "Good trades",
+                "M against the quote before, for information",
+                "Old share on all raw rows, for information",
                 "Median update gap ms",
                 "Snapshots after the first",
                 "Seconds not known: before the first / before a later one / after the end",
@@ -381,7 +536,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                     coin,
                     year,
                     f["good_seconds"],
-                    f["good_trades"],
+                    f["trade_check"]["M_against_the_quote_before"],
+                    f["trade_check"]["all_rows_for_information"],
                     f["median_update_gap_ms"] or "none",
                     f"{f['snapshots_after_the_first']:,}",
                     " / ".join(f"{n:,}" for n in f["seconds_not_known"].values()),
@@ -389,6 +545,40 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                     f["fewest_levels_in_a_snapshot"],
                 )
                 for coin, year, f in years
+            ],
+        ),
+        "### Flags on BTCUSDT and ETHUSDT in 2025 and 2026",
+        "",
+        "A flagged day stays in every figure. No positive decision until each flag is "
+        "explained (change 2, section 4).",
+        "",
+        *flag_lines(report["flags"]),
+        "",
+        "### Detector B with the trades shifted, event by event",
+        "",
+        "Same coin, day, side and price, at most 1 second apart, one to one. "
+        "Descriptive only: no label uses it.",
+        "",
+        *table(
+            (
+                "Coin",
+                "Year",
+                "+100 ms: main with a partner",
+                "+100 ms: shifted with a partner",
+                "-100 ms: main with a partner",
+                "-100 ms: shifted with a partner",
+            ),
+            [
+                (
+                    coin,
+                    year,
+                    *(
+                        share
+                        for run in found["detector_b_shifted"].values()
+                        for share in run.values()
+                    ),
+                )
+                for coin, year, found in years
             ],
         ),
         "## Question 2: how often, per coin-day",
@@ -543,6 +733,13 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f"typical size was checked the plain way {report['typical_size_checks']:,} "
         "times. No difference (a difference stops the run).",
         "- BTCUSDT 2026-10-01 was processed twice with the same files as a result.",
+        "- Sizes were read a second time by a simple reader on both timed coin-days: "
+        "pass.",
+        *(
+            f"- Price alignment unresolved on {a['coin_day']} (M under 90%); continued "
+            f"by the owner's choice: {a['choice']}. The value stays in the figures."
+            for a in report["alignment_accepted"]
+        ),
         *(
             f"- Text `{name}`: sha256 `{sha}`"
             for name, sha in report["texts_sha256"].items()

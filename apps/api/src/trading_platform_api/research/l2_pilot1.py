@@ -1,8 +1,9 @@
 """``l2-free-pilot-v1``, stage 1: the counting run over every offered day (#516).
 
-Four fixed texts, each pinned by hash: the approved text (issuecomment-7993440803)
+Fixed texts, each pinned by hash: the approved text (issuecomment-7993440803)
 and clarifications 1 (issuecomment-8030445432), 2 (issuecomment-8031859485) and 3
-(issuecomment-8036144905).
+(issuecomment-8036144905); changes 1 (issuecomment-8099721376) and 2
+(issuecomment-8100367243) to its checks, with their approvals.
 
 The run takes days on the owner's PC. BTCUSDT on 2026-10-01 is processed twice and
 must give the same files; then ETHUSDT on that day; then only the timings and the
@@ -27,12 +28,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from trading_platform_api.research import l2_pilot0 as stage0
 from trading_platform_api.research.l2_book import Source, StageStop
-from trading_platform_api.research.l2_day import FORMAT, process
+from trading_platform_api.research.l2_checks_synthetic import check_the_checks
+from trading_platform_api.research.l2_day import FORMAT, SizeLog, process
 from trading_platform_api.research.l2_pilot0 import (
     BOOK,
     COINS,
@@ -51,7 +54,17 @@ from trading_platform_api.research.l2_pilot0 import (
     read_sizes,
     sized,
 )
-from trading_platform_api.research.l2_report import build_report, to_markdown
+from trading_platform_api.research.l2_report import (
+    MAX_FAR,
+    MIN_MATCH,
+    MIN_USED,
+    Share,
+    build_report,
+    to_markdown,
+    trade_figures,
+)
+from trading_platform_api.research.l2_size_check import compare
+from trading_platform_api.research.l2_trade_check import SHIFTS, Measure, TradeFile
 from trading_platform_api.research.long_run import (
     StopRequested,
     check_code,
@@ -87,6 +100,23 @@ TEXTS = {
     Path(
         "docs/research/data/l2-free-pilot-v1-clarification-3.md"
     ): "bf0abe0aea88dc6678004862dda5d670e808b496e464e5a857101babe33905d8",  # pragma: allowlist secret
+    # Changes 1 and 2 and their approvals, and the text that change 1 takes its words
+    # from. These are pinned as GitHub serves them.
+    Path(
+        "docs/research/data/l2-free-pilot-v1-trade-check.md"
+    ): "a0f62bb86ca6a71be1ef9e180634588a5a0608de1886d4b808a9e72102c3208d",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-change-1.md"
+    ): "d483b565707362832a13ac304d5c51680d7fdd3454fde877ce1f50e09e18be85",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-change-1-approval.md"
+    ): "3700e9b592a2b9f0472450f6dcf39174615b22a43e76aa8cb6621178a8d4a5f6",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-change-2.md"
+    ): "f7da738926cf99e22690d0cf060dcc8b168cbaca4dfff622d0adb322cdbd75c8",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-change-2-approval.md"
+    ): "8cbde5b1ab796c4b0447ee720301c5291362839ceefbb6453ce3a21e10bc494a",  # pragma: allowlist secret
 }
 TIMED_DAY = date(2026, 10, 1)
 FIRST_COINS = ("BTCUSDT", "ETHUSDT")
@@ -98,6 +128,18 @@ PACE_FROM = 0.05  # of the first file; before that the pace says too little
 PACE_LIMIT = 2 * MAX_DAYS
 GOOD_DAY = Decimal("0.95")  # check 3
 ANY_DAY = Decimal("0.50")  # checks 4 and 5
+BEST_USED, BEST_USED_SHARE = 50_000, Decimal("0.10")  # check 3: used orders
+# Change 2, section 2: the diagnostic's own figures must come out again.
+KNOWN: Mapping[str, tuple[str, ...]] = {
+    "BTCUSDT-2026-10-01": (
+        "all rows 55.85%",
+        "W 99.15%",
+        "M 98.81%",
+        "used orders 424,118",
+    )
+}
+UNRESOLVED = "price alignment unresolved"
+MAX_PEAK_MS, MAX_OTHER_SIDE = 20, Decimal("0.05")  # to go on after it
 
 CoinDay = tuple[str, date]
 Say = Callable[[str], None]
@@ -147,9 +189,13 @@ def coin_plan(files: Mapping[str, Mapping[str, Sequence[Any]]]) -> CoinPlan:
     return CoinPlan(first, tuple(d for d in DAYS if d not in out), tuple(gone))
 
 
+def timed_items() -> list[CoinDay]:
+    return [(coin, TIMED_DAY) for coin in FIRST_COINS]
+
+
 def order_of(listing: Listing, plan: str) -> list[CoinDay]:
     """The two timed coin-days, then BTC and ETH, then the other coins."""
-    timed = [(coin, TIMED_DAY) for coin in FIRST_COINS]
+    timed = timed_items()
     coins = [*FIRST_COINS, *(coin for coin in COINS if coin not in FIRST_COINS)]
     rest = [
         (coin, day)
@@ -233,6 +279,8 @@ class Run:
     vendor: Vendor
     say: Say
     accepted: frozenset[str] = frozenset()  # days a person looked at (checks 4, 5)
+    aligned: frozenset[str] = frozenset()  # the owner goes on after a pause (check 3)
+    alignment_choice: str | None = None  # where the owner said so
     listing: Listing = field(default_factory=dict)
     plan: str = "all"
     # The coin-day during which a plan over the limit already ends the run.
@@ -329,20 +377,183 @@ def watch(
     return look
 
 
-def check_quality(run: Run, item: CoinDay, counts: Mapping[str, Any]) -> None:
-    """Checks 3, 4 and 5: they stop the run before anything is written."""
+class AlignmentPause(Exception):
+    """A timed coin-day fails only the exact match: the owner looks (change 2)."""
+
+
+def check_quality(run: Run, item: CoinDay, counts: Mapping[str, Any]) -> bool:
+    """Checks 3, 4 and 5: they stop the run before anything is written. True when a
+    timed coin-day fails check 3 by its exact match alone."""
     found, name = counts["integrity"], run.name(item)
-    shares = {
-        "good seconds": Decimal(found["seconds_good"]) / found["seconds"],
-        "good trades": Decimal(found["trades_good"]) / max(found["trades"], 1),
+    seconds = Share(found["seconds_good"], found["seconds"])
+    trades = trade_figures([counts])
+    if name in KNOWN:
+        seen = (
+            f"all rows {trades.all_rows}",
+            f"W {trades.window}",
+            f"M {trades.match}",
+            f"used orders {trades.used.part:,}",
+        )
+        if seen != KNOWN[name]:
+            raise StageStop(
+                "3 the diagnostic's figures must come out again",
+                name,
+                f"{', '.join(seen)}; wanted {', '.join(KNOWN[name])}",
+            )
+    alone = False
+    if item[1] == TIMED_DAY and item[0] in FIRST_COINS:
+        failed = [
+            shown
+            for shown, met in (
+                (f"good seconds {seconds}, under 95%", seconds.at_least(GOOD_DAY)),
+                (f"W {trades.window}, under 95%", trades.window.at_least(GOOD_DAY)),
+                (
+                    f"F at 100 ms {trades.far_100ms}, above 5%",
+                    trades.far_100ms.at_most(MAX_FAR),
+                ),
+                (
+                    f"used orders {trades.used.part:,} ({trades.used} of all orders),"
+                    " under 50,000 or under 10%",
+                    trades.used.part >= BEST_USED
+                    and trades.used.at_least(BEST_USED_SHARE),
+                ),
+            )
+            if not met
+        ]
+        alone = not failed and not trades.match.at_least(MIN_MATCH)
+        if failed:
+            if not trades.match.at_least(MIN_MATCH):
+                failed.append(f"M {trades.match}, under 90%")
+            raise StageStop("3 the best days must be good", name, "; ".join(failed))
+    if name not in run.accepted:
+        if not seconds.at_least(ANY_DAY):
+            raise StageStop("4 integrity", name, f"good seconds {seconds}")
+        if trades.used.part >= MIN_USED and not trades.window.at_least(ANY_DAY):
+            raise StageStop("5 integrity", name, f"W {trades.window}")
+    return alone
+
+
+# ---- a timed coin-day that fails only the exact match (change 2, section 2) -------------
+
+
+def measure_alignment(
+    run: Run,
+    item: CoinDay,
+    files: Mapping[str, Path],
+    fetched: Mapping[str, Any],
+    counts: Mapping[str, Any],
+) -> dict[str, Any]:
+    """What the owner looks at, measured while the raw files are still there. Shares
+    about trades and best prices, and facts about the files: no event, no price."""
+    coin, day = item
+    found = Measure(
+        Source(files[BOOK], BOOK, coin, day),
+        TradeFile(files[TRADES], TRADES, coin, day),
+    ).run(run.check_stop)
+    return {
+        "coin_day": run.name(item),
+        "files": [
+            {"file": files[k].name, "bytes": fetched["bytes"][k], "sha256": sha}
+            for k, sha in fetched["sha256"].items()
+        ],
+        "figures": trade_figures([counts]).as_dict(),
+        "match_at_ms": {
+            str(shift): [tally.matched, tally.orders]
+            for shift, tally in zip(SHIFTS, found.used, strict=True)
+        },
+        "other_side": [found.other_used, found.used[SHIFTS.index(0)].orders],
+        "snapshots_after_the_first": counts["snapshots"]["count"] - 1,
+        "seconds_not_known": counts["seconds_not_known"],
+        "rows_going_back": counts["rows_going_back"],
+        "size_check": "pass",
     }
-    best = item[1] == TIMED_DAY and item[0] in FIRST_COINS
-    for number, (what, value) in zip(("4", "5"), shares.items(), strict=True):
-        shown = f"{what} {value * 100:.2f}%"
-        if best and value < GOOD_DAY:
-            raise StageStop("3 the best days must be good", name, shown)
-        if value < ANY_DAY and name not in run.accepted:
-            raise StageStop(f"{number} integrity", name, shown)
+
+
+def peak_of(record: Mapping[str, Any]) -> int | None:
+    """The shift with the highest match; a tie goes to the one nearest zero."""
+    match = {
+        int(shift): Fraction(*share)
+        for shift, share in record["match_at_ms"].items()
+        if share[1]
+    }
+    return min(match, key=lambda s: (-match[s], abs(s))) if match else None
+
+
+def refusals(record: Mapping[str, Any]) -> list[str]:
+    """Why the owner may not let this coin-day go on."""
+    peak, other = peak_of(record), Share(*record["other_side"])
+    reasons = []
+    if peak is None or abs(peak) > MAX_PEAK_MS:
+        reasons.append(f"the match is highest at {peak} ms, beyond 20 ms")
+    if not other.whole or other.part >= MAX_OTHER_SIDE * other.whole:
+        reasons.append(f"the other side's share is {other}, not under 5%")
+    return reasons
+
+
+def alignment_text(record: Mapping[str, Any]) -> str:
+    f, back = record["figures"], record["rows_going_back"]
+    why = refusals(record)
+    known = ", ".join(
+        f"{reason.replace('_', ' ')} {n:,}"
+        for reason, n in record["seconds_not_known"].items()
+    )
+    lines = [
+        f"PAUSED on {record['coin_day']}: {UNRESOLVED}",
+        f"W {f['W']}; M {f['M']}, under 90%; M against the quote before"
+        f" {f['M_against_the_quote_before']}; F at 100 ms {f['F_100ms']};"
+        f" used orders {f['used_orders']:,} ({f['used_orders_of_all']} of all orders)",
+        f"used orders at the other side's best price: {Share(*record['other_side'])}",
+        "match of used orders by shift:",
+        *(
+            f"  {int(shift):+6d} ms  {Share(*share)}"
+            for shift, share in record["match_at_ms"].items()
+        ),
+        f"highest at {peak_of(record)} ms",
+        f"size check: {record['size_check']}; snapshots after the first:"
+        f" {record['snapshots_after_the_first']:,}; seconds not known: {known};"
+        f" rows out of time order: book {back[BOOK]:,}, trades {back[TRADES]:,}",
+        *(
+            f"{e['file']}: {e['bytes']:,} bytes, sha256 {e['sha256']}"
+            for e in record["files"]
+        ),
+        "going on is refused: " + "; ".join(why)
+        if why
+        else "the owner may let it go on: --continue-alignment and --alignment-choice",
+    ]
+    return "\n".join(lines)
+
+
+def may_go_on(run: Run, item: CoinDay, sha256: Mapping[str, str]) -> bool:
+    """Named by the owner, paused before on this commit, the same files, and both
+    conditions met."""
+    path = run.path(item, "alignment")
+    if run.name(item) not in run.aligned or not path.is_file():
+        return False
+    record = run.read(item, "alignment")
+    same = [e["sha256"] for e in record["files"]] == list(sha256.values())
+    return same and not refusals(record)
+
+
+def check_alignment(run: Run, order: Sequence[CoinDay]) -> None:
+    """Before anything is downloaded: is there a pause, and may it be left?"""
+    for item in order[: len(FIRST_COINS)]:
+        if not run.path(item, "alignment").is_file() or run.done(item):
+            continue
+        record = run.read(item, "alignment")
+        if run.name(item) not in run.aligned:
+            raise AlignmentPause(alignment_text(record))
+        if why := refusals(record):
+            raise ReadOnlyError(f"FULL_STOP on {run.name(item)}: {'; '.join(why)}")
+    paused = {
+        run.name(item)
+        for item in order[: len(FIRST_COINS)]
+        if run.path(item, "alignment").is_file()
+    }
+    if run.aligned - paused:
+        raise ReadOnlyError(
+            "NOTHING_TO_CONTINUE: --continue-alignment is for a coin-day that this"
+            f" commit paused on with the words: {UNRESOLVED}"
+        )
 
 
 def compute(
@@ -359,13 +570,32 @@ def compute(
         book = Source(files[BOOK], BOOK, coin, day)
         look = watch(run, item, book, fetched, number, passes)
         started = run.vendor.clock()
-        found = process(book, Source(files[TRADES], TRADES, coin, day), look)
+        # The sizes of a timed coin-day are read a second time, on its first pass.
+        log = SizeLog() if number == 1 and item in timed_items() else None
+        found = process(book, Source(files[TRADES], TRADES, coin, day), look, log)
         seconds = round(run.vendor.clock() - started, 2)
-        check_quality(run, item, found.counts)
+        if log is not None:
+            run.say(f"{run.name(item)}: reading the sizes a second time")
+            answer = compare(files[BOOK], files[TRADES], log.stretches)
+            if answer != "pass":
+                raise StageStop("10 sizes, read a second time", run.name(item), answer)
+            run.say(f"{run.name(item)}: size check: pass")
+            run.check_stop()
+        unresolved = check_quality(run, item, found.counts)
+        if unresolved and not may_go_on(run, item, fetched["sha256"]):
+            run.say(f"{run.name(item)}: {UNRESOLVED}; measuring the match by shift")
+            record = measure_alignment(run, item, files, fetched, found.counts)
+            write_whole(
+                run.path(item, "alignment"),
+                (json.dumps(record, indent=1) + "\n").encode(),
+            )
+            raise AlignmentPause(alignment_text(record))
         counts = (json.dumps(found.counts, sort_keys=True, indent=1) + "\n").encode()
         mids = found.mids_file
         if first is None:
             first = counts, mids, {"processing_seconds": seconds} | found.facts
+            if unresolved:
+                first[2]["alignment_choice"] = run.alignment_choice
         elif first[:2] != (counts, mids):
             raise StageStop(
                 "2 the same answer twice", run.name(item), "the two passes differ"
@@ -408,6 +638,7 @@ def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
             ),
             "bytes": {kind: entry["bytes"] for kind, entry in entries.items()},
             "compressed_bytes": sum(e["bytes"] for e in entries.values()),
+            "sha256": {kind: entry["sha256"] for kind, entry in entries.items()},
         }
         counts, mids, timing = compute(run, item, files, fetched, passes)
         write_whole(run.path(item, "mids"), mids)
@@ -481,6 +712,7 @@ def run_stage1(
     run.listing = load_listing(run)
     order = order_of(run.listing, choice.plan)
     run.plan = choice.plan
+    check_alignment(run, order)
     run.watched = None if choice.owner_choice else order[0]
     for item in order[: len(FIRST_COINS)]:
         if not run.done(item):
@@ -548,6 +780,11 @@ def run_stage1(
             "plan": choice.plan,
             "owner_choice": choice.owner_choice,
             "accepted_days": sorted(run.accepted),
+            "alignment_accepted": [
+                {"coin_day": run.name(item), "choice": timing["alignment_choice"]}
+                for item, timing in zip(order, timings, strict=False)
+                if "alignment_choice" in timing
+            ],
             "code_commit": run.commit,
         },
     )
@@ -595,6 +832,18 @@ def add_command(commands: Any) -> None:
         help="COIN-YYYY-MM-DD: a day whose data a person looked at after check 4 or 5",
     )
     command.add_argument(
+        "--continue-alignment",
+        action="append",
+        default=[],
+        help="COIN-YYYY-MM-DD: go on with a timed day that this commit paused on with"
+        f" '{UNRESOLVED}'. Refused if the match is highest beyond 20 ms or the other"
+        " side's share is 5%% or more",
+    )
+    command.add_argument(
+        "--alignment-choice",
+        help="address of the #516 comment with the owner's choice to go on",
+    )
+    command.add_argument(
         "--data",
         type=Path,
         help=f"Full path (default: {STUDY_ID} inside {DATA_ENV}, or --env-file)",
@@ -634,6 +883,8 @@ def self_check(commit: str) -> None:
                 raise ReadOnlyError("LOCK_FAILED: a second holder was let in")
         if is_running(lock):
             raise ReadOnlyError("LOCK_FAILED: it was not released")
+        for what in check_the_checks(Path(folder)):
+            print(f"SYNTHETIC, {what}")
     print("lock: taken, refused to a second holder, released")
     print(f"priority: {low_priority()}")
     peak = peak_memory()
@@ -683,7 +934,8 @@ def show_progress(root: Path, commit: str, plan: str) -> None:
 
 def run_command(args: Any, vendor: Vendor | None = None) -> int:
     """Exit 0: complete, the report is written; 1: over 10 days, back to the owner;
-    2: refused, or an automatic stop; 3: stopped on request."""
+    2: refused, or an automatic stop; 3: stopped on request; 4: paused, only the exact
+    match of a timed coin-day is low."""
     outcome = 0
 
     def say(text: str) -> None:
@@ -727,11 +979,23 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
         approval = check_comment(args.run_approval, "--run-approval", "with the yes")
         if args.owner_choice or args.plan != "all":
             check_comment(args.owner_choice, "--owner-choice", "with the choice")
-        for day in args.accept_day:
+        for day in (*args.accept_day, *args.continue_alignment):
             if not re.fullmatch(r"[A-Z]+-\d{4}-\d{2}-\d{2}", day):
-                raise ReadOnlyError("--accept-day needs COIN-YYYY-MM-DD")
+                raise ReadOnlyError(
+                    "--accept-day and --continue-alignment need COIN-YYYY-MM-DD"
+                )
+        if args.continue_alignment:
+            check_comment(
+                args.alignment_choice, "--alignment-choice", "with the choice"
+            )
         run = Run(
-            root, args.commit, vendor or Vendor(), say, frozenset(args.accept_day)
+            root,
+            args.commit,
+            vendor or Vendor(),
+            say,
+            frozenset(args.accept_day),
+            frozenset(args.continue_alignment),
+            args.alignment_choice,
         )
         with only_one(root / "stage1.lock"):
             run.stop_file.unlink(missing_ok=True)
@@ -743,6 +1007,11 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
                 run.stop_file.unlink(missing_ok=True)
                 say("stopped on request. The same command goes on from here")
                 outcome = 3
+                return
+            except AlignmentPause as exc:
+                print(exc)
+                say("paused: back to the owner. Both raw files are deleted")
+                outcome = 4
                 return
         if report is None:
             say("STOP: over 10 days. Back to the owner; no count is shown")

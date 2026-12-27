@@ -68,6 +68,9 @@ SMALLEST_MULTIPLE = min(OTHER_SIZES)
 VIEWS = ("recorder_certain", "recorder_possible")
 TOGETHER = 60 * SECOND  # an A and a B event of one price (Q8)
 MATCH = 600 * SECOND  # the two views (clarification 1, A5)
+PARTNER = SECOND  # a B event in a shifted repeat (change 2, section 3)
+FAR = (100_000, 1_000_000)  # F: this far from every update
+STRETCH = 60 * SECOND  # stop check 10
 MAX_TRIES = 1000
 CHECK_EVERY = 100_000
 END = 1 << 62  # after every time in a file
@@ -215,6 +218,97 @@ class Integrity:
             self.waiting = still
 
 
+class TradeCheck:
+    """The figures W, M, F and N of the trade check (changes 1 and 2), no shift.
+
+    An order is a run of rows, in file order, with one side and one exchange time.
+    The used order is the first one between two updates while the book is known."""
+
+    def __init__(self) -> None:
+        self.window = Integrity()  # W: the approved rule, on the rows it counts
+        self.rows = self.orders = self.used = self.matched = self.matched_before = 0
+        self.far = dict.fromkeys(FAR, 0)
+        self.last: int | None = None  # the update before
+        self.order = (-1, -1)  # time and side of the order in hand
+        self.first = 0  # its first price, as a key
+        self.counts = False  # is it a used one?
+        self.free = False  # no order yet since the update before
+        self.open: tuple[int, int] | None = None  # to be seen right after
+
+    def trade(self, trade: Trade, now: int, known: bool, book: Book) -> None:
+        """A raw row between the update before and the one at ``now``, which the book
+        does not hold yet. ``known``: the book is known between the two."""
+        at, which, key, _ = trade
+        self.rows += 1
+        away = now - at if self.last is None else min(at - self.last, now - at)
+        for limit in FAR:
+            if away > limit:
+                self.far[limit] += 1
+        if (at, which) != self.order:
+            self.order, self.first = (at, which), key
+            self.orders += 1
+            self.counts = known and self.free
+            if self.counts:
+                self.free = False
+                self.used += 1
+                if which <= BID:
+                    if book.sides[which].best == key:
+                        self.matched_before += 1
+                        self.matched += 1
+                    else:
+                        self.open = which, key
+        if self.counts and key == self.first:
+            self.window.trade(at, abs(key))
+
+    def update(self, time: int, book: Book) -> None:
+        """After an update."""
+        if self.open is not None:
+            which, key = self.open
+            self.matched += book.sides[which].best == key
+            self.open = None
+        self.last, self.free = time, True
+        self.window.quote(time, book)
+
+    def result(self) -> dict[str, int]:
+        return {
+            "rows": self.rows,
+            "orders": self.orders,
+            "used_orders": self.used,
+            "matched": self.matched,
+            "matched_before": self.matched_before,
+            "window_rows": self.window.trades,
+            "window_good": self.window.trades_good,
+            **{f"far_{limit // 1000}ms": n for limit, n in self.far.items()},
+        }
+
+
+class SizeLog:
+    """What the main reader made of a snapshot and the 60 seconds after it, for the
+    comparison with the simple reader (stop check 10). Whole units of 1e-8."""
+
+    def __init__(self) -> None:
+        # The end of each stretch, its updates (time, best ask, size, best bid, size;
+        # a bid's price is negative), and the traded quantity by side and price.
+        self.stretches: list[
+            tuple[int, list[tuple[int | None, ...]], Counter[tuple[int, int]]]
+        ] = []
+
+    def update(self, time: int, snapshot: bool, book: Book) -> None:
+        if snapshot:
+            self.stretches.append((time + STRETCH, [], Counter()))
+        end, updates, _ = self.stretches[-1]
+        if time <= end:
+            seen: list[int | None] = [time]
+            for side in book.sides:
+                seen += [side.best, side.sizes.get(side.best or 0)]
+            updates.append(tuple(seen))
+
+    def trade(self, trade: Trade) -> None:
+        at, which, key, size = trade
+        if self.stretches and at <= self.stretches[-1][0]:
+            self.stretches[-1][2][(which, abs(key))] += size
+
+
 class Stream:
     """One run's trades, shifted, with the next one in view."""
 
@@ -357,14 +451,17 @@ def near_and_large(
 
 
 def process(
-    book_file: Source, trade_file: Source, check_stop: Callable[[], None]
+    book_file: Source,
+    trade_file: Source,
+    check_stop: Callable[[], None],
+    log: SizeLog | None = None,
 ) -> DayResult:
     # Millions of small objects come and go and none of them forms a cycle: Python's
     # search for cycles would only look at the held minute again and again.
     searching = gc.isenabled()
     gc.disable()
     try:
-        return Day(book_file, trade_file, check_stop).run()
+        return Day(book_file, trade_file, check_stop, log).run()
     finally:
         if searching:
             gc.enable()
@@ -372,7 +469,11 @@ def process(
 
 class Day:
     def __init__(
-        self, book_file: Source, trade_file: Source, check_stop: Callable[[], None]
+        self,
+        book_file: Source,
+        trade_file: Source,
+        check_stop: Callable[[], None],
+        log: SizeLog | None = None,
     ) -> None:
         self.files = {BOOK: book_file, TRADES: trade_file}
         self.check_stop = check_stop
@@ -383,6 +484,7 @@ class Day:
         self.book = Book()
         self.tape = Tape()
         self.integrity = Integrity()
+        self.trade_check, self.log = TradeCheck(), log
         copies = tee(read_trades(trade_file), len(SHIFTS) + 1)
         self.streams = [
             Stream(copy, shift) for copy, shift in zip(copies, SHIFTS, strict=False)
@@ -422,7 +524,7 @@ class Day:
         self.numbers: Counter[tuple[str, str, int]] = Counter()
         self.kept = {
             (detector, run): Kept() for detector in "ABC" for run in (RUNS[0], VIEWS[0])
-        }
+        } | {("B", run): Kept() for run in RUNS[1:]}
         self.saved = Saved()
         # When a mid is due, and for which saved event.
         self.moments: list[deque[tuple[int, int]]] = [deque() for _ in SPANS]
@@ -478,7 +580,14 @@ class Day:
 
     # ---- the day's loop -------------------------------------------------------------
 
-    def pass_trades(self, time: int) -> None:
+    def check_trade(self, trade: Trade, now: int, known: bool) -> None:
+        """The checks on the raw rows of the main run. No detector looks at them."""
+        self.integrity.trade(trade[0], abs(trade[2]))
+        self.trade_check.trade(trade, now, known, self.book)
+        if self.log is not None:
+            self.log.trade(trade)
+
+    def pass_trades(self, time: int, known: bool = True) -> None:
         """Every run's trades at or before ``time``: before the update at it."""
         for run, stream in enumerate(self.streams):
             held = self.held_trades[run]
@@ -488,7 +597,7 @@ class Day:
                 at, which, key, size = trade
                 held.add(trade)
                 if run == 0:
-                    self.integrity.trade(at, abs(key))
+                    self.check_trade(trade, time, known)
                 if which > BID:
                     continue
                 self.walls[which].trade(key, size, run)
@@ -508,11 +617,12 @@ class Day:
         """The trades after ``seen``, the last known moment, and up to ``time``. They
         count for the trade check only: no event can have its time there."""
         self.integrity.lost(seen)
+        self.trade_check.window.lost(seen)
         for run, stream in enumerate(self.streams):
             for trade in stream.until(time):
                 self.held_trades[run].add(trade)
                 if run == 0:
-                    self.integrity.trade(trade[0], abs(trade[2]))
+                    self.check_trade(trade, time, known=False)
 
     def pass_moments(
         self, time: int, seen: int | None = None, last: bool = False
@@ -615,7 +725,7 @@ class Day:
                 self.pass_moments(time, last)
             else:
                 self.take_recorder(self.recorder.advance(time))
-                self.pass_trades(time)
+                self.pass_trades(time, known=last is not None)
                 self.pass_moments(time)
             if last is None:
                 before_first = self.next_second
@@ -624,6 +734,9 @@ class Day:
             before = self.book.apply(update)
             self.tape.add(update)
             self.integrity.quote(time, self.book)
+            self.trade_check.update(time, self.book)
+            if self.log is not None:
+                self.log.update(time, update.snapshot, self.book)
             if update.snapshot:
                 self.note_snapshot(time)
             else:
@@ -675,14 +788,17 @@ class Day:
             "B_events_with_an_A_event": with_one(b, a),
         }
 
-    def matches(self, detector: str) -> dict[str, Any]:
+    def matches(
+        self, detector: str, run: str = VIEWS[0], limit: int = MATCH
+    ) -> dict[str, Any]:
         """Clarification 1, A5: one to one, in time order, the nearest within ten
-        minutes; a tie goes to the earlier one."""
-        free = self.kept[(detector, VIEWS[0])].times()
+        minutes; a tie goes to the earlier one. Change 2, section 3, asks the same
+        of a shifted repeat, within one second."""
+        free = self.kept[(detector, run)].times()
         apart = []
         for which, key, time in self.kept[(detector, RUNS[0])].each():
             times = free.get((which, key), [])
-            near = [t for t in times if abs(t - time) <= MATCH]
+            near = [t for t in times if abs(t - time) <= limit]
             if near:
                 chosen = min(near, key=lambda t: (abs(t - time), t))
                 times.remove(chosen)
@@ -760,6 +876,7 @@ class Day:
                 "trades": integrity.trades,
                 "trades_good": integrity.trades_good,
             },
+            "trade_check": self.trade_check.result(),
             "coverage": {
                 "covered": integrity.covered,
                 "not_covered": integrity.not_covered,
@@ -786,6 +903,9 @@ class Day:
                 },
             },
             "matches": {detector: self.matches(detector) for detector in ("B", "C")},
+            "shifted_pairs": {
+                run: self.matches("B", run, PARTNER)["pairs"] for run in RUNS[1:]
+            },
             "overlap": self.overlap(),
             "saved_mids": {
                 "events": len(self.saved),
