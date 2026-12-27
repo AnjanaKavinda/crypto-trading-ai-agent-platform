@@ -2687,3 +2687,16 @@ $env:PYTHONPATH = "$run\apps\api\src"
 ## Free L2 pilot, trade-check diagnostic (`l2-free-pilot-v1`, finished)
 
 Stage 1 stopped on BTCUSDT 2026-10-01 because 55.85% of the trade rows passed the old trade check. One approved run ([the text](data/l2-free-pilot-v1-trade-check.md), [the approval](data/l2-free-pilot-v1-trade-check-approval.md)) at commit `94be1b9f` found the rule too strict (issuecomment-8099427163 on #516). It must not run again: `l2-pilot-trade-check` only refuses. Its measuring code stays in `l2_trade_check.py`, for the pause of stage 1.
+
+## Broad signal study, step 0: the file check (`broad-signal-study-v1`, Lane R)
+
+Approved text: [`data/broad-signal-study-v1-prereg.md`](data/broad-signal-study-v1-prereg.md) and [the approval](data/broad-signal-study-v1-approval.md) (hashes pinned in `broad_files.py`). This command only says which files are held: 15m and 1h candles with volume and taker-buy columns, and funding, for the 13 coins. It shows dates, row counts, gaps and hashes, and names every missing or faulty file. No price, signal or result; nothing is downloaded or changed; no trial, no ledger row.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research broad-files
+```
+
+- **Reads:** `--data` (default `research-data/futures`, the folder of `intraday-futures-v1`). **Writes:** `broad-signal-files.md` and `.json` in `--out` (default `research-output/broad-signal-study-v1`).
+- **Beside another run:** one line of a file in memory at a time, one core, below-normal priority. About 15 seconds here on files of full size and 50 MB of memory; allow a minute or two on the PC.
+- **Two hashes per file:** the whole file, and only its rows before 2025-01-01. The screen will check the second one, so it never has to open a row from 2025 on, and a later refresh of the file does not disturb it.
+- **Exit 0:** all files present and whole. **1:** see the list of missing or faulty files. **2:** refused.
