@@ -28,6 +28,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from trading_platform_api.research import vt_paper_record as vt_record
 from trading_platform_api.research.candles import CandleDataError, parse_candle_csv
 from trading_platform_api.research.carry_inputs import load_margin_schedule
 from trading_platform_api.research.desk_futures import desk_futures_results
@@ -264,6 +265,8 @@ def run_daily_check(
     events_data: Path | None = None,
     events_fetch: Callable[[str, dict[str, str | int]], bytes] | None = None,
     announcements_read: Callable[[], list[Any]] | None = None,
+    vt_record_data: Path | None = None,
+    vt_margin_tiers: Path | None = None,
 ) -> list[CheckResult]:
     transport = _waits_its_turn(transport, sleep)
     base = base_url.rstrip("/")
@@ -332,6 +335,11 @@ def run_daily_check(
             _xau_forward_check(
                 as_of, xau_data, xau_margin_tiers, futures_fetch, paxg_fetch
             )
+        )
+    if vt_record_data is not None:
+        # vt-ema-paper-record-v1 (#516): VT-EMA on paper, BTC and ETH perps.
+        results.append(
+            vt_record_check(as_of, vt_record_data, vt_margin_tiers, futures_fetch)
         )
     if desk_futures is not None:
         # #675: the desk's Futures research data, once a day, per symbol.
@@ -553,6 +561,106 @@ def _xau_forward_check(
         f"liquidation check {record.get('liquidation_check', 'NOT_NEEDED')}"
     )
     return CheckResult(name, True, detail, record)
+
+
+def vt_record_check(
+    now: datetime,
+    root: Path,
+    margin_path: Path | None,
+    futures_fetch: Callable[..., dict[str, str]],
+) -> CheckResult:
+    """``vt-ema-paper-record-v1`` (#516): fetch, validate, store, compute.
+
+    BTCUSDT and ETHUSDT perpetuals: 1d klines from the study's warm-up start
+    (2019-12-01) for the signals; 1h klines, 1h marks and funding from the
+    record's start (2026-12-28). Everything is fetched and validated before any
+    file is written. The files go to ``root/um-futures``, where the API's
+    loader re-validates them on every read; the margin tiers are copied next
+    to them, and ``first-run.json`` is written once, on the first stored run.
+    The margin file is the record's own copy of F-VT's tier-1 values with the
+    dates of ``owner-answer:vt-record-margin-dates`` (2026-12-28 to 2028-01-01).
+    """
+    name = f"{vt_record.RECORD_ID} (VT-EMA on paper, BTCUSDT and ETHUSDT perps)"
+    if now < vt_record.START + timedelta(hours=1):
+        return CheckResult(
+            name,
+            True,
+            f"waiting for the start {vt_record.START.isoformat()}; nothing fetched",
+        )
+    try:
+        if margin_path is None:
+            raise FileNotFoundError("no margin tier file given (--vt-margin-tiers)")
+        # owner-answer:vt-record-margin-dates: the record's own copy, built
+        # before any file is written (a missing source or row fails closed).
+        margin_document = vt_record.record_margin_document(margin_path)
+        documents: dict[str, str] = {}
+        for symbol in vt_record.SYMBOLS:
+            for interval, start, keep in (
+                ("1d", vt_record.HISTORY_START, ("klines",)),
+                ("1h", vt_record.START, ("klines", "mark", "funding")),
+            ):
+                fetched = futures_fetch(
+                    symbol=symbol,
+                    start=start,
+                    now=now,
+                    include_mark=interval == "1h",
+                    interval=interval,
+                    perp_only=True,
+                    no_premium=True,
+                )
+                for dataset in keep:
+                    document = fetched[dataset]
+                    stated = document.split(" interval=", 1)[1].split()[0]
+                    documents[f"{symbol}_{dataset}_{stated}.csv"] = document
+        folder = root / "um-futures"
+        kept = {
+            filename
+            for filename, document in documents.items()
+            if "_funding_" in filename
+            and keep_stored_funding(folder / filename, document)
+        }
+        folder.mkdir(parents=True, exist_ok=True)
+        for filename, document in sorted(documents.items()):
+            if filename not in kept:
+                (folder / filename).write_text(document, encoding="utf-8", newline="\n")
+        (root / vt_record.MARGIN_FILE).write_text(
+            margin_document, encoding="utf-8", newline="\n"
+        )
+        first = root / vt_record.FIRST_RUN_FILE
+        if not first.exists():
+            first.write_text(
+                json.dumps({"first_run_at": now.astimezone(UTC).isoformat()}, indent=2)
+                + "\n",
+                encoding="utf-8",
+            )
+        coins, margins = vt_record.load_inputs(root)
+        record = vt_record.paper_record(
+            coins, margins, as_of=now, first_run=vt_record.read_first_run(root)
+        )
+    except (
+        httpx.HTTPError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        ArithmeticError,
+        CandleDataError,
+        StudyError,
+    ) as exc:
+        return CheckResult(
+            name,
+            False,
+            f"record data unavailable ({type(exc).__name__}: {exc})",
+        )
+    book = record.get("book") or {}
+    detail = (
+        f"{record['status']} through {record['computed_through']}: total "
+        f"{book.get('total_return_after_costs_pct')}% after costs "
+        f"({vt_record.LABEL})"
+    )
+    ready = record["status"] in {"RECORDING", "STOPPED", "WAITING_FOR_FIRST_DAY"}
+    return CheckResult(name, ready, detail, record)
 
 
 SIGNAL_ENGINE_PATH = "/api/research/signal-engine/run"
