@@ -30,6 +30,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from trading_platform_api.research import (
+    broad_counts,
+    broad_extra,
     broad_files,
     broad_study,
     daily_check,
@@ -654,6 +656,8 @@ def _parser() -> argparse.ArgumentParser:
     l2_trade_check.add_command(commands)
     broad_files.add_command(commands)
     broad_study.add_command(commands)
+    broad_extra.add_command(commands)
+    broad_counts.add_command(commands)
 
     puller = commands.add_parser(
         "recorder-pull",
@@ -989,6 +993,10 @@ def main(argv: list[str] | None = None) -> int:
         return l2_trade_check.run_command(args)
     if args.command == "broad-files":
         return broad_files.run_command(args)
+    if args.command == "broad-f2-count":
+        return broad_counts.run_command(args)
+    if args.command == "broad-extra":
+        return broad_extra.run_command(args)
     if args.command == "broad-study":
         return broad_study.run_command(args)
     if args.command == "recorder-pull":

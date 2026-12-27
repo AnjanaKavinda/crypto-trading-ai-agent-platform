@@ -2717,7 +2717,7 @@ Approved text: [`data/broad-signal-study-v1-prereg.md`](data/broad-signal-study-
 
 ## Broad signal study: the screen (`broad-signal-study-v1`, Lane R)
 
-One method for every signal of one library, on the seven design coins, 2020-07 to 2024-12. Every row is kept, good or bad; nothing here is called good. Built from [the study text](data/broad-signal-study-v1-prereg.md) and the approved library, [part 1](data/broad-signal-library-v1-part-1.md) and [part 2](data/broad-signal-library-v1-part-2.md) ([approval](data/broad-signal-library-v1-approval.md)), all pinned by hash in `broad_signals.py`. **Built so far: the 12 signals of part 1** (29 signal-and-timeframe units). The run of part 2, the pick and the unseen read each need their own yes.
+One method for every signal of one library, on the seven design coins, 2020-07 to 2024-12. Every row is kept, good or bad; nothing here is called good. Built from [the study text](data/broad-signal-study-v1-prereg.md) and the approved library, [part 1](data/broad-signal-library-v1-part-1.md) and [part 2](data/broad-signal-library-v1-part-2.md) ([approval](data/broad-signal-library-v1-approval.md)), all pinned by hash in `broad_approved.py`. [Addendum 1](data/broad-signal-library-v1-addendum-1.md) ([approval](data/broad-signal-library-v1-addendum-1-approval.md)) is pinned too. **Built: all 56 entries, 126 signal-and-timeframe units.** [Addendum 2](data/broad-signal-study-v1-addendum-2.md) ([approval](data/broad-signal-study-v1-addendum-2-approval.md)), [the final hold](data/broad-signal-study-v1-final-hold.md) and [the owner's answer to it](data/broad-signal-study-v1-final-hold-approval.md) are pinned as well. Only part 1 may run now. The run of part 2 with addendum 1, the pick and the unseen read each need their own yes.
 
 ```powershell
 .venv\Scripts\python -m trading_platform_api.research broad-study `
@@ -2726,10 +2726,69 @@ One method for every signal of one library, on the seven design coins, 2020-07 t
   --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00
 ```
 
-- **To add a signal:** one class and one `Signal` line in `broad_signals.py`, and its test. `broad_library.py` shows how. A formula is handed each candle once, when it is complete, so it cannot look ahead. Holds, stops, sizes, costs, funding, hours and market types come from the engine.
-- **The rest:** `broad_data.py` loads the files, `broad_trades.py` makes the trades, `broad_table.py` holds the table, the score, the luck line and the pick, `broad_study.py` runs them. How the texts were read where they leave room is listed in `broad_study.READINGS` and printed in every report.
+- **The rest of the library, after its own yes:** add `--parts all --run-approval <address of the yes on #516>`, and for U3 and U5 `--perp-sha256` and `--spot-sha256` (of each download's `manifest.json`). A signal without its data is `UNAVAILABLE`; the others run.
+- **Small account:** add `--rules-sha256 <sha256 of binance-usdm-rules.json>`. Without it the mark says "not known".
+- **The pick:** `--pick-approval <address>`, over all parts only. The report then shows for every pick its hold in each test year, the final hold for the unseen test with its 2022-2024 figures "for information", and the marks "large fall" (over 25% of the book) and "no better than being in the market". The marks change no pick rule.
+- **"Above the market"** (`above_the_market`): the result before costs less the coin's average move per hour, in each hour's own calendar year, times the hours open; for M1 and M2 the coin's less BTC's. X0, a signal at every 15m close, is in the table as a visible control.
+- **Long trend:** its rows carry the remark that 2024 holds entries to 2024-10-02 only.
+- **To add a signal:** one class and one `Signal` line in `broad_signals.py` (part 1), `broad_signals_2.py` (part 2) or `broad_signals_3.py` (addendum 1), and its test. `broad_library.py` shows how. A formula is handed each candle once, when it is complete, so it cannot look ahead. Holds, stops, sizes, costs, funding, hours and market types come from the engine.
+- **The rest:** `broad_data.py` loads the files, `broad_trades.py` makes the trades, `broad_market.py` holds X0 and the market's average move, `broad_table.py` the table, the score, the luck line and the pick, `broad_study.py` runs them. How the texts were read where they leave room is listed in `broad_study.READINGS` and printed in every report.
 - **Two readings corrected before the first run** (Fable's note issuecomment-8114727313, `owner-answer:broad-study-readings` issuecomment-8116745206): the own-exit column of M1 and M2 ends at their own stop or else at their own hold (M1 4 hours, 8 on 4h; M2 2 days), and calm or wild compares BTC's daily ATR as a share of the day's close. The library texts are unchanged.
 - **Guards:** no row from 2025 on (only the bytes before it are read, checked against the file check), no check-coin file, no result unless the approved texts are the pinned ones, no signal outside the library.
-- **Output,** in `research-output/broad-signal-study-v1`: `broad-signal-table.csv` (one line per signal, timeframe, side, hold, stop and hours view), the same by coin, year and market type, and the report with every hash. With part 1 alone it names no pick; the pick is made once, after part 2.
+- **Output,** in `research-output/broad-signal-study-v1`: `broad-signal-table.csv` (one line per signal, timeframe, side, hold, stop and hours view), the same by coin, year, market type and session, and the report with every hash. Controls and coin-bound signals are marked; no pick is named without `--pick-approval`.
 - **Data:** read only. Each file is checked against its hash of the rows before 2025. A coin counts for a signal from when its files have begun and every input is warm; the report has the table.
-- **Beside another run:** one core, below-normal priority, about 500 MB. About 15 to 30 minutes on the PC (estimate: 8 minutes on synthetic data of full size on the build machine).
+- **Beside another run:** one core, below-normal priority, about 600 MB at most. On the PC: part 1 took 12 minutes, the whole library about 40 to 60 minutes (estimate; 28 minutes on synthetic data of full size on the build machine). The breakdown table of the whole library is about 25 MB.
+
+## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
+
+Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.
+
+```powershell
+# perpetual candles with taker-buy volume, 15m and 1h, 2020-06 to 2024-12 (for U3 and U5)
+.venv\Scripts\python -m trading_platform_api.research broad-extra --stage fetch-perp
+# spot candles with taker-buy volume, 1h, 2020-07 to 2024-12 (for U5)
+.venv\Scripts\python -m trading_platform_api.research broad-extra --stage fetch-spot
+# counts only: do the prices agree with the study's own candles?
+.venv\Scripts\python -m trading_platform_api.research broad-extra --stage compare `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00
+# Binance's minimum order values and quantity steps, once, stored with the date
+.venv\Scripts\python -m trading_platform_api.research broad-extra --stage rules
+```
+
+- **Folders:** `research-data/broad-perp-taker` and `research-data/broad-spot` (`--perp`, `--spot`). The if1-study folder is only read.
+- **A few differing candles** are left out, not the whole set (`owner-answer:broad-taker-few-candles`): a candle whose price or volume differs has no taker-buy value. The set is refused if over 0.1% of a coin's candles on one timeframe have other prices, or over 1% are missing. The report lists them by date.
+- **The operator's downloads of 2026-12-27:** perpetual 762 files, 63.5 MB; spot 377 files, 14.2 MB. Their hashes are in the command for the full run below.
+- **Exit 0:** done. **1:** compare found something that makes the data unusable, and names it. **2:** refused.
+
+## Broad signal study: the count for F2 (`broad-f2-count`, Lane R)
+
+Of the daily 14:00 moments at which the 28-day condition holds, the share at which F2's funding condition holds too, buys and sells apart (asked for in issuecomment-8120727303). Counts only, no outcome; to be read before part 2 runs. Above half, F2 is a near twin of the 28-day rule by the library's own definition. It needs neither download and takes about a minute.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research broad-f2-count `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00
+```
+
+**`WRONG_LIBRARY` on Windows.** `.gitattributes` now keeps the approved texts with LF line endings. Files that an older checkout already changed are put right once, after the pull:
+
+```powershell
+Remove-Item docs\research\data\broad-signal-*.md
+git checkout -- docs/research/data
+```
+
+## Broad signal study: the full run (after the owner's yes to it)
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research broad-study --parts all `
+  --run-approval <address of the owner's yes on #516> `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00 `
+  --perp-sha256 7defff146dc5a5e53869e9521e878ad730990b4b9eba6dcb905ccd8adf37492b `
+  --spot-sha256 d0284e1935479880b08933e6054bdf87dc6c146ecf76bff453265fbd798a52fa `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d `
+  --out research-output/broad-signal-study-v1-full
+```
+
+`--rules` defaults to `research-output/broad-signal-study-v1/binance-usdm-rules.json`, `--perp` and `--spot` to the download folders. A folder of its own for `--out` keeps the first run's files.

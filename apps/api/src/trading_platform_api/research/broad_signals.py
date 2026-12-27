@@ -1,23 +1,20 @@
-"""`broad-signal-study-v1`: signal library, version 1. Part 1 of 2, 12 signals.
+"""`broad-signal-study-v1`: signal library, version 1, part 1: 12 signals.
 
-Written from the approved library texts (``TEXTS``), section C, and from nowhere else.
-The short entry is the mirror of the long one, so each formula is written once and
-turned round with ``side``. Signals of part 2 are added in the same way after the
-owner's yes to its run.
+Written from the approved library texts, section C, and from nowhere else. The short
+entry is the mirror of the long one. Part 2 is in ``broad_signals_2``, addendum 1 in
+``broad_signals_3``, and the whole library in ``broad_approved``.
 
-To add one: a class here, a line in ``LIBRARY``, a test. See ``broad_library``.
+To add one: a class here, a line in the list, a test. See ``broad_library``.
 """
 
 from __future__ import annotations
 
-import hashlib
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from decimal import Decimal
-from pathlib import Path
 from statistics import median
 
-from trading_platform_api.research.broad_data import DAY_MS, STEP, Candle, Market
+from trading_platform_api.research.broad_data import DAY_MS, STEP, Candle
 from trading_platform_api.research.broad_library import (
     FIXED,
     FUNDING,
@@ -40,7 +37,6 @@ from trading_platform_api.research.intraday_futures import (
     WilderAtr,
     WilderRsi,
 )
-from trading_platform_api.research.read_only_report import ReadOnlyError
 from trading_platform_api.research.xs_trend import CANDIDATES, score
 
 D = Decimal
@@ -54,6 +50,10 @@ def monday(at: int) -> bool:
 
 def at_hour(at: int, hour: int) -> bool:
     return at % DAY_MS == hour * HOUR_MS
+
+
+def known(found: Mapping[str, Decimal | None]) -> dict[str, Decimal]:
+    return {coin: value for coin, value in found.items() if value is not None}
 
 
 class WithAtr(OneCoin):
@@ -161,23 +161,36 @@ class M1(ManyCoins):
             yield Enter(coin, side, hedge=BTC, pair_stop=abs(b))
 
 
+class Rates:
+    """The last three funding rates."""
+
+    def __init__(self) -> None:
+        self.last: deque[tuple[int, Decimal]] = deque(maxlen=3)
+
+    def add(self, at: int, rate: Decimal) -> None:
+        self.last.append((at, rate))
+
+    def mean(self, now: int) -> Decimal | None:
+        if len(self.last) < 3 or self.last[0][0] <= now - DAY_MS:
+            return None  # a settlement is missing: these are not the last three
+        return sum((rate for _, rate in self.last), D(0)) / 3
+
+
 class F1(OneCoin):
     """Crowding fade. Daily at 14:00."""
 
     def __init__(self, coin: str, timeframe: str) -> None:
         super().__init__(coin, timeframe)
-        self.rates: deque[tuple[int, Decimal]] = deque(maxlen=3)
+        self.rates = Rates()
 
     def funding(self, at: int, rate: Decimal) -> None:
-        self.rates.append((at, rate))
+        self.rates.add(at, rate)
 
     def candle(self, c: Candle) -> Iterable[Say]:
-        if not at_hour(c.close_ms, 14) or len(self.rates) < 3:
+        if not at_hour(c.close_ms, 14):
             return
-        if self.rates[0][0] <= c.close_ms - DAY_MS:
-            return  # a settlement is missing: these are not the last three
-        mean = sum((rate for _, rate in self.rates), D(0)) / 3
-        if abs(mean) >= D("0.0004"):
+        mean = self.rates.mean(c.close_ms)
+        if mean is not None and abs(mean) >= D("0.0004"):
             yield self.enter(LONG if mean < 0 else SHORT)
 
 
@@ -332,7 +345,13 @@ class R4(WithAtr):
     def __init__(self, coin: str, timeframe: str) -> None:
         super().__init__(coin, timeframe)
         self.size = STEP[clock(timeframe)]
-        self.window: deque[Candle] = deque(maxlen=2 * DAY_MS // self.size)
+        size = 2 * DAY_MS // self.size
+        self.opens: deque[int] = deque(maxlen=size)
+        self.low, self.high = (
+            PriorExtreme(size, highest=False),
+            PriorExtreme(size, highest=True),
+        )
+        self.before: Candle | None = None
         self.days: dict[int, Candle] = {}
 
     def also(self, timeframe: str, candle: Candle) -> None:
@@ -342,16 +361,17 @@ class R4(WithAtr):
 
     def candle(self, c: Candle) -> Iterable[Say]:
         self.step(c)
-        window, room = self.window, self.atr_before
-        if window and room is not None and window[-1].close_ms == c.open_ms:
+        prior, room = self.before, self.atr_before
+        low48, high48 = self.low.update(c.low), self.high.update(c.high)
+        if prior is not None and room is not None and prior.close_ms == c.open_ms:
             yesterday = self.days.get(c.open_ms - c.open_ms % DAY_MS - DAY_MS)
-            whole = window[0].open_ms == c.open_ms - 2 * DAY_MS
+            whole = self.opens[0] == c.open_ms - 2 * DAY_MS
             lows = [yesterday.low] if yesterday else []
             highs = [yesterday.high] if yesterday else []
-            if whole:
-                lows.append(min(bar.low for bar in window))
-                highs.append(max(bar.high for bar in window))
-            before = window[-1].close
+            if whole and low48 is not None and high48 is not None:
+                lows.append(low48)
+                highs.append(high48)
+            before = prior.close
             if any(
                 before > low and c.low < low < c.close and low - c.low <= room
                 for low in lows
@@ -362,7 +382,8 @@ class R4(WithAtr):
                 for high in highs
             ):
                 yield self.enter(SHORT)
-        window.append(c)
+        self.before = c
+        self.opens.append(c.open_ms)
 
 
 class T1(WithAtr):
@@ -391,38 +412,30 @@ class T1(WithAtr):
                 yield self.enter(side, stop_distance=2 * self.atr)
 
 
-class M3(ManyCoins):
-    """28-day strongest and weakest, with XS-28's own score. Mondays at 00:00."""
+class Groups(ManyCoins):
+    """The two strongest are bought and the two weakest sold. The signal is the moment
+    a coin enters a group; the own exit is the moment it has left it."""
 
-    XS28 = next(one for one in CANDIDATES if one.candidate_id == "XS-28")
     EACH = 2
 
     def __init__(self, coins: tuple[str, ...], timeframe: str) -> None:
         super().__init__(coins, timeframe)
-        self.days: dict[str, dict[int, Decimal]] = {coin: {} for coin in coins}
         self.group: dict[str, int] = {}
 
-    def also(self, timeframe: str, candles: Mapping[str, Candle]) -> None:
-        for coin, c in candles.items():
-            self.days[coin][c.open_ms] = c.close
-            self.days[coin].pop(c.open_ms - 40 * DAY_MS, None)
-
-    def moment(self, now: int, candles: Mapping[str, Candle]) -> Iterable[Say]:
-        if not (monday(now) and at_hour(now, 0)):
-            return
-        scores = {}
-        for coin in sorted(self.coins):
-            found = score(self.days[coin], now, self.XS28)
-            if found is not None:
-                scores[coin] = found
+    def pick(self, scores: Mapping[str, Decimal]) -> dict[str, int]:
+        """As in XS-28, a tie goes to the first name for a long, the last for a short.
+        Empty when there are too few coins for four different ones."""
         if len(scores) < 2 * self.EACH:
+            return {}
+        names = sorted(scores)
+        strong = sorted(names, key=lambda coin: -scores[coin])[: self.EACH]
+        weak = sorted(reversed(names), key=lambda coin: scores[coin])[: self.EACH]
+        return dict.fromkeys(strong, LONG) | dict.fromkeys(weak, SHORT)
+
+    def regroup(self, scores: Mapping[str, Decimal]) -> Iterable[Say]:
+        group = self.pick(scores)
+        if not group:
             return
-        # As in XS-28, a tie goes to the first name for a long, the last for a short.
-        strong = sorted(scores, key=lambda coin: -scores[coin])[: self.EACH]
-        weak = sorted(reversed(list(scores)), key=lambda coin: scores[coin])[
-            : self.EACH
-        ]
-        group = dict.fromkeys(strong, LONG) | dict.fromkeys(weak, SHORT)
         for coin, side in self.group.items():
             if group.get(coin) != side:
                 yield Leave(coin, side)
@@ -432,10 +445,32 @@ class M3(ManyCoins):
         self.group = group
 
 
+class M3(Groups):
+    """28-day strongest and weakest, with XS-28's own score. Mondays at 00:00."""
+
+    XS28 = next(one for one in CANDIDATES if one.candidate_id == "XS-28")
+
+    def __init__(self, coins: tuple[str, ...], timeframe: str) -> None:
+        super().__init__(coins, timeframe)
+        self.days: dict[str, dict[int, Decimal]] = {coin: {} for coin in coins}
+
+    def also(self, timeframe: str, candles: Mapping[str, Candle]) -> None:
+        for coin, c in candles.items():
+            self.days[coin][c.open_ms] = c.close
+            self.days[coin].pop(c.open_ms - 40 * DAY_MS, None)
+
+    def moment(self, now: int, candles: Mapping[str, Candle]) -> Iterable[Say]:
+        if monday(now) and at_hour(now, 0):
+            found = {
+                coin: score(self.days[coin], now, self.XS28) for coin in self.coins
+            }
+            yield from self.regroup(known(found))
+
+
 ALL = ("15m", "1h", "4h", "1d")
 IF1 = "IF1, rows 19-24: 15m and 1h, the whole window, 13 perpetuals"
 
-LIBRARY: tuple[Signal, ...] = (
+PART_1: tuple[Signal, ...] = (
     Signal("R1", "Shock fade", ALL, R1, warm_up={OWN: 49}),
     Signal(
         "D1",
@@ -470,6 +505,7 @@ LIBRARY: tuple[Signal, ...] = (
         U4,
         warm_up={OWN: 28 * 24 + 1, "1d": 15},
         also=("1d",),
+        long_trend=True,
         own_exit=OwnExit(own_stop=True),
         comparison=(FIXED,),
         seen="Near twin of the tournament's 28-day momentum: 13 spot coins to"
@@ -532,6 +568,7 @@ LIBRARY: tuple[Signal, ...] = (
         ALL,
         T1,
         warm_up={OWN: 51},
+        long_trend=True,
         own_exit=OwnExit(own_stop=True),
         comparison=("4h", "1d"),
         seen="4h: row 1, five spot coins; 1D: F-VT (BTC, ETH perpetuals to 2026-12-04)"
@@ -544,49 +581,9 @@ LIBRARY: tuple[Signal, ...] = (
         M3,
         warm_up={"1d": 30},
         also=("1d",),
+        long_trend=True,
         own_exit=OwnExit(own_stop=False),
         seen="Not read in the window. Its result on 2021-2024 is known (rows 25-27,"
         " failed)",
     ),
 )
-
-APPROVAL = "issuecomment-8112758100"
-TEXTS = {
-    "broad-signal-study-v1-prereg.md": (
-        "issuecomment-8112502059",
-        "0a0028e3ede8234c889eb24b7d774871e820b6c944a5bce2bb718d17f4e9b877",  # pragma: allowlist secret
-    ),
-    "broad-signal-library-v1-part-1.md": (
-        "issuecomment-8112656566",
-        "075fddd023eb752b2e6f6fb5815c2d46ced47080d5050c1183cca003647949e3",  # pragma: allowlist secret
-    ),
-    "broad-signal-library-v1-part-2.md": (
-        "issuecomment-8112688179",
-        "15c3785d983dbe6a3bcea67299349f1bdd2e2077eb8636c0dd97a78e82f15e5c",  # pragma: allowlist secret
-    ),
-    "broad-signal-library-v1-approval.md": (
-        APPROVAL,
-        "c654559cf2da331b1025660cf775d05b50b42a36d27b9edc6a3f0768fafa47b4",  # pragma: allowlist secret
-    ),
-}
-TEXTS_FOLDER = Path("docs/research/data")
-
-
-def require(folder: Path) -> None:
-    """Before any real file is opened and any real result exists: the study text and
-    both parts of the library are there, exactly as the owner approved them."""
-    for name, (_, sha) in TEXTS.items():
-        path = folder / name
-        if not path.is_file():
-            raise ReadOnlyError(f"LIBRARY_NOT_APPROVED: {name} is not here")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
-            raise ReadOnlyError(f"WRONG_LIBRARY: {name} is not the approved text")
-
-
-def require_for(market: Market, signals: Sequence[Signal], folder: Path) -> None:
-    """The same guard inside the engine, whoever calls it."""
-    if market.synthetic:
-        return
-    require(folder)
-    if any(signal not in LIBRARY for signal in signals):
-        raise ReadOnlyError("NOT_IN_LIBRARY: a signal outside the approved library")

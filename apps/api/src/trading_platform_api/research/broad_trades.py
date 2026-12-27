@@ -7,6 +7,7 @@ size. Prices inside this module are whole numbers of 10^-8, so no price is round
 
 from __future__ import annotations
 
+import heapq
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -179,14 +180,51 @@ class Trade:
     risk: Decimal  # the distance to the stop
     # Price result and funding at each day's end while it was open.
     marks: tuple[Decimal, ...]
+    small: bool | None = None  # too small for a small account; None: not known
+    # What the market gave in its place (``broad_market``); set once, by ``Bench``.
+    market: Decimal = field(default=D(0), compare=False)
+    # Asked for many times, so reckoned once.
+    net_1x: Decimal = field(init=False)
+    net_stress: Decimal = field(init=False)
+    cost_share: Decimal = field(init=False)
+
+    def __post_init__(self) -> None:
+        costs = self.cost_in + self.cost_out
+        won = self.gross + self.funding
+        object.__setattr__(self, "net_1x", won - costs)
+        object.__setattr__(self, "net_stress", won - STRESS * costs)
+        # Of the risk, at 1x: the platform's own cost cap is reckoned so.
+        object.__setattr__(self, "cost_share", costs / self.risk)
 
     def net(self, stress: Decimal) -> Decimal:
+        if stress is STRESS:
+            return self.net_stress
         return self.gross + self.funding - stress * (self.cost_in + self.cost_out)
 
-    @property
-    def cost_share(self) -> Decimal:
-        """Of the risk, at 1x: the platform's own cost cap is reckoned so."""
-        return (self.cost_in + self.cost_out) / self.risk
+
+@dataclass(frozen=True)
+class Minimums:
+    """Binance's published rules for one coin, as read once on a stated day."""
+
+    notional: Decimal
+    step: Decimal
+    quantity: Decimal
+
+
+ACCOUNT = D(1000)  # USDT, addendum 1, section D
+MOST_ROUNDING = D("0.10")
+
+
+def too_small(size: Decimal, price: Decimal, rules: Minimums) -> bool:
+    """An order of ``size`` USDT at ``price``. The quantity is rounded down to the
+    coin's step, since rounding up would pass the size."""
+    wanted = size / price
+    quantity = wanted // rules.step * rules.step
+    return (
+        size < rules.notional
+        or quantity < rules.quantity
+        or (wanted - quantity) > MOST_ROUNDING * wanted
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,9 +236,12 @@ class Column:
     stop_hours: int
     own: bool = False
     own_stop: bool = False
+    long_trend: bool = False
 
     @property
     def name(self) -> str:
+        if self.long_trend:
+            return "long trend"
         return "own exit" if self.own else f"{self.hours}h"
 
 
@@ -242,11 +283,32 @@ def last_close(tape: Tape, before: int) -> int:
     return tape.close[index]
 
 
+def slots(market: Market) -> int:
+    """Each trade is one seventh of the book on the design coins and on the check
+    coins, one thirteenth on all 13 (addendum 1, section C)."""
+    return 13 if len(market.coins) > 7 else 7
+
+
+def check_book(trades: Sequence[Trade], places: int) -> None:
+    """The book never holds more than 100% of itself. With one trade per coin it
+    cannot; the program stops if it ever does."""
+    ends: list[int] = []
+    for trade in sorted(trades, key=lambda trade: trade.entry):
+        while ends and ends[0] <= trade.entry:
+            heapq.heappop(ends)
+        heapq.heappush(ends, trade.free)
+        if len(ends) > places:
+            raise ReadOnlyError(f"OVER_100_PERCENT: {len(ends)} trades of 1/{places}")
+
+
 class Tools:
     """What every trade needs, reckoned once per market."""
 
-    def __init__(self, market: Market) -> None:
-        self.market = market
+    def __init__(
+        self, market: Market, minimums: Mapping[str, Minimums] | None = None
+    ) -> None:
+        self.market, self.minimums = market, minimums
+        self.slots = slots(market)
         # The day's end that a trade may not pass: no row from 2025 on exists.
         self.end = max(
             data.tapes["15m"].time(len(data.tapes["15m"]))
@@ -363,6 +425,19 @@ def make_trade(
         funding=share * sum((leg.paid(out, True) for leg in legs), D(0)),
         risk=share * distance / first.price,
         marks=marks,
+        small=_small(tools, names, legs, share),
+    )
+
+
+def _small(
+    tools: Tools, names: Sequence[str], legs: Sequence[_Leg], share: Decimal
+) -> bool | None:
+    if tools.minimums is None:
+        return None
+    size = ACCOUNT / tools.slots * share
+    return any(
+        too_small(size, leg.price.scaleb(-PRICE_DIGITS), tools.minimums[name])
+        for name, leg in zip(names, legs, strict=True)
     )
 
 

@@ -41,6 +41,7 @@ HOLDS = {
     "1d": (24, 48, 120, 240),
     FIXED: (24, 48, 120, 240),
 }
+LONG_TREND, LONG_TREND_STOP = 90 * 24, 10 * 24  # addendum 1, section C
 DEFAULT_HOLD = {"15m": 8, "1h": 24, "4h": 48, "1d": 120, FIXED: 120}
 
 
@@ -144,15 +145,18 @@ class EachCoin(ManyCoins):
 
     def also(self, timeframe: str, candles: Mapping[str, Candle]) -> None:
         for coin, candle in candles.items():
-            self.each[coin].also(timeframe, candle)
+            if coin in self.each:
+                self.each[coin].also(timeframe, candle)
 
     def funding(self, at: int, rates: Mapping[str, Decimal]) -> None:
         for coin, rate in rates.items():
-            self.each[coin].funding(at, rate)
+            if coin in self.each:
+                self.each[coin].funding(at, rate)
 
     def moment(self, now: int, candles: Mapping[str, Candle]) -> Iterable[Say]:
         for coin, candle in candles.items():
-            yield from self.each[coin].candle(candle) or ()
+            if coin in self.each:
+                yield from self.each[coin].candle(candle) or ()
 
 
 @dataclass(frozen=True)
@@ -167,6 +171,10 @@ class OwnExit:
     own_stop: bool
     candles: int | None = None
     at_default: bool = False
+    stop_hours: int | None = None  # the standard stop for this hold, not the default's
+    is_default: bool = (
+        False  # a rare unit uses this column (D8, issuecomment-8121600598)
+    )
 
 
 @dataclass(frozen=True)
@@ -183,7 +191,14 @@ class Signal:
     # How much it needs before its first word: candles by timeframe, OWN for its own,
     # FUNDING for settlements. A coin counts only from then on.
     warm_up: Mapping[str, int] = field(default_factory=lambda: {OWN: 1})
-    part: int = 1
+    part: int = 1  # 1 and 2 of the library, 3 for addendum 1
+    control: bool = False  # shows what a condition adds: never picked
+    coin: str | None = None  # bound to this coin alone
+    long_trend: bool = False  # one more column: its own exit, 90 days at most
+    needs: tuple[str, ...] = ()  # data beyond candles and funding
+    # Related to a signal of this library: the share of its candles that coincide is
+    # reported, without any outcome.
+    related_to: str | None = None
 
     def __post_init__(self) -> None:
         named = {*self.timeframes, *self.comparison, *self.defaults}
@@ -191,11 +206,15 @@ class Signal:
             raise ReadOnlyError(f"LIBRARY: {self.code}: a wrong timeframe")
         if not {*self.also, *self.warm_up} <= {*STEP, OWN, FUNDING}:
             raise ReadOnlyError(f"LIBRARY: {self.code}: a wrong timeframe to read")
+        if self.long_trend and self.own_exit is None:
+            raise ReadOnlyError(f"LIBRARY: {self.code}: a long trend needs an own exit")
 
     def default_hold(self, timeframe: str) -> int:
         return self.defaults.get(timeframe, DEFAULT_HOLD[timeframe])
 
     def start(self, coins: tuple[str, ...], timeframe: str) -> ManyCoins:
+        if self.coin is not None:
+            coins = tuple(coin for coin in coins if coin == self.coin)
         if issubclass(self.formula, OneCoin):
             return EachCoin(coins, timeframe, self.formula)
         return self.formula(coins, timeframe)
