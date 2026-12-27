@@ -119,17 +119,20 @@ def test_long_in_an_uptrend_with_the_study_size() -> None:
     assert body["status"] == "RECORDING"
     assert body["computed_through"] == "2027-01-07T00:00:00Z"
     for coin in body["coins"]:
-        assert coin["position"] == "long"
-        assert coin["entry_date"] == "2026-12-28T00:00:00Z"  # the start
+        present = coin["at_last_daily_close"]
+        assert present["close_at"] == body["computed_through"]
+        assert present["position"] == "long"
+        assert present["entry_date"] == "2026-12-28T00:00:00Z"  # the start
         # Low synthetic volatility: the cap of 50% of the book per coin.
-        assert D("0.45") < D(coin["share_of_book"]) <= D("0.56")
+        assert D("0.45") < D(present["share_of_book"]) <= D("0.56")
     assert body["review"]["next_review_date"] == "2027-12-28"
 
 
 def test_short_in_a_downtrend() -> None:
     end = START + 10 * DAY
     body = answer(coins(end, [(10**15, "-0.0002")]), 10)
-    assert [c["position"] for c in body["coins"]] == ["short", "short"]
+    present = [c["at_last_daily_close"]["position"] for c in body["coins"]]
+    assert present == ["short", "short"]
     assert D(body["book"]["total_return_after_costs_pct"]) > 0
 
 
@@ -139,8 +142,8 @@ def test_a_change_of_direction() -> None:
     body = answer(coins(end, [(flip, "0.0003"), (10**15, "-0.0006")]), 40)
     assert body["book"]["direction_changes"] >= 2  # both coins long -> short
     for coin in body["coins"]:
-        assert coin["position"] == "short"
-        assert coin["entry_date"] > "2027-01-02"
+        assert coin["at_last_daily_close"]["position"] == "short"
+        assert coin["at_last_daily_close"]["entry_date"] > "2027-01-02"
 
 
 def test_the_monday_reset_resizes_the_same_direction() -> None:
@@ -214,7 +217,9 @@ def test_the_25_percent_fall_stops_the_record() -> None:
     assert body["status"] == "STOPPED"
     assert body["stops"]["stopped"]["reason"] == "FALL_25_PERCENT"
     assert body["stops"]["stopped"]["final"] is True
-    assert [c["position"] for c in body["coins"]] == ["flat", "flat"]
+    present = [c["at_last_daily_close"]["position"] for c in body["coins"]]
+    assert present == ["flat", "flat"]
+    assert all(c["direction_now"]["followed"] is False for c in body["coins"])
     assert body["review"]["word_now"] == "STOPPED"
     assert body["review"]["next_review_date"] is None
     assert body["days"][-1]["source"] == "after the stop"
@@ -396,3 +401,83 @@ def test_the_route_is_read_only_and_labelled(
         assert response.headers["cache-control"] == "no-store"
         assert response.json()["label"] == "Paper record — not proven"
         assert client.post("/api/research/vt-ema-paper-record").status_code == 405
+
+
+# --------------------------------------------------------------------------
+# The direction in force since the last 00:00 UTC (review of 25550c05).
+
+
+def test_the_first_morning_gives_the_direction() -> None:
+    data = coins(START + DAY, UP)  # SYNTHETIC; daily closes to 2026-12-27
+    body = rec.paper_record(
+        data, None, as_of=datetime(2026, 12, 28, 1, tzinfo=UTC), first_run=None
+    )
+    assert body["status"] == "WAITING_FOR_FIRST_DAY"
+    for coin in body["coins"]:
+        now = coin["direction_now"]
+        assert now["status"] == "AVAILABLE"
+        assert now["signal_at"] == now["applies_from"] == "2026-12-28T00:00:00Z"
+        assert now["direction"] == "long"
+        assert now["differs_from_figures"] is None  # no figures yet
+        assert D("0.45") < D(now["target_share_of_book"]) <= D("0.5")
+    before = rec.paper_record(
+        data, None, as_of=datetime(2026, 12, 27, 23, tzinfo=UTC), first_run=None
+    )
+    assert [c["direction_now"] for c in before["coins"]] == [None, None]
+
+
+def test_the_morning_of_a_direction_change() -> None:
+    flip = START + 5 * DAY
+    end = START + 40 * DAY
+    data = coins(end, [(flip, "0.0003"), (10**15, "-0.0006")])
+    # The day the rule turns short: find the first 00:00 where it does.
+    turn = next(
+        n
+        for n in range(1, 40)
+        if answer(data, n)["coins"][0]["direction_now"]["direction"] == "short"
+    )
+    body = answer(data, turn)
+    btc = body["coins"][0]
+    assert btc["at_last_daily_close"]["position"] == "long"
+    now = btc["direction_now"]
+    assert now["direction"] == "short"
+    assert now["applies_from"] == now["signal_at"] == body["computed_through"]
+    assert now["differs_from_figures"] is True
+    assert body["status"] == "RECORDING"
+    assert "turned BTCUSDT short" in body["status_reason"]
+    assert body["status_reason"] != "Up to date."
+    # The next morning the figures follow: no difference any more.
+    nxt = answer(data, turn + 1)["coins"][0]
+    assert nxt["at_last_daily_close"]["position"] == "short"
+    assert nxt["direction_now"]["differs_from_figures"] is False
+    assert nxt["direction_now"]["applies_from"] == now["applies_from"]
+
+
+def test_an_ordinary_day_agrees_with_the_figures() -> None:
+    end = START + 10 * DAY
+    body = answer(coins(end, UP), 10)
+    assert body["status_reason"] == "Up to date."
+    for coin in body["coins"]:
+        now = coin["direction_now"]
+        assert now["direction"] == coin["at_last_daily_close"]["position"] == "long"
+        assert now["differs_from_figures"] is False
+        assert now["applies_from"] == "2026-12-28T00:00:00Z"
+        assert now["signal_at"] == "2027-01-07T00:00:00Z"
+        # Set at the Monday reset (2027-01-04) and kept until the next one.
+        assert D(now["target_share_of_book"]) > 0
+
+
+def test_a_missing_last_daily_close_is_data_missing() -> None:
+    end = START + 10 * DAY
+    data = coins(end, UP)
+    btc = data["BTCUSDT"]
+    closes = {t: c for t, c in btc.daily_closes.items() if t < end - DAY}
+    data["BTCUSDT"] = rec.CoinData(
+        closes, btc.klines, btc.marks, btc.funding, 8, "synthetic"
+    )
+    body = answer(data, 10)
+    now = body["coins"][0]["direction_now"]
+    assert now["status"] == "data missing"
+    assert now["direction"] is None and now["target_share_of_book"] is None
+    assert body["status"] == "DATA_MISSING"  # the figures stop a day earlier too
+    assert body["coins"][1]["direction_now"]["direction"] == "long"

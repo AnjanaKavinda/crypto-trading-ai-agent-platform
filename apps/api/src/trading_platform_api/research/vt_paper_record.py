@@ -275,17 +275,81 @@ def _r(value: Decimal | None, step: Decimal) -> str | None:
     return None if value is None else str(value.quantize(step))
 
 
+def _side(direction: int) -> str:
+    return "long" if direction > 0 else "short" if direction < 0 else "flat"
+
+
+def direction_now(
+    coin: CoinData, signal_at: int, in_figures: str | None
+) -> dict[str, Any] | None:
+    """The rule's direction in force since the last 00:00 UTC (``signal_at``),
+    from the study's own ``signals`` on closed daily candles; never guessed.
+
+    The direction and target follow ``run_set``: a value exactly at the
+    threshold keeps the current direction; the target share is set at the
+    start, at every Monday reset and on a direction change, and kept between.
+    """
+    if signal_at < START_MS:
+        return None
+    base: dict[str, Any] = {
+        "signal_at": iso(signal_at),
+        "basis": "the study's signals() on closed daily candles (VT-EMA)",
+        "status": "AVAILABLE",
+        "direction": None,
+        "applies_from": None,
+        "differs_from_figures": None,
+        "target_share_of_book": None,
+    }
+    if signal_at - DAY_MS not in coin.daily_closes:
+        return base | {
+            "status": DATA_MISSING,
+            "reason": f"No daily close for {iso(signal_at - DAY_MS)[:10]} yet.",
+        }
+    p = vt.PROTOCOL
+    try:
+        sigs = vt.signals(
+            {t: c for t, c in coin.daily_closes.items() if t + DAY_MS <= signal_at}
+        )
+        direction, target, since = 0, D(0), START_MS
+        for at in range(START_MS, signal_at + DAY_MS, DAY_MS):
+            signal = sigs.get(at)
+            value = None if signal is None else signal.direction(RULE)
+            if signal is None or value is None:
+                raise StudyError(f"no rule input at {iso(at)}")
+            wanted = value if value != 0 else direction
+            changed = at != START_MS and wanted != direction
+            if at == START_MS or changed:
+                since = at
+            reset = at == START_MS or vt._is_monday(at)
+            if reset or changed:
+                target = D(0) if wanted == 0 else D(wanted) * signal.fraction(p)
+            direction = wanted
+    except StudyError as exc:
+        return base | {"status": DATA_MISSING, "reason": str(exc)}
+    side = _side(direction)
+    return base | {
+        "direction": side,
+        "applies_from": iso(since),
+        "differs_from_figures": None if in_figures is None else side != in_figures,
+        "target_share_of_book": _r(abs(target), SHARE),
+    }
+
+
 def _coin_view(
     symbol: str,
     coin: CoinData,
     result: vt.VtResult,
     stopped: bool,
+    end: int,
+    signal_at: int,
 ) -> dict[str, Any]:
     p = vt.PROTOCOL
     pos = result.open_positions.get(symbol) if not stopped else None
     since_start = result.ledger.pnl.get(symbol, D(0))
-    view: dict[str, Any] = {
-        "symbol": symbol,
+    present: dict[str, Any] = {
+        "close_at": iso(end),
+        "note": "at the last daily close covered, before the rule's signal at "
+        "that close is applied (see direction_now)",
         "position": "flat",
         "size_coin_units": None,
         "size_notional_usdt": None,
@@ -297,37 +361,43 @@ def _coin_view(
         "open_result_usdt": None,
         "open_result_pct": None,
         "funding_while_open_usdt": None,
-        "result_since_start_usdt": _r(since_start, USDT),
     }
-    if pos is None:
-        return view
-    side = 1 if pos.qty > 0 else -1
-    close = result.last_closes[symbol]
-    exit_fill = close * (1 - side * p.slippage_majors)
-    notional = abs(pos.qty) * close
-    open_result = (
-        pos.qty * (exit_fill - pos.entry)
-        - abs(pos.qty) * exit_fill * p.taker_fee
-        + pos.funding
-    )
-    entry_bar = next((b for b in coin.klines if b.open_ms == pos.opened_ms), None)
-    equity = result.equity_before_close or D(0)  # None only without positions
-    view.update(
-        position="long" if side > 0 else "short",
-        size_coin_units=_r(abs(pos.qty), PRICE),
-        size_notional_usdt=_r(notional, USDT),
-        share_of_book=_r(notional / equity, SHARE) if equity > 0 else None,
-        entry_date=iso(pos.opened_ms),
-        entry_price=None
-        if entry_bar is None
-        else _r(entry_bar.open * (1 + side * p.slippage_majors), PRICE),
-        average_entry_price=_r(pos.entry, PRICE),
-        last_close=str(close),
-        open_result_usdt=_r(open_result, USDT),
-        open_result_pct=_r(open_result / (abs(pos.qty) * pos.entry) * 100, USDT),
-        funding_while_open_usdt=_r(pos.funding, USDT),
-    )
-    return view
+    if pos is not None:
+        side = 1 if pos.qty > 0 else -1
+        close = result.last_closes[symbol]
+        exit_fill = close * (1 - side * p.slippage_majors)
+        notional = abs(pos.qty) * close
+        open_result = (
+            pos.qty * (exit_fill - pos.entry)
+            - abs(pos.qty) * exit_fill * p.taker_fee
+            + pos.funding
+        )
+        entry_bar = next((b for b in coin.klines if b.open_ms == pos.opened_ms), None)
+        equity = result.equity_before_close or D(0)  # None only without positions
+        present.update(
+            position="long" if side > 0 else "short",
+            size_coin_units=_r(abs(pos.qty), PRICE),
+            size_notional_usdt=_r(notional, USDT),
+            share_of_book=_r(notional / equity, SHARE) if equity > 0 else None,
+            entry_date=iso(pos.opened_ms),
+            entry_price=None
+            if entry_bar is None
+            else _r(entry_bar.open * (1 + side * p.slippage_majors), PRICE),
+            average_entry_price=_r(pos.entry, PRICE),
+            last_close=str(close),
+            open_result_usdt=_r(open_result, USDT),
+            open_result_pct=_r(open_result / (abs(pos.qty) * pos.entry) * 100, USDT),
+            funding_while_open_usdt=_r(pos.funding, USDT),
+        )
+    now = direction_now(coin, signal_at, present["position"])
+    if now is not None and stopped:
+        now = now | {"differs_from_figures": None, "followed": False}
+    return {
+        "symbol": symbol,
+        "at_last_daily_close": present,
+        "result_since_start_usdt": _r(since_start, USDT),
+        "direction_now": now,
+    }
 
 
 def _review(as_of: datetime, changes: int, word: str, stopped: bool) -> dict:
@@ -417,12 +487,14 @@ def paper_record(
             f"The first day closes at {iso(START_MS + DAY_MS)}.",
             as_of,
             changes=0,
+            coins=None if problem is not None else coins,
+            signal_at=expected_end,
         )
     if coins is None or margins is None or problem is not None:
         reason = problem or "The record's files or margin tiers are missing."
         return (
             body
-            | _empty("DATA_MISSING", reason, as_of, changes=0)
+            | _empty("DATA_MISSING", reason, as_of, changes=0, signal_at=expected_end)
             | {
                 "days": _days(expected_end, START_MS, None, None, first_run, None),
             }
@@ -498,6 +570,21 @@ def paper_record(
         )
     else:
         status, reason = "RECORDING", "Up to date."
+    views = [
+        _coin_view(s, coins[s], result, stopped, end, expected_end)
+        for s in sorted(coins)
+    ]
+    turns = [
+        f"{v['symbol']} {v['direction_now']['direction']}"
+        for v in views
+        if v["direction_now"] and v["direction_now"]["differs_from_figures"]
+    ]
+    if turns and status == "RECORDING":
+        reason = (
+            f"Figures at the daily close {iso(end)}; the rule's signal then turned "
+            f"{', '.join(turns)} (filled at that 00:00 UTC 1h open): the figures "
+            "show it after the next daily close."
+        )
     word = (
         "STOPPED"
         if stopped
@@ -514,7 +601,7 @@ def paper_record(
         "status_reason": reason,
         "last_update": last_update,
         "computed_through": iso(end),
-        "coins": [_coin_view(s, coins[s], result, stopped) for s in sorted(coins)],
+        "coins": views,
         "book": {
             "equity_marked_usdt": _r(daily[-1][1], USDT),
             "total_return_after_costs_pct": _r(total * 100, USDT),
@@ -549,14 +636,31 @@ def paper_record(
     }
 
 
-def _empty(status: str, reason: str, as_of: datetime, *, changes: int) -> dict:
+def _empty(
+    status: str,
+    reason: str,
+    as_of: datetime,
+    *,
+    changes: int,
+    coins: Mapping[str, CoinData] | None = None,
+    signal_at: int = 0,
+) -> dict:
     return {
         "status": status,
         "status_reason": reason,
-        "last_update": None,
+        "last_update": None
+        if not coins
+        else min((c.fetched_at for c in coins.values() if c.fetched_at), default=None),
         "computed_through": None,
         "coins": [
-            {"symbol": s, "position": None, "result_since_start_usdt": None}
+            {
+                "symbol": s,
+                "at_last_daily_close": None,
+                "result_since_start_usdt": None,
+                "direction_now": None
+                if not coins or s not in coins
+                else direction_now(coins[s], signal_at, None),
+            }
             for s in SYMBOLS
         ],
         "book": None,
