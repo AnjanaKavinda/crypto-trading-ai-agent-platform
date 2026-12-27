@@ -187,3 +187,26 @@ class SignalStore:
             ids: list[str] = list((await session.execute(query)).scalars().all())
             store = SqlAlchemyLineageStore(session)
             return [await self._read(store, str(value)) for value in ids]
+
+    async def latest_matching(
+        self, wanted: Mapping[str, Collection[str]]
+    ) -> SignalRecord | None:
+        """The most recently created signal whose named text fields have one of
+        the wanted values, however old; None when there is none. One record is
+        read and verified."""
+        payload = cast(records.c.document, JSONB)["payload"]
+        query = (
+            select(records.c.record_id)
+            .where(
+                records.c.contract_id == "C-110",
+                records.c.version == "1",
+                *(payload[name].astext.in_(values) for name, values in wanted.items()),
+            )
+            .order_by(records.c.occurred_at.desc(), records.c.record_id)
+            .limit(1)
+        )
+        async with self.sessions() as session:
+            found = (await session.execute(query)).scalar_one_or_none()
+            if found is None:
+                return None
+            return await self._read(SqlAlchemyLineageStore(session), str(found))

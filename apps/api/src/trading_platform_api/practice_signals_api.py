@@ -15,8 +15,10 @@
   (``practice_signals/key_levels.py``). Display only, from memory.
 
 S1 to S3 are "Practice — not validated". S4 is the existing ``ema-cross-1d``
-XAUUSDT research signal, read from its own store and never changed here. These
-routes never place, size or suggest an order on any account.
+XAUUSDT research signal, read from its own store and never changed here. When
+the daily check has not run (``gold_freshness.py``), S4 says OUT_OF_DATE with
+the day gold was last evaluated. These routes never place, size or suggest an
+order on any account.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from trading_platform_api.gold_freshness import gold_freshness
 from trading_platform_api.practice_signals import rules, rules_v2
 from trading_platform_api.practice_signals.document import (
     VERSIONS,
@@ -298,7 +301,28 @@ async def s4_items(state: Any) -> tuple[str, list[dict[str, Any]]]:
     return "AVAILABLE", items
 
 
-def s4_record(status: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+async def s4_checked(
+    state: Any, now: datetime
+) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None]:
+    """(status, items, freshness): S4 as ``s4_items``, then OUT_OF_DATE, with
+    the day gold was last evaluated in each label, when the daily check has
+    not run (``gold_freshness.py``). Nothing stored is changed."""
+    status, items = await s4_items(state)
+    if status != "AVAILABLE":
+        return status, items, None
+    try:
+        fresh = await gold_freshness(state.signal_store, now)
+    except Exception:  # noqa: BLE001 - not confirmed current: left out, as above
+        return "UNAVAILABLE", [], None
+    view = fresh.view()
+    if not fresh.stale:
+        return status, items, view
+    return "OUT_OF_DATE", [{**item, "label": view["label"]} for item in items], view
+
+
+def s4_record(
+    status: str, items: list[dict[str, Any]], freshness: dict[str, Any] | None = None
+) -> dict[str, Any]:
     closed = [item for item in items if item["status"] == "CLOSED"]
     returns = [
         Decimal(item["outcome"]["net_return_percent"])
@@ -310,8 +334,9 @@ def s4_record(status: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "setup": S4["setup"],
         "setup_name": S4["setup_name"],
-        "label": S4["label"],
+        "label": (freshness or {}).get("label") or S4["label"],
         "status": status,
+        "freshness": freshness,
         **counts,
         "average_r_after_costs": None,
         "average_net_return_percent": average,
@@ -467,7 +492,9 @@ def create_practice_signals_router() -> APIRouter:
                 setup=setup,
                 min_stars=min_stars,
             )
-            s4_status, extra = await s4_items(request.app.state)
+            s4_status, extra, freshness = await s4_checked(
+                request.app.state, found.clock()
+            )
             items = [summary(item) for item in rows]
             # S4 has no stars, so the star filter does not apply to it.
             items += [
@@ -490,6 +517,7 @@ def create_practice_signals_router() -> APIRouter:
                 "coins": list(rules.COINS),
                 "engine": {"disabled_reason": reason, **found.status()},
                 "s4_status": s4_status,
+                "s4_freshness": freshness,
                 "complete": len(rows) < LIST_SCAN and len(items) <= limit,
                 "items": items[:limit],
             }
@@ -516,14 +544,16 @@ def create_practice_signals_router() -> APIRouter:
                 timeframe=timeframe,
             )
             record = track_record(rows)
-            s4_status, extra = await s4_items(request.app.state)
+            s4_status, extra, freshness = await s4_checked(
+                request.app.state, found.clock()
+            )
             extra = [
                 item
                 for item in extra
                 if coin in (None, item["coin"])
                 and timeframe in (None, item["timeframe"])
             ]
-            record["by_setup"].append(s4_record(s4_status, extra))
+            record["by_setup"].append(s4_record(s4_status, extra, freshness))
             return {
                 "rules_version": rules_version,
                 "current_rules_version": CURRENT,
@@ -575,7 +605,7 @@ def create_practice_signals_router() -> APIRouter:
             stored = await found.store.get(canonical)
             if stored is not None:
                 return {"signal": detail(stored, account, risk)}
-            _, extra = await s4_items(request.app.state)
+            _, extra, _ = await s4_checked(request.app.state, found.clock())
             for item in extra:
                 if item["signal_id"] == canonical:
                     return {"signal": item}

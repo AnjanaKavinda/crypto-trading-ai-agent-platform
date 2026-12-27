@@ -32,6 +32,7 @@ from trading_platform_api.forward_api import ForwardService, create_forward_rout
 from trading_platform_api.futures_api import create_futures_router
 from trading_platform_api.futures_refresh import attach_futures_refresh
 from trading_platform_api.gold_api import create_gold_router
+from trading_platform_api.gold_freshness import gold_freshness
 from trading_platform_api.health import create_router as create_health_router
 from trading_platform_api.journal_api import JournalService, create_journal_router
 from trading_platform_api.lineage.archive_storage import LocalFilesystemObjectStore
@@ -376,6 +377,7 @@ def create_app(
                 if loop is None or stars is None
                 else PracticeAlerts(loop.store, stars, lambda: s4_items(app.state)),
                 practice_off=practice_off,
+                gold=lambda now: gold_freshness(app.state.signal_store, now),
             )
             app.state.signal_scheduler.notifier = app.state.notifier
             if loop is not None:
