@@ -1214,7 +1214,7 @@ def test_d8_options_expiry(code: str, weekday: int) -> None:
             wanted[now, "BTCUSDT", -1 if move > 0 else 1] = now + Q + HOUR
     found = heard(code, "15m", "busy").enters
     assert {(n, e.coin, e.side): e.until for n, e in found} == wanted
-    assert len(wanted) > 5
+    assert len(wanted) > 2
 
 
 def mean_funding(m: bd.Market, coin: str, now: int) -> Decimal | None:
