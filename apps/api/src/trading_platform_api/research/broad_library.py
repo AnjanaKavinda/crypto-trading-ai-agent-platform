@@ -31,6 +31,7 @@ from trading_platform_api.research.read_only_report import ReadOnlyError
 
 LONG, SHORT = 1, -1
 FIXED = "fixed time"  # decided at one time of the day or week, on 1h candles
+OWN, FUNDING = "own", "funding"
 TIMEFRAMES = ("15m", "1h", "4h", "1d", FIXED)
 # Library, section A: rules 5 and 6. In hours.
 HOLDS = {
@@ -176,13 +177,16 @@ class Signal:
     comparison: tuple[str, ...] = ()  # on these timeframes: shown, never picked
     seen: str = ""  # where it, or a near twin, was read on the unseen window
     defaults: Mapping[str, int] = field(default_factory=dict)  # not the standard ones
+    # How much it needs before its first word: candles by timeframe, OWN for its own,
+    # FUNDING for settlements. A coin counts only from then on.
+    warm_up: Mapping[str, int] = field(default_factory=lambda: {OWN: 1})
     part: int = 1
 
     def __post_init__(self) -> None:
         named = {*self.timeframes, *self.comparison, *self.defaults}
         if named != set(self.timeframes) or not named <= set(TIMEFRAMES):
             raise ReadOnlyError(f"LIBRARY: {self.code}: a wrong timeframe")
-        if not set(self.also) <= set(STEP):
+        if not {*self.also, *self.warm_up} <= {*STEP, OWN, FUNDING}:
             raise ReadOnlyError(f"LIBRARY: {self.code}: a wrong timeframe to read")
 
     def default_hold(self, timeframe: str) -> int:

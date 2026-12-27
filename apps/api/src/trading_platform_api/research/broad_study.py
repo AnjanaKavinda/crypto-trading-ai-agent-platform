@@ -21,7 +21,7 @@ from typing import Any
 from trading_platform_api.research import broad_signals as library
 from trading_platform_api.research.broad_data import Market, load
 from trading_platform_api.research.broad_files import REPORT as FILES_REPORT
-from trading_platform_api.research.broad_files import STUDY
+from trading_platform_api.research.broad_files import STUDY, stamp
 from trading_platform_api.research.broad_library import TIMEFRAMES, Signal
 from trading_platform_api.research.broad_table import (
     Bench,
@@ -32,7 +32,7 @@ from trading_platform_api.research.broad_table import (
     pick,
     unit,
 )
-from trading_platform_api.research.broad_trades import Tools, listen
+from trading_platform_api.research.broad_trades import Tools, counts_from, listen
 from trading_platform_api.research.long_run import low_priority
 from trading_platform_api.research.read_only_report import guarded, write_pair
 
@@ -85,6 +85,12 @@ READINGS = (
     "Win rate, average win and average loss are at 1x costs. The cost share of the"
     " risk is at 1x, as the platform's own cap is.",
     "4h and 1D candles that lack one of their hours are not built.",
+    "A candle without volume is kept as it stands. For a signal that needs volume it"
+    " counts as zero: R1 never fires on it and has it in the median, R2 adds nothing to"
+    " the VWAP and says nothing until the day has volume, U4 adds zero to the mean. A"
+    " trade that starts or ends in one does so at its open, the last known price.",
+    "A coin joins a signal only when its files have begun and every input is warm. M1"
+    " and M2 compare the coins whose files have begun, M3 those with 30 whole days.",
     "The uncertainty of the score is the standard error under the stationary block"
     " bootstrap with a mean block of 10 days, reckoned exactly, not drawn.",
     "For the pick, later: best hold means the highest score on trades that ended before"
@@ -127,6 +133,26 @@ def run(
         "rows": len(rows),
         "luck": luck_line(daily_series),
         "pick": None,
+        "data_from": {
+            coin: stamp(data.tapes["15m"].first) for coin, data in market.coins.items()
+        },
+        "candles_without_volume_15m": {
+            coin: sum(
+                price > 0 and not volume
+                for price, volume in zip(
+                    data.tapes["15m"].open, data.tapes["15m"].volume, strict=True
+                )
+            )
+            for coin, data in market.coins.items()
+        },
+        "counts_from": {
+            f"{signal.code} {timeframe}": {
+                coin: stamp(at)
+                for coin, at in counts_from(market, signal, timeframe).items()
+            }
+            for signal in signals
+            for timeframe in signal.timeframes
+        },
     }
     if whole:
         beside["pick"] = pick(units)[1]
@@ -210,7 +236,28 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 f"{picked} | {'; '.join(one['why_not']) or '-'} |"
             )
         lines.append("")
-    lines += ["**How the text was read:**", ""]
+    coins = list(report["data_from"])
+    lines += [
+        "**From when each coin counts** (UTC): its files have begun and every input of"
+        " the signal is warm. Not before 2020-07-01.",
+        "",
+        "| | " + " | ".join(coin.removesuffix("USDT") for coin in coins) + " |",
+        "|---|" + "---|" * len(coins),
+        "| *files begin* | " + " | ".join(report["data_from"].values()) + " |",
+    ]
+    for name, times in report["counts_from"].items():
+        cells = (times[coin].removesuffix(" 00:00") for coin in coins)
+        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    empty = report["candles_without_volume_15m"]
+    lines += [
+        "",
+        "15m candles without volume: "
+        + ", ".join(f"{coin} {count}" for coin, count in empty.items())
+        + ".",
+        "",
+        "**How the text was read:**",
+        "",
+    ]
     lines += [f"- {reading}" for reading in report["readings"]]
     lines += ["", "**Hashes (sha256):**", ""]
     lines += [f"- `{name}`: `{sha}`" for name, sha in report["tables"].items()]

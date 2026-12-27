@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cache
@@ -192,6 +193,49 @@ def test_a_short_is_the_mirror_of_a_long(code: str) -> None:
         assert turned == dict(up.leaves)
 
 
+def test_a_coin_joins_when_its_files_and_its_warm_up_are_there() -> None:
+    whole, late = long(), 100 * DAY
+    data = whole.coins["SOLUSDT"]
+    kept = [
+        [str(c.open_ms), str(c.open), str(c.high), str(c.low), str(c.close)]
+        + [str(c.volume)]
+        for c in candles(whole, "SOLUSDT", "1h")
+        if c.open_ms >= START + late
+    ]
+    rates = [(at, rate) for at, rate in data.funding if at >= START + late]
+    sol = bd.coin_data("SOLUSDT", kept[:1], kept, rates)
+    m = bd.Market({**whole.coins, "SOLUSDT": sol}, True, {})
+    hours = {"D1": 15 * 24, "U4": 28 * 24 + 1, "M2": 25, "M3": 30 * 24, "F1": 16}
+    for code, wanted in hours.items():
+        joined = tr.counts_from(m, BY_CODE[code], bl.FIXED)["SOLUSDT"]
+        assert joined == START + late + wanted * HOUR
+    for signal in sig.LIBRARY:
+        for timeframe in signal.timeframes:
+            if timeframe == "15m":
+                continue
+            joins = tr.counts_from(m, signal, timeframe)
+            assert joins["SOLUSDT"] > joins["BTCUSDT"]
+            # The stated warm-up hides nothing: the formula is silent until then.
+            bare = replace(signal, warm_up={bl.OWN: 1})
+            for now, e in tr.listen(m, [bare], timeframe)[signal.code].enters:
+                assert now >= joins[e.coin]
+
+
+def test_a_candle_without_volume() -> None:
+    def candle(k: int, close: int, volume: int) -> bd.Candle:
+        prices = (D(1000), D(1005), D(min(995, close)), D(close))
+        return bd.Candle(START + k * Q, START + (k + 1) * Q, *prices, D(volume), None)
+
+    one = sig.R1("BTCUSDT", "15m")
+    for k in range(60):
+        assert list(one.candle(candle(k, 1000, 0 if k % 20 == 0 else 100))) == []
+    assert list(one.candle(candle(60, 900, 0))) == []  # a fall, but no volume
+    assert list(one.candle(candle(61, 800, 300))) == [bl.Enter("BTCUSDT", bl.LONG)]
+    two = sig.R2("BTCUSDT", "15m")
+    assert list(two.candle(candle(0, 1000, 0))) == []  # no VWAP yet
+    assert two.volume == 0
+
+
 def test_no_formula_looks_ahead() -> None:
     whole = long()
     cut = START + 300 * DAY + 7 * HOUR
@@ -254,7 +298,9 @@ def test_b1_p1_and_r2_are_if1s_rules(timeframe: str) -> None:
             mine = [
                 (n, e.side, e.stop_distance) for n, e in found.enters if e.coin == coin
             ]
-            assert mine == enters[rule] and len(mine) > 10
+            joined = tr.counts_from(m, BY_CODE[names[rule]], timeframe)[coin]
+            assert mine == [e for e in enters[rule] if e[0] >= joined]
+            assert len(mine) > 10
             for side in (1, -1):
                 assert found.leaves[coin, side] == leaves[rule, side]
     # R2 ends with the day.
@@ -406,6 +452,9 @@ def test_m1_laggards(timeframe: str, least: str) -> None:
         elif b <= -D(least):
             high = sorted((-r, coin) for coin, r in found.items() if r >= b / 4)
             wanted |= {(c.close_ms, coin, -1, -b) for _, coin in high[:2]}
+    joined = tr.counts_from(m, BY_CODE["M1"], timeframe)["BTCUSDT"]
+    assert joined == START + 15 * HOUR
+    wanted = {w for w in wanted if w[0] >= joined}
     result = said("M1", timeframe, m).enters
     assert {(n, e.coin, e.side, e.pair_stop) for n, e in result} == wanted
     assert len(wanted) > 50 and {w[2] for w in wanted} == {1, -1}

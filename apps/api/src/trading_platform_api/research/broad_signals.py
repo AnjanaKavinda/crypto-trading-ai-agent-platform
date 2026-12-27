@@ -20,7 +20,9 @@ from statistics import median
 from trading_platform_api.research.broad_data import DAY_MS, STEP, Candle, Market
 from trading_platform_api.research.broad_library import (
     FIXED,
+    FUNDING,
     LONG,
+    OWN,
     SHORT,
     Enter,
     Leave,
@@ -434,12 +436,13 @@ ALL = ("15m", "1h", "4h", "1d")
 IF1 = "IF1, rows 19-24: 15m and 1h, the whole window, 13 perpetuals"
 
 LIBRARY: tuple[Signal, ...] = (
-    Signal("R1", "Shock fade", ALL, R1),
+    Signal("R1", "Shock fade", ALL, R1, warm_up={OWN: 49}),
     Signal(
         "D1",
         "US-window follow-through, 15:00",
         (FIXED,),
         D1,
+        warm_up={"1d": 15},
         also=("1d",),
         own_exit=OwnExit(own_stop=False),
         defaults={FIXED: 8},
@@ -452,12 +455,20 @@ LIBRARY: tuple[Signal, ...] = (
         own_exit=OwnExit(own_stop=True),
         defaults={"15m": 4, "1h": 4, "4h": 8},
     ),
-    Signal("F1", "Crowding fade, daily 14:00", (FIXED,), F1, defaults={FIXED: 48}),
+    Signal(
+        "F1",
+        "Crowding fade, daily 14:00",
+        (FIXED,),
+        F1,
+        defaults={FIXED: 48},
+        warm_up={FUNDING: 3},
+    ),
     Signal(
         "U4",
         "Trend with volume, Mondays 14:00",
         (FIXED,),
         U4,
+        warm_up={OWN: 28 * 24 + 1, "1d": 15},
         also=("1d",),
         own_exit=OwnExit(own_stop=True),
         comparison=(FIXED,),
@@ -469,6 +480,7 @@ LIBRARY: tuple[Signal, ...] = (
         "Relative overreaction against BTC, daily 14:00",
         (FIXED,),
         M2,
+        warm_up={OWN: 25},
         own_exit=OwnExit(own_stop=True),
         defaults={FIXED: 48},
     ),
@@ -477,6 +489,7 @@ LIBRARY: tuple[Signal, ...] = (
         "48-candle break",
         ALL,
         B1,
+        warm_up={OWN: 49},
         own_exit=OwnExit(own_stop=True),
         comparison=("15m", "1h", "1d"),
         seen=f"{IF1}; 1D: near twin of the tournament's 20-day break, 13 spot coins",
@@ -486,6 +499,7 @@ LIBRARY: tuple[Signal, ...] = (
         "RSI(2) dip in a trend",
         ALL,
         P1,
+        warm_up={OWN: 200},
         own_exit=OwnExit(own_stop=True, candles=24),
         comparison=("15m", "1h", "1d"),
         seen=f"{IF1}; 1D: near twin of the tournament's RSI(2) rule, 13 spot coins",
@@ -495,6 +509,7 @@ LIBRARY: tuple[Signal, ...] = (
         "VWAP band",
         ("15m", "1h"),
         R2,
+        warm_up={OWN: 15, "1h": 201},
         also=("1h",),
         own_exit=OwnExit(own_stop=True),
         comparison=("15m", "1h"),
@@ -505,6 +520,7 @@ LIBRARY: tuple[Signal, ...] = (
         "Sweep and reclaim",
         ("15m", "1h", "4h"),
         R4,
+        warm_up={OWN: 16, "1d": 1},
         also=("1d",),
         comparison=("15m", "1h", "4h"),
         seen="Practice signals v1, rows 54-56 and 68: the whole window, nine coins,"
@@ -515,6 +531,7 @@ LIBRARY: tuple[Signal, ...] = (
         "EMA20 crosses EMA50",
         ALL,
         T1,
+        warm_up={OWN: 51},
         own_exit=OwnExit(own_stop=True),
         comparison=("4h", "1d"),
         seen="4h: row 1, five spot coins; 1D: F-VT (BTC, ETH perpetuals to 2026-12-04)"
@@ -525,6 +542,7 @@ LIBRARY: tuple[Signal, ...] = (
         "28-day strongest and weakest, Mondays 00:00",
         (FIXED,),
         M3,
+        warm_up={"1d": 30},
         also=("1d",),
         own_exit=OwnExit(own_stop=False),
         seen="Not read in the window. Its result on 2021-2024 is known (rows 25-27,"

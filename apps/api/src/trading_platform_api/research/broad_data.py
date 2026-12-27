@@ -26,6 +26,7 @@ from trading_platform_api.research.broad_files import (
     SCREEN_END,
     STUDY,
     stamp,
+    too_few,
 )
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.read_only_report import ReadOnlyError
@@ -229,10 +230,20 @@ def load(data: Path, files: Path, files_sha256: str) -> Market:
                 raise ReadOnlyError("WRONG_FILE_CHECK: a file name of another coin")
             rows[kind] = rows_before_2025(data / "um-futures" / name, facts)
             hashes[name] = facts["sha256_rows_before_2025"]
-        coins[coin] = coin_data(
+        made = coin_data(
             coin,
             rows["candles_15m"],
             rows["candles_1h"],
             ((int(at), D(rate)) for at, rate in rows["funding"]),
         )
+        # Asked again here: an older file check only noted it.
+        for tape in (made.tapes["15m"], made.tapes["1h"]):
+            count = sum(price > 0 for price in tape.open)
+            if few := too_few(tape.first, count, tape.step):
+                raise ReadOnlyError(f"{coin} {tape.timeframe}: {few}")
+        if few := too_few(
+            made.funding[0][0] if made.funding else 0, len(made.funding), 8 * HOUR_MS
+        ):
+            raise ReadOnlyError(f"{coin} funding: {few}")
+        coins[coin] = made
     return Market(coins, False, hashes)

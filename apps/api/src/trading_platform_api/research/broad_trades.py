@@ -23,6 +23,8 @@ from trading_platform_api.research.broad_data import (
 )
 from trading_platform_api.research.broad_files import SCREEN_END, ms
 from trading_platform_api.research.broad_library import (
+    FUNDING,
+    OWN,
     Enter,
     Leave,
     ManyCoins,
@@ -85,6 +87,24 @@ def _closes(
             yield at + step, found
 
 
+def counts_from(market: Market, signal: Signal, timeframe: str) -> dict[str, int]:
+    """From when each coin counts for a signal: its files have begun, every input of
+    the formula is warm, and the 1h ATR of the standard stop exists."""
+    found = {}
+    for coin, data in market.coins.items():
+        times = [SCREEN_START - ENTRY_DELAY]
+        needs = [("1h", ATR_PERIOD + 1), *signal.warm_up.items()]
+        for name, count in needs:
+            if name == FUNDING:
+                settled = data.funding[count - 1 : count]
+                times.append(settled[0][0] if settled else SCREEN_END)
+                continue
+            tape = data.tapes[clock(timeframe) if name == OWN else name]
+            times.append(tape.first + count * tape.step if len(tape) else SCREEN_END)
+        found[coin] = max(times)
+    return found
+
+
 def _settlements(market: Market) -> list[tuple[int, dict[str, Decimal]]]:
     found: dict[int, dict[str, Decimal]] = defaultdict(dict)
     for coin, data in market.coins.items():
@@ -102,6 +122,7 @@ def listen(
     timeframes and of funding up to that moment first."""
     coins, ticks = tuple(market.coins), clock(timeframe)
     chosen = [signal for signal in signals if timeframe in signal.timeframes]
+    counts = {one.code: counts_from(market, one, timeframe) for one in chosen}
     running: list[tuple[Signal, ManyCoins, Said]] = [
         (signal, signal.start(coins, timeframe), Said()) for signal in chosen
     ]
@@ -134,7 +155,7 @@ def listen(
                     say.hedge not in market.coins or say.hedge == say.coin
                 ):
                     raise ReadOnlyError(f"BAD_SIGNAL: {signal.code} {say}")
-                elif now + ENTRY_DELAY >= SCREEN_START:
+                elif now >= counts[signal.code][say.coin]:
                     said.enters.append((now, say))
     return {signal.code: said for signal, _, said in running}
 

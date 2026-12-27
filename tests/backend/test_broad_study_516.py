@@ -1013,7 +1013,20 @@ def saved(folder: Path, *, later: bytes) -> tuple[Path, str]:
     return folder / "files.json", hashlib.sha256(raw).hexdigest()
 
 
-def test_loading_reads_only_what_the_file_check_hashed(tmp_path: Path) -> None:
+def test_loading_refuses_files_with_too_little_before_2025(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when an older file check said that the files are ready."""
+    monkeypatch.setattr(bf, "LATEST_START", bf.ms("2021-01-01"))
+    files, sha = saved(tmp_path, later=b"")
+    with pytest.raises(ReadOnlyError, match="BTCUSDT 15m: TOO_FEW_BEFORE_2025"):
+        bd.load(tmp_path, files, sha)
+
+
+def test_loading_reads_only_what_the_file_check_hashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bf, "LATEST_START", bf.SCREEN_END)
     # What follows the last row of 2024 is not even text: it is never looked at.
     files, sha = saved(tmp_path, later=b"\xff\xfe not a row")
     m = bd.load(tmp_path, files, sha)
@@ -1081,6 +1094,8 @@ def test_the_run_keeps_every_row_and_part_1_names_no_pick(tmp_path: Path) -> Non
             assert sum(v["signals"] for v in part) == row["signals"]
     text = bs.write(tmp_path, m, [JUMPY, never], rows, beside, "c" * 40)
     assert "SYNTHETIC DATA" in text and "**No pick.**" in text
+    assert "| *files begin* | 2022-03-01 00:00 |" in text
+    assert beside["counts_from"]["X1 15m"]["BTCUSDT"] == "2022-03-01 15:00"
     table = (tmp_path / "broad-signal-table.csv").read_bytes()
     assert hashlib.sha256(table).hexdigest() in text
     assert table.count(b"\n") == len(rows) + 1
