@@ -7,6 +7,7 @@ are tested in ``test_broad_signals_516``.
 from __future__ import annotations
 
 import csv
+import fnmatch
 import hashlib
 import io
 import json
@@ -23,6 +24,7 @@ from trading_platform_api.research import broad_approved as sig
 from trading_platform_api.research import broad_data as bd
 from trading_platform_api.research import broad_files as bf
 from trading_platform_api.research import broad_library as bl
+from trading_platform_api.research import broad_market as bm
 from trading_platform_api.research import broad_study as bs
 from trading_platform_api.research import broad_table as bt
 from trading_platform_api.research import broad_times as times
@@ -634,7 +636,7 @@ def test_the_measures_by_hand() -> None:
         made_trade(gross=D("-0.035"), risk=D("0.05"), **cost),
         made_trade(gross=D("0.001"), out=ENTRY + DAY, risk=D("0.01"), **cost),
     ]
-    found = bt.measures(trades, [NOW, NOW, NOW + DAY, NOW + 2 * DAY])
+    found = bt.measures(trades, 4, 3)
     assert (found["signals"], found["trades"], found["days_with_a_signal"]) == (4, 3, 3)
     assert (found["win_rate"], found["average_win"]) == ("0.3333", "0.068000")
     assert found["average_loss"] == "-0.019000"
@@ -645,7 +647,7 @@ def test_the_measures_by_hand() -> None:
         "0.1000",
         "0.6667",
     )
-    assert bt.measures([], [NOW]) == {
+    assert bt.measures([], 1, 1) == {
         "signals": 1,
         "trades": 0,
         "days_with_a_signal": 1,
@@ -895,14 +897,14 @@ def test_the_hold_is_chosen_on_earlier_data_only() -> None:
     s = signal(Weekly, timeframes=("1h",))
     early = trending("2020-06-20", "2022-01-01", 4)
     b = bench(market(BTCUSDT=hourly("BTCUSDT", early)), s, "1h")
-    chosen = bt.best_hold(b, 2022)
+    chosen = bt.Holds(b).best(2022)
     assert chosen == tr.hold(4)
     # What happens from 2022 on, whatever it is, does not change the choice for 2022.
     for best, win in ((4, 1), (8, -3)):
         last = early[max(early)][3]
         later = trending("2022-01-01", "2024-07-01", best, last, win)
         more = bench(market(BTCUSDT=hourly("BTCUSDT", early | later)), s, "1h")
-        assert bt.best_hold(more, 2022) == chosen
+        assert bt.Holds(more).best(2022) == chosen
         found = bt.unit(more)
         assert found.holds[2022] == "4h" and not found.rare
         assert (found.holds[2024] == "4h") is (win == 1)
@@ -1163,7 +1165,11 @@ def test_the_run_keeps_every_row_and_part_1_names_no_pick(tmp_path: Path) -> Non
     never = signal(Listed, code="X0")  # says nothing: its rows are kept too
     rows, beside = bs.run(m, [JUMPY, never])
     # signals and timeframes x holds (own exit) x stop or not x 3 sides x 2 hours
-    assert len(rows) == (6 + 6 + 5) * 2 * 3 * 2 == beside["rows"]
+    x0 = [row for row in rows if row["signal"] == "X0"]
+    # Seven holds x stop or not x 2 sides x 2 hours; a control, outside the luck line.
+    assert len(x0) == 7 * 2 * 2 * 2 and all(row["control"] for row in x0)
+    assert len(rows) - len(x0) == (6 + 6 + 5) * 2 * 3 * 2
+    assert beside["rows"] == len(rows) and beside["luck"]["rows"] <= len(rows) - len(x0)
     keys = [tuple(row[name] for name in bs.COLUMNS[:6]) for row in rows]
     assert len(set(keys)) == len(rows)
     assert beside["pick"] is None
@@ -1220,7 +1226,7 @@ def test_a_signal_without_its_data_is_unavailable_and_stops_nothing(
     needy = signal(Coin, code="X4", needs=(bd.TAKER, bd.SPOT))
     m = replace(m, missing={bd.TAKER: "its download was not given"})
     rows, beside = bs.run(m, [JUMPY, needy])
-    assert {row["signal"] for row in rows} == {"X1"}
+    assert {row["signal"] for row in rows} == {"X0", "X1"}
     assert beside["unavailable"] == {
         "X4": "taker-buy volume: its download was not given;"
         " spot candles: not in this market"
@@ -1230,7 +1236,7 @@ def test_a_signal_without_its_data_is_unavailable_and_stops_nothing(
     )
     assert "UNAVAILABLE" in text and "- X4: taker-buy" in text
     m = replace(m, has=frozenset({bd.TAKER, bd.SPOT}), missing={})
-    assert {row["signal"] for row in bs.run(m, [needy])[0]} == {"X4"}
+    assert {row["signal"] for row in bs.run(m, [needy])[0]} == {"X0", "X4"}
 
 
 def test_the_long_trend_column() -> None:
@@ -1282,7 +1288,7 @@ def test_what_is_too_small_for_a_small_account() -> None:
 
 def test_the_small_account_mark() -> None:
     def marked(*small: bool | None) -> tuple[Any, Any]:
-        found = bt.measures([made_trade(small=one) for one in small], [NOW])
+        found = bt.measures([made_trade(small=one) for one in small], 1, 1)
         return found["too_small_share"], found["small_account"]
 
     assert marked(True, False, False, False) == ("0.2500", "no")
@@ -1365,6 +1371,211 @@ def test_the_share_of_a_related_signal_is_reported_without_an_outcome() -> None:
     beside = bs.run(m, [JUMPY, related, signal(Coin, code="X3", related_to="X2")])[1]
     assert beside["coincide"]["X3 15m with X2"] == "1.000"
     assert 0 < float(beside["coincide"]["X2 15m with X1"]) < 1
+
+
+# ---- addendum 2, the final hold and the marks ---------------------------------------------------
+
+
+class Always(OneCoin):
+    def candle(self, c: bd.Candle) -> Iterable[bl.Say]:
+        yield self.enter(self.side)
+
+    side = LONG
+
+
+def test_x0_is_a_signal_at_every_close() -> None:
+    """Stepping from trade to trade gives what the engine gives for a formula that
+    speaks at every candle, also with candles missing and in the owner's hours."""
+    m = jumpy_market(START + 12 * DAY)
+    tools = tr.Tools(m)
+    for side in (LONG, SHORT):
+        formula = type("Every", (Always,), {"side": side})
+        b = bench(m, signal(formula), tools=tools)
+        for hours in (2, 24, 72 if side > 0 else 48):
+            for stopped in (True, False):
+                for owner in (False, True):
+                    make = b.maker(tr.hold(hours), stopped)
+                    trades, why, signals = tr.cell(b.said, make, owner_hours=owner)
+                    x0 = bm.AnyTime(tools)
+                    made = list(
+                        x0.trades(side, hours, stopped=stopped, owner_hours=owner)
+                    )
+                    mine = [t for t in made if isinstance(t, tr.Trade)]
+                    key = lambda t: (t.coin, t.entry)  # noqa: E731
+                    assert sorted(mine, key=key) == sorted(trades, key=key)
+                    refused = [t for t in made if isinstance(t, str)]
+                    assert len(refused) == sum(
+                        n for name, n in why.items() if name != "a trade was open"
+                    )
+                    closes = sum(
+                        not owner or tr.in_owner_hours(now)
+                        for coin in m.coins
+                        for now in x0.closes(coin)
+                    )
+                    assert closes == len(signals)
+                b.made.clear()
+
+
+def rising(first: str, days: int, change: dict[int, int]) -> dict[int, Path4]:
+    """Every hour the price moves by ``change`` of its year, and jumps back."""
+    candles = {}
+    for at in range(bf.ms(first), bf.ms(first) + days * DAY, Q):
+        up = change[bt.year(at)] if at % HOUR == HOUR - Q else 0
+        candles[at] = (1000, 1000 + up, 1000, 1000 + up)
+    return candles
+
+
+def test_what_the_market_gave_by_hand() -> None:
+    # +1% an hour in 2022, +3% in 2023, each hour from open to close.
+    eth = coin_from("ETHUSDT", rising("2022-12-20", 24, {2022: 10, 2023: 30}))
+    btc = coin_from("BTCUSDT", rising("2022-12-20", 24, {2022: 2, 2023: 4}))
+    base = bm.Baseline(market(ETHUSDT=eth, BTCUSDT=btc))
+    assert base.per_hour["ETHUSDT"] == {2022: D("0.01"), 2023: D("0.03")}
+    begin = bf.ms("2022-12-31") + 20 * HOUR
+
+    def open_for(quarters: int, **more: Any) -> tr.Trade:
+        end = begin + quarters * Q
+        return made_trade(coin="ETHUSDT", entry=begin, out=end, free=end, **more)
+
+    assert base.of(open_for(6)) == D("0.015")
+    assert base.of(open_for(6, side=SHORT)) == D("-0.015")
+    # Four hours in 2022 and two in 2023: each at its own year's average.
+    assert base.of(open_for(24)) == D("0.10")
+    # A pair: the coin's move less BTC's, half the trade on each leg.
+    assert base.of(open_for(24), "BTCUSDT") == (D("0.10") - D("0.016")) / 2
+    # A stop inside a candle: open to its end.
+    stopped = made_trade(
+        coin="ETHUSDT", entry=begin, out=begin + Q, free=begin + 2 * Q, why="stop"
+    )
+    assert base.of(stopped) == D("0.005")
+
+
+def test_above_the_market_in_the_table() -> None:
+    m = jumpy_market(START + 12 * DAY)
+    base, tools = bm.Baseline(m), tr.Tools(m)
+    said = tr.listen(m, [JUMPY], "15m")["X1"]
+    b = bt.Bench(tools, JUMPY, "15m", said, base)
+    rows = [row for row, _ in b.rows({})]
+    plain = [row for row, _ in bt.Bench(tools, JUMPY, "15m", said).rows({})]
+    for row, before in zip(rows, plain, strict=True):
+        # Only the new column depends on it: every other figure is what it was.
+        same = set(row) - {"above_the_market", "by"}
+        assert {k: row[k] for k in same} == {k: before[k] for k in same}
+    for row in rows:
+        column = next(c for c in b.columns if c.name == row["hold"])
+        trades = tr.cell(
+            said,
+            b.maker(column, row["stop"] == "with stop"),
+            side=bt.SIDES[row["side"]],
+            owner_hours=row["hours"] != "all",
+        )[0]
+        if trades:
+            above = sum(t.gross - base.of(t) for t in trades) / 7
+            assert D(row["above_the_market"]) == pytest.approx(above, abs=D("1e-6"))
+
+
+def test_the_long_trend_says_how_short_its_last_year_is() -> None:
+    long = tr.Column(90 * 24, 240, own=True, long_trend=True)
+    assert bt.remark(long) == "2024 holds entries to 2024-10-02 only"
+    assert bt.remark(tr.hold(240)) == ""
+    # The day after it, the engine opens none.
+    end = bf.SCREEN_END
+    candles = flat(100, start=end - 100 * DAY)
+    tools = tr.Tools(market(BTCUSDT=coin_from("BTCUSDT", candles)))
+    enter, last = Enter("BTCUSDT", LONG), end - 90 * DAY - 2 * Q
+    made = tr.make_trade(tools, last, enter, long, stopped=True)
+    assert isinstance(made, tr.Trade)
+    assert bf.stamp(made.entry) == "2024-10-02 23:45"
+    late = tr.make_trade(tools, last + Q, enter, long, stopped=True)
+    assert late == "too late for this hold"
+
+
+def test_the_final_hold_is_chosen_on_all_years_within_the_cost_cap() -> None:
+    s = signal(Weekly, timeframes=("1h",))
+    early = trending("2020-06-20", "2022-01-01", 4)
+    later = trending("2022-01-01", "2024-12-20", 8, early[max(early)][3], -3)
+    b = bench(market(BTCUSDT=hourly("BTCUSDT", early | later)), s, "1h")
+    holds = bt.Holds(b)
+    scores = {}
+    for column in b.columns:
+        trades = tr.cell(b.said, b.maker(column, True))[0]
+        scores[column] = bt.score(bt.series(bt.daily(trades), bt.FIRST_DAY, bt.END_DAY))
+    best = max(scores, key=lambda c: scores[c] or D(-99))
+    assert holds.best(2025) == best != holds.best(2022) == tr.hold(4)
+    # A hold whose trades break the cost cap cannot be the final one.
+    holds.found = [
+        (column, days, within and column != best)
+        for column, days, within in holds.found
+    ]
+    second = holds.best(2025, within_cap=True)
+    assert holds.best(2025) == best and second not in (None, best)
+    holds.found = [(column, days, False) for column, days, _ in holds.found]
+    assert holds.best(2025, within_cap=True) is None
+    # Equal scores: the shorter hold.
+    days = holds.found[0][1]
+    holds.found = [(column, days, True) for column in b.columns]
+    assert holds.best(2025, within_cap=True) == b.columns[0]
+    # The unit takes it along, and it plays no part in the pick.
+    found = bt.unit(b)
+    assert found.final is not None and found.final.name is not None
+    assert set(found.final.by_year) == {2022, 2023, 2024}
+    without = replace(found, final=None)
+    assert found.not_pickable() == without.not_pickable()
+
+
+def test_a_rare_unit_keeps_its_default_hold_to_the_end() -> None:
+    m = market(BTCUSDT=hourly("BTCUSDT", trending("2020-06-20", "2022-04-01", 4)))
+    found = bt.unit(bench(m, signal(Weekly, timeframes=("1h",)), "1h"))
+    assert found.rare and found.final is not None and found.final.name == "24h"
+
+
+def test_the_marks_at_the_pick_change_nothing() -> None:
+    good = daily_unit("G", 1)
+    final = bt.FinalHold("8h", {2022: D(1)}, D("1.5"))
+
+    def shown(u: bt.Unit) -> dict[str, Any]:
+        picked, report = bt.pick([u])
+        assert len(picked) == 1  # a mark never bars a unit
+        return report[0]
+
+    first = shown(replace(good, final=final))
+    assert (first["fall_mark"], first["market_mark"]) == ("", "")
+    assert first["final_hold"] == {
+        "hold": "8h",
+        "for_information": {
+            "by_year": {"2022": "1.000000"},
+            "score_2022_2024": "1.500",
+        },
+    }
+    none = shown(replace(good, final=bt.FinalHold(None, {}, None)))
+    assert "back to the owner" in none["final_hold"]["hold"]
+    market_did_it = changed(good, lambda t: replace(t, market=t.gross))
+    assert shown(market_did_it)["market_mark"] == "no better than being in the market"
+    # One fall of just over, and one of exactly, 25% of the book.
+    for deep, mark in (("-1.7501", "large fall"), ("-1.75", "")):
+        u = replace(good, trades=[*good.trades])
+        u.trades = [replace(t, gross=D("0.01")) for t in u.trades]
+        u.trades[5] = replace(u.trades[5], gross=D(deep))
+        assert (u.largest_fall() > D("0.25")) is bool(mark)
+        assert bt.pick([u])[1][0]["fall_mark"] == mark
+    # Not picked: no final hold is shown.
+    assert (
+        bt.pick([replace(good, comparison=True, final=final)])[1][0]["final_hold"]
+        is None
+    )
+
+
+def test_the_approved_texts_keep_their_line_endings_on_windows() -> None:
+    """A checkout that turns LF into CRLF would change their hashes."""
+    rules = [
+        line.split()
+        for line in (TEXTS.parents[2] / ".gitattributes").read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
+    kept = [rule[0] for rule in rules if "eol=lf" in rule]
+    for name in {*sig.TEXTS, *bf.TEXTS}:
+        path = f"docs/research/data/{name}"
+        assert any(fnmatch.fnmatch(path, pattern) for pattern in kept), name
 
 
 # ---- local time and sessions -----------------------------------------------------------------------

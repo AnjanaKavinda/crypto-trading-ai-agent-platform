@@ -328,20 +328,25 @@ class P2(OneCoin):
         super().__init__(coin, timeframe)
         self.emas = Ema(20), Ema(50), Ema(200)
         self.adx = Adx()
-        self.touched: deque[bool] = deque(maxlen=5)
+        # Of the five candles before: did the low reach down to EMA20, the high up?
+        self.reached: deque[tuple[bool, bool]] = deque(maxlen=5)
 
     def candle(self, c: Candle) -> Iterable[Say]:
         e20, e50, e200 = (ema.update(c.close) for ema in self.emas)
         adx = self.adx.update(c)
         if e20 is None:
             return
-        fresh = len(self.touched) == 5 and not any(self.touched)
-        self.touched.append(c.low <= e20 <= c.high)
-        if e50 is None or e200 is None or adx is None or adx < 25 or not fresh:
+        whole = len(self.reached) == 5
+        above = whole and not any(down for down, _ in self.reached)
+        below = whole and not any(up for _, up in self.reached)
+        self.reached.append((c.low <= e20, c.high >= e20))
+        if e50 is None or e200 is None or adx is None or adx < 25:
             return
-        if e20 > e50 > e200 and c.low <= e20 < c.close and c.close > c.open:
+        if e20 > e50 > e200 and above and c.low <= e20 < c.close and c.close > c.open:
             yield self.enter(LONG)
-        elif e20 < e50 < e200 and c.high >= e20 > c.close and c.close < c.open:
+        elif (
+            e20 < e50 < e200 and below and c.high >= e20 > c.close and c.close < c.open
+        ):
             yield self.enter(SHORT)
 
 
@@ -804,21 +809,28 @@ class F2(OneCoin):
     def funding(self, at: int, rate: Decimal) -> None:
         self.rates.add(at, rate)
 
+    def conditions(self, now: int) -> tuple[int, bool]:
+        """The side of the 28-day return, and whether the funding condition of that
+        side holds. No side when an input is missing."""
+        change, mean = self.closes.change(now), self.rates.mean(now)
+        if not change or mean is None:
+            return 0, False
+        if change > 0:
+            return LONG, mean <= 0
+        return SHORT, mean >= D("0.0003")
+
+    def decide(self, now: int) -> int:
+        """The side to enter now, or 0."""
+        if self.closes.change(now) is None or self.rates.mean(now) is None:
+            return 0  # nothing is said, and what held before is kept
+        side, funded = self.conditions(now)
+        before, self.holds = self.holds, side if funded else 0
+        return self.holds if self.holds != before else 0
+
     def candle(self, c: Candle) -> Iterable[Say]:
         self.closes.add(c)
-        if not at_hour(c.close_ms, 14):
-            return
-        change, mean = self.closes.change(c.close_ms), self.rates.mean(c.close_ms)
-        if change is None or mean is None:
-            return
-        side = 0
-        if change > 0 and mean <= 0:
-            side = LONG
-        elif change < 0 and mean >= D("0.0003"):
-            side = SHORT
-        if side and side != self.holds:
+        if at_hour(c.close_ms, 14) and (side := self.decide(c.close_ms)):
             yield self.enter(side)
-        self.holds = side
 
 
 class HourlyCloses(Groups):

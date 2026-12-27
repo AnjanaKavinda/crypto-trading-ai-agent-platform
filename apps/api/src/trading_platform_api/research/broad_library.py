@@ -171,6 +171,10 @@ class OwnExit:
     own_stop: bool
     candles: int | None = None
     at_default: bool = False
+    stop_hours: int | None = None  # the standard stop for this hold, not the default's
+    is_default: bool = (
+        False  # a rare unit uses this column (D8, issuecomment-8121600598)
+    )
 
 
 @dataclass(frozen=True)

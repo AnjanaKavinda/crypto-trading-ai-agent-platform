@@ -47,6 +47,26 @@ TEXTS = {
         "issuecomment-8114013084",
         "df8b7ac1680275a39131b6234b08c497f8641e184bcb1e120327424303fb3c37",  # pragma: allowlist secret
     ),
+    "broad-signal-study-v1-addendum-2.md": (
+        "issuecomment-8119908102",
+        "934b0919fab3823c1de221f8bb1dbea3c2a136114e385c7a4b0090f53a55741c",  # pragma: allowlist secret
+    ),
+    "broad-signal-study-v1-addendum-2-approval.md": (
+        "issuecomment-8120765495",
+        "6a83963379b9b4e42641c3c61f8c4a8e6df36849424207b6d3fd309af2232f6d",  # pragma: allowlist secret
+    ),
+    "broad-signal-study-v1-final-hold.md": (
+        "issuecomment-8120727092",
+        "0c63359cf08da2d698a8553d806ce48a47057d3e56b8fb0a0aaea872f3ca1a75",  # pragma: allowlist secret
+    ),
+    "broad-signal-study-v1-readings-2.md": (
+        "issuecomment-8120727303",
+        "eec237b4f95b65f784ea03b8d6e384bdd2fd559e859f555dd8199ca25f6f77de",  # pragma: allowlist secret
+    ),
+    "broad-signal-study-v1-final-hold-approval.md": (
+        "issuecomment-8121600598",
+        "9c18394f215d5b4daf4eeb4c937edb9c5a617ef492eee6e4e04cdf548882515a",  # pragma: allowlist secret
+    ),
     "broad-signal-study-v1-data-approval.md": (
         "issuecomment-8113529896",
         "da14a77c6b57ebd6e9be3aeceba0031b2dfc0f4f97e5b8992c87a5642c3b7844",  # pragma: allowlist secret

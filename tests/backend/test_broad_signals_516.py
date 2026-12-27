@@ -18,6 +18,7 @@ from statistics import median
 from typing import Any
 
 import pytest
+from trading_platform_api.research import broad_counts, indicators
 from trading_platform_api.research import broad_data as bd
 from trading_platform_api.research import broad_files as bf
 from trading_platform_api.research import broad_library as bl
@@ -26,7 +27,6 @@ from trading_platform_api.research import broad_signals_2 as part2
 from trading_platform_api.research import broad_signals_3 as part3
 from trading_platform_api.research import broad_table as bt
 from trading_platform_api.research import broad_trades as tr
-from trading_platform_api.research import indicators
 from trading_platform_api.research import intraday_futures as if1
 from trading_platform_api.research.broad_approved import LIBRARY
 from trading_platform_api.research.broad_signals_2 import PART_2
@@ -184,6 +184,14 @@ def test_the_columns_of_a_signal() -> None:
         240,
     ]
     assert names("D1", bl.FIXED)[-1] == ("own exit", 240, 8)
+    # D8 and its control: the standard stop of one hour, and the column a rare one uses.
+    for code in ("D8", "D8c"):
+        bench = bt.Bench(tr.Tools(long()), REST[code], "15m", tr.Said())
+        own = bench.columns[-1]
+        assert (own.name, own.stop_hours, own.own_stop) == ("own exit", 1, False)
+        assert bench.default is own
+    bench = bt.Bench(tr.Tools(long()), REST["D4a"], "15m", tr.Said())
+    assert bench.default == tr.hold(8)
     # M1 and M2: their own stop, or else their default hold.
     m1 = [names("M1", t)[-1] for t in ("15m", "1h", "4h")]
     assert m1 == [("own exit", 4, 4), ("own exit", 4, 4), ("own exit", 8, 8)]
@@ -722,12 +730,19 @@ def b4(s: Sheet, t: int) -> int:
 def p2(s: Sheet, t: int) -> int:
     a, b, c200 = s.ema(20), s.ema(50), s.ema(200)
     c = s.bars[t]
-    touched = any(s.bars[k].low <= a[k] <= s.bars[k].high for k in range(t - 5, t))
-    if touched or s.adx[t] < 25:
+    if s.adx[t] < 25:
         return 0
-    if a[t] > b[t] > c200[t] and c.low <= a[t] < c.close and c.close > c.open:
+    before = range(t - 5, t)
+    clear = all(s.bars[k].low > a[k] for k in before)
+    if clear and a[t] > b[t] > c200[t] and c.low <= a[t] < c.close and c.close > c.open:
         return 1
-    if a[t] < b[t] < c200[t] and c.high >= a[t] > c.close and c.close < c.open:
+    clear = all(s.bars[k].high < a[k] for k in before)
+    if (
+        clear
+        and a[t] < b[t] < c200[t]
+        and c.high >= a[t] > c.close
+        and c.close < c.open
+    ):
         return -1
     return 0
 
@@ -1237,6 +1252,35 @@ def test_f2_trend_with_funding() -> None:
                 wanted.add((now, coin, side))
             last = side
     assert entries(heard("F2", bl.FIXED, "long")) == wanted and len(wanted) > 30
+
+
+def test_the_count_for_f2_has_no_outcome_and_is_right() -> None:
+    m, wanted = long(), {}
+    for coin in COINS:
+        close, rates = closes(m, coin), dict(m.coins[coin].funding)
+        pairs = {"buys": [0, 0], "sells": [0, 0]}
+        for now in at(14)[28:]:
+            change = close[now] / close[now - 28 * DAY] - 1
+            mean = sum(rates[now - h * HOUR] for h in (6, 14, 22)) / 3
+            if not change:
+                continue
+            side = "buys" if change > 0 else "sells"
+            pairs[side][0] += 1
+            pairs[side][1] += mean <= 0 if change > 0 else mean >= D("0.0003")
+        wanted[coin] = pairs
+    found = broad_counts.count(m)
+    assert found["coins"] == wanted
+    total = found["total"]
+    assert total["buys"][0] > total["buys"][1] > 0
+    text = broad_counts.to_markdown({**found, "code_commit": "c" * 40}, "d")
+    assert f"{total['sells'][1]:,}" in text and "No outcome" in text
+    half = {
+        "coins": {},
+        "total": {"buys": [10, 5], "sells": [10, 6]},
+        "code_commit": "",
+    }
+    text = broad_counts.to_markdown(half, "d")
+    assert "buys: 50.0%, not above half" in text and "sells: 60.0%, ABOVE half" in text
 
 
 @pytest.mark.parametrize("timeframe", ["1h", "4h"])

@@ -315,6 +315,8 @@ class M7(Groups):
         ]
 
 
+# In at 08:15, out at 09:15: the standard stop of a one-hour hold.
+ONE_HOUR = OwnExit(own_stop=False, stop_hours=1, is_default=True)
 DRIVE_WARM_UP = {OWN: 2, "1d": 15}
 
 ADDENDUM_1: tuple[Signal, ...] = (
@@ -427,7 +429,7 @@ ADDENDUM_1: tuple[Signal, ...] = (
         "BTC options expiry, Fridays 08:00 UTC",
         ("15m",),
         D8,
-        own_exit=OwnExit(own_stop=False),
+        own_exit=ONE_HOUR,
         coin=BTC,
         warm_up={OWN: 2},
         part=3,
@@ -437,7 +439,7 @@ ADDENDUM_1: tuple[Signal, ...] = (
         "The same on Thursdays",
         ("15m",),
         D8c,
-        own_exit=OwnExit(own_stop=False),
+        own_exit=ONE_HOUR,
         coin=BTC,
         control=True,
         seen="Control for D8",

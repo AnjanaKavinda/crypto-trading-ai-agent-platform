@@ -32,9 +32,11 @@ from trading_platform_api.research.broad_extra import (
 from trading_platform_api.research.broad_files import REPORT as FILES_REPORT
 from trading_platform_api.research.broad_files import STUDY, stamp
 from trading_platform_api.research.broad_library import TIMEFRAMES, Signal
+from trading_platform_api.research.broad_market import ANY_TIME, Baseline
 from trading_platform_api.research.broad_table import (
     Bench,
     Unit,
+    any_time_rows,
     compact,
     luck_line,
     market_types,
@@ -114,13 +116,24 @@ READINGS = (
     " and M2 compare the coins whose files have begun, M3 those with 30 whole days.",
     "The uncertainty of the score is the standard error under the stationary block"
     " bootstrap with a mean block of 10 days, reckoned exactly, not drawn.",
+    "Above the market: the result before costs less the coin's mean 1h move, open to"
+    " close, in each hour's own calendar year, on the trade's side, times the hours"
+    " open; for a hedged trade half the coin's less half BTC's. No funding in it. A trade"
+    " ended by a stop or a target is open to the end of that 15m candle.",
+    "X0 is shown long and short, not both together, and is left out of the luck line.",
     "For the pick, later: best hold means the highest score on trades that ended before"
     " the test year, and the own exit is one of the choices. A rare unit needs above"
     " zero in 3 of 5 years in place of every test year; the other conditions stay. Not"
     " tradable by hand: its owner's-hours trades sum to zero or less.",
+    "The final hold is chosen after the pick, on all trades that ended before 2025, among"
+    " the holds whose trades keep to the cost cap in half the cases or more. The largest"
+    " fall is that of the stitched unit on 2022-2024, at 1.5x costs, open trades valued"
+    " at each day's end.",
 )
 
-# The same for part 2 and addendum 1. Not confirmed yet.
+# The same for part 2 and the addenda. Confirmed in issuecomment-8120727303, P2 and D8
+# corrected there; D8, the final hold and the one market measure are approved by the
+# owner in issuecomment-8121600598.
 READINGS_2 = (
     "M4 and M5 are not hedged pairs (confirmed, issuecomment-8114727313): two coins"
     " long, two short, each a trade of its own. M4 is ranked on the 1h close at Monday"
@@ -128,7 +141,7 @@ READINGS_2 = (
     "Long trend: the trade runs until the signal's own exit, at most 90 days, with the"
     " standard stop of 10 days; the row's own stop is not used. No trade is opened that"
     " cannot run its whole hold before 2025, so this column takes no entry after"
-    " 2024-10-02.",
+    " 2024-10-02: its 2024 holds entries of nine months only.",
     "Moves through a line: from at or on it to beyond it (T2, T3, T5, P3). An own exit"
     " at a line is met by every close beyond it (T5: 50; T2: zero, or on it).",
     "T4: the closes of the higher timeframes' last finished candles make their EMA50;"
@@ -137,7 +150,9 @@ READINGS_2 = (
     " rule holds then, and after that when it begins to hold.",
     "B2: the 20th percentile of 120 widths is the 24th smallest. The band is reckoned"
     " with the candle itself. B4: a range equal to the smallest of the seven counts.",
-    "P2: a candle touched EMA20 if EMA20 lay between its low and its high.",
+    "P2: a candle touched EMA20 if its low was at or below it (for a short: its high at"
+    " or above it). The five candles before must have stayed clear of it (corrected,"
+    " issuecomment-8120727303).",
     "R6: the highest volume of 20 days, the day itself among them. U2: the highest"
     " close of 20 candles, the candle itself among them; an equal one counts.",
     "L1 and L3 give one signal a side in each day or week. L4 follows every break for"
@@ -148,8 +163,9 @@ READINGS_2 = (
     " needs the same hour on all 20 days before, weekends too; the first close outside"
     " the range decides, also when it comes 15 minutes before the 12 hours end.",
     "Weekdays are Monday to Friday in the city's time. Holidays are not left out.",
-    "D8: the one hour runs from the entry at 08:15 to 09:15 UTC. Its own exit has the"
-    " standard stop of its default hold, 8 hours.",
+    "D8 and its control D8c: the one hour runs from the entry at 08:15 to 09:15 UTC,"
+    " with the standard stop of a 1-hour hold. As a rare unit it uses that column"
+    " (issuecomment-8121600598).",
     "U5: a share needs volume in both candles. U5c: a spot share of exactly 0.50 is"
     " neither side.",
     "M7: equal values share the mean of their places; equal averages go by name, as in"
@@ -200,9 +216,17 @@ def run(
     signals = [signal for signal in signals if signal.code not in unavailable]
     tools, types = Tools(market, minimums), market_types(market)
     coincide: dict[str, str | None] = {}
+    baseline = Baseline(market)
     rows: list[dict[str, Any]] = []
     daily_series: list[Sequence[int]] = []
     units: list[Unit] = []
+    started = time.monotonic()
+    for row, _ in any_time_rows(tools, baseline, types):
+        if splits is not None:
+            splits.add(row)
+            del row["by"]
+        rows.append(row)  # not in the luck line: it is no try of the library
+    say(f"X0 {ANY_TIME}: {time.monotonic() - started:.0f} s")
     for timeframe in TIMEFRAMES:
         for group in _groups_of(signals, timeframe):
             bases = {signal.related_to for signal in group} - {s.code for s in group}
@@ -215,7 +239,7 @@ def run(
                     coincide[name] = _coincide(heard[signal.code], base)
             for signal in group:
                 started = time.monotonic()
-                bench = Bench(tools, signal, timeframe, heard[signal.code])
+                bench = Bench(tools, signal, timeframe, heard[signal.code], baseline)
                 for row, days in bench.rows(types):
                     if splits is not None:
                         splits.add(row)
@@ -283,6 +307,7 @@ COLUMNS = (
     "hours",
     "comparison",
     "control",
+    "remark",
     "signals",
     "trades",
     "days_with_a_signal",
@@ -290,6 +315,7 @@ COLUMNS = (
     "average_win",
     "average_loss",
     "before_costs",
+    "above_the_market",
     "after_costs_1x",
     "after_costs_1_5x",
     "drawdown_1x",
@@ -324,7 +350,7 @@ class SplitTable:
         self.out.write(data)
 
     def add(self, row: Mapping[str, Any]) -> None:
-        same = {name: row[name] for name in COLUMNS[:8]}
+        same = {name: row[name] for name in COLUMNS[:9]}
         self._put({"by": name} | same | one for name, one in row["by"].items())
 
 
@@ -362,11 +388,32 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             picked = "**yes**" if one["picked"] else "no"
             if one["picked"] and one["by_hand"] != "yes":
                 picked += f", {one['by_hand']}"
+            for mark in (one["market_mark"], one["fall_mark"]):
+                if one["picked"] and mark:
+                    picked += f", {mark}"
+            if one["remark"]:
+                holds += f" ({one['remark']})"
+            if one["picked"] and one["market_mark"]:
+                picked += f", {one['market_mark']}"
+            if one["remark"]:
+                holds += f" ({one['remark']})"
             lines.append(
                 f"| {one['signal']} | {one['timeframe']} | {one['score'] or '-'} | "
                 f"{'yes' if one['rare'] else 'no'} | {holds} | {one['trades']:,} | "
                 f"{picked} | {'; '.join(one['why_not']) or '-'} |"
             )
+        lines.append("")
+        for one in report["pick"]:
+            if not one["picked"] or not one["final_hold"]:
+                continue
+            final = one["final_hold"]
+            years = final["for_information"]["by_year"].items()
+            lines += [
+                f"- {one['signal']} {one['timeframe']}: final hold **{final['hold']}**."
+                " For information, not a test: "
+                + ", ".join(f"{y} {v}" for y, v in years)
+                + f", score {final['for_information']['score_2022_2024']}."
+            ]
         lines.append("")
     if report["unavailable"]:
         lines += ["**UNAVAILABLE,** and not in the table:", ""]
@@ -384,6 +431,9 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             if rules
             else "not known, no rules"
         ),
+        "",
+        "**Long trend:** no entry after 2024-10-02, so its 2024 holds nine months of"
+        " entries only.",
         "",
     ]
     coins = list(report["data_from"])

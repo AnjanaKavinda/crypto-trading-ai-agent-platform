@@ -12,7 +12,6 @@ from array import array
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from decimal import Decimal, localcontext
 from functools import cache, cached_property
 from itertools import accumulate
@@ -20,18 +19,29 @@ from operator import itemgetter
 from typing import Any
 
 from trading_platform_api.research.broad_data import DAY_MS, STEP, Market
-from trading_platform_api.research.broad_files import DESIGN_COINS, SCREEN_END, ms
+from trading_platform_api.research.broad_files import (
+    DESIGN_COINS,
+    SCREEN_END,
+    ms,
+    stamp,
+)
 from trading_platform_api.research.broad_library import (
     HOLDS,
     LONG,
     LONG_TREND,
     LONG_TREND_STOP,
     SHORT,
-    Enter,
     Signal,
     clock,
 )
-from trading_platform_api.research.broad_times import session
+from trading_platform_api.research.broad_market import (
+    ANY_TIME,
+    X0,
+    X0_HOLDS,
+    AnyTime,
+    Baseline,
+)
+from trading_platform_api.research.broad_times import session, year
 from trading_platform_api.research.broad_trades import (
     ENTRY_DELAY,
     SCREEN_START,
@@ -43,6 +53,7 @@ from trading_platform_api.research.broad_trades import (
     cell,
     check_book,
     hold,
+    in_owner_hours,
     make_trade,
 )
 from trading_platform_api.research.futures_data import HOUR_MS
@@ -57,17 +68,9 @@ TEST_YEARS = (2022, 2023, 2024)
 MIN_SCORE, MIN_COINS, MIN_SIGNAL_DAYS = D("2.0"), 4, 20
 RARE_BELOW, RARE_YEARS = 60, 3
 MAX_CORRELATION, MOST_PICKS = D("0.7"), 3
+LARGE_FALL = D("0.25")
 SIDES = {"long": LONG, "short": SHORT, "both": None}
 ONE, ZERO = D(1), D(0)
-
-
-@cache
-def _year(day: int) -> int:
-    return datetime.fromtimestamp(day * 86_400, UTC).year
-
-
-def year(at: int) -> int:
-    return _year(at // DAY_MS)
 
 
 def day_of(day: str) -> int:
@@ -266,13 +269,13 @@ def drawdown(trades: Iterable[Trade], stress: Decimal, places: int = 7) -> Decim
 
 
 def measures(
-    trades: Sequence[Trade], signal_times: Sequence[int], places: int = 7
+    trades: Sequence[Trade], signals: int, signal_days: int, places: int = 7
 ) -> dict[str, Any]:
     """The figures of section 4 for one set of trades."""
     found: dict[str, Any] = {
-        "signals": len(signal_times),
+        "signals": signals,
         "trades": len(trades),
-        "days_with_a_signal": len({now // DAY_MS for now in signal_times}),
+        "days_with_a_signal": signal_days,
     }
     if not trades:
         return found
@@ -287,6 +290,9 @@ def measures(
         "average_win": _show(sum(wins, D(0)) / len(wins)) if wins else None,
         "average_loss": _show(sum(losses, D(0)) / len(losses)) if losses else None,
         "before_costs": _show(sum((t.gross for t in trades), D(0)) / places),
+        "above_the_market": _show(
+            sum((t.gross - t.market for t in trades), D(0)) / places
+        ),
         "after_costs_1x": _show(sum(nets, D(0)) / places),
         "after_costs_1_5x": _show(sum((t.net_stress for t in trades), D(0)) / places),
         "drawdown_1x": _show(drawdown(trades, ONE, places)),
@@ -318,27 +324,105 @@ def _groups(
     )
 
 
+Where = Callable[[str, int], tuple[str, ...]]
+Heard = dict[str, tuple[int, int]]  # group -> signals, days with a signal
+WHOLE = "all"
+
+
+def count_signals(signals: Iterable[tuple[int, str]], where: Where) -> Heard:
+    """How many signals, and on how many days: in all and in every group."""
+    count: dict[str, int] = {WHOLE: 0}
+    days: dict[str, set[int]] = defaultdict(set)
+    for now, coin in signals:
+        for key in (WHOLE, *where(coin, now)):
+            count[key] = count.get(key, 0) + 1
+            days[key].add(now // DAY_MS)
+    return {key: (number, len(days[key])) for key, number in count.items()}
+
+
 def splits(
-    trades: Sequence[Trade],
-    signals: Sequence[tuple[int, Enter]],
-    where: Callable[[str, int], tuple[str, ...]],
-    places: int = 7,
+    trades: Sequence[Trade], heard: Heard, where: Where, places: int = 7
 ) -> dict[str, dict[str, Any]]:
     by_trade: dict[str, list[Trade]] = defaultdict(list)
-    by_signal: dict[str, list[int]] = defaultdict(list)
     for trade in trades:
         for key in where(trade.coin, trade.now):
             by_trade[key].append(trade)
-    for now, enter in signals:
-        for key in where(enter.coin, now):
-            by_signal[key].append(now)
     found = {}
-    for key in sorted(by_signal):
-        found[key] = measures(by_trade.get(key, []), by_signal[key], places)
+    for key in sorted(set(heard) - {WHOLE}):
+        found[key] = measures(by_trade.get(key, []), *heard[key], places)
         if key.startswith("session "):
             few = found[key]["days_with_a_signal"] < MIN_SIGNAL_DAYS
             found[key]["mark"] = "too few to judge" if few else ""
     return found
+
+
+def table_row(
+    names: Mapping[str, Any],
+    trades: Sequence[Trade],
+    heard: Heard,
+    not_traded: Mapping[str, int],
+    where: Where,
+    places: int,
+) -> tuple[dict[str, Any], list[Decimal]]:
+    check_book(trades, places)
+    days = series(daily(trades, places), FIRST_DAY, END_DAY)
+    row = {
+        **names,
+        **measures(trades, *heard[WHOLE], places),
+        "score_1_5x": _show(score(days), 3),
+        "not_traded": dict(not_traded),
+        "by": splits(trades, heard, where, places),
+    }
+    return row, days
+
+
+def any_time_rows(
+    tools: Tools, baseline: Baseline, types: Mapping[int, tuple[str, str]]
+) -> Iterator[tuple[dict[str, Any], list[Decimal]]]:
+    """X0's rows. A long and a short at every close make no third row together."""
+    x0 = AnyTime(tools)
+
+    def where(coin: str, now: int) -> tuple[str, ...]:
+        return _groups(coin, now, types)
+
+    for owner_hours in (False, True):
+        closes = (
+            (now, coin)
+            for coin in tools.market.coins
+            for now in x0.closes(coin)
+            if not owner_hours or in_owner_hours(now)
+        )
+        heard = count_signals(closes, where)
+        for hours in X0_HOLDS:
+            for stopped in (True, False):
+                for name in ("long", "short"):
+                    side = SIDES[name] or LONG
+                    trades: list[Trade] = []
+                    not_traded: dict[str, int] = defaultdict(int)
+                    for made in x0.trades(
+                        side, hours, stopped=stopped, owner_hours=owner_hours
+                    ):
+                        if isinstance(made, str):
+                            not_traded[made] += 1
+                            continue
+                        object.__setattr__(made, "market", baseline.of(made))
+                        trades.append(made)
+                    left = heard[WHOLE][0] - len(trades) - sum(not_traded.values())
+                    not_traded["a trade was open"] = left
+                    names = {
+                        "signal": X0.code,
+                        "timeframe": ANY_TIME,
+                        "side": name,
+                        "hold": f"{hours}h",
+                        "stop": "with stop" if stopped else "time exit alone",
+                        "hours": "owner's hours" if owner_hours else "all",
+                        "comparison": False,
+                        "control": True,
+                        "remark": "",
+                    }
+                    yield table_row(
+                        names, trades, heard, not_traded, where, tools.slots
+                    )
 
 
 # ---- one signal on one timeframe -------------------------------------------------------
@@ -347,7 +431,15 @@ def splits(
 class Bench:
     """All trades of one signal on one timeframe, each reckoned once."""
 
-    def __init__(self, tools: Tools, signal: Signal, timeframe: str, said: Said):
+    def __init__(
+        self,
+        tools: Tools,
+        signal: Signal,
+        timeframe: str,
+        said: Said,
+        baseline: Baseline | None = None,
+    ) -> None:
+        self.baseline = baseline
         self.tools, self.signal, self.timeframe = tools, signal, timeframe
         self.said = said
         self.columns = [hold(hours) for hours in HOLDS[timeframe]]
@@ -359,11 +451,15 @@ class Bench:
             default = signal.default_hold(timeframe)
             if own.at_default:
                 longest = default
-            self.columns.append(Column(longest, default, True, own.own_stop))
+            stop_hours = own.stop_hours or default
+            self.columns.append(Column(longest, stop_hours, True, own.own_stop))
         if signal.long_trend:
             self.columns.append(
                 Column(LONG_TREND, LONG_TREND_STOP, own=True, long_trend=True)
             )
+        self.default = hold(signal.default_hold(timeframe))
+        if signal.own_exit and signal.own_exit.is_default:
+            self.default = next(column for column in self.columns if column.own)
         # Trades are kept for one way to end at a time, or the memory would grow.
         self.made: dict[tuple[int, Column, bool], Trade | str] = {}
 
@@ -372,7 +468,7 @@ class Bench:
             key = (place, column, stopped)
             if key not in self.made:
                 now, enter = self.said.enters[place]
-                self.made[key] = make_trade(
+                made = self.made[key] = make_trade(
                     self.tools,
                     now,
                     enter,
@@ -380,6 +476,9 @@ class Bench:
                     stopped=stopped,
                     leaves=self.said.leaves.get((enter.coin, enter.side), ()),
                 )
+                if self.baseline is not None and isinstance(made, Trade):
+                    value = self.baseline.of(made, enter.hedge)
+                    object.__setattr__(made, "market", value)
             return self.made[key]
 
         return make
@@ -393,36 +492,56 @@ class Bench:
         def where(coin: str, now: int) -> tuple[str, ...]:
             return _groups(coin, now, types)
 
+        heard = {
+            (side, owner_hours): count_signals(
+                (
+                    (now, enter.coin)
+                    for now, enter in self.said.enters
+                    if (side is None or enter.side == side)
+                    and (not owner_hours or in_owner_hours(now))
+                ),
+                where,
+            )
+            for side in SIDES.values()
+            for owner_hours in (False, True)
+        }
         for column in self.columns:
             for stopped in (True, False):
                 self.made.clear()
                 make = self.maker(column, stopped)
                 for side, wanted in SIDES.items():
                     for owner_hours in (False, True):
-                        trades, not_traded, signals = cell(
+                        trades, not_traded, _ = cell(
                             self.said, make, side=wanted, owner_hours=owner_hours
                         )
-                        places = self.tools.slots
-                        check_book(trades, places)
-                        days = series(daily(trades, places), FIRST_DAY, END_DAY)
-                        times = [now for now, _ in signals]
-                        yield (
-                            {
-                                "signal": self.signal.code,
-                                "timeframe": self.timeframe,
-                                "side": side,
-                                "hold": column.name,
-                                "stop": "with stop" if stopped else "time exit alone",
-                                "hours": "owner's hours" if owner_hours else "all",
-                                "comparison": self.timeframe in self.signal.comparison,
-                                "control": self.signal.control,
-                                **measures(trades, times, places),
-                                "score_1_5x": _show(score(days), 3),
-                                "not_traded": not_traded,
-                                "by": splits(trades, signals, where, places),
-                            },
-                            days,
+                        names = {
+                            "signal": self.signal.code,
+                            "timeframe": self.timeframe,
+                            "side": side,
+                            "hold": column.name,
+                            "stop": "with stop" if stopped else "time exit alone",
+                            "hours": "owner's hours" if owner_hours else "all",
+                            "comparison": self.timeframe in self.signal.comparison,
+                            "control": self.signal.control,
+                            "remark": remark(column),
+                        }
+                        yield table_row(
+                            names,
+                            trades,
+                            heard[wanted, owner_hours],
+                            not_traded,
+                            where,
+                            self.tools.slots,
                         )
+
+
+def remark(column: Column) -> str:
+    """A trade must be able to run its whole hold before 2025: for the long trend that
+    leaves nine months of 2024."""
+    if not column.long_trend:
+        return ""
+    last = SCREEN_END - column.hours * HOUR_MS - 1
+    return f"2024 holds entries to {stamp(last)[:10]} only"
 
 
 # ---- the pick (section 5) and rare units (section 7) -----------------------------------
@@ -442,6 +561,8 @@ class Unit:
     by_hand: bool | None  # None: no trade in the owner's hours
     control: bool = False
     coin: str | None = None  # bound to this coin
+    remark: str = ""
+    final: FinalHold | None = None
 
     @cached_property
     def days(self) -> dict[int, Decimal]:
@@ -457,6 +578,16 @@ class Unit:
         for trade in self.trades:
             found[year(trade.entry)] += trade.net_stress / 7
         return found
+
+    def largest_fall(self) -> Decimal:
+        """At 1.5x costs, on the three test years, in shares of the book."""
+        chosen = [t for t in self.trades if year(t.entry) in TEST_YEARS]
+        return drawdown(chosen, STRESS)
+
+    def above_the_market(self) -> Decimal:
+        """Before costs, over the three test years (addendum 2)."""
+        chosen = [t for t in self.trades if year(t.entry) in TEST_YEARS]
+        return sum((t.gross - t.market for t in chosen), D(0)) / 7
 
     def by_coin(self) -> dict[str, Decimal]:
         found = dict.fromkeys(DESIGN_COINS, D(0))
@@ -487,18 +618,55 @@ class Unit:
         return [name for name, failed in checks.items() if failed]
 
 
-def best_hold(bench: Bench, before: int) -> Column | None:
-    """The hold with the highest score on trades that ended before that year. The
-    first of the list wins a tie."""
-    best: tuple[Decimal, Column] | None = None
-    for column in bench.columns:
-        bench.made.clear()
-        trades, _, _ = cell(bench.said, bench.maker(column, True))
-        values = series(daily(trades), FIRST_DAY, day_of(f"{before}-01-01"))
-        found = score(values)
-        if found is not None and (best is None or found > best[0]):
-            best = (found, column)
-    return best[1] if best else None
+@dataclass(frozen=True)
+class FinalHold:
+    """The hold that a pick takes to the unseen test (issuecomment-8120727092). Its
+    own figures on the three test years are for information: it was chosen with those
+    years in view."""
+
+    name: str | None  # None: no hold keeps to the cost cap
+    by_year: Mapping[int, Decimal]
+    score: Decimal | None
+
+
+class Holds:
+    """Every hold of a unit on all its trades, each made once."""
+
+    def __init__(self, bench: Bench) -> None:
+        self.bench = bench
+        self.found: list[tuple[Column, dict[int, Decimal], bool]] = []
+        for column in bench.columns:
+            bench.made.clear()
+            trades, _, _ = cell(bench.said, bench.maker(column, True))
+            within = sum(trade.cost_share <= COST_CAP for trade in trades)
+            self.found.append((column, daily(trades), 2 * within >= len(trades)))
+
+    def best(self, before: int, *, within_cap: bool = False) -> Column | None:
+        """The highest score on trades that ended before that year. The first of the
+        list, the shorter one, wins a tie."""
+        best: tuple[Decimal, Column] | None = None
+        for column, days, within in self.found:
+            if within_cap and not within:
+                continue
+            found = score(series(days, FIRST_DAY, day_of(f"{before}-01-01")))
+            if found is not None and (best is None or found > best[0]):
+                best = (found, column)
+        return best[1] if best else None
+
+
+def final_hold(bench: Bench, column: Column | None) -> FinalHold:
+    if column is None:
+        return FinalHold(None, {}, None)
+    entered = [now + ENTRY_DELAY for now, _ in bench.said.enters]
+    chosen = [i for i, at in enumerate(entered) if year(at) in TEST_YEARS]
+    said = Said([bench.said.enters[i] for i in chosen], bench.said.leaves)
+    make = bench.maker(column, True)
+    trades, _, _ = cell(said, lambda place: make(chosen[place]))
+    by_year = dict.fromkeys(TEST_YEARS, D(0))
+    for trade in trades:
+        by_year[year(trade.entry)] += trade.net_stress / 7
+    days = series(daily(trades), day_of("2022-01-01"), END_DAY)
+    return FinalHold(column.name, by_year, score(days))
 
 
 def unit(bench: Bench) -> Unit:
@@ -511,13 +679,17 @@ def unit(bench: Bench) -> Unit:
         if year(at) in TEST_YEARS
     }
     rare = len(test_days) < RARE_BELOW
-    default = hold(signal.default_hold(timeframe))
+    default = bench.default
+    final: Column | None = default
     if rare:
         years = tuple(range(year(SCREEN_START), TEST_YEARS[-1] + 1))
         holds = dict.fromkeys(years, default)
     else:
         years = TEST_YEARS
-        holds = {y: best_hold(bench, y) or default for y in years}
+        every = Holds(bench)
+        holds = {y: every.best(y) or default for y in years}
+        # The unseen window is treated as the next test year.
+        final = every.best(TEST_YEARS[-1] + 1, within_cap=True)
 
     def make(place: int) -> Trade | str:
         return bench.maker(holds[year(entered[place])], True)(place)
@@ -540,6 +712,8 @@ def unit(bench: Bench) -> Unit:
         else None,
         control=signal.control,
         coin=signal.coin,
+        final=final_hold(bench, final),
+        remark="; ".join(sorted({remark(column) for column in holds.values()} - {""})),
     )
 
 
@@ -549,6 +723,19 @@ def correlation(one: Sequence[Decimal], two: Sequence[Decimal]) -> Decimal:
     both = sum((v * w for v, w in zip(x, y, strict=True)), D(0))
     size = (sum((v * v for v in x), D(0)) * sum((w * w for w in y), D(0))).sqrt()
     return both / size if size else D(0)
+
+
+def _final(one: Unit) -> dict[str, Any] | None:
+    """Shown for a pick alone: the choice comes after the pick and changes nothing."""
+    if one.final is None:
+        return None
+    return {
+        "hold": one.final.name or "none keeps to the cost cap: back to the owner",
+        "for_information": {
+            "by_year": {str(y): _show(v) for y, v in one.final.by_year.items()},
+            "score_2022_2024": _show(one.final.score, 3),
+        },
+    }
 
 
 def pick(units: Sequence[Unit]) -> tuple[list[Unit], list[dict[str, Any]]]:
@@ -589,6 +776,14 @@ def pick(units: Sequence[Unit]) -> tuple[list[Unit], list[dict[str, Any]]]:
                 "days_with_a_signal": one.signal_days,
                 "by_year": {str(y): _show(v) for y, v in one.by_year().items()},
                 "by_coin": {coin: _show(v) for coin, v in one.by_coin().items()},
+                "above_the_market": _show(one.above_the_market()),
+                "market_mark": ""
+                if one.above_the_market() > 0
+                else "no better than being in the market",
+                "largest_fall": _show(one.largest_fall()),
+                "fall_mark": "large fall" if one.largest_fall() > LARGE_FALL else "",
+                "final_hold": _final(one) if not reasons else None,
+                "remark": one.remark,
                 "by_hand": "no trades in the owner's hours"
                 if one.by_hand is None
                 else "yes"

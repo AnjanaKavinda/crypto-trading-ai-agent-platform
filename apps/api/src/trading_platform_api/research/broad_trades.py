@@ -181,6 +181,8 @@ class Trade:
     # Price result and funding at each day's end while it was open.
     marks: tuple[Decimal, ...]
     small: bool | None = None  # too small for a small account; None: not known
+    # What the market gave in its place (``broad_market``); set once, by ``Bench``.
+    market: Decimal = field(default=D(0), compare=False)
     # Asked for many times, so reckoned once.
     net_1x: Decimal = field(init=False)
     net_stress: Decimal = field(init=False)

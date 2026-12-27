@@ -15,6 +15,15 @@ MINUTE_MS = 60_000
 LONDON, NEW_YORK, TOKYO, UTC_TIME = "London", "New York", "Tokyo", "UTC"
 
 
+@cache
+def _year(day: int) -> int:
+    return datetime.fromtimestamp(day * 86_400, UTC).year
+
+
+def year(at: int) -> int:
+    return _year(at // DAY_MS)
+
+
 def _sunday(year: int, month: int, which: int) -> date:
     """The first, second, ... Sunday of a month; -1 is the last one."""
     if which > 0:
