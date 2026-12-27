@@ -96,6 +96,7 @@ from trading_platform_api.trade_outcome_api import (
     TradeOutcomeService,
     create_trade_outcome_router,
 )
+from trading_platform_api.vt_paper_record_api import create_vt_paper_record_router
 
 APP_TITLE = "Trading Platform API"
 APP_VERSION = "0.1.0"
@@ -410,6 +411,7 @@ def create_app(
     app.include_router(create_recorder_router())
     app.include_router(create_events_router())
     app.include_router(create_practice_signals_router())
+    app.include_router(create_vt_paper_record_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(

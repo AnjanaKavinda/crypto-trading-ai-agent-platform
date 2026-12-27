@@ -20,7 +20,7 @@ This module holds the protocol, the rules, the scores and the book replay.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -30,7 +30,7 @@ from trading_platform_api.research.carry_inputs import MarginSchedule
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.indicators import ema
 from trading_platform_api.research.report import StudyError
-from trading_platform_api.research.xs_trend import Bar, Book, Ledger, _Peek
+from trading_platform_api.research.xs_trend import Bar, Book, Ledger, Position, _Peek
 
 D = Decimal
 DAY_MS = 24 * HOUR_MS
@@ -366,6 +366,12 @@ class VtResult:
     ledger: Ledger
     coin_weeks: list[dict[str, Any]]
     max_drawdown_1h_mark: Decimal = D(0)
+    # vt-ema-paper-record-v1 (#516): the book just before the end close, for
+    # a record that reports open positions. Information only; no study
+    # figure reads these, and the rule and its digest are unchanged.
+    open_positions: dict[str, Position] = field(default_factory=dict)
+    last_closes: dict[str, Decimal] = field(default_factory=dict)
+    equity_before_close: Decimal | None = None
 
 
 def _is_monday(at: int) -> bool:
@@ -517,6 +523,8 @@ def run_set(
     missing = [s for s in book.positions if s not in last_close]
     if missing:
         raise StudyError(f"No close to end the set for {', '.join(missing)}.")
+    open_positions = {s: replace(pos) for s, pos in book.positions.items()}
+    equity_before_close = equity
     book.close_all(last_close, end_ms)
     daily.append((end_ms, book.cash))
     peak = max(peak, book.cash)
@@ -530,6 +538,9 @@ def run_set(
         ledger=book.ledger,
         coin_weeks=[w for w in coin_weeks if w["notional"]],
         max_drawdown_1h_mark=hourly_drawdown,
+        open_positions=open_positions,
+        last_closes=dict(last_close),
+        equity_before_close=equity_before_close,
     )
 
 

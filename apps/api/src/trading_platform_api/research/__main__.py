@@ -366,6 +366,20 @@ def _parser() -> argparse.ArgumentParser:
         help="Sourced XAUUSDT maintenance-margin file (carry-study format; "
         "owner-supplied values, owner-answer:xau-r1-tracker).",
     )
+    check.add_argument(
+        "--vt-record-data",
+        default=Path("research-data/vt-ema-paper-record"),
+        type=Path,
+        help="Folder for the vt-ema-paper-record-v1 files (um-futures/ inside; "
+        "the API reads it through its research-data mount).",
+    )
+    check.add_argument(
+        "--vt-margin-tiers",
+        default=Path("research-data/futures/if1-margin-tiers.json"),
+        type=Path,
+        help="The margin file F-VT used (if1-margin-tiers, carry-study format); "
+        "copied next to the record's files.",
+    )
 
     check.add_argument(
         "--recorder-dest",
@@ -1052,6 +1066,8 @@ def main(argv: list[str] | None = None) -> int:
             xau_margin_tiers=args.xau_margin_tiers,
             desk_futures=args.desk_futures_data,
             events_data=args.events_data,
+            vt_record_data=args.vt_record_data,
+            vt_margin_tiers=args.vt_margin_tiers,
             recorder_pull=recorder_pull,
             recorder_archive=(
                 None
