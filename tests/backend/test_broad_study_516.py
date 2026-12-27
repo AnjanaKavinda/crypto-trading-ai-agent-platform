@@ -6,7 +6,9 @@ are tested in ``test_broad_signals_516``.
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import random
 from collections.abc import Iterable, Sequence
@@ -1086,6 +1088,42 @@ def test_loading_reads_only_what_the_file_check_hashed(
         bd.load(tmp_path, files, sha)
 
 
+def test_the_whole_command_on_made_up_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(bf, "LATEST_START", bf.SCREEN_END)
+    monkeypatch.setattr(bs, "low_priority", lambda: "unchanged")
+    monkeypatch.setattr(
+        "trading_platform_api.research.provenance.code_commit", lambda _: "c" * 40
+    )
+    files, sha = saved(tmp_path, later=b"")
+
+    def run(name: str, *more: str) -> tuple[dict[str, Any], str]:
+        out = tmp_path / name
+        args = _parser().parse_args(
+            ["broad-study", "--data", str(tmp_path), "--files", str(files)]
+            + ["--files-sha256", sha, "--texts", str(TEXTS), "--out", str(out), *more]
+        )
+        assert bs.run_command(args) == 0, capsys.readouterr().err
+        for table, digest in json.loads((out / "broad-signal-report.json").read_text())[
+            "tables"
+        ].items():
+            assert hashlib.sha256((out / table).read_bytes()).hexdigest() == digest
+        assert not list(out.glob("*.part"))
+        report = json.loads((out / "broad-signal-report.json").read_text())
+        return report, (out / "broad-signal-report.md").read_text()
+
+    report, text = run("one")
+    assert set(report["signals"]) == {s.code for s in sig.LIBRARY if s.part == 1}
+    assert "SYNTHETIC" not in text and "**No pick.**" in text
+    assert "HEDGED TRADES" in text and "M4 and M5" not in text
+    report, text = run("all", "--parts", "all", "--run-approval", YES)
+    assert set(report["unavailable"]) == {"U3", "U5", "U5c"}
+    assert len(report["signals"]) == 56 and report["approvals"]["run"] == YES
+    assert "- U3: taker-buy volume: its download was not given" in text
+    assert "M4 and M5 are not hedged pairs" in text and report["pick"] is None
+
+
 def test_a_file_check_cannot_lead_to_a_check_coin(tmp_path: Path) -> None:
     files, _ = saved(tmp_path, later=b"")
     report = json.loads(files.read_bytes())
@@ -1136,7 +1174,9 @@ def test_the_run_keeps_every_row_and_part_1_names_no_pick(tmp_path: Path) -> Non
             part = [v for k, v in row["by"].items() if k.startswith(start)]
             assert sum(v["trades"] for v in part) == row["trades"]
             assert sum(v["signals"] for v in part) == row["signals"]
-    text = bs.write(tmp_path, m, [JUMPY, never], rows, beside, "c" * 40)
+    text = bs.write(
+        tmp_path, m, [JUMPY, never], rows, beside, "c" * 40, splits_sha256="s" * 64
+    )
     assert "SYNTHETIC DATA" in text and "**No pick.**" in text
     assert "| *files begin* | 2022-03-01 00:00 |" in text
     assert beside["counts_from"]["X1 15m"]["BTCUSDT"] == "2022-03-01 15:00"
@@ -1144,8 +1184,19 @@ def test_the_run_keeps_every_row_and_part_1_names_no_pick(tmp_path: Path) -> Non
     assert hashlib.sha256(table).hexdigest() in text
     assert table.count(b"\n") == len(rows) + 1
     # The same data give the same bytes.
-    again, _ = bs.run(m, [JUMPY, never])
-    assert bs.table_files(again)["broad-signal-table.csv"] == table
+    out = io.BytesIO()
+    splits = bs.SplitTable(out)
+    again, _ = bs.run(m, [JUMPY, never], splits=splits)
+    assert bs.table_file(again) == table
+    # The splits go straight to the file and do not stay in memory.
+    assert not any("by" in row for row in again)
+    lines = list(csv.DictReader(io.StringIO(out.getvalue().decode())))
+    assert len(lines) == sum(len(row["by"]) for row in rows)
+    assert hashlib.sha256(out.getvalue()).hexdigest() == splits.sha.hexdigest()
+    first = next(row for row in rows if row["by"])
+    name, figures = next(iter(first["by"].items()))
+    assert (lines[0]["by"], lines[0]["hold"]) == (name, first["hold"])
+    assert lines[0]["after_costs_1x"] == (figures.get("after_costs_1x") or "")
 
 
 def test_the_pick_is_asked_for_and_covers_all_parts() -> None:
@@ -1174,7 +1225,9 @@ def test_a_signal_without_its_data_is_unavailable_and_stops_nothing(
         "X4": "taker-buy volume: its download was not given;"
         " spot candles: not in this market"
     }
-    text = bs.write(tmp_path, m, [JUMPY, needy], rows, beside, "c" * 40)
+    text = bs.write(
+        tmp_path, m, [JUMPY, needy], rows, beside, "c" * 40, splits_sha256="s" * 64
+    )
     assert "UNAVAILABLE" in text and "- X4: taker-buy" in text
     m = replace(m, has=frozenset({bd.TAKER, bd.SPOT}), missing={})
     assert {row["signal"] for row in bs.run(m, [needy])[0]} == {"X4"}

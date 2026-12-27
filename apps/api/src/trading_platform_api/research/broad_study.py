@@ -12,11 +12,12 @@ import csv
 import hashlib
 import io
 import json
+import os
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from trading_platform_api.research import broad_approved as library
 from trading_platform_api.research.broad_data import Market
@@ -178,8 +179,11 @@ def run(
     pick_approval: str | None = None,
     with_pick: bool = False,
     minimums: Mapping[str, Minimums] | None = None,
+    splits: SplitTable | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """The whole table, and the figures beside it."""
+    """The whole table, and the figures beside it. With ``splits`` each row's split by
+    coin, year, market type and session goes there at once instead of staying in
+    memory."""
     library.require_for(market, signals, texts, run_approval, pick_approval, with_pick)
     codes = [signal.code for signal in signals]
     if len(set(codes)) != len(codes):
@@ -212,6 +216,9 @@ def run(
             started = time.monotonic()
             bench = Bench(tools, signal, timeframe, heard.pop(signal.code))
             for row, days in bench.rows(types):
+                if splits is not None:
+                    splits.add(row)
+                    del row["by"]
                 rows.append(row)
                 daily_series.append(compact(days))
             if with_pick:
@@ -285,24 +292,38 @@ COLUMNS = (
 )
 
 
-def table_files(rows: Sequence[Mapping[str, Any]]) -> dict[str, bytes]:
-    """The rows alone, and each row again by coin, year, market type and session."""
-    main, split = io.StringIO(newline=""), io.StringIO(newline="")
-    one = csv.DictWriter(main, COLUMNS, extrasaction="ignore", lineterminator="\n")
-    two = csv.DictWriter(
-        split, ("by", "mark", *COLUMNS[:-1]), extrasaction="ignore", lineterminator="\n"
-    )
-    one.writeheader()
-    two.writeheader()
-    for row in rows:
-        one.writerow(row)
+class SplitTable:
+    """Each row again by coin, year, market type and session, written as it comes."""
+
+    NAME = f"{TABLE}-by-coin-year-market-session.csv"
+
+    def __init__(self, out: IO[bytes]) -> None:
+        self.out, self.sha = out, hashlib.sha256()
+        self._put([dict(zip(self.FIELDS, self.FIELDS, strict=True))])
+
+    FIELDS = ("by", "mark", *COLUMNS[:-1])
+
+    def _put(self, lines: Iterable[Mapping[str, Any]]) -> None:
+        text = io.StringIO(newline="")
+        table = csv.DictWriter(
+            text, self.FIELDS, extrasaction="ignore", lineterminator="\n"
+        )
+        table.writerows(lines)
+        data = text.getvalue().encode()
+        self.sha.update(data)
+        self.out.write(data)
+
+    def add(self, row: Mapping[str, Any]) -> None:
         same = {name: row[name] for name in COLUMNS[:8]}
-        for name, figures in row["by"].items():
-            two.writerow({"by": name} | same | figures)
-    return {
-        f"{TABLE}.csv": main.getvalue().encode(),
-        f"{TABLE}-by-coin-year-market-session.csv": split.getvalue().encode(),
-    }
+        self._put({"by": name} | same | one for name, one in row["by"].items())
+
+
+def table_file(rows: Sequence[Mapping[str, Any]]) -> bytes:
+    text = io.StringIO(newline="")
+    table = csv.DictWriter(text, COLUMNS, extrasaction="ignore", lineterminator="\n")
+    table.writeheader()
+    table.writerows(rows)
+    return text.getvalue().encode()
 
 
 def to_markdown(report: Mapping[str, Any], digest: str) -> str:
@@ -400,12 +421,12 @@ def write(
     minimums_read_on: str | None = None,
     approvals: Mapping[str, str | None] | None = None,
     extra: Mapping[str, Any] | None = None,
+    splits_sha256: str,
 ) -> str:
-    """The tables, then the report that names their hashes."""
-    tables = table_files(rows)
+    """The table, then the report that names its hash and that of the splits."""
+    table = table_file(rows)
     out.mkdir(parents=True, exist_ok=True)
-    for name, data in tables.items():
-        (out / name).write_bytes(data)
+    (out / f"{TABLE}.csv").write_bytes(table)
     report = {
         "study": STUDY,
         "label": "SYNTHETIC DATA: no result about any market"
@@ -430,7 +451,10 @@ def write(
         "minimums_read_on": minimums_read_on,
         "extra_data": dict(extra or {}),
         "files": dict(market.files),
-        "tables": {name: hashlib.sha256(b).hexdigest() for name, b in tables.items()},
+        "tables": {
+            f"{TABLE}.csv": hashlib.sha256(table).hexdigest(),
+            SplitTable.NAME: splits_sha256,
+        },
         "readings": READINGS
         + (READINGS_2 if any(signal.part > 1 for signal in signals) else ()),
         "not_traded": [
@@ -505,16 +529,22 @@ def run_command(args: Any) -> int:
         def say(text: str) -> None:
             print(text, flush=True)
 
-        rows, beside = run(
-            market,
-            signals,
-            args.texts,
-            say,
-            run_approval=args.run_approval,
-            pick_approval=args.pick_approval,
-            with_pick=args.pick_approval is not None,
-            minimums=rules,
-        )
+        args.out.mkdir(parents=True, exist_ok=True)
+        part = args.out / f"{SplitTable.NAME}.part"
+        with part.open("wb") as handle:
+            splits = SplitTable(handle)
+            rows, beside = run(
+                market,
+                signals,
+                args.texts,
+                say,
+                run_approval=args.run_approval,
+                pick_approval=args.pick_approval,
+                with_pick=args.pick_approval is not None,
+                minimums=rules,
+                splits=splits,
+            )
+        os.replace(part, args.out / SplitTable.NAME)
         write(
             args.out,
             market,
@@ -525,6 +555,7 @@ def run_command(args: Any) -> int:
             minimums_read_on=read_on,
             approvals={"run": args.run_approval, "pick": args.pick_approval},
             extra=extra,
+            splits_sha256=splits.sha.hexdigest(),
         )
         sys.stdout.write(
             f"{len(rows):,} rows in {time.monotonic() - started:.0f} s. Wrote"
