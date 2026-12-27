@@ -322,6 +322,9 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
         "xau_margin_tiers": Path("docs/research/data/xau-margin-tiers.json"),
         "desk_futures": Path("research-data/futures"),
         "events_data": Path("research-data/events"),  # #516 event reactions
+        # vt-ema-paper-record-v1 (#516): its folder and F-VT's margin file.
+        "vt_record_data": Path("research-data/vt-ema-paper-record"),
+        "vt_margin_tiers": Path("research-data/futures/if1-margin-tiers.json"),
         "recorder_pull": None,  # #699: runs only when RECORDER_SSH_* are configured
         "recorder_archive": None,  # also needs RECORDER_RAW_ARCHIVE_DIR
     }
