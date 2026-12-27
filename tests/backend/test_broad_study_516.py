@@ -1026,6 +1026,7 @@ def test_the_command_refuses_before_it_opens_a_file(
     assert "NEEDS_A_YES" in refusal("--parts", "all", "--run-approval", "yes")
     assert "NEEDS_A_YES: the pick" in refusal("--pick-approval", "yes")
     assert "PICK_TOO_EARLY" in refusal("--pick-approval", YES)
+    assert "NEEDS_ALL_PARTS" in refusal("--books-only")
 
 
 def saved(folder: Path, *, later: bytes) -> tuple[Path, str]:
@@ -1120,7 +1121,11 @@ def test_the_whole_command_on_made_up_files(
     assert "SYNTHETIC" not in text and "**No pick.**" in text
     assert "HEDGED TRADES" in text and "M4 and M5" not in text
     report, text = run("all", "--parts", "all", "--run-approval", YES)
-    assert set(report["unavailable"]) == {"U3", "U5", "U5c"}
+    assert set(report["unavailable"]) == {
+        *("U3", "U5", "U5c"),
+        *("BOOK U 15m", "BOOK U 1h", "BOOK U 4h"),  # U3 or U5 is a member
+    }
+    assert report["books"] == 28 and report["book_ranking"] is None
     assert len(report["signals"]) == 56 and report["approvals"]["run"] == YES
     assert "- U3: taker-buy volume: its download was not given" in text
     assert "M4 and M5 are not hedged pairs" in text and report["pick"] is None
@@ -1530,6 +1535,21 @@ def test_the_final_hold_is_chosen_on_all_years_within_the_cost_cap() -> None:
     assert set(found.final.by_year) == {2022, 2023, 2024}
     without = replace(found, final=None)
     assert found.not_pickable() == without.not_pickable()
+
+
+def test_the_units_final_hold_obeys_the_cost_cap() -> None:
+    """Four hours score best in every year, but their costs are over the cap."""
+    s = signal(Weekly, timeframes=("1h",))
+    candles = trending("2020-06-20", "2024-12-20", 4)
+    b = bench(market(BTCUSDT=hourly("BTCUSDT", candles)), s, "1h")
+    holds = bt.Holds(b)
+    assert holds.best(2025) == tr.hold(4)
+    allowed = holds.best(2025, within_cap=True)
+    assert allowed != tr.hold(4)
+    found = bt.unit(b)
+    assert found.holds == dict.fromkeys((2022, 2023, 2024), "4h")
+    assert found.final is not None
+    assert found.final.name == (allowed.name if allowed else None)
 
 
 def test_a_rare_unit_keeps_its_default_hold_to_the_end() -> None:
