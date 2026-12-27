@@ -739,6 +739,20 @@ def test_market_types_use_btc_and_only_complete_days() -> None:
     assert "trend up" in bt._groups("BTCUSDT", now + DAY, types)
 
 
+def test_a_rising_price_alone_is_not_wild() -> None:
+    """The price doubles in a year while the daily range slowly shrinks as a share of
+    it: wider in USDT every month, and still calm."""
+    start, days = bf.ms("2021-01-01"), 430
+    candles = {}
+    for at in range(start, start + days * DAY, Q):
+        day = (at - start) // DAY
+        price = 100_000 + 250 * day
+        wide = price * (2_000 - day) // 200_000
+        candles[at] = (price, price + wide, price - wide, price)
+    types = bt.market_types(market(BTCUSDT=coin_from("BTCUSDT", candles)))
+    assert types[start // DAY + days - 1][1] == "calm"
+
+
 # ---- the pick -----------------------------------------------------------------------------
 
 

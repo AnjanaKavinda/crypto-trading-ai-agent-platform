@@ -39,8 +39,8 @@ from trading_platform_api.research.read_only_report import guarded, write_pair
 REPORT, TABLE = "broad-signal-report", "broad-signal-table"
 PARTS = {1, 2}
 
-# How this program reads the texts where they leave room. A correction on #516 may
-# settle any of them before the first real result.
+# How this program reads the texts where they leave room. Confirmed, with two of them
+# corrected, in issuecomment-8114727313 on #516, before any real result.
 READINGS = (
     "Entry: the open of the 15m candle that starts 15 minutes after the signal candle"
     " closes. No candle there: no trade, counted.",
@@ -56,7 +56,7 @@ READINGS = (
     " and the risk, is half that distance. Read at 15m closes; both legs end at the"
     " next open. The trade belongs to its first coin; BTC is not occupied by it.",
     "M1 and M2 have a stop of their own but no other own exit. Their column 'own exit'"
-    " uses that stop and else the longest hold shown.",
+    " uses that stop and else their default hold: M1 4 hours (8 on 4h), M2 2 days.",
     "M3 uses XS-28's score as the code has it, which skips the last day: at Monday"
     " 00:00 it compares the close of Sunday 00:00 with the one 28 days before. Its"
     " trades are not hedged pairs: the text does not list it among them.",
@@ -80,7 +80,8 @@ READINGS = (
     "The owner's hours hold a signal whose candle closes from 03:00 to 17:00 UTC. A 1D"
     " candle closes at 00:00 UTC, so 1D signals and M3 are never in them.",
     "The market type is that of the last complete UTC day before the signal. Calm or"
-    " wild compares BTC's daily ATR in USDT with the middle of its last 365 values;"
+    " wild compares BTC's daily ATR, as a share of the day's close, with the middle of"
+    " its last 365 values;"
     " before those exist it is 'not known'.",
     "Win rate, average win and average loss are at 1x costs. The cost share of the"
     " risk is at 1x, as the platform's own cap is.",

@@ -70,7 +70,8 @@ def day_of(day: str) -> int:
 
 
 def market_types(market: Market) -> dict[int, tuple[str, str]]:
-    """UTC day -> (up, down or sideways; calm or wild), known at that day's end."""
+    """UTC day -> (up, down or sideways; calm or wild), known at that day's end. Wild:
+    the daily ATR as a share of the close is above the middle of its last 365."""
     tape, atr = market.tape("BTCUSDT", "1d"), WilderAtr(14)
     found: dict[int, tuple[str, str]] = {}
     ranges: list[Decimal] = []
@@ -86,6 +87,7 @@ def market_types(market: Market) -> dict[int, tuple[str, str]]:
                 trend = "up" if change > 0 else "down"
         value = atr.update(c.high, c.low, c.close)
         if value is not None:
+            value /= c.close
             ranges.append(value)
             if len(ranges) >= 365:
                 middle = sorted(ranges[-365:])[182]
@@ -314,6 +316,8 @@ class Bench:
                 candles = own.candles * STEP[clock(timeframe)] // HOUR_MS
                 longest = min(longest, candles)
             default = signal.default_hold(timeframe)
+            if own.at_default:
+                longest = default
             self.columns.append(Column(longest, default, True, own.own_stop))
         # Trades are kept for one way to end at a time, or the memory would grow.
         self.made: dict[tuple[int, Column, bool], Trade | str] = {}
