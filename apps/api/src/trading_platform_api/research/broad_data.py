@@ -15,7 +15,7 @@ import hashlib
 import json
 from array import array
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -42,6 +42,7 @@ STEP = {
 }
 QUARTER = STEP["15m"]
 PRICE_DIGITS, VOLUME_DIGITS = 8, 6
+TAKER, SPOT = "taker-buy volume", "spot candles"
 NO_LOW = 2**62  # a missing candle: never the lowest low, never the highest high
 
 
@@ -55,6 +56,8 @@ class Candle:
     close: Decimal
     volume: Decimal
     taker_buy: Decimal | None
+    # Taker-buy share of the same coin's spot candle at the same time.
+    spot_share: Decimal | None = None
 
 
 def _whole(text: str, digits: int) -> int:
@@ -77,6 +80,7 @@ class Tape:
         self.open, self.high = array("q"), array("q")
         self.low, self.close = array("q"), array("q")
         self.volume, self.taker = array("q"), array("q")  # taker -1: not in the file
+        self.spot: Tape | None = None
 
     def __len__(self) -> int:
         return len(self.open)
@@ -125,7 +129,16 @@ class Tape:
             close,
             D(self.volume[index]).scaleb(-VOLUME_DIGITS),
             None if taker < 0 else D(taker).scaleb(-VOLUME_DIGITS),
+            self._spot_share(at),
         )
+
+    def _spot_share(self, at: int) -> Decimal | None:
+        if self.spot is None:
+            return None
+        index = self.spot.index(at)
+        if not self.spot.held(index) or not self.spot.volume[index]:
+            return None
+        return D(self.spot.taker[index]) / self.spot.volume[index]
 
 
 def built_from_hours(hours: Tape, timeframe: str) -> Tape:
@@ -166,9 +179,21 @@ class Market:
     coins: Mapping[str, CoinData]
     synthetic: bool
     files: Mapping[str, str]
+    # Data beyond the candles and funding: TAKER, SPOT. Otherwise why it is missing.
+    has: frozenset[str] = frozenset()
+    missing: Mapping[str, str] = field(default_factory=dict)
 
     def tape(self, coin: str, timeframe: str) -> Tape:
         return self.coins[coin].tapes[timeframe]
+
+
+@dataclass(frozen=True)
+class Extra:
+    """One coin's data from the two downloads: taker-buy volume by candle and time,
+    and 1h spot candles, all as whole numbers."""
+
+    taker: Mapping[str, Mapping[int, int]] = field(default_factory=dict)
+    spot: Tape | None = None
 
 
 def coin_data(
@@ -176,6 +201,7 @@ def coin_data(
     quarters: Iterable[list[str]],
     hours: Iterable[list[str]],
     funding: Iterable[tuple[int, Decimal]],
+    extra: Extra | None = None,
 ) -> CoinData:
     """From rows as they stand in the files."""
     tapes = {"15m": Tape(coin, "15m"), "1h": Tape(coin, "1h")}
@@ -187,8 +213,16 @@ def coin_data(
             tape.add(int(row[0]), (opened, high, low, close, volume, taker))
         if not len(tape):
             raise ReadOnlyError(f"EMPTY: {coin} has no {tape.timeframe} candle")
+        if extra and tape.timeframe in extra.taker:
+            known = extra.taker[tape.timeframe]
+            for index in range(len(tape)):
+                tape.taker[index] = known.get(tape.time(index), -1)
     for timeframe in ("4h", "1d"):
         tapes[timeframe] = built_from_hours(tapes["1h"], timeframe)
+    if extra and extra.spot is not None and len(extra.spot):
+        tapes["1h"].spot = extra.spot
+        for timeframe in ("4h", "1d"):
+            tapes[timeframe].spot = built_from_hours(extra.spot, timeframe)
     settled = tuple(funding)
     if any(at >= SCREEN_END for at, _ in settled):
         raise ReadOnlyError(f"FROM_2025: {coin} funding belongs to the unseen window")
