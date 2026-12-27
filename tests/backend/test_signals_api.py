@@ -41,6 +41,10 @@ class FakeSignalStore:
     async def find(self, signal_id: str) -> SignalRecord | None:
         return next((r for r in self.records if str(r.signal_id) == signal_id), None)
 
+    async def latest_matching(self, wanted: dict) -> SignalRecord | None:
+        found = await self.recent_matching(len(self.records), wanted)
+        return found[0] if found else None
+
 
 def later(record: SignalRecord, days: int, **changes: object) -> SignalRecord:
     moment = CLOSE + timedelta(days=days)

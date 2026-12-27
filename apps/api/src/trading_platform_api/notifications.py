@@ -15,7 +15,9 @@ What is sent:
    skips nor re-sends one.
 2. **System alerts**, once per incident plus a "recovered" message: a missed
    close (scheduler gap), a failed engine run, stale or unavailable data at a
-   scheduled run.
+   scheduled run, and gold's latest stored evaluation more than 26 hours
+   behind the last daily close (the daily check is not running;
+   ``gold_freshness.py``), checked after each scheduler run.
 3. **A daily summary** at a fixed UTC time. A missing summary is the owner's
    sign that the PC or the API is down; it is sent once the API is back, marked
    "late" (``owner-answer:practice-signal-telegram``).
@@ -55,6 +57,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from trading_platform_api.gold_freshness import GoldFreshness
 from trading_platform_api.lineage.tables import notification_dispatches
 from trading_platform_api.practice_alerts import (
     DIGEST_KEY,
@@ -362,6 +365,7 @@ ALERT_LABELS = {
     "SCHEDULER_GAP": "scheduler gap",
     "ENGINE_FAILED": "engine run failed",
     "DATA_STALE": "data stale or unavailable",
+    "GOLD_STALE": "gold not evaluated (daily check not running)",
 }
 
 
@@ -424,6 +428,7 @@ class Notifier:
         scheduler: Any = None,
         practice: PracticeAlerts | None = None,
         practice_off: str | None = "PRACTICE_SIGNALS_NOT_RUNNING",
+        gold: Callable[[datetime], Awaitable[GoldFreshness]] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -435,6 +440,7 @@ class Notifier:
         self.scheduler = scheduler
         self.practice = practice
         self.practice_off = None if practice is not None else practice_off
+        self.gold = gold
         self.clock = clock
         self.sleep = sleep
         self.incidents: dict[str, datetime] = {}
@@ -560,6 +566,8 @@ class Notifier:
             async with self._lock:
                 for key, text in self._incident_messages(runs, missed):
                     await self._deliver(key, text)
+                for key, text in await self._gold_messages():
+                    await self._deliver(key, text)
                 await self._send_earned()
         except Exception:  # noqa: BLE001 - never reaches the scheduler
             LOGGER.exception("notification_processing_failed")
@@ -623,6 +631,20 @@ class Notifier:
             elif engine and "error" not in engine:
                 messages += self._clear("DATA_STALE")
         return messages
+
+    async def _gold_messages(self) -> list[tuple[str, str]]:
+        """GOLD_STALE opens when the daily check has not run and recovers once
+        gold is evaluated again. A failed read changes nothing."""
+        if self.gold is None:
+            return []
+        try:
+            fresh = await self.gold(self.clock())
+        except Exception:  # noqa: BLE001 - never stops the other messages
+            LOGGER.exception("notification_gold_check_failed")
+            return []
+        if fresh.stale:
+            return self._open("GOLD_STALE", fresh.alert_detail())
+        return self._clear("GOLD_STALE")
 
     async def _send_earned(self) -> None:
         since = self.clock() - SCAN_WINDOW

@@ -1141,13 +1141,32 @@ def gold(**change: Any) -> Any:
     )
 
 
+def gold_evaluated(at: datetime, **change: Any) -> Any:
+    """A SYNTHETIC gold NO_TRADE evaluation for the daily close ``at``."""
+    return gold(
+        **{
+            "side": "NO_TRADE",
+            "simulated_entry": None,
+            "simulated_stop": None,
+            "simulated_target": None,
+            "simulated_size_fraction": None,
+            "candle_close_time": at,
+            "created_at": at + timedelta(hours=6),
+            **change,
+        }
+    )
+
+
 def test_s4_is_shown_with_its_own_label_and_no_stars() -> None:
     record = gold()
     client, _ = serve(filled(made(stars=5)))
     with client:
         state = client.app.state  # type: ignore[attr-defined]
+        # Gold evaluated at the last daily close: S4 is up to date.
+        today = datetime(2026, 12, 16, tzinfo=UTC)
+        evaluated = gold_evaluated(today)
         state.signal_store = FakeSignalStore(
-            [record, gold(symbol="BTCUSDT"), gold(validation_stage="FAIL")]
+            [record, gold(symbol="BTCUSDT"), gold(validation_stage="FAIL"), evaluated]
         )
         state.signal_outcome_store = NoOutcomes()
         before = client.get("/api/signals").json()
@@ -1163,6 +1182,9 @@ def test_s4_is_shown_with_its_own_label_and_no_stars() -> None:
         assert refused.json()["code"] == "USE_RECORD_MY_DECISION"
         s4 = client.get(f"{URL}/track-record").json()["by_setup"][-1]
         assert (s4["label"], s4["n"], s4["open"]) == ("Forward testing", 0, 1)
+        assert (
+            s4["freshness"]["status"] == "CURRENT" and body["s4_status"] == "AVAILABLE"
+        )
         assert client.get("/api/signals").json() == before
 
 

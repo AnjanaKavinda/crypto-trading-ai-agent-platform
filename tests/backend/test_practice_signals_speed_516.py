@@ -114,10 +114,12 @@ def test_the_answers_are_the_same_and_fast(database_url: str) -> None:
                     assert (now.status_code, now.content) == (200, was.content), path
                     assert took < 1, (path, took)
             listed = {i["signal_id"] for i in old[1].json()["items"]}
-            assert old[1].json()["s4_status"] == "AVAILABLE"
+            # Gold's evaluations here are from 2019: S4 is listed, out of date.
+            assert old[1].json()["s4_status"] == "OUT_OF_DATE"
             assert set(expected) <= listed
-            # Only S4 signals are read, once for each of the four S4 readers.
-            assert signals.reads == 4 * len(listed)
+            # Only S4 signals are read, once for each of the four S4 readers,
+            # plus gold's latest evaluation once for each (its freshness).
+            assert signals.reads == 4 * (len(listed) + 1)
         finally:
             await db.dispose()
 
