@@ -22,6 +22,7 @@ FROM, TO = bf.ms("2024-12-30"), bf.ms("2025-01-03")
 def short_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bf, "WARM_UP_FROM", FROM)
     monkeypatch.setattr(bf, "UNSEEN_END", TO)
+    monkeypatch.setattr(bf, "LATEST_START", FROM + bf.HOUR_MS * 12)
 
 
 def candle(at: int, step: int, taker: bool = True) -> list[str]:
@@ -139,8 +140,8 @@ def test_gaps_are_counted_on_each_side_of_2025(data: Path) -> None:
     step = interval_ms("15m")
     settlement = FROM + 8 * bf.HOUR_MS
     gone = (settlement, settlement + step, TO - 3 * step)
-    save(data / "um-futures", "BTCUSDT", "klines", "15m", candles("15m", without=gone))
-    files = bf.check(data, COMMIT)["coins"]["BTCUSDT"]["files"]
+    save(data / "um-futures", "LTCUSDT", "klines", "15m", candles("15m", without=gone))
+    files = bf.check(data, COMMIT)["coins"]["LTCUSDT"]["files"]
     assert files["candles_15m"]["gaps_before_2025"] == {
         "count": 1,
         "missing_candles": 2,
@@ -151,6 +152,33 @@ def test_gaps_are_counted_on_each_side_of_2025(data: Path) -> None:
     assert files["funding"]["notes"] == [
         "1 settlements before 2025 without a 15m candle, the first 2024-12-30 08:00"
     ]
+
+
+@pytest.mark.parametrize("kind", ["15m", "1h", "funding"])
+def test_nothing_or_too_little_before_2025_is_a_fault(data: Path, kind: str) -> None:
+    """A file that starts in 2025 is whole and useless: "present" is not enough."""
+    folder = data / "um-futures"
+
+    def ready(coin: str, first: int, missing: int = 0) -> tuple[bool, str]:
+        step = 8 * bf.HOUR_MS if kind == "funding" else interval_ms(kind)
+        times = [at for at in range(FROM, TO, step) if at >= first]
+        del times[1 : 1 + missing]
+        if kind == "funding":
+            save(folder, coin, "funding", "8h", [[str(at), "0.0001"] for at in times])
+        else:
+            save(folder, coin, "klines", kind, [candle(at, step) for at in times])
+        report = bf.check(data, COMMIT)
+        return report["part_1_files_ready"], " ".join(report["missing_or_faulty"])
+
+    ok, why = ready("SOLUSDT", bf.SCREEN_END)
+    assert not ok and "NOTHING_BEFORE_2025" in why
+    ok, why = ready("SOLUSDT", FROM + 16 * bf.HOUR_MS)
+    assert not ok and "TOO_FEW_BEFORE_2025" in why and "the first at" in why
+    ok, why = ready("SOLUSDT", FROM, missing=2)
+    assert not ok and "over 1% are missing" in why
+    assert ready("SOLUSDT", FROM + 8 * bf.HOUR_MS) == (True, "")
+    # A check coin is not read before 2025: no fault.
+    assert ready("LTCUSDT", bf.SCREEN_END) == (True, "")
 
 
 def test_a_missing_settlement_is_a_gap_and_an_extra_one_is_not(data: Path) -> None:

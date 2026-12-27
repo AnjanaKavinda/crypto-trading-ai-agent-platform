@@ -1,0 +1,351 @@
+"""`broad-signal-study-v1`: the screen on the seven design coins before 2025.
+
+Runs every signal of the library through one method (``broad_trades``) and keeps every
+row (``broad_table``). It opens no real file unless the study text and both parts of
+the library are the approved ones. The pick is made once, after part 2: with part 1 alone the
+report holds the table and names no pick.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from trading_platform_api.research import broad_signals as library
+from trading_platform_api.research.broad_data import Market, load
+from trading_platform_api.research.broad_files import REPORT as FILES_REPORT
+from trading_platform_api.research.broad_files import STUDY, stamp
+from trading_platform_api.research.broad_library import TIMEFRAMES, Signal
+from trading_platform_api.research.broad_table import (
+    Bench,
+    Unit,
+    compact,
+    luck_line,
+    market_types,
+    pick,
+    unit,
+)
+from trading_platform_api.research.broad_trades import Tools, counts_from, listen
+from trading_platform_api.research.long_run import low_priority
+from trading_platform_api.research.read_only_report import guarded, write_pair
+
+REPORT, TABLE = "broad-signal-report", "broad-signal-table"
+PARTS = {1, 2}
+
+# How this program reads the texts where they leave room. A correction on #516 may
+# settle any of them before the first real result.
+READINGS = (
+    "Entry: the open of the 15m candle that starts 15 minutes after the signal candle"
+    " closes. No candle there: no trade, counted.",
+    "The standard stop uses the platform's Wilder ATR over 14 complete 1h candles. It"
+    " is measured from the market price at entry and does not move with the cost level.",
+    "A stop fills at its price, or at the 15m candle's open if that is worse. Stop and"
+    " target in one candle: the stop. A target never fills better than its price.",
+    "The condition of an own exit is acted on 15 minutes after the candle that shows"
+    " it, like an entry. An own exit at a stated time is at that time's open.",
+    "HEDGED TRADES: a stop is measured as the move of the coin against its hedge. The"
+    " trade ends when that move reaches the standard distance of the coin (or, for M1"
+    " and M2, BTC's move or half the gap). Each leg is half, so the loss at the stop,"
+    " and the risk, is half that distance. Read at 15m closes; both legs end at the"
+    " next open. The trade belongs to its first coin; BTC is not occupied by it.",
+    "M1 and M2 have a stop of their own but no other own exit. Their column 'own exit'"
+    " uses that stop and else the longest hold shown.",
+    "M3 uses XS-28's score as the code has it, which skips the last day: at Monday"
+    " 00:00 it compares the close of Sunday 00:00 with the one 28 days before. Its"
+    " trades are not hedged pairs: the text does not list it among them.",
+    "U4: the 28-day return and the mean daily volumes run up to Monday 14:00, on 1h"
+    " candles; a missing hour in them means no word that Monday. The volume condition"
+    " is the same for a short.",
+    "M1: a candle's return is its close against its own open. Of equals, the first name"
+    " is taken.",
+    "R2 takes no signal from the day's last candle, as in IF1. Its own exit takes no"
+    " trade whose entry would fall on the next day.",
+    "R4: yesterday is the day before the day in which the candle opened; the 48 hours"
+    " end where the candle starts and must be whole.",
+    "Before costs means price alone. After costs adds fee, slippage and funding; 1.5x"
+    " applies to fee and slippage. Funding is charged at the 15m open of its time; one"
+    " at the moment of entry is not charged, one at the moment of exit is.",
+    "One seventh of the starting book per trade, not compounded. A result is booked on"
+    " the day the trade ends; a trade belongs to the year of its entry.",
+    "No trade is opened that cannot run its whole hold before 2025.",
+    "Long, short and both sides are three cells, each with one open trade per coin; the"
+    " pick uses both sides.",
+    "The owner's hours hold a signal whose candle closes from 03:00 to 17:00 UTC. A 1D"
+    " candle closes at 00:00 UTC, so 1D signals and M3 are never in them.",
+    "The market type is that of the last complete UTC day before the signal. Calm or"
+    " wild compares BTC's daily ATR in USDT with the middle of its last 365 values;"
+    " before those exist it is 'not known'.",
+    "Win rate, average win and average loss are at 1x costs. The cost share of the"
+    " risk is at 1x, as the platform's own cap is.",
+    "4h and 1D candles that lack one of their hours are not built.",
+    "A candle without volume is kept as it stands. For a signal that needs volume it"
+    " counts as zero: R1 never fires on it and has it in the median, R2 adds nothing to"
+    " the VWAP and says nothing until the day has volume, U4 adds zero to the mean. A"
+    " trade that starts or ends in one does so at its open, the last known price.",
+    "A coin joins a signal only when its files have begun and every input is warm. M1"
+    " and M2 compare the coins whose files have begun, M3 those with 30 whole days.",
+    "The uncertainty of the score is the standard error under the stationary block"
+    " bootstrap with a mean block of 10 days, reckoned exactly, not drawn.",
+    "For the pick, later: best hold means the highest score on trades that ended before"
+    " the test year, and the own exit is one of the choices. A rare unit needs above"
+    " zero in 3 of 5 years in place of every test year; the other conditions stay. Not"
+    " tradable by hand: its owner's-hours trades sum to zero or less.",
+)
+
+
+def run(
+    market: Market,
+    signals: Sequence[Signal],
+    texts: Path = library.TEXTS_FOLDER,
+    say: Callable[[str], None] = lambda text: None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The whole table, and the figures beside it."""
+    library.require_for(market, signals, texts)
+    codes = [signal.code for signal in signals]
+    if len(set(codes)) != len(codes):
+        raise library.ReadOnlyError("LIBRARY: two signals share a code")
+    whole = {signal.part for signal in signals} >= PARTS
+    tools, types = Tools(market), market_types(market)
+    rows: list[dict[str, Any]] = []
+    daily_series: list[Sequence[int]] = []
+    units: list[Unit] = []
+    for timeframe in TIMEFRAMES:
+        heard = listen(market, signals, timeframe)
+        for signal in signals:
+            if timeframe not in signal.timeframes:
+                continue
+            started = time.monotonic()
+            bench = Bench(tools, signal, timeframe, heard.pop(signal.code))
+            for row, days in bench.rows(types):
+                rows.append(row)
+                daily_series.append(compact(days))
+            if whole:
+                units.append(unit(bench))
+            say(f"{signal.code} {timeframe}: {time.monotonic() - started:.0f} s")
+    beside: dict[str, Any] = {
+        "rows": len(rows),
+        "luck": luck_line(daily_series),
+        "pick": None,
+        "data_from": {
+            coin: stamp(data.tapes["15m"].first) for coin, data in market.coins.items()
+        },
+        "candles_without_volume_15m": {
+            coin: sum(
+                price > 0 and not volume
+                for price, volume in zip(
+                    data.tapes["15m"].open, data.tapes["15m"].volume, strict=True
+                )
+            )
+            for coin, data in market.coins.items()
+        },
+        "counts_from": {
+            f"{signal.code} {timeframe}": {
+                coin: stamp(at)
+                for coin, at in counts_from(market, signal, timeframe).items()
+            }
+            for signal in signals
+            for timeframe in signal.timeframes
+        },
+    }
+    if whole:
+        beside["pick"] = pick(units)[1]
+    return rows, beside
+
+
+COLUMNS = (
+    "signal",
+    "timeframe",
+    "side",
+    "hold",
+    "stop",
+    "hours",
+    "comparison",
+    "signals",
+    "trades",
+    "days_with_a_signal",
+    "win_rate",
+    "average_win",
+    "average_loss",
+    "before_costs",
+    "after_costs_1x",
+    "after_costs_1_5x",
+    "drawdown_1x",
+    "drawdown_1_5x",
+    "cost_share_of_risk",
+    "trades_within_cost_cap",
+    "score_1_5x",
+)
+
+
+def table_files(rows: Sequence[Mapping[str, Any]]) -> dict[str, bytes]:
+    """The rows alone, and each row again by coin, year and market type."""
+    main, split = io.StringIO(newline=""), io.StringIO(newline="")
+    one = csv.DictWriter(main, COLUMNS, extrasaction="ignore", lineterminator="\n")
+    two = csv.DictWriter(
+        split, ("by", *COLUMNS[:-1]), extrasaction="ignore", lineterminator="\n"
+    )
+    one.writeheader()
+    two.writeheader()
+    for row in rows:
+        one.writerow(row)
+        same = {name: row[name] for name in COLUMNS[:7]}
+        for name, figures in row["by"].items():
+            two.writerow({"by": name} | same | figures)
+    return {
+        f"{TABLE}.csv": main.getvalue().encode(),
+        f"{TABLE}-by-coin-year-market.csv": split.getvalue().encode(),
+    }
+
+
+def to_markdown(report: Mapping[str, Any], digest: str) -> str:
+    luck = report["luck"]
+    lines = [
+        f"# `{STUDY}`: every result, seven design coins, 2020-07 to 2024-12",
+        "",
+        f"_{report['label']}_",
+        "",
+        f"- **Rows:** {report['rows']:,}, good and bad, in `{TABLE}.csv`.",
+        "- **The best of them by luck alone:** if no row were worth anything, the best"
+        f" score of {luck['rows']:,} rows would be about"
+        f" {luck.get('best_score_by_luck_median', 'n/a')}, and"
+        f" {luck.get('best_score_by_luck_1_in_20', 'n/a')} or more one time in 20.",
+        "",
+    ]
+    if report["pick"] is None:
+        lines += ["**No pick.** It is made once, after part 2.", ""]
+    else:
+        lines += [
+            "| Signal | Timeframe | Score | Rare | Holds | Trades | Picked | Why not |",
+            "|---|---|---:|---|---|---:|---|---|",
+        ]
+        for one in report["pick"]:
+            holds = ", ".join(f"{y}: {h}" for y, h in one["holds"].items())
+            picked = "**yes**" if one["picked"] else "no"
+            if one["picked"] and not one["tradable_by_hand"]:
+                picked += ", not tradable by hand"
+            lines.append(
+                f"| {one['signal']} | {one['timeframe']} | {one['score'] or '-'} | "
+                f"{'yes' if one['rare'] else 'no'} | {holds} | {one['trades']:,} | "
+                f"{picked} | {'; '.join(one['why_not']) or '-'} |"
+            )
+        lines.append("")
+    coins = list(report["data_from"])
+    lines += [
+        "**From when each coin counts** (UTC): its files have begun and every input of"
+        " the signal is warm. Not before 2020-07-01.",
+        "",
+        "| | " + " | ".join(coin.removesuffix("USDT") for coin in coins) + " |",
+        "|---|" + "---|" * len(coins),
+        "| *files begin* | " + " | ".join(report["data_from"].values()) + " |",
+    ]
+    for name, times in report["counts_from"].items():
+        cells = (times[coin].removesuffix(" 00:00") for coin in coins)
+        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    empty = report["candles_without_volume_15m"]
+    lines += [
+        "",
+        "15m candles without volume: "
+        + ", ".join(f"{coin} {count}" for coin, count in empty.items())
+        + ".",
+        "",
+        "**How the text was read:**",
+        "",
+    ]
+    lines += [f"- {reading}" for reading in report["readings"]]
+    lines += ["", "**Hashes (sha256):**", ""]
+    lines += [f"- `{name}`: `{sha}`" for name, sha in report["tables"].items()]
+    lines += [
+        *(f"- `{name}`: `{t['sha256']}`" for name, t in report["texts"].items()),
+        f"- Report json: `{digest}`",
+        f"- Code commit: `{report['code_commit']}`",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write(
+    out: Path,
+    market: Market,
+    signals: Sequence[Signal],
+    rows: Sequence[Mapping[str, Any]],
+    beside: Mapping[str, Any],
+    commit: str,
+) -> str:
+    """The tables, then the report that names their hashes."""
+    tables = table_files(rows)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, data in tables.items():
+        (out / name).write_bytes(data)
+    report = {
+        "study": STUDY,
+        "label": "SYNTHETIC DATA: no result about any market"
+        if market.synthetic
+        else "Screened data. Nothing here is called good: only the unseen test says"
+        " anything",
+        "texts": {
+            name: {"at": at, "sha256": sha} for name, (at, sha) in library.TEXTS.items()
+        },
+        "signals": {
+            signal.code: {
+                "name": signal.name,
+                "part": signal.part,
+                "comparison": signal.comparison,
+                "seen": signal.seen,
+            }
+            for signal in signals
+        },
+        "code_commit": commit,
+        "files": dict(market.files),
+        "tables": {name: hashlib.sha256(b).hexdigest() for name, b in tables.items()},
+        "readings": READINGS,
+        "not_traded": [
+            {name: row[name] for name in COLUMNS[:6]} | {"why": row["not_traded"]}
+            for row in rows
+        ],
+        **beside,
+    }
+    return write_pair(out, REPORT, json.loads(json.dumps(report)), to_markdown)[1]
+
+
+def add_command(commands: Any) -> None:
+    command = commands.add_parser(
+        "broad-study",
+        help=f"{STUDY} (#516): the screen on the seven design coins before 2025."
+        " Refuses unless the approved texts are the pinned ones.",
+    )
+    command.add_argument("--data", type=Path, default=Path("research-data/futures"))
+    out = Path(f"research-output/{STUDY}")
+    command.add_argument("--files", type=Path, default=out / f"{FILES_REPORT}.json")
+    command.add_argument(
+        "--files-sha256", required=True, help="Of the file check's json, as posted"
+    )
+    command.add_argument("--texts", type=Path, default=library.TEXTS_FOLDER)
+    command.add_argument("--out", type=Path, default=out)
+
+
+def run_command(args: Any) -> int:
+    def work(commit: str) -> None:
+        library.require(args.texts)  # before any data file is touched
+        low_priority()
+        started = time.monotonic()
+        market = load(args.data, args.files, args.files_sha256)
+        print(f"files read: {time.monotonic() - started:.0f} s", flush=True)
+
+        def say(text: str) -> None:
+            print(text, flush=True)
+
+        rows, beside = run(market, library.LIBRARY, args.texts, say)
+        write(args.out, market, library.LIBRARY, rows, beside, commit)
+        sys.stdout.write(
+            f"{len(rows):,} rows in {time.monotonic() - started:.0f} s. Wrote"
+            f" {REPORT}.md, {REPORT}.json and two tables in the output folder.\n"
+        )
+
+    return guarded(work, (args.data, args.files, args.texts, args.out))

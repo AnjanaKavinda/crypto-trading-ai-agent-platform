@@ -65,6 +65,10 @@ def stamp(at: int) -> str:
 WARM_UP_FROM = ms("2020-06-01")
 SCREEN_END = ms("2025-01-01")  # the screen opens no row from here on
 UNSEEN_END = ms("2026-12-01")
+# A design coin must have candles before 2021, so that a year of them comes before the
+# first test year, and nearly every row from its first one to the end of 2024.
+LATEST_START = ms("2021-01-01")
+LEAST_SHARE = Decimal("0.99")
 REPORT = "broad-signal-files"
 LISTED_GAPS = 20
 
@@ -83,6 +87,18 @@ class Held:
 def _header(line: bytes) -> dict[str, str]:
     parts = line.decode("utf-8").removeprefix("# ").split()
     return dict(part.split("=", 1) for part in parts if "=" in part)
+
+
+def too_few(first: int, rows: int, step: int) -> str | None:
+    """Why a design coin's file cannot carry the screen: it asks what lies before
+    2025, not how long the file is."""
+    if not rows:
+        return "NOTHING_BEFORE_2025"
+    if first >= LATEST_START:
+        return f"TOO_FEW_BEFORE_2025: {rows:,} rows, the first at {stamp(first)}"
+    if rows < LEAST_SHARE * ((SCREEN_END - first) // step):
+        return f"TOO_FEW_BEFORE_2025: {rows:,} rows, over 1% are missing"
+    return None
 
 
 def _bad_candle(row: list[str]) -> bool:
@@ -182,6 +198,8 @@ def read_file(path: Path, coin: str, dataset: str, interval: str) -> Held:
         held.faults.append(f"TOO_SHORT: ends {stamp(last)}, before 2025")
     elif last + step < UNSEEN_END:
         held.notes.append(f"ends {stamp(last)}, before the end of the unseen window")
+    if coin in DESIGN_COINS and (few := too_few(first, screen_rows, step)):
+        held.faults.append(few)
     if first > WARM_UP_FROM + (0 if candles else step):
         held.notes.append(f"starts {stamp(first)}, after 2020-06-01")
     if zero:
@@ -298,7 +316,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         "",
         f"_{report['label']}_",
         "",
-        f"**All files of the seven design coins present and whole: {ready}.**",
+        f"**All files of the seven design coins present, whole, and with enough rows"
+        f" before 2025: {ready}.**",
         "",
         "**Missing or faulty, all 13 coins:**" + ("" if problems else " none."),
         "",

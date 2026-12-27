@@ -2699,4 +2699,23 @@ Approved text: [`data/broad-signal-study-v1-prereg.md`](data/broad-signal-study-
 - **Reads:** `--data` (default `research-data/futures`, the folder of `intraday-futures-v1`). **Writes:** `broad-signal-files.md` and `.json` in `--out` (default `research-output/broad-signal-study-v1`).
 - **Beside another run:** one line of a file in memory at a time, one core, below-normal priority. About 15 seconds here on files of full size and 50 MB of memory; allow a minute or two on the PC.
 - **Two hashes per file:** the whole file, and only its rows before 2025-01-01. The screen will check the second one, so it never has to open a row from 2025 on, and a later refresh of the file does not disturb it.
+- **A design coin's file is also faulty** when it holds nothing before 2025, starts in 2021 or later, or lacks over 1% of its rows before 2025.
 - **Exit 0:** all files present and whole. **1:** see the list of missing or faulty files. **2:** refused.
+
+## Broad signal study: the screen (`broad-signal-study-v1`, Lane R)
+
+One method for every signal of one library, on the seven design coins, 2020-07 to 2024-12. Every row is kept, good or bad; nothing here is called good. Built from [the study text](data/broad-signal-study-v1-prereg.md) and the approved library, [part 1](data/broad-signal-library-v1-part-1.md) and [part 2](data/broad-signal-library-v1-part-2.md) ([approval](data/broad-signal-library-v1-approval.md)), all pinned by hash in `broad_signals.py`. **Built so far: the 12 signals of part 1** (29 signal-and-timeframe units). The run of part 2, the pick and the unseen read each need their own yes.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research broad-study `
+  --data <the if1-study data folder> `
+  --files <the broad-signal-files.json made from that folder> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00
+```
+
+- **To add a signal:** one class and one `Signal` line in `broad_signals.py`, and its test. `broad_library.py` shows how. A formula is handed each candle once, when it is complete, so it cannot look ahead. Holds, stops, sizes, costs, funding, hours and market types come from the engine.
+- **The rest:** `broad_data.py` loads the files, `broad_trades.py` makes the trades, `broad_table.py` holds the table, the score, the luck line and the pick, `broad_study.py` runs them. How the texts were read where they leave room is listed in `broad_study.READINGS` and printed in every report.
+- **Guards:** no row from 2025 on (only the bytes before it are read, checked against the file check), no check-coin file, no result unless the approved texts are the pinned ones, no signal outside the library.
+- **Output,** in `research-output/broad-signal-study-v1`: `broad-signal-table.csv` (one line per signal, timeframe, side, hold, stop and hours view), the same by coin, year and market type, and the report with every hash. With part 1 alone it names no pick; the pick is made once, after part 2.
+- **Data:** read only. Each file is checked against its hash of the rows before 2025. A coin counts for a signal from when its files have begun and every input is warm; the report has the table.
+- **Beside another run:** one core, below-normal priority, about 500 MB. About 15 to 30 minutes on the PC (estimate: 8 minutes on synthetic data of full size on the build machine).
