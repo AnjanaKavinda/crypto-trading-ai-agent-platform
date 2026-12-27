@@ -452,7 +452,7 @@ LIBRARY: tuple[Signal, ...] = (
         "Laggard catch-up against BTC",
         ("15m", "1h", "4h"),
         M1,
-        own_exit=OwnExit(own_stop=True),
+        own_exit=OwnExit(own_stop=True, at_default=True),
         defaults={"15m": 4, "1h": 4, "4h": 8},
     ),
     Signal(
@@ -481,7 +481,7 @@ LIBRARY: tuple[Signal, ...] = (
         (FIXED,),
         M2,
         warm_up={OWN: 25},
-        own_exit=OwnExit(own_stop=True),
+        own_exit=OwnExit(own_stop=True, at_default=True),
         defaults={FIXED: 48},
     ),
     Signal(

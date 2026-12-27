@@ -178,6 +178,10 @@ def test_the_columns_of_a_signal() -> None:
         240,
     ]
     assert names("D1", bl.FIXED)[-1] == ("own exit", 240, 8)
+    # M1 and M2: their own stop, or else their default hold.
+    m1 = [names("M1", t)[-1] for t in ("15m", "1h", "4h")]
+    assert m1 == [("own exit", 4, 4), ("own exit", 4, 4), ("own exit", 8, 8)]
+    assert names("M2", bl.FIXED)[-1] == ("own exit", 48, 48)
     assert [h for _, h, _ in names("F1", bl.FIXED)] == [24, 48, 120, 240]
 
 

@@ -160,10 +160,13 @@ class OwnExit:
     """The signal's own exit, one more column beside the holds (section A, rule 7).
 
     The trade ends at the own exit, at the own stop (or else the standard stop for the
-    default hold), after ``candles`` candles if given, or at the longest hold shown."""
+    default hold), after ``candles`` candles if given, or at the longest hold shown.
+    ``at_default``: it has a stop of its own and no other own exit, so it ends at its
+    default hold instead (issuecomment-8114727313, point 3)."""
 
     own_stop: bool
     candles: int | None = None
+    at_default: bool = False
 
 
 @dataclass(frozen=True)
