@@ -1162,7 +1162,7 @@ def test_a_signal_must_be_whole() -> None:
 
 def test_the_run_keeps_every_row_and_part_1_names_no_pick(tmp_path: Path) -> None:
     m = jumpy_market(START + 20 * DAY)
-    never = signal(Listed, code="X0")  # says nothing: its rows are kept too
+    never = signal(Listed, code="X9")  # says nothing: its rows are kept too
     rows, beside = bs.run(m, [JUMPY, never])
     # signals and timeframes x holds (own exit) x stop or not x 3 sides x 2 hours
     x0 = [row for row in rows if row["signal"] == "X0"]
@@ -1503,10 +1503,7 @@ def test_the_final_hold_is_chosen_on_all_years_within_the_cost_cap() -> None:
     best = max(scores, key=lambda c: scores[c] or D(-99))
     assert holds.best(2025) == best != holds.best(2022) == tr.hold(4)
     # A hold whose trades break the cost cap cannot be the final one.
-    holds.found = [
-        (column, days, within and column != best)
-        for column, days, within in holds.found
-    ]
+    holds.found = [(column, days, column != best) for column, days, _ in holds.found]
     second = holds.best(2025, within_cap=True)
     assert holds.best(2025) == best and second not in (None, best)
     holds.found = [(column, days, False) for column, days, _ in holds.found]

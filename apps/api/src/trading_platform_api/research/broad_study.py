@@ -32,7 +32,7 @@ from trading_platform_api.research.broad_extra import (
 from trading_platform_api.research.broad_files import REPORT as FILES_REPORT
 from trading_platform_api.research.broad_files import STUDY, stamp
 from trading_platform_api.research.broad_library import TIMEFRAMES, Signal
-from trading_platform_api.research.broad_market import ANY_TIME, Baseline
+from trading_platform_api.research.broad_market import ANY_TIME, X0, Baseline
 from trading_platform_api.research.broad_table import (
     Bench,
     Unit,
@@ -202,7 +202,7 @@ def run(
     memory."""
     library.require_for(market, signals, texts, run_approval, pick_approval, with_pick)
     codes = [signal.code for signal in signals]
-    if len(set(codes)) != len(codes):
+    if len({*codes, X0.code}) != len(codes) + 1:
         raise ReadOnlyError("LIBRARY: two signals share a code")
     unavailable = {
         signal.code: "; ".join(
