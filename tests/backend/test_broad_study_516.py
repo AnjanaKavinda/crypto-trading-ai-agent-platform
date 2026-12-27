@@ -11,17 +11,19 @@ import json
 import random
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from trading_platform_api.research import broad_approved as sig
 from trading_platform_api.research import broad_data as bd
 from trading_platform_api.research import broad_files as bf
 from trading_platform_api.research import broad_library as bl
-from trading_platform_api.research import broad_signals as sig
 from trading_platform_api.research import broad_study as bs
 from trading_platform_api.research import broad_table as bt
+from trading_platform_api.research import broad_times as times
 from trading_platform_api.research import broad_trades as tr
 from trading_platform_api.research.__main__ import _parser
 from trading_platform_api.research.broad_library import (
@@ -650,7 +652,8 @@ def test_the_measures_by_hand() -> None:
 
 def test_a_trade_counts_on_the_day_it_ends() -> None:
     made = made_trade(out=ENTRY + 2 * DAY, cost_in=D("0.02"))
-    assert bt.daily([made, made], D("1.5")) == {ENTRY // DAY + 2: 2 * D("0.04") / 7}
+    assert bt.daily([made, made]) == {ENTRY // DAY + 2: 2 * D("0.04") / 7}
+    assert bt.daily([made, made], 13) == {ENTRY // DAY + 2: 2 * D("0.04") / 13}
 
 
 def test_the_drawdown_sees_open_trades() -> None:
@@ -975,6 +978,24 @@ def test_no_real_result_outside_the_approved_library(tmp_path: Path) -> None:
 
 
 ALL = ("15m", "1h", "4h", "1d")
+YES = (
+    "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516"
+    "#issuecomment-1"
+)
+
+
+def test_part_1_may_run_and_the_rest_needs_its_own_yes() -> None:
+    real = replace(market(BTCUSDT=coin_from("BTCUSDT", flat())), synthetic=False)
+    first = [one for one in sig.LIBRARY if one.part == 1]
+    sig.require_for(real, first, TEXTS)
+    with pytest.raises(ReadOnlyError, match="NEEDS_A_YES"):
+        sig.require_for(real, sig.LIBRARY, TEXTS)
+    sig.require_for(real, sig.LIBRARY, TEXTS, YES)
+    with pytest.raises(ReadOnlyError, match="NEEDS_A_YES: the pick"):
+        sig.require_for(real, sig.LIBRARY, TEXTS, YES, None, True)
+    with pytest.raises(ReadOnlyError, match="PICK_TOO_EARLY"):
+        sig.require_for(real, first, TEXTS, YES, YES, True)
+    sig.require_for(real, sig.LIBRARY, TEXTS, YES, YES, True)
 
 
 def test_the_command_refuses_before_it_opens_a_file(
@@ -983,15 +1004,24 @@ def test_the_command_refuses_before_it_opens_a_file(
     monkeypatch.setattr(
         "trading_platform_api.research.provenance.code_commit", lambda _: "c" * 40
     )
-    monkeypatch.setattr(bs, "load", lambda *_: pytest.fail("a file was opened"))
+    monkeypatch.setattr(bs, "load_all", lambda *_: pytest.fail("a file was opened"))
     out = tmp_path / "out"
-    args = _parser().parse_args(
-        ["broad-study", "--files-sha256", "0" * 64]
-        + ["--out", str(out), "--texts", str(tmp_path)]
-    )
-    assert bs.run_command(args) == 2 and not out.exists()
-    said = capsys.readouterr().err
+
+    def refusal(*more: str, texts: Path = TEXTS) -> str:
+        args = _parser().parse_args(
+            ["broad-study", "--files-sha256", "0" * 64, *more]
+            + ["--out", str(out), "--texts", str(texts)]
+        )
+        assert bs.run_command(args) == 2 and not out.exists()
+        return capsys.readouterr().err
+
+    said = refusal(texts=tmp_path)
     assert "LIBRARY_NOT_APPROVED" in said and str(tmp_path) not in said
+    # Part 2 with addendum 1, and the pick, each need the address of their own yes.
+    assert "NEEDS_A_YES: the run of part 2" in refusal("--parts", "all")
+    assert "NEEDS_A_YES" in refusal("--parts", "all", "--run-approval", "yes")
+    assert "NEEDS_A_YES: the pick" in refusal("--pick-approval", "yes")
+    assert "PICK_TOO_EARLY" in refusal("--pick-approval", YES)
 
 
 def saved(folder: Path, *, later: bytes) -> tuple[Path, str]:
@@ -1118,13 +1148,223 @@ def test_the_run_keeps_every_row_and_part_1_names_no_pick(tmp_path: Path) -> Non
     assert bs.table_files(again)["broad-signal-table.csv"] == table
 
 
-def test_the_pick_comes_with_part_2() -> None:
+def test_the_pick_is_asked_for_and_covers_all_parts() -> None:
     m = jumpy_market(START + 6 * DAY)
-    two = signal(Coin, code="X2", part=2)
-    pick = bs.run(m, [JUMPY, two])[1]["pick"]
-    assert {(r["signal"], r["timeframe"]) for r in pick} == {
-        ("X1", "15m"),
-        ("X1", "1h"),
-        ("X2", "15m"),
-    }
+    library = [JUMPY, signal(Coin, code="X2", part=2), signal(Coin, code="X3", part=3)]
+    assert bs.run(m, library)[1]["pick"] is None
+    with pytest.raises(ReadOnlyError, match="PICK_TOO_EARLY"):
+        bs.run(m, library[:2], with_pick=True)
+    pick = bs.run(m, library, with_pick=True)[1]["pick"]
+    assert sorted(r["signal"] for r in pick) == ["X1", "X1", "X2", "X3"]
     assert not any(r["picked"] for r in pick)
+
+
+# ---- addendum 1 --------------------------------------------------------------------------------
+
+
+def test_a_signal_without_its_data_is_unavailable_and_stops_nothing(
+    tmp_path: Path,
+) -> None:
+    m = jumpy_market(START + 6 * DAY)
+    needy = signal(Coin, code="X4", needs=(bd.TAKER, bd.SPOT))
+    m = replace(m, missing={bd.TAKER: "its download was not given"})
+    rows, beside = bs.run(m, [JUMPY, needy])
+    assert {row["signal"] for row in rows} == {"X1"}
+    assert beside["unavailable"] == {
+        "X4": "taker-buy volume: its download was not given;"
+        " spot candles: not in this market"
+    }
+    text = bs.write(tmp_path, m, [JUMPY, needy], rows, beside, "c" * 40)
+    assert "UNAVAILABLE" in text and "- X4: taker-buy" in text
+    m = replace(m, has=frozenset({bd.TAKER, bd.SPOT}), missing={})
+    assert {row["signal"] for row in bs.run(m, [needy])[0]} == {"X4"}
+
+
+def test_the_long_trend_column() -> None:
+    s = replace(JUMPY, long_trend=True)
+    b = bt.Bench(tr.Tools(jumpy_market(START + 6 * DAY)), s, "15m", tr.Said())
+    long = b.columns[-1]
+    assert (long.name, long.hours, long.stop_hours) == ("long trend", 90 * 24, 240)
+    # Its own exit ends it, but the stop is the standard one of ten days, not its own.
+    enter = Enter("BTCUSDT", LONG, stop=D(999))
+    candles = flat(100)
+    made = trade(candles, enter, own=long, leaves=[NOW + 40 * DAY])
+    assert (made.why, made.out) == ("own exit", NOW + 40 * DAY + Q)
+    assert made.risk == D("0.015") * D(240).sqrt()
+    assert trade(candles, enter, own=long).out == ENTRY + 90 * DAY
+    with pytest.raises(ReadOnlyError, match="own exit"):
+        signal(Listed, long_trend=True)
+
+
+def test_the_book_is_never_over_100_percent() -> None:
+    def coins(n: int) -> bd.Market:
+        data = coin_from("BTCUSDT", flat(1))
+        return bd.Market({str(k): data for k in range(n)}, True, {})
+
+    # Seven design coins, six check coins, all 13.
+    assert [tr.slots(coins(n)) for n in (7, 6, 13)] == [7, 7, 13]
+    book = [made_trade(coin=str(k)) for k in range(7)]
+    tr.check_book(book, 7)
+    after = made_trade(coin="8", entry=ENTRY + HOUR, out=ENTRY + 2 * HOUR)
+    tr.check_book([*book, after], 7)  # it begins as the others end
+    with pytest.raises(ReadOnlyError, match="OVER_100_PERCENT"):
+        tr.check_book([*book, made_trade(coin="8")], 7)
+
+
+RULES = tr.Minimums(D(100), D("0.001"), D("0.001"))
+
+
+def test_what_is_too_small_for_a_small_account() -> None:
+    plain = D(1000) / 7
+    assert not tr.too_small(plain, D(20_000), RULES)  # 0.00714 becomes 0.007
+    # 0.00142 becomes 0.001: 30% less.
+    assert tr.too_small(plain, D(100_000), RULES)
+    assert tr.too_small(plain / 2, D(20_000), RULES)  # under 100 USDT
+    assert not tr.too_small(plain / 2, D(5_000), replace(RULES, notional=D(20)))
+    assert tr.too_small(plain, D(20_000), replace(RULES, quantity=D("0.01")))
+    # Exactly 10% is not more than 10%.
+    ten = replace(RULES, step=D("0.9"), quantity=D("0.9"))
+    assert not tr.too_small(D(100), D(100), ten)
+
+
+def test_the_small_account_mark() -> None:
+    def marked(*small: bool | None) -> tuple[Any, Any]:
+        found = bt.measures([made_trade(small=one) for one in small], [NOW])
+        return found["too_small_share"], found["small_account"]
+
+    assert marked(True, False, False, False) == ("0.2500", "no")
+    assert marked(True, False, False, False, False) == ("0.2000", "yes")
+    assert marked(None, None) == (None, "not known")
+    # A hedged trade is judged on both legs, each half: BTC's is under 100 USDT.
+    tools = pair_tools(flat(), flat(price=2000))
+    small = replace(RULES, notional=D(20))
+    tools.minimums = {"BTCUSDT": RULES, "ETHUSDT": small}
+    enter = Enter("ETHUSDT", LONG, hedge="BTCUSDT")
+    pair = tr.make_trade(tools, NOW, enter, tr.hold(4), stopped=True)
+    alone = tr.make_trade(tools, NOW, Enter("ETHUSDT", LONG), tr.hold(4), stopped=True)
+    assert isinstance(pair, tr.Trade) and isinstance(alone, tr.Trade)
+    assert pair.small is True and alone.small is False
+
+
+def test_a_session_with_few_days_is_marked(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 2022-03-01 was a Tuesday: 25 days at 05:15 UTC, seven of them at a weekend.
+    times = {START + d * DAY + 5 * HOUR: LONG for d in range(1, 26)}
+    monkeypatch.setattr(Listed, "at", times)
+    b = bench(market(BTCUSDT=coin_from("BTCUSDT", flat(30))), signal(Listed))
+    split = next(b.rows({}))[0]["by"]
+    found = {k: v for k, v in split.items() if k.startswith("session")}
+    assert {k: v["signals"] for k, v in found.items()} == {
+        "session Asia": 18,
+        "session Weekend": 7,
+    }
+    assert all(v["mark"] == "too few to judge" for v in found.values())
+    monkeypatch.setattr(bt, "MIN_SIGNAL_DAYS", 18)
+    split = next(b.rows({}))[0]["by"]
+    assert split["session Asia"]["mark"] == "" != split["session Weekend"]["mark"]
+    # A trade belongs to the session of its entry, not of its signal.
+    late = bt._groups("BTCUSDT", bf.ms("2022-03-01") + 8 * HOUR - Q, {})
+    assert late[-1] == "session Europe"
+
+
+def test_controls_and_a_signal_of_one_coin_in_the_pick() -> None:
+    good = daily_unit("G", 1)
+    assert replace(good, control=True).not_pickable() == ["control"]
+    btc = replace(good, trades=[replace(t, coin="BTCUSDT") for t in good.trades])
+    assert btc.not_pickable() == ["not above zero in 4 coins"]
+    bound = replace(btc, coin="BTCUSDT")
+    assert bound.not_pickable() == []
+    lost = changed(bound, lambda t: replace(t, gross=D("-0.004")))
+    assert "not above zero on its coin" in lost.not_pickable()
+    # Seen beside the pick, never a reason for it.
+    for by_hand, words in (
+        (None, "no trades in the owner's hours"),
+        (True, "yes"),
+        (False, "not tradable by hand"),
+    ):
+        picked, report = bt.pick([replace(good, by_hand=by_hand)])
+        assert len(picked) == 1 and report[0]["by_hand"] == words
+
+
+def test_a_unit_without_a_trade_in_the_owners_hours() -> None:
+    m = market(BTCUSDT=hourly("BTCUSDT", trending("2020-06-20", "2022-04-01", 4)))
+
+    class Night(Weekly):
+        def candle(self, c: bd.Candle) -> Iterable[bl.Say]:
+            return super().candle(replace(c, close_ms=c.close_ms + 6 * HOUR))
+
+    assert bt.unit(bench(m, signal(Weekly, timeframes=("1h",)), "1h")).by_hand in (
+        True,
+        False,
+    )
+    night = bt.unit(bench(m, signal(Night, timeframes=("1h",)), "1h"))
+    assert night.trades and night.by_hand is None
+
+
+def test_a_signal_of_one_coin_hears_only_that_coin() -> None:
+    m = jumpy_market(START + 6 * DAY)
+    said = tr.listen(m, [signal(Coin, coin="ETHUSDT")], "15m")["X1"]
+    assert {enter.coin for _, enter in said.enters} == {"ETHUSDT"}
+
+
+def test_the_share_of_a_related_signal_is_reported_without_an_outcome() -> None:
+    m = jumpy_market(START + 6 * DAY)
+    related = signal(Coin, code="X2", related_to="X1")
+    beside = bs.run(m, [JUMPY, related, signal(Coin, code="X3", related_to="X2")])[1]
+    assert beside["coincide"]["X3 15m with X2"] == "1.000"
+    assert 0 < float(beside["coincide"]["X2 15m with X1"]) < 1
+
+
+# ---- local time and sessions -----------------------------------------------------------------------
+
+
+def test_local_time_is_that_of_the_zone_files() -> None:
+    zoneinfo = pytest.importorskip("zoneinfo")
+    names = {
+        times.LONDON: "Europe/London",
+        times.NEW_YORK: "America/New_York",
+        times.TOKYO: "Asia/Tokyo",
+    }
+    try:
+        zones = {city: zoneinfo.ZoneInfo(name) for city, name in names.items()}
+    except zoneinfo.ZoneInfoNotFoundError:
+        pytest.skip("this machine has no time-zone files")
+    for at in range(bf.ms("2020-01-01"), bf.ms("2027-01-01"), HOUR):
+        for city, zone in zones.items():
+            there = datetime.fromtimestamp(at / 1000, zone)
+            _, weekday, clock = times.local(at, city)
+            assert (weekday, clock) == (there.weekday(), there.hour * HOUR)
+
+
+def test_the_five_sessions() -> None:
+    def name(text: str) -> str:
+        moment = datetime.fromisoformat(text).replace(tzinfo=UTC)
+        return times.session(int(moment.timestamp()) * 1000)
+
+    winter = {
+        "00:00": times.ASIA,
+        "07:45": times.ASIA,
+        "08:00": times.EUROPE,
+        "14:15": times.EUROPE,
+        "14:30": times.OVERLAP,
+        "16:15": times.OVERLAP,
+        "16:30": times.US,
+        "23:45": times.US,
+    }
+    summer = {
+        "06:45": times.ASIA,
+        "07:00": times.EUROPE,
+        "13:15": times.EUROPE,
+        "13:30": times.OVERLAP,
+        "15:15": times.OVERLAP,
+        "15:30": times.US,
+        "23:45": times.US,
+    }
+    assert {t: name(f"2024-01-10T{t}") for t in winter} == winter
+    assert {t: name(f"2024-07-10T{t}") for t in summer} == summer
+    # Between the two changes of March New York is one hour closer to London.
+    assert name("2024-03-20T13:30") == times.OVERLAP
+    assert name("2024-03-20T07:45") == times.ASIA
+    # The weekend: Saturday 00:00 UTC to Monday 09:00 in Tokyo, which is 00:00 UTC.
+    assert name("2024-01-12T23:45") == times.US
+    assert name("2024-01-13T00:00") == name("2024-01-14T23:45") == times.WEEKEND
+    assert name("2024-01-15T00:00") == times.ASIA
