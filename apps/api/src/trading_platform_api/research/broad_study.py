@@ -18,8 +18,16 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from trading_platform_api.research import broad_signals as library
-from trading_platform_api.research.broad_data import Market, load
+from trading_platform_api.research import broad_approved as library
+from trading_platform_api.research.broad_data import Market
+from trading_platform_api.research.broad_extra import (
+    RULES_FILE,
+    SOURCES,
+    Extras,
+    Folder,
+    load_all,
+    read_rules,
+)
 from trading_platform_api.research.broad_files import REPORT as FILES_REPORT
 from trading_platform_api.research.broad_files import STUDY, stamp
 from trading_platform_api.research.broad_library import TIMEFRAMES, Signal
@@ -32,12 +40,21 @@ from trading_platform_api.research.broad_table import (
     pick,
     unit,
 )
-from trading_platform_api.research.broad_trades import Tools, counts_from, listen
+from trading_platform_api.research.broad_trades import (
+    Minimums,
+    Said,
+    Tools,
+    counts_from,
+    listen,
+)
 from trading_platform_api.research.long_run import low_priority
-from trading_platform_api.research.read_only_report import guarded, write_pair
+from trading_platform_api.research.read_only_report import (
+    ReadOnlyError,
+    guarded,
+    write_pair,
+)
 
 REPORT, TABLE = "broad-signal-report", "broad-signal-table"
-PARTS = {1, 2}
 
 # How this program reads the texts where they leave room. Confirmed on #516 before any
 # real result, two of them corrected: issuecomment-8114727313, approved by the owner in
@@ -108,19 +125,39 @@ def run(
     signals: Sequence[Signal],
     texts: Path = library.TEXTS_FOLDER,
     say: Callable[[str], None] = lambda text: None,
+    *,
+    run_approval: str | None = None,
+    pick_approval: str | None = None,
+    with_pick: bool = False,
+    minimums: Mapping[str, Minimums] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The whole table, and the figures beside it."""
-    library.require_for(market, signals, texts)
+    library.require_for(market, signals, texts, run_approval, pick_approval, with_pick)
     codes = [signal.code for signal in signals]
     if len(set(codes)) != len(codes):
-        raise library.ReadOnlyError("LIBRARY: two signals share a code")
-    whole = {signal.part for signal in signals} >= PARTS
-    tools, types = Tools(market), market_types(market)
+        raise ReadOnlyError("LIBRARY: two signals share a code")
+    unavailable = {
+        signal.code: "; ".join(
+            f"{name}: {market.missing.get(name, 'not in this market')}"
+            for name in signal.needs
+            if name not in market.has
+        )
+        for signal in signals
+    }
+    unavailable = {code: why for code, why in unavailable.items() if why}
+    signals = [signal for signal in signals if signal.code not in unavailable]
+    tools, types = Tools(market, minimums), market_types(market)
+    coincide: dict[str, str | None] = {}
     rows: list[dict[str, Any]] = []
     daily_series: list[Sequence[int]] = []
     units: list[Unit] = []
     for timeframe in TIMEFRAMES:
         heard = listen(market, signals, timeframe)
+        for signal in signals:
+            base = heard.get(signal.related_to or "")
+            if base is not None and signal.code in heard:
+                name = f"{signal.code} {timeframe} with {signal.related_to}"
+                coincide[name] = _coincide(heard[signal.code], base)
         for signal in signals:
             if timeframe not in signal.timeframes:
                 continue
@@ -129,13 +166,15 @@ def run(
             for row, days in bench.rows(types):
                 rows.append(row)
                 daily_series.append(compact(days))
-            if whole:
+            if with_pick:
                 units.append(unit(bench))
             say(f"{signal.code} {timeframe}: {time.monotonic() - started:.0f} s")
     beside: dict[str, Any] = {
         "rows": len(rows),
         "luck": luck_line(daily_series),
         "pick": None,
+        "unavailable": unavailable,
+        "coincide": coincide,
         "data_from": {
             coin: stamp(data.tapes["15m"].first) for coin, data in market.coins.items()
         },
@@ -157,9 +196,17 @@ def run(
             for timeframe in signal.timeframes
         },
     }
-    if whole:
+    if with_pick:
         beside["pick"] = pick(units)[1]
     return rows, beside
+
+
+def _coincide(one: Said, base: Said) -> str | None:
+    """The share of a related signal's candles on which the other one says the same.
+    No outcome is in it."""
+    other = {(now, enter.coin, enter.side) for now, enter in base.enters}
+    mine = [(now, enter.coin, enter.side) in other for now, enter in one.enters]
+    return f"{sum(mine) / len(mine):.3f}" if mine else None
 
 
 COLUMNS = (
@@ -170,6 +217,7 @@ COLUMNS = (
     "stop",
     "hours",
     "comparison",
+    "control",
     "signals",
     "trades",
     "days_with_a_signal",
@@ -183,27 +231,29 @@ COLUMNS = (
     "drawdown_1_5x",
     "cost_share_of_risk",
     "trades_within_cost_cap",
+    "too_small_share",
+    "small_account",
     "score_1_5x",
 )
 
 
 def table_files(rows: Sequence[Mapping[str, Any]]) -> dict[str, bytes]:
-    """The rows alone, and each row again by coin, year and market type."""
+    """The rows alone, and each row again by coin, year, market type and session."""
     main, split = io.StringIO(newline=""), io.StringIO(newline="")
     one = csv.DictWriter(main, COLUMNS, extrasaction="ignore", lineterminator="\n")
     two = csv.DictWriter(
-        split, ("by", *COLUMNS[:-1]), extrasaction="ignore", lineterminator="\n"
+        split, ("by", "mark", *COLUMNS[:-1]), extrasaction="ignore", lineterminator="\n"
     )
     one.writeheader()
     two.writeheader()
     for row in rows:
         one.writerow(row)
-        same = {name: row[name] for name in COLUMNS[:7]}
+        same = {name: row[name] for name in COLUMNS[:8]}
         for name, figures in row["by"].items():
             two.writerow({"by": name} | same | figures)
     return {
         f"{TABLE}.csv": main.getvalue().encode(),
-        f"{TABLE}-by-coin-year-market.csv": split.getvalue().encode(),
+        f"{TABLE}-by-coin-year-market-session.csv": split.getvalue().encode(),
     }
 
 
@@ -222,7 +272,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         "",
     ]
     if report["pick"] is None:
-        lines += ["**No pick.** It is made once, after part 2.", ""]
+        lines += ["**No pick.** It is made once, over the whole library.", ""]
     else:
         lines += [
             "| Signal | Timeframe | Score | Rare | Holds | Trades | Picked | Why not |",
@@ -231,14 +281,32 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         for one in report["pick"]:
             holds = ", ".join(f"{y}: {h}" for y, h in one["holds"].items())
             picked = "**yes**" if one["picked"] else "no"
-            if one["picked"] and not one["tradable_by_hand"]:
-                picked += ", not tradable by hand"
+            if one["picked"] and one["by_hand"] != "yes":
+                picked += f", {one['by_hand']}"
             lines.append(
                 f"| {one['signal']} | {one['timeframe']} | {one['score'] or '-'} | "
                 f"{'yes' if one['rare'] else 'no'} | {holds} | {one['trades']:,} | "
                 f"{picked} | {'; '.join(one['why_not']) or '-'} |"
             )
         lines.append("")
+    if report["unavailable"]:
+        lines += ["**UNAVAILABLE,** and not in the table:", ""]
+        lines += [f"- {code}: {why}" for code, why in report["unavailable"].items()]
+        lines.append("")
+    if report["coincide"]:
+        lines += ["**Related signals:** share of their candles on which both speak", ""]
+        lines += [f"- {k}: {v or 'no signal'}" for k, v in report["coincide"].items()]
+        lines.append("")
+    rules = report["minimums_read_on"]
+    lines += [
+        "**Small account** (1,000 USDT): "
+        + (
+            f"Binance's minimums as read on {rules}."
+            if rules
+            else "not known, no rules"
+        ),
+        "",
+    ]
     coins = list(report["data_from"])
     lines += [
         "**From when each coin counts** (UTC): its files have begun and every input of"
@@ -280,6 +348,10 @@ def write(
     rows: Sequence[Mapping[str, Any]],
     beside: Mapping[str, Any],
     commit: str,
+    *,
+    minimums_read_on: str | None = None,
+    approvals: Mapping[str, str | None] | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> str:
     """The tables, then the report that names their hashes."""
     tables = table_files(rows)
@@ -300,11 +372,15 @@ def write(
                 "name": signal.name,
                 "part": signal.part,
                 "comparison": signal.comparison,
+                "control": signal.control,
                 "seen": signal.seen,
             }
             for signal in signals
         },
         "code_commit": commit,
+        "approvals": dict(approvals or {}),
+        "minimums_read_on": minimums_read_on,
+        "extra_data": dict(extra or {}),
         "files": dict(market.files),
         "tables": {name: hashlib.sha256(b).hexdigest() for name, b in tables.items()},
         "readings": READINGS,
@@ -331,24 +407,80 @@ def add_command(commands: Any) -> None:
     )
     command.add_argument("--texts", type=Path, default=library.TEXTS_FOLDER)
     command.add_argument("--out", type=Path, default=out)
+    command.add_argument(
+        "--parts",
+        choices=("1", "all"),
+        default="1",
+        help="all: with part 2 and addendum 1. Needs --run-approval",
+    )
+    command.add_argument("--run-approval", help="Address of the owner's yes on #516")
+    command.add_argument(
+        "--pick-approval", help="Address of the owner's yes to the pick; makes it"
+    )
+    for source in SOURCES.values():
+        command.add_argument(f"--{source.name}", type=Path, default=source.folder)
+        command.add_argument(
+            f"--{source.name}-sha256",
+            help="Of its manifest.json. Without it, signals that need it are UNAVAILABLE",
+        )
+    command.add_argument("--rules", type=Path, default=out / RULES_FILE)
+    command.add_argument("--rules-sha256", help="Of Binance's order minimums as stored")
 
 
 def run_command(args: Any) -> int:
     def work(commit: str) -> None:
         library.require(args.texts)  # before any data file is touched
+        signals = [
+            one for one in library.LIBRARY if args.parts == "all" or one.part == 1
+        ]
+        if args.parts == "all":
+            library.require_yes(args.run_approval, "the run of part 2 and addendum 1")
+        if args.pick_approval is not None:
+            library.require_yes(args.pick_approval, "the pick")
+            if args.parts != "all":
+                raise ReadOnlyError("PICK_TOO_EARLY: the pick is made over all parts")
         low_priority()
         started = time.monotonic()
-        market = load(args.data, args.files, args.files_sha256)
+        rules, read_on = None, None
+        if args.rules_sha256:
+            rules, read_on = read_rules(args.rules, args.rules_sha256)
+        folders = {
+            name: Folder(source, getattr(args, name), sha)
+            for name, source in SOURCES.items()
+            if args.parts == "all" and (sha := getattr(args, f"{name}_sha256"))
+        }
+        extras = Extras(folders.get("perp"), folders.get("spot"))
+        market, extra = load_all(args.data, args.files, args.files_sha256, extras)
         print(f"files read: {time.monotonic() - started:.0f} s", flush=True)
 
         def say(text: str) -> None:
             print(text, flush=True)
 
-        rows, beside = run(market, library.LIBRARY, args.texts, say)
-        write(args.out, market, library.LIBRARY, rows, beside, commit)
+        rows, beside = run(
+            market,
+            signals,
+            args.texts,
+            say,
+            run_approval=args.run_approval,
+            pick_approval=args.pick_approval,
+            with_pick=args.pick_approval is not None,
+            minimums=rules,
+        )
+        write(
+            args.out,
+            market,
+            signals,
+            rows,
+            beside,
+            commit,
+            minimums_read_on=read_on,
+            approvals={"run": args.run_approval, "pick": args.pick_approval},
+            extra=extra,
+        )
         sys.stdout.write(
             f"{len(rows):,} rows in {time.monotonic() - started:.0f} s. Wrote"
             f" {REPORT}.md, {REPORT}.json and two tables in the output folder.\n"
         )
 
-    return guarded(work, (args.data, args.files, args.texts, args.out))
+    folders = (args.data, args.files, args.texts, args.out, args.perp, args.spot)
+    return guarded(work, (*folders, args.rules))

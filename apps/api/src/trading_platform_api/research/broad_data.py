@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 from array import array
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -245,9 +245,17 @@ def rows_before_2025(path: Path, facts: Mapping[str, Any]) -> Iterator[list[str]
         start = end + 1
 
 
-def load(data: Path, files: Path, files_sha256: str) -> Market:
+Own = Callable[[str], Iterator[list[str]]]  # the study's own rows by timeframe
+
+
+def load(
+    data: Path,
+    files: Path,
+    files_sha256: str,
+    more: Callable[[str, Own], Extra] | None = None,
+) -> Market:
     """The seven design coins, as the file check (``files``) found them. The caller
-    has passed ``broad_library.require``."""
+    has passed ``broad_approved.require``. ``more`` adds a coin's downloaded data."""
     raw = files.read_bytes()
     if hashlib.sha256(raw).hexdigest() != files_sha256:
         raise ReadOnlyError("WRONG_FILE_CHECK: not the report whose sha256 was given")
@@ -257,18 +265,24 @@ def load(data: Path, files: Path, files_sha256: str) -> Market:
     coins, hashes = {}, {}
     for coin in DESIGN_COINS:
         held = report["coins"][coin]["files"]
-        rows = {}
+        paths = {}
         for kind, facts in held.items():
             name = facts["name"]
             if not name.startswith(f"{coin}_") or Path(name).name != name:
                 raise ReadOnlyError("WRONG_FILE_CHECK: a file name of another coin")
-            rows[kind] = rows_before_2025(data / "um-futures" / name, facts)
+            paths[kind] = (data / "um-futures" / name, facts)
             hashes[name] = facts["sha256_rows_before_2025"]
+
+        def rows(kind: str, paths: Mapping[str, Any] = paths) -> Iterator[list[str]]:
+            return rows_before_2025(*paths[kind])
+
+        extra = more(coin, lambda frame: rows(f"candles_{frame}")) if more else None
         made = coin_data(
             coin,
-            rows["candles_15m"],
-            rows["candles_1h"],
-            ((int(at), D(rate)) for at, rate in rows["funding"]),
+            rows("candles_15m"),
+            rows("candles_1h"),
+            ((int(at), D(rate)) for at, rate in rows("funding")),
+            extra,
         )
         # Asked again here: an older file check only noted it.
         for tape in (made.tapes["15m"], made.tapes["1h"]):
