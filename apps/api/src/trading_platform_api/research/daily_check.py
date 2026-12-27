@@ -577,6 +577,8 @@ def vt_record_check(
     file is written. The files go to ``root/um-futures``, where the API's
     loader re-validates them on every read; the margin tiers are copied next
     to them, and ``first-run.json`` is written once, on the first stored run.
+    The margin file is the record's own copy of F-VT's tier-1 values with the
+    dates of ``owner-answer:vt-record-margin-dates`` (2026-12-28 to 2028-01-01).
     """
     name = f"{vt_record.RECORD_ID} (VT-EMA on paper, BTCUSDT and ETHUSDT perps)"
     if now < vt_record.START + timedelta(hours=1):
@@ -588,7 +590,9 @@ def vt_record_check(
     try:
         if margin_path is None:
             raise FileNotFoundError("no margin tier file given (--vt-margin-tiers)")
-        load_margin_schedule(margin_path, vt_record.SYMBOLS)
+        # owner-answer:vt-record-margin-dates: the record's own copy, built
+        # before any file is written (a missing source or row fails closed).
+        margin_document = vt_record.record_margin_document(margin_path)
         documents: dict[str, str] = {}
         for symbol in vt_record.SYMBOLS:
             for interval, start, keep in (
@@ -619,7 +623,9 @@ def vt_record_check(
         for filename, document in sorted(documents.items()):
             if filename not in kept:
                 (folder / filename).write_text(document, encoding="utf-8", newline="\n")
-        (root / vt_record.MARGIN_FILE).write_bytes(margin_path.read_bytes())
+        (root / vt_record.MARGIN_FILE).write_text(
+            margin_document, encoding="utf-8", newline="\n"
+        )
         first = root / vt_record.FIRST_RUN_FILE
         if not first.exists():
             first.write_text(

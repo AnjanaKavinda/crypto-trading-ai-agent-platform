@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from trading_platform_api import futures_api
 from trading_platform_api import vt_paper_record_api as api
 from trading_platform_api.research import daily_check
 from trading_platform_api.research import vt_paper_record as rec
+from trading_platform_api.research import vt_study as study
 from trading_platform_api.research import vt_trend as vt
 from trading_platform_api.research.carry_inputs import MarginSchedule, MarginTier
 from trading_platform_api.research.futures_data import HOUR_MS, format_dataset
@@ -321,21 +323,24 @@ def _documents(symbol: str, data: rec.CoinData, fetched: datetime) -> dict:
     }
 
 
-def _tiers(path: Path) -> Path:
+def _tiers(path: Path, symbols=None) -> Path:
+    """SYNTHETIC tier values in the shape of the real if1-margin-tiers.json:
+    13 symbols, one tier-1 row each, ending 2026-12-05 (its holdout end)."""
     body = {
         "source": "https://example.invalid/synthetic",
-        "retrieved_at": "2026-12-01T00:00:00Z",
+        "retrieved_at": "2026-12-10T00:00:00Z",
+        "provenance": {"rule": "SYNTHETIC test file"},
         "tiers": [
             {
                 "symbol": s,
-                "effective_from": "2019-01-01T00:00:00Z",
-                "effective_until": "2030-01-01T00:00:00Z",
+                "effective_from": "2019-12-01T00:00:00Z",
+                "effective_until": "2026-12-05T00:00:00Z",
                 "notional_floor": "0",
-                "notional_cap": "1000000000",
-                "maintenance_rate": "0.0065",
+                "notional_cap": "50000",
+                "maintenance_rate": "0.005",
                 "maintenance_amount": "0",
             }
-            for s in SYMBOLS
+            for s in (symbols or study.MARGIN_FILE_SYMBOLS)
         ],
     }
     path.write_text(json.dumps(body), encoding="utf-8")
@@ -481,3 +486,89 @@ def test_a_missing_last_daily_close_is_data_missing() -> None:
     assert now["direction"] is None and now["target_share_of_book"] is None
     assert body["status"] == "DATA_MISSING"  # the figures stop a day earlier too
     assert body["coins"][1]["direction_now"]["direction"] == "long"
+
+
+# --------------------------------------------------------------------------
+# The record's own margin file (owner-answer:vt-record-margin-dates).
+
+
+def _fetch(data):
+    def fake_fetch(*, symbol, start, now, include_mark, interval, **_):
+        return _documents(symbol, data[symbol], now)[interval]
+
+    return fake_fetch
+
+
+def test_a_source_ending_2026_12_05_gives_a_record_on_the_first_day(
+    tmp_path: Path,
+) -> None:
+    futures_api._CACHE.clear()
+    end = START + DAY
+    data = coins(end, UP)
+    source = _tiers(tmp_path / "if1-margin-tiers.json")
+    before = source.read_bytes()
+    # The source as it is: no tier covers 2026-12-28 (the fault the review found).
+    from trading_platform_api.research.carry_inputs import load_margin_schedule
+
+    raw_tiers = load_margin_schedule(source, study.MARGIN_FILE_SYMBOLS)
+    first = datetime(2026, 12, 29, 0, 30, tzinfo=UTC)
+    as_is = rec.paper_record(data, raw_tiers, as_of=first, first_run=first)
+    assert as_is["status"] == "DATA_FAULT"
+    assert "margin tier unavailable" in as_is["stops"]["fault"]
+    # Through the daily check: the record's own copy, the first day recorded.
+    folder = tmp_path / rec.FOLDER
+    result = daily_check.vt_record_check(first, folder, source, _fetch(data))
+    assert result.ready, result.detail
+    assert result.evidence["status"] == "RECORDING"
+    assert result.evidence["computed_through"] == "2026-12-29T00:00:00Z"
+    assert result.evidence["stops"]["fault"] is None
+    assert source.read_bytes() == before  # the source file is unchanged
+    copy = json.loads((folder / rec.MARGIN_FILE).read_text("utf-8"))
+    assert [t["symbol"] for t in copy["tiers"]] == ["BTCUSDT", "ETHUSDT"]
+    for tier in copy["tiers"]:
+        assert tier["effective_from"] == "2026-12-28T00:00:00Z"
+        assert tier["effective_until"] == "2028-01-01T00:00:00Z"
+        assert (tier["maintenance_rate"], tier["notional_cap"]) == ("0.005", "50000")
+    assert copy["provenance"]["source_file"] == "if1-margin-tiers.json"
+    assert copy["provenance"]["source_file_sha256"] == sha256(before).hexdigest()
+    assert "8114694998" in copy["provenance"]["recorded_in"]
+    assert copy["provenance"]["source_tier_1_dates"]["BTCUSDT"] == {
+        "effective_from": "2019-12-01T00:00:00Z",
+        "effective_until": "2026-12-05T00:00:00Z",
+    }
+
+
+def test_the_margin_fault_returns_from_2028_01_01(tmp_path: Path) -> None:
+    from trading_platform_api.research.carry_inputs import load_margin_schedule
+
+    path = tmp_path / rec.MARGIN_FILE
+    path.write_text(
+        rec.record_margin_document(_tiers(tmp_path / "if1-margin-tiers.json")),
+        encoding="utf-8",
+    )
+    tiers = load_margin_schedule(path, rec.SYMBOLS)
+    end = vt.ms("2028-01-03")
+    body = rec.paper_record(
+        coins(end, UP),
+        tiers,
+        as_of=datetime(2028, 1, 3, 1, tzinfo=UTC),
+        first_run=rec.START,
+    )
+    assert body["status"] == "DATA_FAULT"
+    assert body["computed_through"] == "2028-01-01T00:00:00Z"
+    assert "margin tier unavailable" in body["stops"]["fault"]
+
+
+@pytest.mark.parametrize("case", ["missing", "no-eth"])
+def test_a_missing_source_or_coin_is_said_plainly(tmp_path: Path, case) -> None:
+    source = tmp_path / "if1-margin-tiers.json"
+    if case == "no-eth":
+        _tiers(source, [s for s in study.MARGIN_FILE_SYMBOLS if s != "ETHUSDT"])
+    data = coins(START + DAY, UP)
+    folder = tmp_path / rec.FOLDER
+    first = datetime(2026, 12, 29, 0, 30, tzinfo=UTC)
+    result = daily_check.vt_record_check(first, folder, source, _fetch(data))
+    assert not result.ready
+    expected = "is missing" if case == "missing" else "no tier-1 row for ETHUSDT"
+    assert expected in result.detail and "nothing is guessed" in result.detail
+    assert not folder.exists()  # nothing written

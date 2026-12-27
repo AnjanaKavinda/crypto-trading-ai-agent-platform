@@ -34,6 +34,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -67,6 +68,13 @@ REVIEW_DIRECTION_CHANGES = 10
 FOLDER = "vt-ema-paper-record"
 MARGIN_FILE = "vt-margin-tiers.json"
 FIRST_RUN_FILE = "first-run.json"
+# owner-answer:vt-record-margin-dates (#516): the record's own margin file
+# carries the same BTCUSDT and ETHUSDT tier-1 values as F-VT's file
+# (if1-margin-tiers.json, whose tiers end 2026-12-05), effective over these
+# dates (end exclusive). The source file, F-VT and the rule are unchanged.
+MARGIN_ANSWER = f"{ISSUE}#issuecomment-8114694998"
+MARGIN_FROM = "2026-12-28T00:00:00Z"
+MARGIN_UNTIL = "2028-01-01T00:00:00Z"
 RECORDED = "recorded by the daily run"
 COMPUTED_LATER = "computed later from closed candles"
 DATA_MISSING = "data missing"
@@ -136,6 +144,68 @@ def coin_from(daily: Rows, klines: Rows, marks: Rows, funding: Rows) -> CoinData
     )
 
 
+def record_margin_document(source_path: Path) -> str:
+    """The record's margin file built from F-VT's margin file.
+
+    Each record symbol's tier-1 row (notional floor 0; the one in force last,
+    if the source has several) is copied with its values unchanged and the
+    dates of ``owner-answer:vt-record-margin-dates``. A missing file, symbol
+    or tier-1 row raises: nothing is guessed. The caller re-reads the written
+    file with ``load_margin_schedule`` (``load_inputs``).
+    """
+    from trading_platform_api.research.carry_inputs import load_margin_schedule
+    from trading_platform_api.research.vt_study import MARGIN_FILE_SYMBOLS
+
+    if not source_path.is_file():
+        raise StudyError(
+            f"The margin source file {source_path} is missing; the record's "
+            "margin file is not written (nothing is guessed)."
+        )
+    raw = source_path.read_bytes()
+    source = load_margin_schedule(source_path, MARGIN_FILE_SYMBOLS)
+    body = json.loads(raw)
+    rows, source_tiers = [], {}
+    for symbol in SYMBOLS:
+        tier_1 = [t for t in source.tiers if t.symbol == symbol and t.floor == 0]
+        if not tier_1:
+            raise StudyError(
+                f"{source_path.name} has no tier-1 row for {symbol}; the "
+                "record's margin file is not written (nothing is guessed)."
+            )
+        last = max(tier_1, key=lambda t: t.end)
+        source_tiers[symbol] = {
+            "effective_from": last.start.isoformat().replace("+00:00", "Z"),
+            "effective_until": last.end.isoformat().replace("+00:00", "Z"),
+        }
+        rows.append(
+            {
+                "symbol": symbol,
+                "effective_from": MARGIN_FROM,
+                "effective_until": MARGIN_UNTIL,
+                "notional_floor": str(last.floor),
+                "notional_cap": str(last.cap),
+                "maintenance_rate": str(last.rate),
+                "maintenance_amount": str(last.amount),
+            }
+        )
+    document = {
+        "source": source.source,
+        "retrieved_at": body["retrieved_at"],
+        "provenance": {
+            "rule": "the same BTCUSDT and ETHUSDT tier-1 values as the source "
+            f"file, effective {MARGIN_FROM} to {MARGIN_UNTIL} (end exclusive); "
+            "the source file is unchanged",
+            "recorded_in": f"owner-answer:vt-record-margin-dates ({MARGIN_ANSWER})",
+            "source_file": source_path.name,
+            "source_file_sha256": sha256(raw).hexdigest(),
+            "source_tier_1_dates": source_tiers,
+            "source_provenance": body.get("provenance"),
+        },
+        "tiers": rows,
+    }
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+
+
 def read_first_run(folder: Path) -> datetime | None:
     """When the daily run first stored the record's files (None before)."""
     path = folder / FIRST_RUN_FILE
@@ -161,6 +231,11 @@ def load_inputs(folder: Path) -> tuple[dict[str, CoinData], MarginSchedule]:
         )
         for symbol in SYMBOLS
     }
+    if not (folder / MARGIN_FILE).is_file():
+        raise StudyError(
+            f"{MARGIN_FILE} is missing: the daily check builds it from F-VT's "
+            "margin file (nothing is guessed)."
+        )
     return coins, load_margin_schedule(folder / MARGIN_FILE, SYMBOLS)
 
 

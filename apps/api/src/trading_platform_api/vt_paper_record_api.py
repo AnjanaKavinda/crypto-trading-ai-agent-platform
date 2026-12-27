@@ -79,7 +79,10 @@ def record_answer(now: datetime) -> dict[str, Any]:
         CandleDataError,
         StudyError,
     ) as exc:
-        problem = f"The record's files are missing or invalid ({type(exc).__name__})."
+        detail = f": {exc}" if isinstance(exc, StudyError) else ""
+        problem = (
+            f"The record's files are missing or invalid ({type(exc).__name__}{detail})."
+        )
     answer = record.paper_record(
         coins, margins, as_of=now, first_run=first_run, problem=problem
     )
