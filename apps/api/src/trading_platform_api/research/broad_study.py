@@ -204,26 +204,27 @@ def run(
     daily_series: list[Sequence[int]] = []
     units: list[Unit] = []
     for timeframe in TIMEFRAMES:
-        heard = listen(market, signals, timeframe)
-        for signal in signals:
-            base = heard.get(signal.related_to or "")
-            if base is not None and signal.code in heard:
-                name = f"{signal.code} {timeframe} with {signal.related_to}"
-                coincide[name] = _coincide(heard[signal.code], base)
-        for signal in signals:
-            if timeframe not in signal.timeframes:
-                continue
-            started = time.monotonic()
-            bench = Bench(tools, signal, timeframe, heard.pop(signal.code))
-            for row, days in bench.rows(types):
-                if splits is not None:
-                    splits.add(row)
-                    del row["by"]
-                rows.append(row)
-                daily_series.append(compact(days))
-            if with_pick:
-                units.append(unit(bench))
-            say(f"{signal.code} {timeframe}: {time.monotonic() - started:.0f} s")
+        for group in _groups_of(signals, timeframe):
+            bases = {signal.related_to for signal in group} - {s.code for s in group}
+            others = [signal for signal in signals if signal.code in bases]
+            heard = listen(market, [*group, *others], timeframe)
+            for signal in group:
+                base = heard.get(signal.related_to or "")
+                if base is not None:
+                    name = f"{signal.code} {timeframe} with {signal.related_to}"
+                    coincide[name] = _coincide(heard[signal.code], base)
+            for signal in group:
+                started = time.monotonic()
+                bench = Bench(tools, signal, timeframe, heard[signal.code])
+                for row, days in bench.rows(types):
+                    if splits is not None:
+                        splits.add(row)
+                        del row["by"]
+                    rows.append(row)
+                    daily_series.append(compact(days))
+                if with_pick:
+                    units.append(unit(bench))
+                say(f"{signal.code} {timeframe}: {time.monotonic() - started:.0f} s")
     beside: dict[str, Any] = {
         "rows": len(rows),
         "luck": luck_line(daily_series),
@@ -254,6 +255,15 @@ def run(
     if with_pick:
         beside["pick"] = pick(units)[1]
     return rows, beside
+
+
+AT_ONCE = 5  # signals heard in one pass: what they say has to stay in memory
+
+
+def _groups_of(signals: Sequence[Signal], timeframe: str) -> Iterable[Sequence[Signal]]:
+    chosen = [signal for signal in signals if timeframe in signal.timeframes]
+    for first in range(0, len(chosen), AT_ONCE):
+        yield chosen[first : first + AT_ONCE]
 
 
 def _coincide(one: Said, base: Said) -> str | None:
