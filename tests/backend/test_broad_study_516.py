@@ -1235,6 +1235,18 @@ def test_a_signal_without_its_data_is_unavailable_and_stops_nothing(
         tmp_path, m, [JUMPY, needy], rows, beside, "c" * 40, splits_sha256="s" * 64
     )
     assert "UNAVAILABLE" in text and "- X4: taker-buy" in text
+    left = {"ETHUSDT": {"perp 1h": {"candles": 9, "other_prices": {"2024-10-28": 2}}}}
+    text = bs.write(
+        tmp_path,
+        m,
+        [JUMPY],
+        rows,
+        beside,
+        "c" * 40,
+        extra=left,
+        splits_sha256="s" * 64,
+    )
+    assert "- ETHUSDT perp 1h: other prices **2** (2024-10-28: 2)" in text
     m = replace(m, has=frozenset({bd.TAKER, bd.SPOT}), missing={})
     assert {row["signal"] for row in bs.run(m, [needy])[0]} == {"X0", "X4"}
 

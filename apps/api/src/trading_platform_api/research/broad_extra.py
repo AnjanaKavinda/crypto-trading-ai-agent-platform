@@ -60,6 +60,7 @@ RULES_URL = "https://fapi.binance.com/fapi/v1/exchangeInfo"
 LIMIT = 500 * 10**6  # bytes, for each set
 MANIFEST, RULES_FILE = "manifest.json", "binance-usdm-rules.json"
 MOST_MISSING = Decimal("0.01")
+MOST_OTHER_PRICES = Decimal("0.001")  # of a coin's candles on one timeframe
 SPOT_APART = Decimal("0.05")
 Fetch = Callable[[str], bytes | None]
 Bars = dict[int, tuple[int, int, int, int, int, int]]  # as ``Tape.add`` takes them
@@ -247,24 +248,42 @@ def _rows(body: bytes, name: str, month: str, step: int) -> Bars:
 
 @dataclass
 class Match:
-    """The archive's perpetual candles beside the study's own."""
+    """The archive's perpetual candles beside the study's own. A candle that is
+    missing, or has another price or volume, gives no taker-buy value."""
 
     candles: int = 0
-    missing: int = 0
+    missing: list[int] = field(default_factory=list)
     other_price: list[int] = field(default_factory=list)
-    other_volume: int = 0
+    other_volume: list[int] = field(default_factory=list)
     taker: dict[int, int] = field(default_factory=dict)
 
     @property
     def fault(self) -> str | None:
-        if self.other_price:
+        """Why the whole set is refused: too many of them, not one."""
+        if len(self.other_price) > MOST_OTHER_PRICES * self.candles:
             return (
-                f"{len(self.other_price):,} candles with other prices, the first at"
-                f" {stamp(self.other_price[0])}"
+                f"{len(self.other_price):,} of {self.candles:,} candles with other"
+                f" prices, over 0.1%, the first at {stamp(self.other_price[0])}"
             )
-        if self.missing > MOST_MISSING * self.candles:
-            return f"{self.missing:,} of {self.candles:,} candles are not in it"
+        if len(self.missing) > MOST_MISSING * self.candles:
+            return f"{len(self.missing):,} of {self.candles:,} candles are not in it"
         return None
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "candles": self.candles,
+            "not_in_the_download": _by_date(self.missing),
+            "other_prices": _by_date(self.other_price),
+            "other_volume_only": _by_date(self.other_volume),
+        }
+
+
+def _by_date(times: Iterable[int]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for at in times:
+        day = stamp(at)[:10]
+        found[day] = found.get(day, 0) + 1
+    return found
 
 
 def match(own: Iterable[list[str]], archive: Bars) -> Match:
@@ -275,11 +294,11 @@ def match(own: Iterable[list[str]], archive: Bars) -> Match:
         found.candles += 1
         other = archive.get(at)
         if other is None:
-            found.missing += 1
+            found.missing.append(at)
         elif other[:4] != tuple(_whole(text, PRICE_DIGITS) for text in row[1:5]):
             found.other_price.append(at)
         elif other[4] != _whole(row[5], VOLUME_DIGITS):
-            found.other_volume += 1
+            found.other_volume.append(at)
         else:
             found.taker[at] = other[5]
     return found
@@ -321,12 +340,7 @@ class Extras:
             for timeframe in self.perp.source.timeframes:
                 found = match(own(timeframe), self.perp.bars(coin, timeframe))
                 taker[timeframe] = found.taker
-                report[f"perp {timeframe}"] = {
-                    "candles": found.candles,
-                    "not_in_the_download": found.missing,
-                    "other_prices": len(found.other_price),
-                    "other_volume": found.other_volume,
-                }
+                report[f"perp {timeframe}"] = found.report()
                 if found.fault:
                     self.missing[TAKER] = f"{coin} {timeframe}: {found.fault}"
         if self.spot is not None:
@@ -393,6 +407,16 @@ def read_rules(path: Path, sha256: str) -> tuple[dict[str, Minimums], str]:
 # ---- the command -------------------------------------------------------------------------------
 
 
+def dates_text(value: int | Mapping[str, int]) -> str:
+    """A number, or how many and on which dates."""
+    if isinstance(value, int):
+        return f"{value:,}"
+    if not value:
+        return "0"
+    days = ", ".join(f"{day}: {count}" for day, count in value.items())
+    return f"**{sum(value.values()):,}** ({days})"
+
+
 def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     lines = [
         f"# `{STUDY}`: the downloads beside the study's own candles",
@@ -404,7 +428,9 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     ]
     for coin, parts in report["coins"].items():
         for name, counts in parts.items():
-            said = ", ".join(f"{k.replace('_', ' ')} {v:,}" for k, v in counts.items())
+            said = ", ".join(
+                f"{k.replace('_', ' ')} {dates_text(v)}" for k, v in counts.items()
+            )
             lines.append(f"| {coin} | {name} | {said} |")
     lines += [""]
     for data in (TAKER, SPOT):

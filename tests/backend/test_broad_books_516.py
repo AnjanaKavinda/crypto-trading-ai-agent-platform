@@ -216,7 +216,7 @@ def test_every_condition_of_a_book() -> None:
     assert any("years" in why for why in lose(2022, 2023).not_qualified())
 
     def coins(n: int) -> bb.Book:
-        return book(lambda k, gross: gross if k % 7 < n else D("-0.0001"))
+        return book(lambda k, _: D("0.001") if k % 7 < n else D("-0.0001"))
 
     assert "not above zero in 4 coins" in coins(3).not_qualified()
     assert "not above zero in 4 coins" not in coins(4).not_qualified()

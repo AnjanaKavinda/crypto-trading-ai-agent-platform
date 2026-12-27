@@ -27,6 +27,7 @@ from trading_platform_api.research.broad_extra import (
     SOURCES,
     Extras,
     Folder,
+    dates_text,
     load_all,
     read_rules,
 )
@@ -185,8 +186,10 @@ READINGS_2 = (
     " if either leg is. Binance's minimums of the day they were read are used for all"
     " years.",
     "Taker-buy volume is taken from the download only where its prices and its volume"
-    " equal the study's own candle. One different price in any coin makes U3, U5 and"
-    " U5c UNAVAILABLE until it is explained.",
+    " equal the study's own candle. A candle that is missing there or differs gives no"
+    " value, so U3, U5 and U5c do not fire on it, nor on a 4h candle that holds it. The"
+    " whole set is refused only if over 0.1% of a coin's candles on one timeframe have"
+    " other prices, or over 1% are missing (issuecomment-8122349280). The report lists them by date.",
     "Coinciding candles are reported where the related rule is in this library: T6 with"
     " T7, L4 and M6 with B1. The rules behind U3, L5 and F2 are not in it.",
 )
@@ -477,6 +480,17 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     if report["coincide"]:
         lines += ["**Related signals:** share of their candles on which both speak", ""]
         lines += [f"- {k}: {v or 'no signal'}" for k, v in report["coincide"].items()]
+        lines.append("")
+    if report["extra_data"]:
+        lines += ["**Candles without a taker-buy value**, by date:", ""]
+        for coin, parts in report["extra_data"].items():
+            for name, counts in parts.items():
+                left = {k: v for k, v in counts.items() if isinstance(v, dict) and v}
+                said = "; ".join(
+                    f"{k.replace('_', ' ')} {dates_text(v)}" for k, v in left.items()
+                )
+                if said:
+                    lines.append(f"- {coin} {name}: {said}")
         lines.append("")
     rules = report["minimums_read_on"]
     lines += [

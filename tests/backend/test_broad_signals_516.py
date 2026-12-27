@@ -895,6 +895,27 @@ def test_r6_capitulation_day() -> None:
     assert says(close=920, low=850) == [bl.Enter("BTCUSDT", bl.LONG)]
 
 
+@pytest.mark.parametrize(
+    ("code", "spot_share"), [("U3", "0.6"), ("U5", "0.6"), ("U5c", "0.4")]
+)
+def test_no_taker_buy_value_no_signal(code: str, spot_share: str) -> None:
+    """The same candle fires with the value and stays silent without it."""
+
+    def says(taker: Decimal | None) -> list[bl.Say]:
+        one = REST[code].formula("ETHUSDT", "1h")
+        assert isinstance(one, bl.OneCoin)
+        calm = (D(1000), D(1005), D(995), D(1000), D(100), D(50), D("0.5"))
+        for k in range(60):
+            candle = bd.Candle(START + k * HOUR, START + (k + 1) * HOUR, *calm)
+            assert not list(one.candle(candle) or ())
+        last = (D(1000), D(1100), D(1000), D(1100), D(200), taker, D(spot_share))
+        at_60 = bd.Candle(START + 60 * HOUR, START + 61 * HOUR, *last)
+        return list(one.candle(at_60) or ())
+
+    assert says(D(140)) == [bl.Enter("ETHUSDT", bl.LONG)]
+    assert says(None) == []
+
+
 def test_the_own_exits_of_part_2() -> None:
     for coin in COINS[:3]:
         s = sheet("long", coin, "1h")
