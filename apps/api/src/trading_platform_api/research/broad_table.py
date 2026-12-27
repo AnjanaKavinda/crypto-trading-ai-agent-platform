@@ -164,17 +164,13 @@ def compact(values: Iterable[Decimal]) -> array[int]:
     return array("q", (int(value * 10**12) for value in values))
 
 
-def luck_line(
-    rows: Sequence[Sequence[int]],
-    *,
-    resamples: int = LUCK_RESAMPLES,
-    seed: int = LUCK_SEED,
-) -> dict[str, Any]:
-    """How good the best of these rows looks if none of them is worth anything.
+LUCK_AT_ONCE = 250
 
-    Every row is measured from its own mean, so its true score is zero. All rows get
-    the same resampled days, which keeps the links between them. The rows are
-    ``compact`` ones; a score does not depend on the unit."""
+
+def _from_their_mean(
+    rows: Sequence[Sequence[int]],
+) -> tuple[list[list[int]], list[float]]:
+    """Running sums of each row, taken twice round, and one over its error."""
     scale = 1_000
     sums, errors = [], []
     for row in rows:
@@ -186,10 +182,22 @@ def luck_line(
         whole = [int((value - mean) * scale) for value in values]
         sums.append(list(accumulate(whole + whole, initial=0)))
         errors.append(1 / (float(error) * len(values) * scale))
-    if not sums:
-        return {"rows": 0}
-    n, rng, best = len(rows[0]), random.Random(seed), []
-    for _ in range(resamples):
+    return sums, errors
+
+
+def luck_line(
+    rows: Sequence[Sequence[int]],
+    *,
+    resamples: int = LUCK_RESAMPLES,
+    seed: int = LUCK_SEED,
+) -> dict[str, Any]:
+    """How good the best of these rows looks if none of them is worth anything.
+
+    Every row is measured from its own mean, so its true score is zero. All rows get
+    the same resampled days, which keeps the links between them. The rows are
+    ``compact`` ones; a score does not depend on the unit."""
+    n, rng, draws = len(rows[0]) if rows else 0, random.Random(seed), []
+    for _ in range(resamples if n else 0):
         starts, ends, left = [], [], n
         while left:
             # The length of a block: a restart has the chance 1/10 on every day.
@@ -201,16 +209,22 @@ def luck_line(
             ends.append(start + length)
             left -= length
         # ``itemgetter`` of one place gives a number, not a tuple: ask twice for zero.
-        begin, finish = itemgetter(0, *starts), itemgetter(0, *ends)
-        best.append(
-            max(
+        draws.append((itemgetter(0, *starts), itemgetter(0, *ends)))
+    best, used = [float("-inf")] * resamples, 0
+    for first in range(0, len(rows), LUCK_AT_ONCE):  # or the sums fill the memory
+        sums, errors = _from_their_mean(rows[first : first + LUCK_AT_ONCE])
+        used += len(sums)
+        for k, (begin, finish) in enumerate(draws if sums else ()):
+            found = max(
                 (sum(finish(row)) - sum(begin(row))) * factor
                 for row, factor in zip(sums, errors, strict=True)
             )
-        )
+            best[k] = max(best[k], found)
+    if not used:
+        return {"rows": 0}
     best.sort()
     return {
-        "rows": len(sums),
+        "rows": used,
         "resamples": resamples,
         "seed": seed,
         "best_score_by_luck_median": f"{best[resamples // 2]:.2f}",

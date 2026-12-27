@@ -2735,7 +2735,7 @@ One method for every signal of one library, on the seven design coins, 2020-07 t
 - **Guards:** no row from 2025 on (only the bytes before it are read, checked against the file check), no check-coin file, no result unless the approved texts are the pinned ones, no signal outside the library.
 - **Output,** in `research-output/broad-signal-study-v1`: `broad-signal-table.csv` (one line per signal, timeframe, side, hold, stop and hours view), the same by coin, year, market type and session, and the report with every hash. Controls and coin-bound signals are marked; no pick is named without `--pick-approval`.
 - **Data:** read only. Each file is checked against its hash of the rows before 2025. A coin counts for a signal from when its files have begun and every input is warm; the report has the table.
-- **Beside another run:** one core, below-normal priority, about 500 MB. About 15 to 30 minutes on the PC (estimate: 8 minutes on synthetic data of full size on the build machine).
+- **Beside another run:** one core, below-normal priority, about 600 MB at most. On the PC: part 1 took 12 minutes, the whole library about 40 to 60 minutes (estimate; 28 minutes on synthetic data of full size on the build machine). The breakdown table of the whole library is about 25 MB.
 
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
