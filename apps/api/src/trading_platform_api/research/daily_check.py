@@ -663,9 +663,13 @@ def vt_record_check(
             f"record data unavailable ({type(exc).__name__}: {exc})",
         )
     book = record.get("book") or {}
+    total = (
+        "No result yet"
+        if record["status"] == "WAITING_FOR_FIRST_DAY"
+        else f"total {book.get('total_return_after_costs_pct')}% after costs"
+    )
     detail = (
-        f"{record['status']} through {record['computed_through']}: total "
-        f"{book.get('total_return_after_costs_pct')}% after costs "
+        f"{record['status']} through {record['computed_through']}: {total} "
         f"({vt_record.LABEL})"
     )
     ready = record["status"] in {"RECORDING", "STOPPED", "WAITING_FOR_FIRST_DAY"}
