@@ -750,10 +750,12 @@ def hand_record_check(
         return CheckResult(
             name, False, f"record data unavailable ({type(exc).__name__}{said})"
         )
-    group = record.get("group") or {}
+    # The main result is the hand view (hand-paper-record-v1, all-weather-plan-v2).
+    group = (record.get("main_result") or {}).get("group") or {}
     detail = (
         f"{record['status']} through {record['computed_through']}: group "
-        f"{group.get('result_after_costs_1_5x_pct')}% after 1.5x costs"
+        f"{group.get('result_after_costs_1_5x_usdt')} USDT "
+        f"({group.get('result_after_costs_1_5x_pct')}%) after 1.5x costs, hand view"
     )
     ready = record["status"] in {"RECORDING", "STOPPED", "WAITING_FOR_FIRST_DAY"}
     return CheckResult(name, ready, detail, record)

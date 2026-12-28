@@ -554,6 +554,14 @@ def test_daily_check_stores_the_files_and_the_api_reads_them(
     assert body["computed_through"] == "2027-03-03T00:00:00Z"
     assert body["days"][-1]["source"] == "recorded by the daily run"
     assert body == result.evidence | {"as_of": body["as_of"]}
+    # The daily report gives the hand view's real figure (issuecomment-8146097466).
+    group = body["main_result"]["group"]
+    assert group["result_after_costs_1_5x_usdt"] is not None
+    assert (
+        f"group {group['result_after_costs_1_5x_usdt']} USDT "
+        f"({group['result_after_costs_1_5x_pct']}%) after 1.5x costs, hand view"
+    ) in result.detail
+    assert "None" not in result.detail
 
 
 def test_the_check_waits_for_the_start(tmp_path: Path) -> None:
