@@ -420,7 +420,7 @@ class World(t.World):
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if "/2026/11/01/" in str(request.url):
-            return httpx.Response(400)
+            return httpx.Response(404)
         return super().__call__(request)
 
 
@@ -431,6 +431,7 @@ def limits(monkeypatch: Any) -> None:
     monkeypatch.setattr(l1, "check_code", lambda checkout, commit: commit)
     monkeypatch.setattr(l1, "check_texts", lambda repo: None)
     monkeypatch.setattr(l1, "low_priority", lambda: "unchanged")
+    monkeypatch.setattr(l1, "CLOSED_PLANS", ())  # its report is what is tested here
     monkeypatch.setattr(l1, "KNOWN", {})
     monkeypatch.setattr(l1, "BEST_USED", 1000)
     monkeypatch.setattr(l1, "ANY_DAY", Decimal(0))

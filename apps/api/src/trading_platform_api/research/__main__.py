@@ -46,6 +46,7 @@ from trading_platform_api.research import (
     hand_paper_record,
     l2_pilot0,
     l2_pilot1,
+    l2_read,
     l2_trade_check,
     orderflow0,
     orderflow0_diagnostics,
@@ -679,6 +680,7 @@ def _parser() -> argparse.ArgumentParser:
     execution_costs.add_command(commands)
     l2_pilot0.add_command(commands)
     l2_pilot1.add_command(commands)
+    l2_read.add_command(commands)
     l2_trade_check.add_command(commands)
     broad_files.add_command(commands)
     broad_study.add_command(commands)
@@ -1021,6 +1023,8 @@ def main(argv: list[str] | None = None) -> int:
         return l2_pilot0.run_command(args)
     if args.command == "l2-pilot-stage1":
         return l2_pilot1.run_command(args)
+    if args.command == "l2-pilot-read":
+        return l2_read.run_command(args)
     if args.command == "l2-pilot-trade-check":
         return l2_trade_check.run_command(args)
     if args.command == "broad-files":

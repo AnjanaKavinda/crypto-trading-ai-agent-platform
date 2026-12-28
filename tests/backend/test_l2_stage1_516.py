@@ -1011,7 +1011,7 @@ class World:
         body = self.bodies[(kind, coin)]
         wanted = ("/2026/10/01/", "/2026/11/01/")
         if not any(part in url for part in wanted):
-            return httpx.Response(400)
+            return httpx.Response(404)
         if request.method == "HEAD":
             return httpx.Response(200, headers={"content-length": str(len(body))})
         if self.down:
@@ -1038,7 +1038,10 @@ def a_run(world: World, root: Path, step: float = 1.0) -> tuple[l1.Run, list[str
     clock = iter(range(10**7))
     said: list[str] = []
     vendor = stage0.Vendor(
-        httpx.MockTransport(world), lambda _: None, lambda: next(clock) * step
+        httpx.MockTransport(world),
+        lambda _: None,
+        lambda: next(clock) * step,
+        lambda: datetime(2027, 1, 20, tzinfo=UTC),  # after the vendor's block
     )
     return l1.Run(root, COMMIT, vendor, said.append), said
 
@@ -1338,7 +1341,7 @@ def test_the_label_rule(
 
 def test_the_texts_are_pinned(monkeypatch: Any) -> None:
     l1.check_texts(REPO)
-    assert len(l1.TEXTS) == 9
+    assert len(l1.TEXTS) == 13
     monkeypatch.setitem(l1.TEXTS, stage0.PREREG_PATH, "0" * 64)
     with pytest.raises(ReadOnlyError, match="PROTOCOL_CHANGED"):
         l1.check_texts(REPO)
@@ -1396,7 +1399,10 @@ def command(tmp_path: Path, **change: Any) -> SimpleNamespace:
         "commit": COMMIT,
         "run_approval": CHOICE.run_approval,
         "plan": "all",
-        "owner_choice": None,
+        "owner_choice": CHOICE.run_approval,
+        "vendor_permission": None,
+        "raw_files": None,
+        "download_again": None,
         "accept_day": [],
         "continue_alignment": [],
         "alignment_choice": None,
@@ -1416,9 +1422,10 @@ def test_nothing_starts_without_the_owners_yes(
     monkeypatch.setattr(l1, "check_code", lambda checkout, commit: commit)
     monkeypatch.setattr(l1, "check_texts", lambda repo: None)
     monkeypatch.setattr(l1, "low_priority", lambda: "unchanged")
+    monkeypatch.setattr(l1, "CLOSED_PLANS", ())  # its report is what is tested here
     vendor = a_run(world, tmp_path / "data")[0].vendor
     assert l1.run_command(command(tmp_path, run_approval=None), vendor) == 2
-    assert l1.run_command(command(tmp_path, plan="quarterly"), vendor) == 2
+    assert l1.run_command(command(tmp_path, owner_choice=None), vendor) == 2
     assert world.gets == [] and "NOT_APPROVED" in capsys.readouterr().err
     monkeypatch.setattr(l1, "MAX_DAYS", Decimal(10**9))
     assert l1.run_command(command(tmp_path), vendor) == 0
