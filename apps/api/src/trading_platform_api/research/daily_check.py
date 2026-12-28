@@ -572,6 +572,19 @@ def _xau_forward_check(
     return CheckResult(name, True, detail, record)
 
 
+def _without_a_figure(record: Mapping[str, Any]) -> str | None:
+    """A paper record's words while no day is worked out; None once one is. A missing
+    or faulty first day is named as such, never as a plain "No result yet"."""
+    if record["computed_through"] is not None:
+        return None
+    if record["status"] == "WAITING_FOR_FIRST_DAY":
+        return "WAITING_FOR_FIRST_DAY: No result yet"
+    return (
+        f"{record['status']}: no result, because no day could be worked out. "
+        f"{record['status_reason']}"
+    )
+
+
 def vt_record_check(
     now: datetime,
     root: Path,
@@ -663,11 +676,11 @@ def vt_record_check(
             f"record data unavailable ({type(exc).__name__}: {exc})",
         )
     book = record.get("book") or {}
-    detail = (
+    detail = _without_a_figure(record) or (
         f"{record['status']} through {record['computed_through']}: total "
-        f"{book.get('total_return_after_costs_pct')}% after costs "
-        f"({vt_record.LABEL})"
+        f"{book.get('total_return_after_costs_pct')}% after costs"
     )
+    detail += f" ({vt_record.LABEL})"
     ready = record["status"] in {"RECORDING", "STOPPED", "WAITING_FOR_FIRST_DAY"}
     return CheckResult(name, ready, detail, record)
 
@@ -752,7 +765,7 @@ def hand_record_check(
         )
     # The main result is the hand view (hand-paper-record-v1, all-weather-plan-v2).
     group = (record.get("main_result") or {}).get("group") or {}
-    detail = (
+    detail = _without_a_figure(record) or (
         f"{record['status']} through {record['computed_through']}: group "
         f"{group.get('result_after_costs_1_5x_usdt')} USDT "
         f"({group.get('result_after_costs_1_5x_pct')}%) after 1.5x costs, hand view"
