@@ -415,6 +415,8 @@ def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(sealed, "RESAMPLES", 200)
     monkeypatch.setattr(sealed.result, "__defaults__", (None, 200))
     monkeypatch.setattr(sealed, "register", lambda: tmp_path / "home")
+    # It would lower the priority of the whole test process, for every later test.
+    monkeypatch.setattr(sealed, "low_priority", lambda: "")
     monkeypatch.setattr(provenance, "code_commit", lambda git: "a" * 40)
     folder = tmp_path / "data" / "um-futures"
     folder.mkdir(parents=True)
