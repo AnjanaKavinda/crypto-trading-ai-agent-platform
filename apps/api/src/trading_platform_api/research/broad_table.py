@@ -18,7 +18,12 @@ from itertools import accumulate
 from operator import itemgetter
 from typing import Any
 
-from trading_platform_api.research.broad_data import DAY_MS, STEP, Market
+from trading_platform_api.research.broad_data import (
+    DAY_MS,
+    SCREEN_START,
+    STEP,
+    Market,
+)
 from trading_platform_api.research.broad_files import (
     DESIGN_COINS,
     SCREEN_END,
@@ -44,7 +49,6 @@ from trading_platform_api.research.broad_market import (
 from trading_platform_api.research.broad_times import session, year
 from trading_platform_api.research.broad_trades import (
     ENTRY_DELAY,
-    SCREEN_START,
     STRESS,
     Column,
     Said,
@@ -167,6 +171,29 @@ def compact(values: Iterable[Decimal]) -> array[int]:
     return array("q", (int(value * 10**12) for value in values))
 
 
+Places = Callable[[Sequence[int]], tuple[int, ...]]
+
+
+def block_draws(
+    n: int, resamples: int, rng: random.Random
+) -> Iterator[tuple[Places, Places]]:
+    """Resamples of the stationary block bootstrap: for each, the places where its
+    blocks begin and end in the running sums of a series taken twice round."""
+    for _ in range(resamples):
+        starts, ends, left = [], [], n
+        while left:
+            # The length of a block: a restart has the chance 1/10 on every day.
+            length = 1
+            while length < left and rng.randrange(MEAN_BLOCK):
+                length += 1
+            start = rng.randrange(n)
+            starts.append(start)
+            ends.append(start + length)
+            left -= length
+        # ``itemgetter`` of one place gives a number, not a tuple: ask twice for zero.
+        yield itemgetter(0, *starts), itemgetter(0, *ends)
+
+
 LUCK_AT_ONCE = 250
 
 
@@ -199,20 +226,8 @@ def luck_line(
     Every row is measured from its own mean, so its true score is zero. All rows get
     the same resampled days, which keeps the links between them. The rows are
     ``compact`` ones; a score does not depend on the unit."""
-    n, rng, draws = len(rows[0]) if rows else 0, random.Random(seed), []
-    for _ in range(resamples if n else 0):
-        starts, ends, left = [], [], n
-        while left:
-            # The length of a block: a restart has the chance 1/10 on every day.
-            length = 1
-            while length < left and rng.randrange(MEAN_BLOCK):
-                length += 1
-            start = rng.randrange(n)
-            starts.append(start)
-            ends.append(start + length)
-            left -= length
-        # ``itemgetter`` of one place gives a number, not a tuple: ask twice for zero.
-        draws.append((itemgetter(0, *starts), itemgetter(0, *ends)))
+    n = len(rows[0]) if rows else 0
+    draws = list(block_draws(n, resamples if n else 0, random.Random(seed)))
     best, used = [float("-inf")] * resamples, 0
     for first in range(0, len(rows), LUCK_AT_ONCE):  # or the sums fill the memory
         sums, errors = _from_their_mean(rows[first : first + LUCK_AT_ONCE])
