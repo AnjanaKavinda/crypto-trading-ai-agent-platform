@@ -643,6 +643,23 @@ READY/PROBLEM per check and exits `1` on any PROBLEM. It refreshes and reads,
 then runs the signal engine (below), and last runs the signal-outcome job
 (LM1a, below); it never records a decision, journal entry or owner outcome.
 
+**Database backup.** With `--backup-dir <backup root>` and `--backup-log <log file>`
+the check adds one line on the nightly database backup. Without them the line says
+`NOT CHECKED`.
+
+- **PROBLEM when** no backup is there, the last one is over 24 hours old, empty or
+  above 800 MB (above 1 GiB the backup program refuses to make one), or the last
+  attempt in the log failed.
+- **It only looks:** at the names and sizes of `daily/YYYY/MM/DD/daily-<UTC time>Z.zip`
+  under the backup root, and at the log. It opens no backup, needs no key, and never
+  prints a folder name.
+- **The log:** one line per attempt, with `status=OK exit=0` when it was good. The last
+  attempt counts, so a retry that worked clears the failure before it. Lines with
+  `status=SKIP...` are no attempt; other fields are ignored.
+- **Google Drive copy:** `drive=OK` or `drive=FAILED` in a line, from the last good
+  backup on, is shown too. Any word other than `OK` is a PROBLEM; no field, or
+  `drive=SKIP...`, shows as "not in the log".
+
 **Desk Futures data (#675).** Before the signal engine runs, the daily check
 also refreshes the desk's Futures research data in
 `research-data/futures/um-futures` (`--desk-futures-data`; the folder that

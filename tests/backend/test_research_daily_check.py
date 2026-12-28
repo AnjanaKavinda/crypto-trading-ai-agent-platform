@@ -7,6 +7,7 @@ none of it is real market data or a real snapshot.
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from trading_platform_api.research import daily_check
@@ -304,7 +305,7 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
     from trading_platform_api.research.__main__ import main
 
     responses = {"strategy-signals": (500, {})}
-    passed: dict[str, object] = {}
+    passed: dict[str, Any] = {}
 
     def fake_run(base_url, **kwargs):
         passed.update(kwargs)
@@ -317,6 +318,9 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
     assert main(["daily-check", "--out", str(tmp_path)]) == 1
     # R1 on XAUUSDT (#633): the CLI passes its data folder and the committed
     # owner-supplied margin file by default.
+    # The backup line is always there, and says so when nothing was looked at.
+    unset = passed.pop("backup")()
+    assert unset.ready and unset.detail.startswith("NOT CHECKED")
     assert passed == {
         "xau_data": Path("research-data/xau-forward"),
         "xau_margin_tiers": Path("docs/research/data/xau-margin-tiers.json"),
@@ -515,3 +519,94 @@ def test_a_refresh_the_api_is_too_busy_for_is_asked_for_again():
     assert len(asked) == 1
     assert limited(b"REFRESH_ALREADY_RUNNING")("POST", "x/refresh", {}, b"")[0] == 429
     assert len(asked) == 1 + 1 + daily_check.BUSY_ATTEMPTS
+
+
+BACKUP_NOW = datetime(2026, 12, 28, 2, 10, tzinfo=UTC)  # 07:40 in Colombo
+GOOD_LOG = "2026-12-27T23:03:00 status=OK exit=0"
+
+
+def _synthetic_backup(root: Path, stamp: str, size: int = 400 * 10**6) -> None:
+    """A SYNTHETIC, empty-content file with only the name and size of a backup."""
+    day = root / "daily" / stamp[:4] / stamp[4:6] / stamp[6:8]
+    day.mkdir(parents=True, exist_ok=True)
+    with (day / f"daily-{stamp}Z.zip").open("wb") as file:
+        file.truncate(size)
+
+
+def _backup_line(tmp_path: Path, *lines: str, encoding: str = "utf-8"):
+    log = tmp_path / "synthetic-backup.log"
+    log.write_text("\n".join(lines) + "\n", encoding=encoding)
+    result = daily_check.backup_check(tmp_path / "root", log, BACKUP_NOW)
+    assert str(tmp_path) not in result.detail
+    return result
+
+
+def test_a_good_backup_is_ready_with_its_age_and_size(tmp_path: Path):
+    _synthetic_backup(tmp_path / "root", "20261226T173000")
+    _synthetic_backup(tmp_path / "root", "20261227T173000")
+    result = _backup_line(tmp_path, GOOD_LOG)
+    assert result.ready
+    assert result.detail == (
+        "last backup 2026-12-27 17:30 UTC, 8.7 hours old, 400 MB; "
+        "last attempt OK; Google Drive copy not in the log"
+    )
+
+
+@pytest.mark.parametrize(
+    ("stamp", "size", "expected"),
+    [
+        (None, 0, "no backup file found"),
+        ("20261227T020959", 10**6, "over 24 hours old"),
+        ("20261227T173000", 800 * 10**6 + 1, "above 800 MB"),
+        ("20261227T173000", 0, "is empty"),
+        ("20261229T173000", 10**6, "in the future"),
+    ],
+)
+def test_a_bad_backup_file_is_a_problem(tmp_path: Path, stamp, size, expected):
+    (tmp_path / "root").mkdir()
+    if stamp is not None:
+        _synthetic_backup(tmp_path / "root", stamp, size)
+    result = _backup_line(tmp_path, GOOD_LOG)
+    assert not result.ready
+    assert expected in result.detail
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        # A retry that worked clears the failure; SKIP lines are no attempt.
+        (["a status=FAILED exit=2", "b status=OK exit=0 try=2 drive=OK"], None),
+        ([GOOD_LOG + " drive=OK", "c status=SKIP exit=0 reason=exists"], None),
+        ([GOOD_LOG, "c status=SKIPPED drive=OK"], None),
+        ([GOOD_LOG, "", "a line without fields"], None),
+        ([GOOD_LOG, "d status=FAILED exit=2 try=3"], "status=FAILED exit=2"),
+        (["d status=FAILED exit=2", "e status=SKIP exit=0"], "last attempt failed"),
+        (["f status=OK exit=2"], "last attempt failed"),
+        (["g status=SKIP exit=0"], "no attempt in the log"),
+        ([GOOD_LOG + " size=1 drive=FAILED"], "Google Drive copy failed"),
+        ([GOOD_LOG + " drive=FAILED", "c status=SKIP drive=SKIP"], "copy failed"),
+    ],
+)
+def test_the_backup_log_is_read_by_its_last_attempt(tmp_path: Path, lines, expected):
+    _synthetic_backup(tmp_path / "root", "20261227T173000")
+    result = _backup_line(tmp_path, *lines)
+    assert result.ready is (expected is None), result.detail
+    assert (expected or "last attempt OK") in result.detail
+
+
+def test_an_older_drive_copy_does_not_count_for_the_last_backup(tmp_path: Path):
+    _synthetic_backup(tmp_path / "root", "20261227T173000")
+    older = "2026-12-26T23:03:00 status=OK exit=0 drive=OK"
+    result = _backup_line(tmp_path, older, GOOD_LOG, encoding="utf-16")
+    assert result.detail.endswith("Google Drive copy not in the log")
+
+
+def test_missing_backup_folder_log_or_option_is_a_problem(tmp_path: Path):
+    log = tmp_path / "no.log"
+    result = daily_check.backup_check(tmp_path / "root", log, BACKUP_NOW)
+    assert not result.ready
+    assert "the backup folder is not there" in result.detail
+    assert "the backup log could not be read (FileNotFoundError)" in result.detail
+    assert str(tmp_path) not in result.detail
+    assert not daily_check.backup_check(tmp_path, None, BACKUP_NOW).ready
+    assert not daily_check.backup_check(None, log, BACKUP_NOW).ready

@@ -396,6 +396,19 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     check.add_argument(
+        "--backup-dir",
+        default=None,
+        type=Path,
+        help="Backup root of the nightly database backup (daily/YYYY/MM/DD/ inside); "
+        "only names and sizes are read. Needs --backup-log.",
+    )
+    check.add_argument(
+        "--backup-log",
+        default=None,
+        type=Path,
+        help="Log of the nightly backup, one line per attempt with status= and exit=.",
+    )
+    check.add_argument(
         "--recorder-dest",
         default=None,
         type=Path,
@@ -1111,6 +1124,9 @@ def main(argv: list[str] | None = None) -> int:
                 else lambda: daily_check.recorder_archive_check(
                     raw_archive, SshTransport(pull_config)
                 )
+            ),
+            backup=lambda: daily_check.backup_check(
+                args.backup_dir, args.backup_log, datetime.now(UTC)
             ),
         )
         path = daily_check.write_report(
