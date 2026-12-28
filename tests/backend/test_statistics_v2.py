@@ -176,13 +176,13 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_sixty_five_versions() -> None:
+def test_shipped_ledger_counts_sixty_seven_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 68 and t.trial_count(rows) == 65
+    assert len(rows) == 70 and t.trial_count(rows) == 67
     assert (
         digest
         == (
-            "a98bc937835342c46a0cf89b6165a5de438de8f5949fa041c55162cc52b35359"  # pragma: allowlist secret
+            "4994e16b481475ba11e7f79f6fbf8f980a31bdf7b57fcece0422562c36dd399f"  # pragma: allowlist secret
         )
     )
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
@@ -370,14 +370,42 @@ def test_shipped_ledger_counts_sixty_five_versions() -> None:
     )
     assert last.counts_toward_n and "XAU from 2026 only" in last.data_set
     assert (
-        t.line_sha256(rows[-1].line())
+        t.line_sha256(rows[67].line())
         == (
             "e366023b0748f4cabf076e3951bdb0256ffe2f4347109931e2807bf398ba83cf"  # pragma: allowlist secret
         )
     )
-    assert t.require(t.LEDGER_PATH, 65)["ledger_n"] == 65
-    with pytest.raises(t.LedgerError, match="expects at least 66"):
-        t.require(t.LEDGER_PATH, 66)
+    assert t.trial_count(rows[:68]) == 65
+    # claude-note:broad-sealed-results on #516 (issuecomment-8139854538): the two
+    # sealed reads of broad-signal-study-v1, each read once, NOT_SHOWN. N 65 -> 67.
+    reads = rows[68:]
+    assert [(r.seq, r.candidate, r.verdict) for r in reads] == [
+        (69, "m6-4h-buys", "NOT_SHOWN"),
+        (70, "book-l-4h", "NOT_SHOWN"),
+    ]
+    assert {(r.study_id, r.timeframe, r.market) for r in reads} == {
+        ("broad-signal-study-v1", "4h", "usdm")
+    }
+    assert all(r.counts_toward_n for r in reads)
+    assert {r.code_commit for r in reads} == {
+        "6130666b21e3dbf346d2cad25f8fc4c1edf0b776"  # pragma: allowlist secret
+    }
+    assert (
+        [r.report_sha256 for r in reads]
+        == [
+            "9d7cf0ef3f7f2e084ac6b0b0204d7f01d239acb581536def6ffd9de7341e311b",  # pragma: allowlist secret
+            "00c89c9694b82faac33c127eb36e06dc2dbbce4d94e50766cbc8715a009fdd53",  # pragma: allowlist secret
+        ]
+    )
+    assert (
+        t.line_sha256(rows[-1].line())
+        == (
+            "0bac26022a2cc633ac5a3bd4b4ac6dff60b5422e28d02f81c211159979d79d5e"  # pragma: allowlist secret
+        )
+    )
+    assert t.require(t.LEDGER_PATH, 67)["ledger_n"] == 67
+    with pytest.raises(t.LedgerError, match="expects at least 68"):
+        t.require(t.LEDGER_PATH, 68)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -388,7 +416,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 65  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 67  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]

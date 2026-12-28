@@ -325,6 +325,8 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
         # vt-ema-paper-record-v1 (#516): its folder and F-VT's margin file.
         "vt_record_data": Path("research-data/vt-ema-paper-record"),
         "vt_margin_tiers": Path("research-data/futures/if1-margin-tiers.json"),
+        # hand-paper-record-v1 (#516): runs once its freeze.json is there.
+        "hand_record_data": Path("research-data/hand-paper-record"),
         "recorder_pull": None,  # #699: runs only when RECORDER_SSH_* are configured
         "recorder_archive": None,  # also needs RECORDER_RAW_ARCHIVE_DIR
     }

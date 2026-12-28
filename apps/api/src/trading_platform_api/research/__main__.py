@@ -43,6 +43,7 @@ from trading_platform_api.research import (
     design_coin,
     execution_costs,
     execution_counts,
+    hand_paper_record,
     l2_pilot0,
     l2_pilot1,
     l2_trade_check,
@@ -386,6 +387,13 @@ def _parser() -> argparse.ArgumentParser:
         help="The margin file F-VT used (if1-margin-tiers, carry-study format); "
         "copied next to the record's files.",
     )
+    check.add_argument(
+        "--hand-record-data",
+        default=Path("research-data/hand-paper-record"),
+        type=Path,
+        help="Folder of hand-paper-record-v1 (freeze.json from hand-record-freeze; "
+        "um-futures/ inside); the check runs only once freeze.json exists.",
+    )
 
     check.add_argument(
         "--recorder-dest",
@@ -666,6 +674,7 @@ def _parser() -> argparse.ArgumentParser:
     broad_hand_study.add_command(commands)
     broad_check_coins.add_command(commands)
     broad_t1_check.add_command(commands)
+    hand_paper_record.add_command(commands)
     broad_extra.add_command(commands)
     broad_counts.add_command(commands)
 
@@ -1019,6 +1028,8 @@ def main(argv: list[str] | None = None) -> int:
         return broad_sealed.run_command(args)
     if args.command == "broad-study":
         return broad_study.run_command(args)
+    if args.command == "hand-record-freeze":
+        return hand_paper_record.run_command(args)
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":
@@ -1092,6 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
             events_data=args.events_data,
             vt_record_data=args.vt_record_data,
             vt_margin_tiers=args.vt_margin_tiers,
+            hand_record_data=args.hand_record_data,
             recorder_pull=recorder_pull,
             recorder_archive=(
                 None
