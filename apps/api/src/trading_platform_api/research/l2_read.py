@@ -6,7 +6,8 @@ first (issuecomment-8139475448, approved in issuecomment-8141295645).
 It reads what a finished ``l2-pilot-stage1`` run of a fixed plan left behind, and
 changes nothing there: no write, no lock, no rename. In order:
 
-1. Timings only: are all coin-days of the read there? If not, it refuses and the read
+1. Timings only: are all coin-days of the read there, and can the tool's own folder be
+   written? If not, it refuses and the read
    is not used up. A day that the vendor does not offer, or first 16 days that were not
    complete by the end of 2027-03-01 UTC, give "Insufficient evidence" with no count
    opened.
@@ -282,6 +283,20 @@ def check_turn(marks: Path, which: str, first_sha256: str | None) -> dict[str, A
     return found
 
 
+def check_writable(folder: Path) -> None:
+    """Before the mark, so that a bad output folder does not use up the read."""
+    test = folder / "write-test.tmp"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        test.write_bytes(b"test\n")
+        test.unlink()
+    except OSError as exc:
+        raise ReadOnlyError(
+            f"OUT_NOT_WRITABLE: {type(exc).__name__} in the folder of --out. Nothing"
+            " was opened, and the read is not used up"
+        ) from None
+
+
 def begin(marks: Path, which: str, mark: Mapping[str, Any]) -> None:
     """Made new or not at all, so that two starts at one time give one read."""
     marks.mkdir(parents=True, exist_ok=True)
@@ -328,6 +343,8 @@ def read_once(read: Read) -> str:
         lacking = [named(i) for i in items if not output.path(i, "counts").is_file()]
         if lacking:
             raise ReadOnlyError(f"NO_COUNTS: {', '.join(lacking)}")
+    check_writable(read.out)
+    check_writable(read.own_folder)
     began = now.isoformat(timespec="seconds")
     mark: dict[str, Any] = {
         "study": STUDY_ID,

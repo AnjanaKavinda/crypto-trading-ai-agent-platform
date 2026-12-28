@@ -1011,7 +1011,7 @@ class World:
         body = self.bodies[(kind, coin)]
         wanted = ("/2026/10/01/", "/2026/11/01/")
         if not any(part in url for part in wanted):
-            return httpx.Response(400)
+            return httpx.Response(404)
         if request.method == "HEAD":
             return httpx.Response(200, headers={"content-length": str(len(body))})
         if self.down:
@@ -1422,6 +1422,7 @@ def test_nothing_starts_without_the_owners_yes(
     monkeypatch.setattr(l1, "check_code", lambda checkout, commit: commit)
     monkeypatch.setattr(l1, "check_texts", lambda repo: None)
     monkeypatch.setattr(l1, "low_priority", lambda: "unchanged")
+    monkeypatch.setattr(l1, "CLOSED_PLANS", ())  # its report is what is tested here
     vendor = a_run(world, tmp_path / "data")[0].vendor
     assert l1.run_command(command(tmp_path, run_approval=None), vendor) == 2
     assert l1.run_command(command(tmp_path, owner_choice=None), vendor) == 2

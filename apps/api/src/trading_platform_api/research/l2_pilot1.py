@@ -147,7 +147,11 @@ MAX_DAYS = stage0.MAX_WALL_DAYS
 # older days of the smaller plan. Every plan but the first needs the owner's own yes.
 FIRST_16, FIRST_48, ALL_88 = "16-days", "48-days", "88-days"
 FIXED_PLANS = (FIRST_16, FIRST_48, ALL_88)
-PLANS = (*FIXED_PLANS, "all", "quarterly")
+# The earlier plans of all seven coins end with the full report, without the mark of the
+# one read. The text does not run them in this round, so the command refuses them.
+CLOSED_PLANS = ("all", "quarterly")
+PLANS = (*FIXED_PLANS, *CLOSED_PLANS)
+NO_SUCH_FILE = (404, 410)  # the only answers that mean "not offered"
 # No request before the vendor's block ends, unless it permits that in writing. The
 # last date, 2027-03-01, is for the first 16 coin-days only: an extension may go on
 # until the owner decides on 2027-03-15.
@@ -759,8 +763,11 @@ def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
             for kind in () if kept else KINDS:
                 entries[kind] = fetch(run.vendor, tmp, kind, coin, day)
         except NotOffered as exc:
-            if fixed and exc.status in (401, 403):  # no access is not "no file"
-                raise
+            if exc.status not in NO_SUCH_FILE:
+                raise ReadOnlyError(
+                    f"VENDOR_ERROR on {run.name(item)}: HTTP {exc.status}. This does not"
+                    ' mean "not offered": the run has ended and the day stays open'
+                ) from None
             missing = {"missing": exc.status, "finished_utc": now_utc(run)}
             write_whole(run.path(item, "timing"), (json.dumps(missing) + "\n").encode())
             return
@@ -1184,6 +1191,12 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
         if args.self_check:
             self_check(args.commit)
             return
+        if args.plan in CLOSED_PLANS:
+            raise ReadOnlyError(
+                f"PLAN_CLOSED: '{args.plan}' would show every count at its end, without"
+                " the mark of the one read. In this round only"
+                f" {', '.join(FIXED_PLANS)} may run; l2-pilot-read makes the read"
+            )
         root = folder()
         approval = check_comment(args.run_approval, "--run-approval", "with the yes")
         if args.owner_choice or args.plan != FIRST_16:

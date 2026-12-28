@@ -147,12 +147,28 @@ def test_a_late_day_never_leaves_the_plan_and_an_old_one_may(
     assert (ETH, date(2020, 1, 1)) in order
 
 
-def test_no_access_is_not_a_missing_file(world: World, tmp_path: Path) -> None:
-    world.answers = {f"GET {BTC}-2026-07-01": httpx.Response(403)}
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 407, 408, 425, 451])
+def test_another_error_answer_is_not_a_missing_file(
+    world: World, tmp_path: Path, status: int
+) -> None:
+    where = f"GET {BTC}-2026-07-01"
+    world.answers = {where: httpx.Response(status)}
     run, _ = a_run(world, tmp_path)
-    with pytest.raises(ReadOnlyError, match="HTTP 403"):
+    with pytest.raises(ReadOnlyError, match=f"HTTP {status}.*the day stays open"):
         l1.run_stage1(run, SIXTEEN)
-    assert not run.done((BTC, date(2026, 7, 1)))
+    assert not run.done((BTC, date(2026, 7, 1))) and len(world.got()) == 3
+    world.answers = {}
+    assert l1.run_stage1(run, SIXTEEN) == {"coin_days": 16, "missing": []}
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_no_such_file_is_a_missing_day(
+    world: World, tmp_path: Path, status: int
+) -> None:
+    world.answers = {f"GET {BTC}-2026-07-01": httpx.Response(status)}
+    run, _ = a_run(world, tmp_path)
+    missing = [(BTC, date(2026, 7, 1))]
+    assert l1.run_stage1(run, SIXTEEN) == {"coin_days": 16, "missing": missing}
 
 
 # ---- the vendor's block -----------------------------------------------------------------
@@ -258,8 +274,6 @@ def test_every_other_plan_and_every_option_needs_an_address(
     for change in (
         {"plan": "48-days"},
         {"plan": "88-days"},
-        {"plan": "all"},
-        {"plan": "quarterly"},
         {"run_approval": None},
         {"download_again": "yes"},
         {"vendor_permission": "yes"},
@@ -267,6 +281,17 @@ def test_every_other_plan_and_every_option_needs_an_address(
         assert l1.run_command(command(tmp_path, **change), vendor) == 2
         assert "NOT_APPROVED" in capsys.readouterr().err
     assert world.asked == []
+
+
+@pytest.mark.parametrize("plan", ["all", "quarterly"])
+def test_the_earlier_plans_are_refused_also_with_a_yes(
+    world: World, tmp_path: Path, capsys: Any, plan: str
+) -> None:
+    vendor = a_run(world, tmp_path / "data")[0].vendor
+    given = command(tmp_path, plan=plan, owner_choice=YES)
+    assert l1.run_command(given, vendor) == 2
+    assert f"PLAN_CLOSED: '{plan}'" in capsys.readouterr().err
+    assert world.asked == [] and not (tmp_path / "out").exists()
 
 
 # ---- the two finished days --------------------------------------------------------------
@@ -503,6 +528,23 @@ def test_insufficient_evidence_opens_no_count(
     assert ("BTCUSDT-2025-07-01" in text) is (fault == "not offered")
     with pytest.raises(ReadOnlyError, match="READ_BEFORE"):
         rd.read_once(a_read(tmp_path))
+
+
+@pytest.mark.parametrize("fault", ["out is a file", "own folder is a file"])
+def test_a_bad_output_folder_does_not_use_up_the_read(
+    tmp_path: Path, form: Any, fault: str
+) -> None:
+    made(tmp_path, form)
+    bad = tmp_path / "bad"
+    if fault == "own folder is a file":
+        bad.mkdir()
+        bad = bad / rd.read_name(rd.FIRST)
+    bad.write_text("in the way")
+    with pytest.raises(ReadOnlyError, match="OUT_NOT_WRITABLE.*not used up"):
+        rd.read_once(a_read(tmp_path, out=tmp_path / "bad"))
+    assert not (tmp_path / "home").exists()
+    rd.read_once(a_read(tmp_path))
+    assert not list((tmp_path / "out").rglob("*.tmp"))
 
 
 def test_a_read_that_broke_off_is_not_repeated(tmp_path: Path, form: Any) -> None:
