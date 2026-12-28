@@ -601,6 +601,33 @@ def test_an_older_drive_copy_does_not_count_for_the_last_backup(tmp_path: Path):
     assert result.detail.endswith("Google Drive copy not in the log")
 
 
+def test_a_backup_log_that_mixes_encodings_is_read_to_its_end(tmp_path: Path):
+    _synthetic_backup(tmp_path / "root", "20261227T173000")
+    good = GOOD_LOG + " drive=OK\r\n"
+    bad = "h status=FAILED exit=2 drive=FAILED\r\n"
+    log = tmp_path / "synthetic-backup.log"
+    kinds = ("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be")
+    for first in kinds:
+        for second in kinds:
+            for lines, ready in (((good, bad), False), ((bad, good), True)):
+                log.write_bytes(lines[0].encode(first) + lines[1].encode(second))
+                result = daily_check.backup_check(tmp_path / "root", log, BACKUP_NOW)
+                assert result.ready is ready, (first, second, result.detail)
+                assert ("status=FAILED exit=2" in result.detail) is not ready
+                assert ("drive=FAILED" in result.detail) is not ready
+
+
+def test_only_the_agreed_words_of_the_backup_log_reach_the_report(tmp_path: Path):
+    _synthetic_backup(tmp_path / "root", "20261227T173000")
+    result = _backup_line(tmp_path, "status=SECRET1 exit=SECRET2 drive=SECRET3")
+    assert not result.ready
+    assert "status=unknown exit=unknown" in result.detail
+    assert "drive=unknown" in result.detail
+    assert "SECRET" not in result.detail
+    # An exit that is no number is not a good one, also after OK.
+    assert not _backup_line(tmp_path, "status=OK exit=SECRET2").ready
+
+
 def test_missing_backup_folder_log_or_option_is_a_problem(tmp_path: Path):
     log = tmp_path / "no.log"
     result = daily_check.backup_check(tmp_path / "root", log, BACKUP_NOW)

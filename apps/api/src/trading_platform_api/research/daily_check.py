@@ -1028,6 +1028,11 @@ _BACKUP_NAME = re.compile(r"daily-(\d{8}T\d{6})Z\.zip")
 _BACKUP_FIELD = re.compile(r"(?<!\S)(status|exit|drive)=([\w-]+)", re.IGNORECASE)
 
 
+def _known(word: str) -> str:
+    """Only the agreed words reach the report, never other text from the log."""
+    return word if word in ("OK", "FAILED") else "unknown"
+
+
 def _backup_log(log: Path) -> tuple[str | None, str | None]:
     """The last attempt (None: it was OK) and the last Drive copy, from the log.
 
@@ -1035,10 +1040,13 @@ def _backup_log(log: Path) -> tuple[str | None, str | None]:
     read, and SKIP lines are no attempt. ``drive=`` counts only from the last
     good backup on, so an older copy never stands in for a missing one."""
     raw = log.read_bytes()
-    wide = raw.startswith((b"\xff\xfe", b"\xfe\xff"))  # Windows PowerShell's UTF-16
+    # Windows PowerShell can mix UTF-16 and UTF-8 lines in one file. The fields are
+    # ASCII, so without zero bytes and byte-order marks all of it reads as UTF-8.
+    for mark in (b"\0", b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff"):
+        raw = raw.replace(mark, b"")
     attempt: str | None = "no attempt in the log"
     drive: str | None = None
-    for line in raw.decode("utf-16" if wide else "utf-8", "replace").splitlines():
+    for line in raw.decode("utf-8", "replace").splitlines():
         fields = {k.lower(): v.upper() for k, v in _BACKUP_FIELD.findall(line)}
         status = fields.get("status", "SKIP")
         if not status.startswith("SKIP"):
@@ -1047,9 +1055,13 @@ def _backup_log(log: Path) -> tuple[str | None, str | None]:
             if status == "OK" and code == "0":
                 drive = None
             else:
-                attempt = f"the last attempt failed (status={status} exit={code})"
+                if not re.fullmatch(r"-?\d{1,10}", code):
+                    code = "unknown"
+                attempt = (
+                    f"the last attempt failed (status={_known(status)} exit={code})"
+                )
         if not fields.get("drive", "SKIP").startswith("SKIP"):
-            drive = fields["drive"]
+            drive = _known(fields["drive"])
     return attempt, drive
 
 
