@@ -9,13 +9,15 @@ approved in issuecomment-8141342174. Four readings were answered by the owner in
 - **Members:** T1 on 4h with its own exit and stop, R2 on 1h for 24 hours, T3 on 4h for
   48 hours; the seven design coins; the rules are the library's own, run by the engine of
   ``broad-signal-study-v1`` (``broad_trades``), imported and not changed.
-- **The main result is the hand view** of step 1 (the owner's hours, risk-based sizing on
-  a 1,000 USDT book, day-by-day booking). It is Lane R's code and is connected here once
-  that is merged; until then the freeze command refuses and nothing starts. The
-  trend-and-volume mark on T1's and T3's trades (addition 1, section 5) and the form "no
-  new trades while BTC is falling" come from Lane R's code too.
-- **Shown beside, for information:** the all-hours view with the study's sizing (computed
-  here); T5 on 4h at the hold the final-hold rule gives on data before 2025 (reading 1);
+- **The main result is the hand view** of step 1, Lane R's ``broad_hand.HandView`` (PR
+  #850) with ``open_at_end=True``, imported and not changed: the owner's hours, 0.5% of
+  the 1,000 USDT book at risk a trade, 2% a side and 100% of the book in open positions
+  for the whole group, the exchange's minimums, day-by-day booking. An open trade
+  carries the 1.5x entry cost it paid. The days and the 75% stop are judged on it. The
+  trend-and-volume mark on T1's and T3's trades is ``broad_hand.b_marks``; the form "no
+  new trades while BTC is falling" is ``broad_hand_study.Study.allows(NOT_FALLING)``.
+- **Shown beside, for information:** the all-hours view with the study's sizing (the
+  broad-study engine); T5 on 4h at the hold the final-hold rule gives on data before 2025 (reading 1);
   the group with no new trades while BTC is falling (reading 3); each member's sells
   alone, one line per member (reading 2). Lines are never judged or promoted.
 - **Freeze record:** the start (the next 00:00 UTC), T5's hold, the members' holds, each
@@ -52,6 +54,19 @@ from trading_platform_api.research.broad_data import (
     coin_data,
 )
 from trading_platform_api.research.broad_files import DESIGN_COINS
+from trading_platform_api.research.broad_hand import (
+    BOOK,
+    BMark,
+    Found,
+    HandLeg,
+    HandTrade,
+    HandView,
+    Member,
+    b_marks,
+    column_of,
+    entry_time,
+)
+from trading_platform_api.research.broad_hand_study import AS_IS, NOT_FALLING, Study
 from trading_platform_api.research.broad_library import LONG, SHORT, Enter, Signal
 from trading_platform_api.research.broad_market import Baseline
 from trading_platform_api.research.broad_table import Bench, unit
@@ -79,28 +94,12 @@ D = Decimal
 ISSUE = "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516"
 RECORD_ID = "hand-paper-record-v1"
 LABEL = "Lead — followed on paper, nothing passed"
-# The approved texts, pinned by the sha256 of the comment body as `gh api ... --jq .body`
-# prints it. Named so that .gitattributes keeps their line ends.
-TEXTS = {
-    "broad-signal-all-weather-plan-v2.md": (
-        f"{ISSUE}#issuecomment-8140887302",
-        "95cccd18f9b437bb081198ab2e364d041053f2fdb5e38e276e47affda22c9ae4",  # pragma: allowlist secret
-    ),
-    "broad-signal-all-weather-plan-v2-approval.md": (
-        f"{ISSUE}#issuecomment-8141122448",
-        "1fa68eb19d35422eb78f4d53011fb636a2558f816b4e1e4d1107eae1595e79b8",  # pragma: allowlist secret
-    ),
-    "broad-signal-all-weather-plan-v2-addition-1.md": (
-        f"{ISSUE}#issuecomment-8141289282",
-        "7609afae4470470ba34667fe1e751525ae4437fdf1e44e8c2af0e5623e61323d",  # pragma: allowlist secret
-    ),
-    "broad-signal-all-weather-plan-v2-addition-1-approval.md": (
-        f"{ISSUE}#issuecomment-8141342174",
-        "68b5679cc8fb5d4c6f9f36eaca0e3f263c5678dc409fff7e801d483568469ff4",  # pragma: allowlist secret
-    ),
-}
-TEXT, TEXT_SHA256 = TEXTS["broad-signal-all-weather-plan-v2.md"]
-APPROVAL = TEXTS["broad-signal-all-weather-plan-v2-approval.md"][0]
+# The approved texts as Lane R pinned them in PR #850 (``broad_approved.HAND_TEXTS``):
+# the plan, addition 1, both approvals and the hand-view answers.
+TEXTS = library.HAND_TEXTS
+TEXT = f"{ISSUE}#{TEXTS['broad-signal-hand-plan-v2.md'][0]}"
+TEXT_SHA256 = TEXTS["broad-signal-hand-plan-v2.md"][1]
+APPROVAL = f"{ISSUE}#{TEXTS['broad-signal-hand-plan-v2-approval.md'][0]}"
 READINGS = f"{ISSUE}#issuecomment-8141463938"
 # owner-answer:hand-paper-record-readings, his selections as given.
 OWNER_READINGS = (
@@ -125,11 +124,6 @@ FOLDER = "hand-paper-record"
 FREEZE_FILE = "freeze.json"
 RUNS_FILE = "runs.jsonl"
 TOO_LATE = "too late for this hold"  # broad_trades: the hold runs past the data
-NOT_CONNECTED = (
-    "HAND_VIEW_NOT_CONNECTED: the hand view (step 1), its 100% entry-value limit, the "
-    "trend-and-volume mark and the form 'no new trades while BTC is falling' are Lane "
-    "R's code; this record is connected to it once that is merged"
-)
 # The owner's word to end the record (section 4), added by a reviewed PR:
 # (00:00 UTC ISO date at which it ends, #516 address). Final.
 DISCONTINUED: tuple[tuple[str, str], ...] = ()
@@ -138,9 +132,14 @@ LIMITATIONS = (
     "Paper record, not a test of any member: only the group is judged, once, after "
     "24 months, at 1.5x costs. That judgement is a counted trial entered in the trial "
     "ledger when the record starts; it is not computed by this version.",
-    "The main result is the hand view of all-weather-plan-v2, step 1. The all-hours "
-    "view beside it uses the study's sizing (each trade one seventh of its member's "
-    "share, equal shares, not compounded) and is for information only.",
+    "The main result is the hand view of all-weather-plan-v2, step 1, run by Lane R's "
+    "broad_hand.HandView (open_at_end=True): the owner's hours, 0.5% of the 1,000 USDT "
+    "book at risk a trade, 2% a side and 100% of the book in open positions for the "
+    "whole group, the exchange's minimums, day-by-day booking. An open trade carries "
+    "the 1.5x entry cost it paid; its exit cost comes when it closes. The days and "
+    "the 75% stop are judged on it.",
+    "The all-hours view beside it uses the study's sizing (each trade one seventh of "
+    "its member's share, equal shares, not compounded) and is for information only.",
     "Trades are the engine's of broad-signal-study-v1: entry at the 15m open 15 "
     "minutes after the signal candle, the standard stop or the rule's own, 5 bps fee "
     "and 3 bps (BTC, ETH) or 5 bps slippage a side at 1.5x, funding as settled. "
@@ -175,7 +174,7 @@ class Book:
     key: str
     name: str
     legs: tuple[Leg, ...]
-    waits_for: str = ""  # a part of Lane R's code it needs: not shown until connected
+    hand_only: bool = False  # a form of Lane R's: shown in the hand view only
 
 
 THIRD = ONE / 3
@@ -202,7 +201,7 @@ LINES = (
             Leg(m.legs[0].code, m.legs[0].timeframe, None, m.legs[0].hold, THIRD, m.key)
             for m in MEMBERS
         ),
-        waits_for="the form 'no new trades while BTC is falling' (Lane R, step 3)",
+        hand_only=True,  # Lane R's form NOT_FALLING (broad_hand_study)
     ),
     *(
         Book(
@@ -278,13 +277,34 @@ def frozen_holds(market: Market) -> dict[str, dict[str, Any]]:
     return {"final_holds": found, "member_holds": members}
 
 
-HAND_VIEW_CONNECTED = False  # set with the connection to Lane R's hand view
+def hand_member(book: Book, said: Said) -> Member:
+    """A member as Lane R's ``leads`` builds it: its column by ``column_of``."""
+    leg = book.legs[0]
+    one = signal(leg.code)
+    column = column_of(one, leg.timeframe, own_exit=leg.hold == "own exit")
+    if column.name != leg.hold:
+        raise StudyError(f"{book.key}: column_of gives {column.name}, not {leg.hold}")
+    return Member(
+        f"{leg.code} {leg.timeframe} {column.name}", one, leg.timeframe, column, said
+    )
 
 
-def member_checks(market: Market) -> dict[str, Decimal]:
-    """Each member's hand-view result on 2020-2024 after 1.5x costs (reading 4), from
-    Lane R's hand view: connected once that is merged."""
-    raise ReadOnlyError(NOT_CONNECTED)
+def member_checks(
+    market: Market, minimums: Mapping[str, Minimums]
+) -> dict[str, Decimal]:
+    """Reading 4: each member's own hand-view result on 2020-2024 after 1.5x costs, on
+    the seven design coins: the total of Lane R's ``Study.hand`` row, as its
+    "lead:" rows have it."""
+    study = Study(market, minimums, lambda text: None)
+    found = {}
+    for book in MEMBERS:
+        leg = book.legs[0]
+        said = listen(market, [signal(leg.code)], leg.timeframe)[leg.code]
+        member = hand_member(book, said)
+        found[book.key] = study.hand(
+            f"lead: {member.name}", "lead", AS_IS, [member]
+        ).total
+    return found
 
 
 def freeze_facts(
@@ -313,7 +333,8 @@ def freeze_facts(
         "record_id": RECORD_ID,
         "label": LABEL,
         "texts": {
-            name: {"comment": c, "sha256": sha} for name, (c, sha) in TEXTS.items()
+            name: {"comment": f"{ISSUE}#{c}", "sha256": sha}
+            for name, (c, sha) in TEXTS.items()
         },
         "text": TEXT,
         "text_sha256": TEXT_SHA256,
@@ -477,11 +498,17 @@ def covered_end(rows: CoinRows) -> int:
     return _floor_day(min(quarters_to - 2 * QUARTER, hours_to, rows.funding[-1][0]))
 
 
-def build_market(rows: Mapping[str, CoinRows], frozen: Frozen, end: int) -> Market:
+def build_market(
+    rows: Mapping[str, CoinRows], frozen: Frozen, end: int, *, hand: bool = False
+) -> Market:
     """The engine's market for a record valued to the day end ``end``. Rows before the
-    warm-up and after ``end`` (15m: after the candle at ``end`` + 15 minutes) are not
-    handed to it; no trade can start before the start (``Limits.start``)."""
-    cut = end + 2 * QUARTER
+    warm-up and after ``end`` are not handed to it; no trade can start before the start
+    (``Limits.start``). The all-hours view also gets the 15m candles at ``end`` and
+    ``end`` + 15 minutes, to check its open trades. The hand view's market ends at
+    ``end`` itself, where Lane R's view values open trades at the last price; it has
+    the settlement at ``end`` too, for a trade closed there."""
+    cut = end + QUARTER if hand else end + 2 * QUARTER
+    candles_to = end if hand else cut
     limits = Limits(COINS, frozen.start, cut)
     coins = {}
     for coin in COINS:
@@ -491,7 +518,7 @@ def build_market(rows: Mapping[str, CoinRows], frozen: Frozen, end: int) -> Mark
             (
                 list(r[:6])
                 for r in one.quarters
-                if frozen.warm_up_from <= int(r[0]) < cut
+                if frozen.warm_up_from <= int(r[0]) < candles_to
             ),
             (list(r[:6]) for r in one.hours if frozen.warm_up_from <= int(r[0]) < end),
             ((at, rate) for at, rate in one.funding if frozen.warm_up_from <= at < cut),
@@ -728,10 +755,10 @@ def lines_of(frozen: Frozen) -> tuple[Book, ...]:
 
 
 def books_of(frozen: Frozen) -> tuple[tuple[Book, ...], tuple[Book, ...]]:
-    """The started members, and the lines shown now (not those still waiting for a
-    part of Lane R's code)."""
+    """The started members, and the lines of the all-hours view (a form of Lane R's is
+    in the hand view only)."""
     members = tuple(m for m in MEMBERS if m.key in frozen.started)
-    return members, tuple(line for line in lines_of(frozen) if not line.waits_for)
+    return members, tuple(line for line in lines_of(frozen) if not line.hand_only)
 
 
 def replay(rows: Mapping[str, CoinRows], frozen: Frozen, end: int) -> Run:
@@ -804,6 +831,251 @@ def ended(run: Run, at: int, why: str) -> Run:
         run.members,
         run.lines,
     )
+
+
+# ---- the main result: Lane R's hand view -----------------------------------------------
+
+
+@dataclass
+class HandRun:
+    """The hand view of the group and of each line, valued to the day end ``end``."""
+
+    market: Market
+    study: Study
+    end: int
+    members: dict[str, Member]  # book key -> the member, for those that started
+    group: Found
+    lines: dict[str, Found]
+    marks: Mapping[tuple[str, int, int], BMark]  # (coin, signal time, side), 4h
+
+
+def _heard(
+    market: Market, books: Iterable[Book], end: int
+) -> dict[tuple[str, str], Said]:
+    """What each rule said, for entries before ``end`` only: a later one belongs to the
+    next day (its entry is after the last price the view is valued at)."""
+    wanted = {(leg.code, leg.timeframe) for book in books for leg in book.legs}
+    found = {}
+    for timeframe in sorted({tf for _, tf in wanted}):
+        codes = sorted(code for code, tf in wanted if tf == timeframe)
+        each = listen(market, [signal(code) for code in codes], timeframe)
+        for code in codes:
+            said = each[code]
+            enters = [one for one in said.enters if entry_time(one[0], timeframe) < end]
+            found[code, timeframe] = Said(enters, said.leaves)
+    return found
+
+
+def _t5_member(frozen: Frozen, said: Said) -> Member:
+    """T5 on 4h at the hold the final-hold rule gave (reading 1)."""
+    spec = frozen.columns["T5 4h"]
+    column = _named(None, Leg("T5", "4h", None, spec["name"], ONE))
+    if _spec(column) != dict(spec):
+        raise StudyError("NOT_AS_FROZEN: T5 on 4h has no such hold.")
+    return Member(f"T5 4h {column.name}", signal("T5"), "4h", column, said)
+
+
+def hand_replay(rows: Mapping[str, CoinRows], frozen: Frozen, end: int) -> HandRun:
+    """``HandView(..., open_at_end=True).run`` for the group (one book, one 2% limit a
+    side, one 100% limit) and for each line, each line a book of its own."""
+    market = build_market(rows, frozen, end, hand=True)
+    study = Study(market, frozen.minimums, lambda text: None)
+    view = HandView(study.tools, study.baseline, open_at_end=True)
+    members, _ = books_of(frozen)
+    lines = lines_of(frozen)
+    heard = _heard(market, (*members, *lines), end)
+    made = {
+        b.key: hand_member(b, heard[b.legs[0].code, b.legs[0].timeframe])
+        for b in members
+    }
+    for book in members:
+        if _spec(made[book.key].column) != dict(frozen.columns[book.key]):
+            raise StudyError(f"NOT_AS_FROZEN: {book.key} has another hold.")
+    group = view.run([made[b.key] for b in members])
+
+    def not_falling(member: Member, now: int, enter: Enter) -> bool:
+        return study.allows(NOT_FALLING, member.timeframe, now, enter)
+
+    def sells(member: Member, now: int, enter: Enter) -> bool:
+        return enter.side == SHORT
+
+    found = {}
+    for line in lines:
+        if line.key == "t5-4h":
+            found[line.key] = view.run([_t5_member(frozen, heard["T5", "4h"])])
+        elif line.hand_only:
+            found[line.key] = view.run(
+                [made[leg.member] for leg in line.legs], not_falling
+            )
+        else:
+            found[line.key] = view.run([made[line.legs[0].member]], sells)
+    return HandRun(market, study, end, made, group, found, b_marks(market, "4h"))
+
+
+def _open_price(rows: CoinRows, at: int) -> Decimal:
+    """The 15m open at ``at``; if that candle is missing, the last known close."""
+    before = None
+    for row in rows.quarters:
+        moment = int(row[0])
+        if moment == at:
+            return D(row[1])
+        if moment > at:
+            break
+        before = row
+    if before is None:
+        raise StudyError("No price before the close of the record.")
+    return D(before[4])
+
+
+def hand_close_at(
+    run: HandRun, rows: Mapping[str, CoinRows], trade: HandTrade, at: int, why: str
+) -> HandTrade:
+    """Section 4: an open trade closed at the next 15m open at ``at``, with its exit
+    cost and the funding up to it, as ``HandView`` books a closed trade."""
+    legs: list[HandLeg] = []
+    gross = funding = cost_out = D(0)
+    for one in trade.legs:
+        price = _open_price(rows[one.coin], at)
+        leg = _Leg(run.study.tools, one.coin, one.side, trade.entry)
+        legs.append(replace(one, price_out=price))
+        gross += one.side * one.size * (price / one.price_in - 1)
+        funding += one.size * leg.paid(at, True)
+        cost_out += cost_a_side(one.coin) * one.size * price / one.price_in
+    return replace(
+        trade,
+        out=at,
+        free=at + QUARTER,
+        why=why,
+        is_open=False,
+        legs=tuple(legs),
+        gross=gross,
+        funding=funding,
+        cost_out=cost_out,
+        marks=tuple(mark for mark in trade.marks if mark[0] < at // DAY_MS),
+    )
+
+
+def hand_series(
+    trades: Iterable[HandTrade], stress: Decimal, start: int, end: int
+) -> list[tuple[int, Decimal]]:
+    """The book's value in USDT at each day end after the start (``HandTrade.booked``,
+    day by day at the day's last price), the start being 1,000."""
+    days: dict[int, Decimal] = defaultdict(Decimal)
+    for trade in trades:
+        for day, value in trade.booked(stress):
+            days[day] += value
+    value, found = BOOK, []
+    for day in range(start // DAY_MS, end // DAY_MS):
+        value += days.get(day, D(0))
+        found.append(((day + 1) * DAY_MS, value))
+    return found
+
+
+def _shares(series: Sequence[tuple[int, Decimal]]) -> list[tuple[int, Decimal]]:
+    return [(at, value / BOOK) for at, value in series]
+
+
+def _usdt(value: Decimal | None) -> str | None:
+    return None if value is None else str(value.quantize(D("0.01")))
+
+
+def _hand_figures(
+    trades: Sequence[HandTrade], found: Found, start: int, end: int, *, after: bool,
+    member: str | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """One book's hand-view figures, in USDT of the 1,000 USDT book. ``member``: one
+    member's part of the group book. ``after``: the record has ended, every trade is
+    closed and its whole result counts."""
+    if member is not None:
+        trades = [t for t in trades if t.member == member]
+    outcomes = [o for o in found.skipped if member is None or o.member == member]
+    reasons: dict[str, int] = defaultdict(int)
+    for one in outcomes:
+        reasons[one.what] += 1
+
+    def result(stress: Decimal) -> Decimal:
+        if after:
+            return sum((t.net(stress) for t in trades), D(0))
+        series = hand_series(trades, stress, start, end)
+        return series[-1][1] - BOOK if series else D(0)
+
+    series = hand_series(trades, STRESS, start, end)
+    closed = [t for t in trades if after or not t.is_open]
+    total = result(STRESS)
+    figures = {
+        "result_after_costs_1_5x_usdt": _usdt(total),
+        "result_after_costs_1_5x_pct": _pct(total / BOOK),
+        "result_after_costs_1x_usdt": _usdt(result(ONE)),
+        "above_the_market_closed_trades_usdt": _usdt(
+            sum((t.gross - t.market for t in closed), D(0))
+        ),
+        "largest_fall_usdt": _usdt(largest_fall(_shares(series)) * BOOK),
+        "trades_closed": len(closed),
+        "trades_open": len(trades) - len(closed),
+        "skipped": dict(sorted(reasons.items())),
+    }
+    if member is None:
+        figures |= {
+            "largest_position_usdt": _usdt(found.largest_position),
+            "largest_risk_on_a_side_usdt": _usdt(found.largest_side_risk),
+        }
+    return figures
+
+
+def _hand_positions(run: HandRun, trades: Sequence[HandTrade]) -> list[dict[str, Any]]:
+    found = []
+    for trade in trades:
+        if not trade.is_open:
+            continue
+        leg = trade.legs[0]
+        mark = run.marks.get((trade.coin, trade.now, trade.side))
+        found.append(
+            {
+                "member": trade.member,
+                "coin": trade.coin,
+                "side": "long" if trade.side > 0 else "short",
+                "signal_at": _iso_ms(trade.now),
+                "entry_at": _iso_ms(trade.entry),
+                "entry_price": str(leg.price_in),
+                "last_price": str(leg.price_out),
+                "size_usdt": _usdt(trade.size),
+                "risk_usdt": _usdt(trade.risk),
+                "open_result_after_entry_cost_usdt": _usdt(trade.net()),
+                "trend_and_volume": None
+                if mark is None or not trade.member.startswith(("T1 ", "T3 "))
+                else {"trend": mark.trend, "volume": mark.volume, "b": mark.b},
+            }
+        )
+    return found
+
+
+def _b_sets(run: HandRun, trades: Sequence[HandTrade], after: bool) -> dict[str, Any]:
+    """Addition 1, section 5: T1's and T3's trades marked at entry "with trend and
+    volume" or "without" (``b_marks``), and the result per trade of both sets after
+    1.5x costs, closed trades only. A mark on the member's own trades; never judged."""
+    found: dict[str, Any] = {}
+    for key in ("t1-4h", "t3-4h"):
+        member = run.members.get(key)
+        if member is None:
+            continue
+        sets: dict[str, list[HandTrade]] = {"with": [], "without": []}
+        for trade in trades:
+            if trade.member != member.name or not (after or not trade.is_open):
+                continue
+            mark = run.marks[trade.coin, trade.now, trade.side]
+            sets["with" if mark.b else "without"].append(trade)
+        found[member.name] = {
+            name: {
+                "trades": len(part),
+                "result_per_trade_1_5x_usdt": _usdt(
+                    sum((t.net() for t in part), D(0)) / len(part)
+                )
+                if part
+                else None,
+            }
+            for name, part in sets.items()
+        }
+    return found
 
 
 def _pct(value: Decimal | None) -> str | None:
@@ -919,21 +1191,6 @@ def _review(frozen: Frozen, as_of: datetime, final: bool) -> dict[str, Any]:
     }
 
 
-def _hand_view_waiting(frozen: Frozen) -> dict[str, Any]:
-    return {
-        "view": "hand view (all-weather-plan-v2, step 1)",
-        "status": "NOT_CONNECTED",
-        "reason": NOT_CONNECTED,
-        "trend_and_volume_mark": {
-            "members": [m for m in ("t1-4h", "t3-4h") if m in frozen.started],
-            "status": "NOT_CONNECTED",
-            "note": "Each T1 and T3 trade marked at entry 'with trend and volume' or "
-            "'without', with the result per trade of both sets; a mark on the "
-            "member's own trades, never judged (addition 1, section 5).",
-        },
-    }
-
-
 def _base(frozen: Frozen | None, as_of: datetime) -> dict[str, Any]:
     return {
         "label": LABEL,
@@ -974,9 +1231,8 @@ def _not_yet(
         "status": status,
         "status_reason": reason,
         "computed_through": None,
-        "group": None,
-        "members": [],
-        "lines": [],
+        "main_result": None,
+        "all_hours_view": None,
         "stop": None,
         "review": None if frozen is None else _review(frozen, as_of, False),
         "faults": None,
@@ -1014,24 +1270,63 @@ def paper_record(
             "DATA_MISSING",
             f"No input covers the first day ({_iso_ms(frozen.start)}).",
         )
-    run = replay(rows, frozen, end)
-    # Connected with the hand view: the stop and the days are then judged on it.
-    group = values(_group(run, False, STRESS, end), frozen.start, end)
+    hand = hand_replay(rows, frozen, end)
+    series = hand_series(hand.group.trades, STRESS, frozen.start, end)
     stop: tuple[int, str] | None = None
-    fell = stop_day(group)
+    fell = stop_day(_shares(series))  # the 75% stop is judged on the hand view
     if fell is not None:
         stop = (fell, "STOPPED_75_PERCENT")
     for day, evidence in DISCONTINUED:
         at = _ms(datetime.fromisoformat(day).replace(tzinfo=UTC))
-        if at <= end and (stop is None or at < stop[0]):
+        if frozen.start < at <= end and (stop is None or at < stop[0]):
             stop = (at, f"DISCONTINUED ({evidence})")
+    after = stop is not None
+    closed: dict[str, list[HandTrade]] = {}
     if stop is not None:
-        # From the data to the stop alone, so that nothing after it moves a figure.
+        # From the data to the stop alone, so that nothing after it moves a figure;
+        # every open trade is closed at the next 15m open, with its costs.
         end = stop[0]
         why = "group stop" if fell == stop[0] else "discontinued"
+        hand = hand_replay(rows, frozen, end)
         run = ended(replay(rows, frozen, end), end, why)
-        group = values(_group(run, False, STRESS, end), frozen.start, end)
-    after = stop is not None
+    else:
+        run = replay(rows, frozen, end)
+    books = {"group": hand.group, **hand.lines}
+    for key, found in books.items():
+        closed[key] = [
+            hand_close_at(hand, rows, t, end, why) if after and t.is_open else t
+            for t in found.trades
+        ]
+    series = hand_series(closed["group"], STRESS, frozen.start, end)
+    group_trades = closed["group"]
+
+    def figures(key: str, member: str | None = None) -> dict[str, Any]:
+        return _hand_figures(
+            closed[key], books[key], frozen.start, end, after=after, member=member
+        )
+
+    names = {member.name: key for key, member in hand.members.items()}
+    main = {
+        "view": "hand view (all-weather-plan-v2, step 1; broad_hand.HandView)",
+        "book_usdt": str(BOOK),
+        "group": figures("group")
+        | {"present_positions": [] if after else _hand_positions(hand, group_trades)},
+        "members": [
+            {"key": names[name], "name": name} | figures("group", name)
+            for name in names
+        ],
+        "trend_and_volume_mark": {
+            "note": "Each T1 and T3 trade marked at entry 'with trend and volume' or "
+            "'without'; the result per trade of both sets. A mark on the member's own "
+            "trades, never judged (addition 1, section 5).",
+            "members": _b_sets(hand, group_trades, after),
+        },
+        "lines": [
+            {"key": line.key, "name": line.name, "for_information_only": True}
+            | figures(line.key)
+            for line in lines_of(frozen)
+        ],
+    }
     members = [
         {"key": b.key, "name": b.name, "share_of_group": f"1/{len(run.members)}"}
         | _figures(run, b.key, frozen.start, end, after=after)
@@ -1044,26 +1339,28 @@ def paper_record(
     ]
     every = [h for b in run.members for h in run.trades[b.key, False]]
     by_hand = [h for b in run.members for h in run.trades[b.key, True]]
-    quarter = D(len(run.members))
+    share = D(len(run.members))
 
     def group_result(hours: bool, stress: Decimal) -> Decimal:
         """Equal shares, not compounded: the mean of the members."""
         if after:
             helds = by_hand if hours else every
-            return _result(helds, stress, frozen.start, end, True) / quarter
+            return _result(helds, stress, frozen.start, end, True) / share
         return values(_group(run, hours, stress, end), frozen.start, end)[-1][1] - 1
 
     if stop is not None:
-        status, reason = (
-            "STOPPED",
-            f"{stop[1]} at {_iso_ms(stop[0])}; final, cannot pass.",
-        )
+        status = "STOPPED"
+        reason = f"{stop[1]} at {_iso_ms(stop[0])}; final, cannot pass."
     elif end < expected:
         status = "DATA_MISSING"
-        reason = f"Inputs cover the record to {_iso_ms(end)} only; later days are not filled in."
+        reason = (
+            f"Inputs cover the record to {_iso_ms(end)} only; later days are not "
+            "filled in."
+        )
     else:
         status, reason = "RECORDING", "Up to date."
     ran = {moment.date() for moment in runs}
+    all_hours = values(_group(run, False, STRESS, end), frozen.start, end)
     return _base(frozen, as_of) | {
         "status": status,
         "status_reason": reason,
@@ -1071,33 +1368,32 @@ def paper_record(
         "last_update": min(
             (r.fetched_at for r in rows.values() if r.fetched_at), default=None
         ),
-        "main_result": _hand_view_waiting(frozen),
-        "all_hours_view_note": "For information: all hours, the study's sizing. The "
-        "main result is the hand view.",
-        "lines_waiting": [
-            {"key": b.key, "name": b.name, "waits_for": b.waits_for}
-            for b in LINES
-            if b.waits_for
-        ],
-        "group": {
-            "result_after_costs_1_5x_pct": _pct(group_result(False, STRESS)),
-            "result_after_costs_1x_pct": _pct(group_result(False, ONE)),
-            "above_the_market_closed_trades_pct": _pct(
-                _above(every, end, after) / quarter
-            ),
-            "largest_fall_pct": _pct(largest_fall(group)),
-            "owners_hours_result_1_5x_pct": _pct(group_result(True, STRESS)),
-            "stop_level_pct_of_highest": _pct(STOP_LEVEL),
-            "owners_hours_note": "A share whose signal falls outside 03:00-17:00 UTC "
-            "stays in cash; the daily signals at 00:00 UTC always do.",
+        "main_result": main,
+        "all_hours_view": {
+            "note": "For information: all hours, the study's sizing. The main result "
+            "is the hand view.",
+            "group": {
+                "result_after_costs_1_5x_pct": _pct(group_result(False, STRESS)),
+                "result_after_costs_1x_pct": _pct(group_result(False, ONE)),
+                "above_the_market_closed_trades_pct": _pct(
+                    _above(every, end, after) / share
+                ),
+                "largest_fall_pct": _pct(largest_fall(all_hours)),
+                "owners_hours_result_1_5x_pct": _pct(group_result(True, STRESS)),
+            },
+            "members": members,
+            "lines": lines,
+            "signals_without_a_trade": run.not_traded,
         },
-        "members": members,
-        "lines": lines,
         "lines_note": "Shown for information only: never judged, never promoted.",
-        "signals_without_a_trade": run.not_traded,
         "stop": None
         if stop is None
-        else {"at": _iso_ms(stop[0]), "reason": stop[1], "final": True},
+        else {
+            "at": _iso_ms(stop[0]),
+            "reason": stop[1],
+            "final": True,
+            "level_pct_of_highest": _pct(STOP_LEVEL),
+        },
         "discontinued": [{"at": d, "evidence": e} for d, e in DISCONTINUED],
         "review": _review(frozen, as_of, stop is not None),
         "faults": {"missing_prices": _missing(run.market, frozen.start, end)},
@@ -1105,12 +1401,12 @@ def paper_record(
             {
                 "date": _iso_ms(at - DAY_MS)[:10],
                 "close_at": _iso_ms(at),
-                "group_value_1_5x": str(value.quantize(D("0.000001"))),
+                "group_value_usdt": _usdt(value),
                 "source": "recorded by the daily run"
                 if datetime.fromtimestamp(at / 1000, UTC).date() in ran
                 else "not running (computed later from the stored candles)",
             }
-            for at, value in group
+            for at, value in series
         ],
     }
 
@@ -1203,14 +1499,12 @@ def run_command(args: Any) -> int:
         path = args.out / FREEZE_FILE
         if path.exists():
             raise ReadOnlyError("FROZEN_BEFORE: the record has its freeze record")
-        if not HAND_VIEW_CONNECTED:
-            raise ReadOnlyError(NOT_CONNECTED)
         minimums, read_on = read_rules(args.rules, args.rules_sha256)
         low_priority()
         market = load(args.data, args.files, args.files_sha256)  # before 2025 only
         facts = freeze_facts(
             frozen_holds(market),
-            member_checks(market),
+            member_checks(market, minimums),
             minimums,
             read_on,
             now=datetime.now(UTC),

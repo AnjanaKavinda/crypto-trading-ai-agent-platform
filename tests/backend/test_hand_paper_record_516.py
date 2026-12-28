@@ -16,6 +16,8 @@ from test_signal_engine import FakeSpot
 from test_spot_research_api import client_for
 from trading_platform_api import futures_api
 from trading_platform_api import hand_paper_record_api as api
+from trading_platform_api.research import broad_approved as library
+from trading_platform_api.research import broad_hand as bh
 from trading_platform_api.research import daily_check
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research.broad_data import DAY_MS, QUARTER
@@ -93,9 +95,11 @@ def freeze_raw(checks: dict[str, Decimal] = CHECKS) -> bytes:
 FROZEN = rec.read_freeze(freeze_raw())
 
 
-def make_rows(end: datetime, seed: int = 7) -> dict[str, dict[str, list[list[str]]]]:
+def make_rows(
+    end: datetime, seed: int = 7, first: int | None = None
+) -> dict[str, dict[str, list[list[str]]]]:
     """SYNTHETIC coins that share most of their moves, from the warm-up to ``end``."""
-    first, last = FROZEN.warm_up_from, ms(end)
+    first, last = FROZEN.warm_up_from if first is None else first, ms(end)
     common = random.Random(seed)
     shared = [common.gauss(0, 60) for _ in range(first, last, QUARTER)]
     found = {}
@@ -155,13 +159,23 @@ def answer(rows: dict[str, rec.CoinRows], day: int, **more: Any) -> dict[str, An
 
 
 def test_the_approved_texts_are_pinned_as_the_owner_approved_them() -> None:
+    # Lane R's pins of PR #850, used as they are (no second copy).
+    assert rec.TEXTS is library.HAND_TEXTS
     for name, (comment, sha) in rec.TEXTS.items():
         assert hashlib.sha256((DOCS / name).read_bytes()).hexdigest() == sha, name
-        assert comment.startswith(rec.ISSUE + "#issuecomment-")
+        assert comment.startswith("issuecomment-")
     assert (
-        b"hand-paper-record-v1"
-        in (DOCS / "broad-signal-all-weather-plan-v2.md").read_bytes()
+        rec.TEXT_SHA256
+        == (
+            "95cccd18f9b437bb081198ab2e364d041053f2fdb5e38e276e47affda22c9ae4"  # pragma: allowlist secret
+        )
     )
+    assert rec.TEXT.endswith("#issuecomment-8140887302")
+    assert rec.APPROVAL.endswith("#issuecomment-8141122448")
+    assert (
+        b"hand-paper-record-v1" in (DOCS / "broad-signal-hand-plan-v2.md").read_bytes()
+    )
+    assert not list(DOCS.glob("broad-signal-all-weather-plan-v2*"))
     assert rec.LABEL == "Lead — followed on paper, nothing passed"
 
 
@@ -187,7 +201,7 @@ def test_three_members_and_the_shown_lines() -> None:
     ]
     assert rec.LINES[0].legs[0].hold == "final"  # reading 1
     assert all(leg.side == -1 for b in rec.LINES[2:] for leg in b.legs)  # reading 2
-    assert [b.key for b in rec.LINES if b.waits_for] == ["group-btc-not-falling"]
+    assert [b.key for b in rec.LINES if b.hand_only] == ["group-btc-not-falling"]
     assert {"M6", "T5"} & {leg.code for b in rec.MEMBERS for leg in b.legs} == set()
 
 
@@ -381,17 +395,21 @@ def test_a_running_record_shows_the_label_positions_and_review(rows) -> None:
     body = answer(rows, 20)
     assert body["label"] == "Lead — followed on paper, nothing passed"
     assert body["status"] == "RECORDING"
-    # The main result is Lane R's hand view, connected once that is merged.
-    assert body["main_result"]["status"] == "NOT_CONNECTED"
-    mark = body["main_result"]["trend_and_volume_mark"]
-    assert mark["members"] == ["t1-4h", "t3-4h"]  # R2 gets no such mark
-    assert [w["key"] for w in body["lines_waiting"]] == ["group-btc-not-falling"]
-    assert [line["key"] for line in body["lines"]] == [
+    main = body["main_result"]
+    assert main["view"].startswith("hand view")
+    assert [m["key"] for m in main["members"]] == ["t1-4h", "r2-1h", "t3-4h"]
+    assert set(main["trend_and_volume_mark"]["members"]) == {
+        "T1 4h own exit",
+        "T3 4h 48h",
+    }  # R2 gets no such mark
+    assert [line["key"] for line in main["lines"]] == [
         "t5-4h",
+        "group-btc-not-falling",
         "t1-4h-sells",
         "r2-1h-sells",
         "t3-4h-sells",
     ]
+    assert all(line["for_information_only"] for line in main["lines"])
     assert body["computed_through"] == "2027-03-20T00:00:00Z"
     assert body["authority"]["order_path"] is False
     assert body["authority"]["size_advice"] is False
@@ -399,15 +417,13 @@ def test_a_running_record_shows_the_label_positions_and_review(rows) -> None:
     assert body["review"]["judged"] is False
     assert body["days"][0]["date"] == "2027-02-28"
     assert len(body["days"]) == 20
-    assert {m["key"] for m in body["members"]} == {b.key for b in rec.MEMBERS}
-    assert all(line["for_information_only"] for line in body["lines"])
-    shown = [p for m in body["members"] for p in m["present_positions"]]
+    shown = main["group"]["present_positions"]
     assert shown and all(p["entry_at"] >= "2027-02-28T00:15:00Z" for p in shown)
-    group = D(body["group"]["result_after_costs_1_5x_pct"])
-    mean = sum(D(m["result_after_costs_1_5x_pct"]) for m in body["members"]) / 3
-    assert abs(group - mean) <= D("0.01")
-    last = D(body["days"][-1]["group_value_1_5x"]) * 100 - 100
-    assert abs(last - group) <= D("0.01")
+    total = D(main["group"]["result_after_costs_1_5x_usdt"])
+    assert D(body["days"][-1]["group_value_usdt"]) == 1000 + total
+    parts = sum(D(m["result_after_costs_1_5x_usdt"]) for m in main["members"])
+    assert abs(parts - total) <= D("0.03")  # one book: the members add up
+    assert body["all_hours_view"]["group"]["result_after_costs_1_5x_pct"]
     assert body["faults"]["missing_prices"] == {}
     assert body["days"][0]["source"].startswith("not running")
     ran = answer(rows, 20, runs=[at_day(1, 90)])
@@ -444,13 +460,16 @@ def test_ending_closes_every_open_trade_at_the_next_15m_open(
     rows, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     open_before = answer(rows, 12)
-    assert any(m["present_positions"] for m in open_before["members"])
+    assert open_before["main_result"]["group"]["present_positions"]
     monkeypatch.setattr(rec, "DISCONTINUED", (("2027-03-12", "synthetic"),))
     body = answer(rows, 20)
     assert body["status"] == "STOPPED" and body["stop"]["final"] is True
     assert body["computed_through"] == "2027-03-12T00:00:00Z"
-    assert all(m["present_positions"] == [] for m in body["members"])
-    assert all(m["trades_open"] == 0 for m in body["members"])
+    main = body["main_result"]
+    assert main["group"]["present_positions"] == []
+    assert main["group"]["trades_open"] == 0
+    assert all(m["trades_open"] == 0 for m in main["members"])
+    assert all(line["trades_open"] == 0 for line in main["lines"])
     assert body["review"]["next_review_date"] is None
     end = START_MS + 12 * DAY_MS
     run = rec.ended(rec.replay(rows, FROZEN, START_MS + 20 * DAY_MS), end, "x")
@@ -570,13 +589,19 @@ def test_the_fall_to_75_percent_ends_the_record_for_good(
     assert body["stop"]["reason"] == "STOPPED_75_PERCENT"
     stopped_at = body["stop"]["at"]
     assert body["computed_through"] == stopped_at
-    assert all(m["present_positions"] == [] for m in body["members"])
+    assert body["main_result"]["group"]["present_positions"] == []
+    # Judged on the hand view: the stop day is at or below the level of its highest.
+    days = [D(day["group_value_usdt"]) for day in body["days"]]
+    assert days[-1] <= D("0.999999") * max([D(1000), *days[:-1]])
+    assert all(
+        v > D("0.999999") * max([D(1000), *days[:k]]) for k, v in enumerate(days[:-1])
+    )
     later = answer(rows, 35)
     assert later["stop"] == body["stop"]  # final: later days change nothing
-    assert later["group"] == body["group"]
+    assert later["main_result"] == body["main_result"]
 
 
-def test_the_freeze_command_waits_for_the_hand_view_then_writes_once(
+def test_the_freeze_command_writes_once_with_the_owners_yes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from trading_platform_api.research import __main__ as cli
@@ -619,13 +644,12 @@ def test_the_freeze_command_waits_for_the_hand_view_then_writes_once(
         )
 
     assert run(rec.ISSUE + "#issuecomment-1") == 2 and not loaded
-    # Until Lane R's hand view is connected nothing is opened or written.
-    assert run() == 2 and not loaded and not out.exists()
-    assert "HAND_VIEW_NOT_CONNECTED" in capsys.readouterr().err
-    # SYNTHETIC: how it runs once connected.
-    monkeypatch.setattr(rec, "HAND_VIEW_CONNECTED", True)
     monkeypatch.setattr(
-        rec, "member_checks", lambda market: CHECKS if market == "screen" else {}
+        rec,
+        "member_checks",
+        lambda market, minimums: (
+            CHECKS if market == "screen" and minimums is MINIMUMS else {}
+        ),
     )
     assert run() == 0
     said = capsys.readouterr().out
@@ -637,3 +661,166 @@ def test_the_freeze_command_waits_for_the_hand_view_then_writes_once(
     assert frozen.facts["file_check_sha256"] == "f" * 64
     assert run() == 2  # once only
     assert (out / rec.FREEZE_FILE).read_bytes() == raw
+
+
+# ---- the hand view is Lane R's own (broad_hand), on SYNTHETIC data ------------------------
+
+
+def direct(rows: dict[str, rec.CoinRows], end: int) -> tuple[Any, Any, list[Any]]:
+    """HandView called by hand on the record's market: Lane R's code, no record code."""
+    market = rec.build_market(rows, FROZEN, end, hand=True)
+    study = rec.Study(market, FROZEN.minimums, lambda text: None)
+    view = bh.HandView(study.tools, study.baseline, open_at_end=True)
+    members = []
+    for code, timeframe, own in (
+        ("T1", "4h", True),
+        ("R2", "1h", False),
+        ("T3", "4h", False),
+    ):
+        said = rec.listen(market, [rec.signal(code)], timeframe)[code]
+        said = Said(
+            [e for e in said.enters if bh.entry_time(e[0], timeframe) < end],
+            said.leaves,
+        )
+        column = bh.column_of(rec.signal(code), timeframe, own_exit=own)
+        name = f"{code} {timeframe} {column.name}"
+        members.append(bh.Member(name, rec.signal(code), timeframe, column, said))
+    return study, view, members
+
+
+def test_the_records_trades_and_days_are_handviews_own(rows) -> None:
+    end = START_MS + 25 * DAY_MS
+    hand = rec.hand_replay(rows, FROZEN, end)
+    study, view, members = direct(rows, end)
+    found = view.run(members)
+    assert hand.group.trades == found.trades and found.trades
+    assert hand.group.outcomes == found.outcomes
+    days = found.days(STRESS)
+    expected, value = [], D(1000)
+    for day in range(START_MS // DAY_MS, end // DAY_MS):
+        value += days.get(day, D(0))
+        expected.append(((day + 1) * DAY_MS, value))
+    assert rec.hand_series(hand.group.trades, STRESS, START_MS, end) == expected
+    body = answer(rows, 25)
+    assert [D(d["group_value_usdt"]) for d in body["days"]] == [
+        v.quantize(D("0.01")) for _, v in expected
+    ]
+    # A flat start: nothing is entered before the start, nothing booked before it.
+    assert all(t.entry >= START_MS for t in found.trades)
+    assert min(days) >= START_MS // DAY_MS
+
+
+def test_an_open_trade_carries_its_entry_cost_and_pays_its_exit_when_it_closes(
+    rows,
+) -> None:
+    early = rec.hand_replay(rows, FROZEN, START_MS + 12 * DAY_MS)
+    late = rec.hand_replay(rows, FROZEN, START_MS + (DAYS - 2) * DAY_MS)
+    closed = {(t.member, t.coin, t.now): t for t in late.group.trades if not t.is_open}
+    pairs = [
+        (t, closed[t.member, t.coin, t.now])
+        for t in early.group.trades
+        if t.is_open and (t.member, t.coin, t.now) in closed
+    ]
+    assert pairs  # SYNTHETIC data with a trade open on day 12 and closed later
+    for still, done in pairs:
+        assert still.cost_out == 0 and done.cost_out > 0
+        assert still.cost_in == done.cost_in and still.entry == done.entry
+        assert still.net() == still.gross + still.funding - STRESS * still.cost_in
+        assert done.net() == done.gross + done.funding - STRESS * (
+            done.cost_in + done.cost_out
+        )
+        assert round(sum(v for _, v in still.booked()), 20) == round(still.net(), 20)
+
+
+def test_the_group_shares_one_2_percent_and_one_100_percent_limit(
+    rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    end = START_MS + 30 * DAY_MS
+    # SYNTHETIC limits, small enough to bind: one trade's risk a side, 30% of the book.
+    monkeypatch.setattr(bh, "SIDE_RISK", bh.RISK)
+    hand = rec.hand_replay(rows, FROZEN, end)
+    trades = hand.group.trades
+    for side in (1, -1):
+        same = sorted((t for t in trades if t.side == side), key=lambda t: t.entry)
+        for one, two in zip(same, same[1:], strict=False):
+            assert two.entry >= one.free  # never two open on a side, across members
+    over = [o for o in hand.group.skipped if o.what == bh.OVER_RISK]
+    assert len({o.member for o in over}) > 1  # members block each other
+    monkeypatch.setattr(bh, "SIDE_RISK", D(10**9))
+    monkeypatch.setattr(bh, "BOOK", D(300))
+    hand = rec.hand_replay(rows, FROZEN, end)
+    assert hand.group.largest_position <= 300
+    assert any(o.what == bh.OVER_BOOK for o in hand.group.skipped)
+
+
+def test_each_skip_reason_is_counted(rows) -> None:
+    hand = rec.hand_replay(rows, FROZEN, START_MS + 20 * DAY_MS)
+    body = answer(rows, 20)
+    counted: dict[str, int] = {}
+    for one in hand.group.skipped:
+        counted[one.what] = counted.get(one.what, 0) + 1
+    assert body["main_result"]["group"]["skipped"] == dict(sorted(counted.items()))
+    assert bh.SIGNAL_OUTSIDE in counted  # the owner's hours bind on SYNTHETIC data
+    for member in body["main_result"]["members"]:
+        mine = [o for o in hand.group.skipped if o.member.startswith(member["name"])]
+        assert sum(member["skipped"].values()) == len(mine)
+
+
+def test_the_falling_form_and_the_mark_are_lane_rs(rows) -> None:
+    end = START_MS + 30 * DAY_MS
+    hand = rec.hand_replay(rows, FROZEN, end)
+    study, view, members = direct(rows, end)
+    falling = view.run(
+        members,
+        lambda m, now, enter: study.allows(rec.NOT_FALLING, m.timeframe, now, enter),
+    )
+    line = hand.lines["group-btc-not-falling"]
+    assert line.trades == falling.trades and line.outcomes == falling.outcomes
+    for one in line.outcomes:
+        down = study.type_at(one.now)[0] == "down"
+        assert (one.what == bh.LEFT_OUT) == down
+    marks = bh.b_marks(study.market, "4h")
+    assert hand.marks == marks
+    sells = hand.lines["t3-4h-sells"]
+    assert sells.trades and all(t.side == -1 for t in sells.trades)
+    body = answer(rows, 30)
+    sets = body["main_result"]["trend_and_volume_mark"]["members"]
+    for name, counts in sets.items():
+        mine = [t for t in hand.group.trades if t.member == name and not t.is_open]
+        b = sum(marks[t.coin, t.now, t.side].b for t in mine)
+        assert (counts["with"]["trades"], counts["without"]["trades"]) == (
+            b,
+            len(mine) - b,
+        )
+
+
+def test_the_freeze_check_is_each_members_own_hand_view_at_1_5x() -> None:
+    from trading_platform_api.research import broad_data as bd
+
+    # SYNTHETIC rows inside the screen's years, as the freeze reads 2020-2024.
+    first = ms(datetime(2023, 3, 1, tzinfo=UTC))
+    made = make_rows(datetime(2023, 6, 1, tzinfo=UTC), seed=3, first=first)
+    coins = {
+        coin: bd.coin_data(
+            coin,
+            one["15m"],
+            one["1h"],
+            [(int(at), D(rate)) for at, rate in one["funding"]],
+        )
+        for coin, one in made.items()
+    }
+    market = bd.Market(coins, True, {})
+    found = rec.member_checks(market, MINIMUMS)
+    tools = bh.Tools(market, MINIMUMS)
+    view = bh.HandView(tools, rec.Baseline(market))
+    for key, (code, timeframe, own) in zip(
+        ("t1-4h", "r2-1h", "t3-4h"),
+        (("T1", "4h", True), ("R2", "1h", False), ("T3", "4h", False)),
+        strict=True,
+    ):
+        said = rec.listen(market, [rec.signal(code)], timeframe)[code]
+        column = bh.column_of(rec.signal(code), timeframe, own_exit=own)
+        member = bh.Member("x", rec.signal(code), timeframe, column, said)
+        alone = view.run([member])
+        assert found[key] == sum((t.net(STRESS) for t in alone.trades), D(0))
+    assert any(found.values())
