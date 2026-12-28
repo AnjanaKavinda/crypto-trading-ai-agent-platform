@@ -2802,6 +2802,26 @@ Does a second signal's agreement add anything? [Approved text](data/broad-signal
 - **It refuses** every row from 2025 on, every check coin, a changed text and a changed file.
 - **Output,** in `research-output/confirmation-study-v1`: `confirmation-report.md` and `.json`, and six csv tables with their hashes in the report: every row, the same by coin, year, market type and session, confirmed against other trades, the correlations, every signal with its marks, and every trade for a recount. How the text was read is listed in `broad_confirm.NOTES`.
 
+## The hand view and the old-years table (`hand-table`, Lane R)
+
+Steps 1, 3 and 4 of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) ([approval](data/broad-signal-hand-plan-v2-approval.md)) with [addition 1](data/broad-signal-hand-plan-v2-addition-1.md) ([approval](data/broad-signal-hand-plan-v2-addition-1-approval.md)) and [the 15 answers](data/broad-signal-hand-answers.md) fixed before any result. Seven design coins, 2020-07 to 2024-12, data already seen: no counted trial, no ledger row. Paper research only.
+
+```powershell
+# The pool and its count alone. Opens no data file.
+.venv\Scripts\python -m trading_platform_api.research hand-table --pool-only
+.venv\Scripts\python -m trading_platform_api.research hand-table `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 <of that json> --rules-sha256 <of the stored minimums> `
+  --perp-sha256 <of its manifest> --spot-sha256 <of its manifest>
+```
+
+- **The hand view** is `broad_hand.py`, on its own so that others can import it: his hours, 0.5% of 1,000 USDT at risk a trade, 2% a side, 100% of the book in open positions, the exchange's minimums, day-by-day booking. How to call it stands at its top. `HandView(tools, baseline, open_at_end=True)` keeps trades that are still open, for a record on new days.
+- **The mark "with trend and volume":** `b_marks(market, "4h")[coin, signal_time, side].b`, with `.trend` and `.volume` apart. It is the confirmation study's own condition.
+- **The table:** every library unit not on 15m, at its default hold, as it is, with no new trades while BTC is falling, and with trend and volume; each in the hand view and beside it in the all-hours view with the old sizing. Then `BOOK DOWN` with its two controls, the three leads of the paper record alone and as one group, and trend and volume apart.
+- **The choosing rule** is applied by the program. If a unit's data are missing it refuses: the choice is made over the whole pool.
+- **It refuses** every row from 2025 on, every check coin, a changed text and a changed file.
+- **Output,** in `research-output/all-weather-plan-v2`: `hand-report.md` and `.json`, four csv tables and three packed ones (`.csv.gz`): every trade, every signal with what became of it, and every day's booking. In `hand-table-by.csv` a year's result is by the day booked, its trade count by the day of entry.
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.

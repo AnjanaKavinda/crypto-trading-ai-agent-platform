@@ -34,6 +34,7 @@ from trading_platform_api.research import (
     broad_counts,
     broad_extra,
     broad_files,
+    broad_hand_study,
     broad_sealed,
     broad_study,
     daily_check,
@@ -668,6 +669,7 @@ def _parser() -> argparse.ArgumentParser:
     broad_study.add_command(commands)
     broad_sealed.add_command(commands)
     broad_confirm.add_command(commands)
+    broad_hand_study.add_command(commands)
     hand_paper_record.add_command(commands)
     broad_extra.add_command(commands)
     broad_counts.add_command(commands)
@@ -1010,6 +1012,8 @@ def main(argv: list[str] | None = None) -> int:
         return broad_counts.run_command(args)
     if args.command == "broad-extra":
         return broad_extra.run_command(args)
+    if args.command == "hand-table":
+        return broad_hand_study.run_command(args)
     if args.command == "confirmation-study":
         return broad_confirm.run_command(args)
     if args.command == "broad-sealed":
