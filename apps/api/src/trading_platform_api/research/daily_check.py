@@ -15,6 +15,7 @@ evidence. It has no decision, journal or order write path.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -270,6 +271,7 @@ def run_daily_check(
     vt_record_data: Path | None = None,
     vt_margin_tiers: Path | None = None,
     hand_record_data: Path | None = None,
+    backup: Callable[[], CheckResult] | None = None,
 ) -> list[CheckResult]:
     transport = _waits_its_turn(transport, sleep)
     base = base_url.rstrip("/")
@@ -369,6 +371,9 @@ def run_daily_check(
     if recorder_archive is not None:
         # owner-answer:recorder-fields 1: archive finished raw days locally.
         results.append(recorder_archive())
+    if backup is not None:
+        # #516: is the nightly database backup there, recent and not too big?
+        results.append(backup())
     results.extend(signal_engine_checks(base, origin, transport))
     results.append(signal_outcome_check(base, origin, transport))
     return results
@@ -1014,6 +1019,115 @@ def write_report(
         encoding="utf-8",
     )
     return path
+
+
+BACKUP_MAX_AGE = timedelta(hours=24)
+# The backup program refuses a file above 1 GiB; warn well before that.
+BACKUP_WARN_BYTES = 800 * 10**6
+_BACKUP_NAME = re.compile(r"daily-(\d{8}T\d{6})Z\.zip")
+_BACKUP_FIELD = re.compile(r"(?<!\S)(status|exit|drive)=([\w-]+)", re.IGNORECASE)
+
+
+def _known(word: str) -> str:
+    """Only the agreed words reach the report, never other text from the log."""
+    return word if word in ("OK", "FAILED") else "unknown"
+
+
+def _backup_log(log: Path) -> tuple[str | None, str | None]:
+    """The last attempt (None: it was OK) and the last Drive copy, from the log.
+
+    One line per attempt, ``status=OK exit=0`` when good. Other fields are not
+    read, and SKIP lines are no attempt. ``drive=`` counts only from the last
+    good backup on, so an older copy never stands in for a missing one."""
+    raw = log.read_bytes()
+    # Windows PowerShell can mix UTF-16 and UTF-8 lines in one file. The fields are
+    # ASCII, so without zero bytes and byte-order marks all of it reads as UTF-8.
+    for mark in (b"\0", b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff"):
+        raw = raw.replace(mark, b"")
+    attempt: str | None = "no attempt in the log"
+    drive: str | None = None
+    for line in raw.decode("utf-8", "replace").splitlines():
+        fields = {k.lower(): v.upper() for k, v in _BACKUP_FIELD.findall(line)}
+        status = fields.get("status", "SKIP")
+        if not status.startswith("SKIP"):
+            code = fields.get("exit", "0")
+            attempt = None
+            if status == "OK" and code == "0":
+                drive = None
+            else:
+                if not re.fullmatch(r"-?\d{1,10}", code):
+                    code = "unknown"
+                attempt = (
+                    f"the last attempt failed (status={_known(status)} exit={code})"
+                )
+        if not fields.get("drive", "SKIP").startswith("SKIP"):
+            drive = _known(fields["drive"])
+    return attempt, drive
+
+
+def backup_check(folder: Path | None, log: Path | None, now: datetime) -> CheckResult:
+    """One line on the nightly database backup, from names, sizes and its log.
+
+    Opens no backup and needs no database or key. The line never names a folder."""
+    name = "database backup"
+    if folder is None and log is None:
+        return CheckResult(
+            name, True, "NOT CHECKED: --backup-dir and --backup-log are not set"
+        )
+    if folder is None or log is None:
+        return CheckResult(
+            name, False, "not checked: --backup-dir and --backup-log go together"
+        )
+    problems: list[str] = []
+    parts: list[str] = []
+    try:
+        if not folder.is_dir():
+            problems.append("the backup folder is not there")
+        else:
+            found = [
+                (match[1], path)
+                for path in folder.glob("daily/*/*/*/daily-*.zip")
+                if (match := _BACKUP_NAME.fullmatch(path.name))
+            ]
+            if not found:
+                problems.append("no backup file found")
+            else:
+                stamp, newest = max(found)
+                made = datetime.strptime(stamp, "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
+                size = newest.stat().st_size
+                hours = (now - made) / timedelta(hours=1)
+                parts.append(
+                    f"last backup {made:%Y-%m-%d %H:%M} UTC, {hours:.1f} hours old, "
+                    f"{size / 10**6:.0f} MB"
+                )
+                if now - made > BACKUP_MAX_AGE:
+                    problems.append("the last backup is over 24 hours old")
+                if made > now + timedelta(minutes=5):
+                    problems.append("the last backup is dated in the future")
+                if size == 0:
+                    problems.append("the last backup is empty")
+                if size > BACKUP_WARN_BYTES:
+                    problems.append(
+                        f"the last backup is above {BACKUP_WARN_BYTES // 10**6} MB "
+                        "(above 1 GiB none is made)"
+                    )
+    except (OSError, ValueError) as exc:
+        # An OSError's own text names the folder.
+        problems.append(f"the backup files could not be read ({type(exc).__name__})")
+    try:
+        attempt, drive = _backup_log(log)
+    except OSError as exc:
+        problems.append(f"the backup log could not be read ({type(exc).__name__})")
+    else:
+        if attempt is not None:
+            problems.append(attempt)
+        else:
+            parts.append("last attempt OK")
+        if drive is not None and drive != "OK":
+            problems.append(f"the last Google Drive copy failed (drive={drive})")
+        else:
+            parts.append(f"Google Drive copy {drive or 'not in the log'}")
+    return CheckResult(name, not problems, "; ".join(problems + parts))
 
 
 def recorder_archive_check(
