@@ -33,6 +33,7 @@ from trading_platform_api.futures_api import create_futures_router
 from trading_platform_api.futures_refresh import attach_futures_refresh
 from trading_platform_api.gold_api import create_gold_router
 from trading_platform_api.gold_freshness import gold_freshness
+from trading_platform_api.hand_paper_record_api import create_hand_paper_record_router
 from trading_platform_api.health import create_router as create_health_router
 from trading_platform_api.journal_api import JournalService, create_journal_router
 from trading_platform_api.lineage.archive_storage import LocalFilesystemObjectStore
@@ -414,6 +415,7 @@ def create_app(
     app.include_router(create_events_router())
     app.include_router(create_practice_signals_router())
     app.include_router(create_vt_paper_record_router())
+    app.include_router(create_hand_paper_record_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(

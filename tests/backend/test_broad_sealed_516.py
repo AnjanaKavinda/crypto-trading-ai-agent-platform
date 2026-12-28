@@ -504,6 +504,14 @@ def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     # It would lower the priority of the whole test process, for every later test.
     monkeypatch.setattr(sealed, "low_priority", lambda: "")
     monkeypatch.setattr(provenance, "code_commit", lambda git: "a" * 40)
+    # The ledger as it stood before the two reads: the shipped one holds their rows
+    # (issuecomment-8139854538), and a recorded read refuses another.
+    rows, _ = trial_ledger.load()
+    before = [row for row in rows if row.study_id != bf.STUDY]
+    path = tmp_path / "ledger-before-the-reads.jsonl"
+    path.write_text(trial_ledger.render(before), encoding="ascii")
+    shipped_load = trial_ledger.load
+    monkeypatch.setattr(trial_ledger, "load", lambda: shipped_load(path))
     folder = tmp_path / "data" / "um-futures"
     folder.mkdir(parents=True)
     first, last = bf.ms("2024-11-25"), bf.ms("2025-01-25")
@@ -769,8 +777,19 @@ def test_no_figure_leaves_before_the_register_says_read(
     assert "L4" not in json.dumps(kept[0]["result"])
 
 
+def test_both_reads_are_in_the_shipped_ledger() -> None:
+    # claude-note:broad-sealed-results on #516 (issuecomment-8139854538).
+    rows, _ = trial_ledger.load()
+    read = [(r.candidate, r.verdict) for r in rows if r.study_id == bf.STUDY]
+    assert read == [("m6-4h-buys", "NOT_SHOWN"), ("book-l-4h", "NOT_SHOWN")]
+    for candidate in (M6, BOOK):
+        with pytest.raises(ReadOnlyError, match="READ_BEFORE"):
+            sealed.read_before(candidate)
+
+
 def test_a_row_in_the_ledger_is_a_read_too(monkeypatch: pytest.MonkeyPatch) -> None:
     rows, digest = trial_ledger.load()
+    rows = [row for row in rows if row.study_id != bf.STUDY]
     row = replace(rows[-1], study_id=bf.STUDY, candidate="m6-4h-buys")
     monkeypatch.setattr(trial_ledger, "load", lambda: ([*rows, row], digest))
     with pytest.raises(ReadOnlyError, match="READ_BEFORE"):
