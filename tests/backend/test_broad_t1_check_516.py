@@ -232,6 +232,85 @@ def test_no_trade_whose_ten_days_end_after_the_data(
     assert {skipped[key] for key in more} == {bh.TOO_LATE}
 
 
+NOON = bf.ms("2022-10-10") + 12 * HOUR
+LIMIT = NOON + bd.QUARTER + 240 * HOUR
+
+
+def market_until(end: int) -> bc.CheckMarket:
+    """SYNTHETIC, and cut at ``end``: no candle opens at or after it."""
+    made = {}
+    for coin, (quarters, hours, funding) in bc.synthetic_rows(60).items():
+        made[coin] = bd.coin_data(
+            coin,
+            [row for row in quarters if int(row[0]) < end],
+            [row for row in hours if int(row[0]) + HOUR <= end],
+            [one for one in funding if one[0] < end],
+            limits=bd.SCREEN if coin == "BTCUSDT" else bc.CHECK,
+        )
+    btc = made.pop("BTCUSDT")
+    return bc.check_market(made, btc, True, {})
+
+
+@pytest.mark.parametrize(
+    ("end", "cross", "tight", "ends"),
+    [
+        (LIMIT + bd.DAY_MS, False, False, "time"),  # inside
+        (LIMIT + bd.QUARTER, False, False, "time"),  # the last candle opens at it
+        (LIMIT, False, False, None),  # exactly at the boundary: no open is left
+        (LIMIT - 2 * bd.DAY_MS, False, False, None),  # beyond
+        (LIMIT + bd.DAY_MS, True, False, "own exit"),
+        (LIMIT - 2 * bd.DAY_MS, True, False, None),  # beyond, a cross comes earlier
+        (LIMIT + bd.DAY_MS, False, True, "stop"),
+        (LIMIT - 2 * bd.DAY_MS, False, True, None),  # beyond, a stop comes earlier
+    ],
+)
+def test_the_limit_at_the_end_of_the_data(
+    end: int,
+    cross: bool,
+    tight: bool,
+    ends: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    market = market_until(end)
+    buy = bl.Enter("LTCUSDT", 1, stop_distance=D(300 if tight else 15_000))
+    leaves = {("LTCUSDT", 1): [NOON + 24 * HOUR]} if cross else {}
+    unit = replace(t1.the_unit(market), said=tr.Said([(NOON, buy)], leaves))
+    monkeypatch.setattr(t1, "the_unit", lambda market: unit)
+    if ends is None:  # settled before the trade is worked out at all
+        monkeypatch.setattr(bh.HandView, "_make", lambda *given: pytest.fail("made"))
+    study, _ = t1.run(market, bc.SYNTHETIC_MINIMUMS)
+    found = study.found
+    assert [t.why for t in found.trades] == ([ends] if ends else [])
+    assert study.rows[0].figures["skipped"] == ({} if ends else {bh.TOO_LATE: 1})
+    assert study.rows[1].figures["trades"] == (1 if ends else 0)
+    if ends == "time":
+        assert found.trades[0].out == LIMIT
+    if ends is None:
+        monkeypatch.undo()
+        alone = bh.HandView(tr.Tools(market, bc.SYNTHETIC_MINIMUMS)).run([unit])
+        # The hand view did not change: a cross in time still saves such a trade there.
+        assert [t.why for t in alone.trades] == (["own exit"] if cross else [])
+
+
+def test_t1_uses_its_own_exit_and_not_the_default_hold(m: bc.CheckMarket) -> None:
+    unit = t1.the_unit(m)
+    column, default = unit.column, bh.column_of(unit.signal, "4h")
+    assert (column.hours, column.own, column.own_stop) == (240, True, True)
+    assert default == tr.hold(48) and column != default
+    # The stop is that of the signal: twice the ATR of the 4h candles.
+    tools = tr.Tools(m, bc.SYNTHETIC_MINIMUMS)
+    found = bh.HandView(tools).run([unit])
+    stops = {(e.coin, now): e.stop_distance for now, e in unit.said.enters}
+    for t in found.trades:
+        away = stops[t.coin, t.now]
+        assert away is not None
+        paid = t.legs[0].price_in
+        assert t.risk == pytest.approx(t.size * away / paid, abs=D("1e-9"))
+    assert max(t.out - t.entry for t in found.trades) == 240 * HOUR
+    # The chosen book keeps its fixed 48 hours.
+    assert {one.column for one in bc.the_members(m)} == {default}
+
+
 def test_one_moment_goes_by_the_coins_as_listed(
     m: bc.CheckMarket, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -288,6 +367,10 @@ FINE: dict[str, Any] = {
         ({"coins": ["1", "1", "1", "8.00001", "0", "0"]}, [7]),
         # Without a total above zero there is no share.
         ({"nets": ["1", "-1"], "coins": ["0", "1", "1", "1", "1", "0"]}, [1, 6, 7]),
+        ({"nets": ["1", "-3"], "coins": ["0", "1", "1", "1", "1", "-6"]}, [1, 6, 7]),
+        # The five best are taken off the total, and the rest stays as it was.
+        ({"nets": ["1", "9", "-3", "4", "3", "4", "2", "5"]}, [6]),
+        ({"nets": ["1", "9", "-3", "4", "3", "4", "2.0001", "5"]}, []),
     ],
 )
 def test_the_seven_lines(change: dict[str, Any], missed: list[int]) -> None:

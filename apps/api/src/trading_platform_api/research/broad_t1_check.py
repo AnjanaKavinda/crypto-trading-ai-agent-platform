@@ -12,7 +12,8 @@ self-check on synthetic data. What differs is section 1b of the text, and nothin
 5. the read has a mark of its own, so neither read blocks the other;
 6. signals of one moment go by the coins as ``CHECK_COINS`` lists them.
 
-T1 and the hand view are imported as they stand.
+T1 and the hand view are imported as they stand. This read and layer 1's are frozen from
+one commit and one ledger, and both ledger rows are entered only after both reads.
 """
 
 from __future__ import annotations
@@ -48,7 +49,12 @@ from trading_platform_api.research.broad_hand import (
 from trading_platform_api.research.broad_library import LONG, SHORT, Enter
 from trading_platform_api.research.broad_table import END_DAY, FIRST_DAY, score, series
 from trading_platform_api.research.broad_times import year
-from trading_platform_api.research.broad_trades import STRESS, Minimums, listen
+from trading_platform_api.research.broad_trades import (
+    STRESS,
+    Minimums,
+    in_owner_hours,
+    listen,
+)
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.read_only_report import ReadOnlyError
 
@@ -68,8 +74,8 @@ READINGS = (
     "The rules of the hand view are the 15 answers of issuecomment-8141490245, unchanged."
     " An exit due outside his hours is done at the next open inside them; the stop works"
     " at any hour.",
-    "A signal is skipped and counted when its 10-day limit cannot come before the last"
-    " candle of 2024. The hand view alone would still trade such a signal if the opposite"
+    "A signal is skipped and counted when its 10-day limit falls outside the data. That"
+    " is decided from the entry time alone, before any cross or stop is looked at. The hand view alone would still trade such a signal if the opposite"
     " cross came in time; here it is skipped, as sections 1b and 2 say and the owner chose"
     " (issuecomment-8146139170). The all-hours view leaves these signals out too.",
     "Signals of one moment go by the coins as the study lists them: AVAX, LINK, LTC, DOT,"
@@ -80,7 +86,8 @@ READINGS = (
     " score.",
     "The score is that of the old-years table: every day from 2020-07-01 to 2024-12-31,"
     " days without a result included, also before AVAX and DOT were listed.",
-    "The best trades are those with the largest result after 1.5x costs. A coin's share"
+    "The best trades are those with the largest result after 1.5x costs. The five are"
+    " taken off the total: no trade is replayed, and no freed limit is used again. A coin's share"
     " is its result divided by the total; exactly half is allowed. There is no share, and"
     " the line is not met, when the total is not above zero.",
     "In what is shown by year beside the verdict, a trade belongs to the year of its"
@@ -147,19 +154,21 @@ MEANING = {
 # ---- the read ------------------------------------------------------------------------------
 
 
+def too_late(member: Member, now: int, end: int) -> bool:
+    """Whether the 10-day limit falls outside the data, from the entry time alone. The
+    last limit that can be kept is the open of the last 15m candle."""
+    return entry_time(now, member.timeframe) + member.column.hours * HOUR_MS >= end
+
+
 class _WholeHold(HandView):
-    """The hand view, without the trades whose 10-day limit lies after the last candle."""
+    """The hand view, without the trades whose 10-day limit falls outside the data. That
+    is settled before any cross or stop is looked at."""
 
     def trade(self, member: Member, now: int, enter: Enter) -> HandTrade | str:
-        made = super().trade(member, now, enter)
-        if isinstance(made, HandTrade):
-            tapes = [self.tools.market.tape(enter.coin, "15m")]
-            entry = entry_time(now, member.timeframe)
-            # Without a cross only the limit is left.
-            limit = self._planned(tapes, now, entry, enter, member.column, ())[1]
-            if limit is None:
-                return TOO_LATE
-        return made
+        his = in_owner_hours(now) and in_owner_hours(entry_time(now, member.timeframe))
+        if his and too_late(member, now, self.tools.end):
+            return TOO_LATE
+        return super().trade(member, now, enter)
 
 
 class T1Study(CheckStudy):
@@ -173,8 +182,7 @@ class T1Study(CheckStudy):
         self.view = _WholeHold(self.tools, self.baseline)
 
     def in_time(self, member: Member, now: int, enter: Enter) -> bool:
-        limit = entry_time(now, member.timeframe) + member.column.hours * HOUR_MS
-        return limit < self.tools.end
+        return not too_late(member, now, self.tools.end)
 
 
 def verdict(
