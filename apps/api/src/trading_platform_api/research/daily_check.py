@@ -28,6 +28,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from trading_platform_api.research import near_miss_record as near_miss
 from trading_platform_api.research import vt_paper_record as vt_record
 from trading_platform_api.research.candles import CandleDataError, parse_candle_csv
 from trading_platform_api.research.carry_inputs import load_margin_schedule
@@ -44,6 +45,7 @@ from trading_platform_api.research.futures_data import (
     fetch_futures_data,
     keep_stored_funding,
 )
+from trading_platform_api.research.read_only_report import ReadOnlyError
 from trading_platform_api.research.report import StudyError, _jsonable
 from trading_platform_api.research.walk_forward import V2_STRATEGIES
 from trading_platform_api.research.xau_forward import (
@@ -267,6 +269,7 @@ def run_daily_check(
     announcements_read: Callable[[], list[Any]] | None = None,
     vt_record_data: Path | None = None,
     vt_margin_tiers: Path | None = None,
+    near_miss_data: Path | None = None,
 ) -> list[CheckResult]:
     transport = _waits_its_turn(transport, sleep)
     base = base_url.rstrip("/")
@@ -341,6 +344,12 @@ def run_daily_check(
         results.append(
             vt_record_check(as_of, vt_record_data, vt_margin_tiers, futures_fetch)
         )
+    if (
+        near_miss_data is not None
+        and (near_miss_data / near_miss.FREEZE_FILE).is_file()
+    ):
+        # near-miss-paper-record-v1 (#516): only once its freeze record exists.
+        results.append(near_miss_check(as_of, near_miss_data, futures_fetch))
     if desk_futures is not None:
         # #675: the desk's Futures research data, once a day, per symbol.
         results.extend(
@@ -658,6 +667,93 @@ def vt_record_check(
         f"{record['status']} through {record['computed_through']}: total "
         f"{book.get('total_return_after_costs_pct')}% after costs "
         f"({vt_record.LABEL})"
+    )
+    ready = record["status"] in {"RECORDING", "STOPPED", "WAITING_FOR_FIRST_DAY"}
+    return CheckResult(name, ready, detail, record)
+
+
+def near_miss_check(
+    now: datetime, root: Path, futures_fetch: Callable[..., dict[str, str]]
+) -> CheckResult:
+    """``near-miss-paper-record-v1`` (#516): fetch, validate, store, compute.
+
+    The seven design coins' perpetuals: 15m and 1h klines and funding, from the warm-up
+    (150 days before the start named in ``freeze.json``). Everything is fetched and
+    validated before any file is written; the API's loader re-validates the files on
+    every read. Each run adds one line to ``runs.jsonl`` (days without one are shown as
+    "not running"). The warm-up candles are stored as candles only: no result of them is
+    computed, stored or shown.
+    """
+    name = f"{near_miss.RECORD_ID} ({near_miss.LABEL})"
+    try:
+        frozen = near_miss.read_freeze((root / near_miss.FREEZE_FILE).read_bytes())
+        start = datetime.fromtimestamp(frozen.start / 1000, UTC)
+        if now < start + timedelta(hours=1):
+            return CheckResult(
+                name,
+                True,
+                f"waiting for the start {start.isoformat()}; nothing fetched",
+            )
+        warm = datetime.fromtimestamp(frozen.warm_up_from / 1000, UTC)
+        documents: dict[str, str] = {}
+        for symbol in near_miss.COINS:
+            for interval, keep in (("15m", ("klines",)), ("1h", ("klines", "funding"))):
+                fetched = futures_fetch(
+                    symbol=symbol,
+                    start=warm,
+                    now=now,
+                    include_mark=False,
+                    interval=interval,
+                    perp_only=True,
+                    no_premium=True,
+                )
+                for dataset in keep:
+                    document = fetched[dataset]
+                    stated = document.split(" interval=", 1)[1].split()[0]
+                    documents[f"{symbol}_{dataset}_{stated}.csv"] = document
+        folder = root / "um-futures"
+        kept = {
+            filename
+            for filename, document in documents.items()
+            if "_funding_" in filename
+            and keep_stored_funding(folder / filename, document)
+        }
+        folder.mkdir(parents=True, exist_ok=True)
+        for filename, document in sorted(documents.items()):
+            if filename not in kept:
+                (folder / filename).write_text(document, encoding="utf-8", newline="\n")
+        with (root / near_miss.RUNS_FILE).open(
+            "a", encoding="utf-8", newline="\n"
+        ) as log:
+            log.write(json.dumps({"ran_at": now.astimezone(UTC).isoformat()}) + "\n")
+        record = near_miss.paper_record(
+            near_miss.load_inputs(root),
+            frozen,
+            as_of=now,
+            runs=near_miss.read_runs(root),
+        )
+    except (
+        httpx.HTTPError,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        ArithmeticError,
+        CandleDataError,
+        StudyError,
+        ReadOnlyError,
+    ) as exc:
+        # Only messages about fetching and this record's files: an engine message may
+        # name a candle of the warm-up.
+        said = f": {exc}" if isinstance(exc, StudyError | CandleDataError) else ""
+        return CheckResult(
+            name, False, f"record data unavailable ({type(exc).__name__}{said})"
+        )
+    group = record.get("group") or {}
+    detail = (
+        f"{record['status']} through {record['computed_through']}: group "
+        f"{group.get('result_after_costs_1_5x_pct')}% after 1.5x costs"
     )
     ready = record["status"] in {"RECORDING", "STOPPED", "WAITING_FOR_FIRST_DAY"}
     return CheckResult(name, ready, detail, record)

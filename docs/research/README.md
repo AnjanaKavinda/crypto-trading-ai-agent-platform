@@ -1705,6 +1705,28 @@ validate must run again.
 - **Reviews.** 12 months after the start and at least 10 direction changes, whichever is later; then every 12 months (start anniversaries). Each reports `CONSISTENT`, `NOT_CONSISTENT` or `STOPPED`; none changes the verdict.
 - **Not done here:** the non-counting trial-ledger row the text mentions (left for a later PR; only one open PR may change the ledger) and the app panel (Lane U, after a design the owner has seen).
 
+### Near-miss paper record (`near-miss-paper-record-v1`, paper only)
+
+**Near miss — followed on paper, nothing passed.** Four results that came close in `broad-signal-study-v1` are followed together on new days only, as a record: [the text](data/broad-signal-near-miss-paper-record-v1.md) (#516, issuecomment-8136189481, pinned by hash), approved in `owner-answer:confirmation-m6-near-miss` (issuecomment-8136922521), with three readings answered by the owner in `owner-answer:near-miss-record-readings` (issuecomment-8139698448). No order path, no keys, no size advice. Code: `research/near_miss_record.py`, which imports the study's engine (`broad_trades`, `broad_table`, `broad_market`) and changes none of it.
+
+- **The group:** M6 on 4h (both sides), T5 on 4h, R2 on 1h and `BOOK T` on 1D (T3 and T5 at their default holds); four equal shares, the seven design coins, the standard stop, 1.5x fee and slippage and funding as settled; each trade one seventh of its member's share; not compounded. **Beside it, for information only and never judged:** M6's buys on 4h for 10 days; half M6's buys and half R2 on 1h (R2 at the member's hold); T5 on 1D, buys only, 5 days.
+- **1. Freeze record (once, on the owner's PC, after this code is merged and the API rebuilt).** It runs the engine on the screen's data before 2025 to give each single member the hold of the approved final-hold rule, names the start (the next 00:00 UTC) and writes `research-data/near-miss-paper-record/freeze.json`. It refuses a second run.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research near-miss-freeze `
+  --approval https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-8136922521 `
+  --files-sha256 <sha256 of research-output/broad-signal-study-v1/broad-signal-files.json, as posted> `
+  --rules-sha256 <sha256 of research-output/broad-signal-study-v1/binance-usdm-rules.json, as posted>
+```
+
+  It prints the start, the three holds and the file's sha256. **Post the sha256 on #516 before the start.** If no hold of a member keeps to the cost cap it refuses (`NO_FINAL_HOLD`): that goes back to the owner.
+- **2. Daily check.** Once `freeze.json` exists, `daily-check` fetches and validates the seven perpetuals' 15m and 1h klines and funding from 150 days before the start (`--near-miss-data`, default `research-data/near-miss-paper-record`), stores them in `um-futures/` there and adds a line to `runs.jsonl`. The 150 days are read for the indicators only: no trade, no stored result, nothing shown from them. If `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR` points elsewhere, pass `--near-miss-data <that folder>/near-miss-paper-record`.
+- **API.** `GET /api/research/near-miss-paper-record` (read-only, local research mode) computes the record on each read: for the group, each member and each line the present positions, the result after 1.5x (and 1x) costs, "above the market" (closed trades, the engine's method), the largest fall, the owner's-hours result (a share whose signal falls outside 03:00-17:00 UTC stays in cash) and the next review date; the freeze record's sha256; missing 15m prices (replaced by the last known one, as the engine does); one row per day with the group's value and "recorded by the daily run" or "not running". The record is valued to the last day end D that every file covers (15m candles to D + 30 minutes); later days are not filled in.
+- **Daily value.** Closed trades after costs; an open trade at the day's last close with its funding, less the 1.5x entry cost it paid.
+- **Stop (final).** The group ends at a day end at or below 75% of its highest day end, the start included; open trades are closed at the next 15m open with 1.5x costs and the figures stop there. The owner's word to end it is added to `DISCONTINUED` by a reviewed PR. A stopped or discontinued group cannot pass.
+- **Reviews.** A report after 12 months, for information only. The one judgement after 24 months (above zero in total and in at least 4 of 7 coins, score at least 1.0, 1.5x costs) is a counted trial.
+- **Not done here:** the trial-ledger row (entered when the record starts), the 24-month judgement itself, and the app panel (Lane U, after a design the owner has seen).
+
 ## Order-flow Track A, part 1: the aggregate-trades reducer (`futures-orderflow-a-v1`)
 
 The rules come from `owner-answer:orderflow-a-prereg`, with the build answers in `owner-answer:orderflow-a-build-rows` and the storage plan in direction comment 7699224077 on #516. This is research data only. Part 1 reduces data; it gives no verdict.

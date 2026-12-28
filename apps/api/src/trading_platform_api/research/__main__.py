@@ -42,6 +42,7 @@ from trading_platform_api.research import (
     l2_pilot0,
     l2_pilot1,
     l2_trade_check,
+    near_miss_record,
     orderflow0,
     orderflow0_diagnostics,
     orderflow1,
@@ -382,6 +383,13 @@ def _parser() -> argparse.ArgumentParser:
         help="The margin file F-VT used (if1-margin-tiers, carry-study format); "
         "copied next to the record's files.",
     )
+    check.add_argument(
+        "--near-miss-data",
+        default=Path("research-data/near-miss-paper-record"),
+        type=Path,
+        help="Folder of near-miss-paper-record-v1 (freeze.json from near-miss-freeze; "
+        "um-futures/ inside); the check runs only once freeze.json exists.",
+    )
 
     check.add_argument(
         "--recorder-dest",
@@ -658,6 +666,7 @@ def _parser() -> argparse.ArgumentParser:
     broad_files.add_command(commands)
     broad_study.add_command(commands)
     broad_sealed.add_command(commands)
+    near_miss_record.add_command(commands)
     broad_extra.add_command(commands)
     broad_counts.add_command(commands)
 
@@ -1003,6 +1012,8 @@ def main(argv: list[str] | None = None) -> int:
         return broad_sealed.run_command(args)
     if args.command == "broad-study":
         return broad_study.run_command(args)
+    if args.command == "near-miss-freeze":
+        return near_miss_record.run_command(args)
     if args.command == "recorder-pull":
         return run_recorder_pull_command(args)
     if args.command == "crowded-positioning":
@@ -1076,6 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
             events_data=args.events_data,
             vt_record_data=args.vt_record_data,
             vt_margin_tiers=args.vt_margin_tiers,
+            near_miss_data=args.near_miss_data,
             recorder_pull=recorder_pull,
             recorder_archive=(
                 None
