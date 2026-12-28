@@ -123,7 +123,7 @@ test("B0b: a served interval (5m) is selectable and validated; an unserved one (
   }
 });
 
-test("B1: Bookmap v2 keeps frames under 33 ms (≥ 30 fps) during a SYNTHETIC message burst; one canvas, no per-bubble DOM", async () => {
+test("B1: Bookmap v2 keeps frames under 33 ms (≥ 30 fps) during a SYNTHETIC message burst; heatmap and bubble canvas, no per-bubble DOM", async () => {
   const { page, requests, sockets } = await openDesk({ layout: "panels" });
   try {
     await page.locator('#of-panels [data-panel="heatmap"]').waitFor();
@@ -160,7 +160,7 @@ test("B1: Bookmap v2 keeps frames under 33 ms (≥ 30 fps) during a SYNTHETIC me
     assert.ok(ticks >= 20, `${ticks.toFixed(1)} animation frames per second during the burst`);
     assert.ok(drawn >= 5, `${drawn.toFixed(1)} redraws per second while the data changes`);
     assert.ok(after.columns > 0 && after.bubbles > 0, "heatmap columns and trade bubbles drawn");
-    assert.equal(await page.locator("#panel-chart-heatmap canvas").count(), 1, "one persistent canvas");
+    assert.equal(await page.locator("#panel-chart-heatmap canvas").count(), 2, "the heatmap and the bubble layer over it");
     assert.equal(await page.locator("#panel-chart-heatmap circle, #panel-chart-heatmap .trade-bubble").count(), 0, "bubbles are on the canvas, not DOM nodes");
     assert.match(await page.locator("#panel-chart-heatmap .bm-note").innerText(), /Live view — not evidence[\s\S]*History needs the recorder \(OF5\)/);
     // Presets, Live/Center, grouping, contrast/brightness and ramp are there.

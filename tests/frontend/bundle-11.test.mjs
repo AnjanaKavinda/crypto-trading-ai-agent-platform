@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { drawFootprint, footprintAutoStep, FOOTPRINT_MIN_ROW_PX, FOOTPRINT_MAX_ROWS } from "../../apps/web/src/panel-layers.mjs";
 import { AUTO_ROW_PX, autoGroupMultiple, heatReference, nextHeatReference } from "../../apps/web/src/bookmap-data.mjs";
-import { BUBBLE_MAX_PX, BUBBLE_MIN_PX, bubbleMaxPx, bubbleSize, mergeOverlappingBubbles } from "../../apps/web/src/bookmap-view.mjs";
 import { rampTable } from "../../apps/web/src/bookmap-panel.mjs";
 import { ALREADY_RUNNING_RETRY_MS, ALREADY_RUNNING_TEXT, createAutoRefresh } from "../../apps/web/src/auto-refresh.mjs";
 import { LIVE_INDICATOR_NOTE, liveIndicatorExtension, realizedVolatility, researchIndicators } from "../../apps/web/src/research-indicators.mjs";
@@ -99,27 +98,6 @@ test("M1 intensity: the ~95th percentile of non-zero visible cells (not the sing
   assert.equal(nextHeatReference(10, 20), 13);
   assert.equal(nextHeatReference(null, 20), 20);
   assert.equal(heatReference([0, 0]), null);
-});
-
-// ---------- M2: bubbles ----------
-test("M2 bubbles: at most 5% of the plot height and never above 40 px; overlapping neighbours merge into one with the summed value", () => {
-  assert.equal(bubbleMaxPx(300), 15);
-  assert.equal(bubbleMaxPx(2000), BUBBLE_MAX_PX);
-  assert.equal(bubbleMaxPx(60), BUBBLE_MIN_PX);
-  assert.equal(bubbleSize({ notional: 1e9, reference: 1e5, percentile: 1, scale: 2, max: 15 }), 15);
-  assert.equal(bubbleSize({ notional: 1e9, reference: 1e5, percentile: 1, scale: 2 }), 40);
-  // SYNTHETIC prints: three buys 4 px apart at the same price (15 px bubbles), one sell between, one buy far right.
-  const bubbles = [
-    { x: 10, side: 1, quantity: 1, notional: 100 }, { x: 12, side: 0, quantity: 1, notional: 100 },
-    { x: 14, side: 1, quantity: 2, notional: 200 }, { x: 18, side: 1, quantity: 1, notional: 100 }, { x: 80, side: 1, quantity: 1, notional: 100 },
-  ];
-  const merged = mergeOverlappingBubbles(bubbles, (item) => ({ x: item.x, y: 50, d: 15 }));
-  const buys = merged.filter((item) => item.side === 1);
-  assert.equal(buys.length, 2, "the three close buys became one");
-  assert.equal(buys[0].quantity, 4);
-  assert.equal(buys[0].notional, 400, "summed value");
-  assert.equal(merged.filter((item) => item.side === 0).length, 1, "the other side is not merged in");
-  assert.equal(mergeOverlappingBubbles(bubbles, (item) => ({ x: item.x * 10, y: 50, d: 15 })).length, 5, "apart: unchanged");
 });
 
 // ---------- M5: auto-refresh chip ----------

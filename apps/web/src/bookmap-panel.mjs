@@ -2,15 +2,17 @@
 // The resting book (250 ms columns from the full live book, typed arrays, 60
 // minutes) is a heatmap kept in an ImageData buffer: while the scale is steady
 // only new columns are painted and the rest is scrolled by copying pixels.
-// The current book is projected right of "now". The last-trade line, trade
-// bubbles, volume, axes and the DOM side ladder are drawn on the same canvas.
+// The current book is projected right of "now". The last-trade line, volume,
+// axes and the DOM side ladder are drawn on the same canvas; the trade bubbles
+// and what lies over them are on a second one at the screen's pixel density.
 // The window starts at the time since connect and grows to the preset; there
 // is no history before connect ("History needs the recorder (OF5)"). Live
 // view — not evidence: nothing is stored or sent.
 import { bookLevels } from "./live-feed.mjs";
 import { NOT_PULLED_TEXT, OUTSIDE_BOOK_TEXT, RECORDER_LABEL, UNVERIFIED_TEXT } from "./recorder-history.mjs";
 import { autoGroupMultiple, GROUPINGS, groupStep, heatReference, ladderRows, nextHeatReference, shortSize } from "./bookmap-data.mjs";
-import { autoPriceRange, axisLabel, BUBBLE_MIN_NOTIONALS, bubbleMaxPx, bubbleSize, nextBubbleReference, LABEL_PERCENTILE, mergeOverlappingBubbles, mergeSmallBubbles, MIN_WINDOW_MS, percentileRanks, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
+import { autoPriceRange, axisLabel, MIN_WINDOW_MS, needsRefit, panTime, priceProjection, scaleSpanByDrag, wheelZoom, zoomTime } from "./bookmap-view.mjs";
+import { ballSprites, BUBBLE_CELL_PX, BUBBLE_MIN_NOTIONALS, bubbleAt, bubbleDiameter, bubbleText, bubbleTopPx, cellStep, createBubbleCells, drawBalls, drawBubbleLabels, drawSizeKey, nextBubbleReference, SIZE_KEY_MIN_WIDTH } from "./bookmap-bubbles.mjs";
 
 export const PRESETS = Object.freeze([
   Object.freeze({ id: "scalp", label: "Scalp", minutes: 2 }),
@@ -24,6 +26,8 @@ export const RAMPS = Object.freeze({
 });
 const RAMP_NAMES = Object.freeze({ bookmap: "Bookmap (blue → red)", heat: "Heat (black → white)", mono: "Mono" });
 const SETTINGS_KEY = "spot-research.bookmap.v2";
+// Which sizing the saved "Bubble size" was set for; an older one starts at 1 once.
+const BUBBLE_SIZING = 2;
 const BG = [11, 15, 20];
 const AXIS_W = 64;
 const VOLUME_H = 54;
@@ -119,10 +123,11 @@ function loadSettings(storage) {
       tape: saved.tape !== false,
       ladder: saved.ladder !== false,
       bubbleMin: BUBBLE_MIN_NOTIONALS.includes(saved.bubbleMin) ? saved.bubbleMin : 0,
-      bubbleScale: Number.isFinite(saved.bubbleScale) ? Math.max(0.5, Math.min(2, saved.bubbleScale)) : 1,
+      bubbleSizing: BUBBLE_SIZING,
+      bubbleScale: saved.bubbleSizing === BUBBLE_SIZING && Number.isFinite(saved.bubbleScale) ? Math.max(0.5, Math.min(2, saved.bubbleScale)) : 1,
     };
   } catch {
-    return { preset: "bookmap", grouping: "auto", groupingManual: false, contrast: 1.2, brightness: 0, ramp: "bookmap", tape: true, ladder: true, bubbleMin: 0, bubbleScale: 1 };
+    return { preset: "bookmap", grouping: "auto", groupingManual: false, contrast: 1.2, brightness: 0, ramp: "bookmap", tape: true, ladder: true, bubbleMin: 0, bubbleSizing: BUBBLE_SIZING, bubbleScale: 1 };
   }
 }
 
@@ -156,7 +161,10 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   canvas.tabIndex = 0;
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", "Bookmap-style live view: resting book heatmap with the current book projected right of now, last-trade line, trade bubbles and volume. Live view — not evidence. Wheel zooms time, Shift or Ctrl plus wheel zooms price, drag pans, drag the price axis to scale price, double-click resets. Left and right arrows pan time, up and down move price, plus and minus zoom time, L follows live, C centers price.");
-  stage.append(canvas);
+  // The bubble layer lies over the heatmap and lets the pointer through.
+  const overlay = node("canvas", "bm-bubbles");
+  overlay.setAttribute("aria-hidden", "true");
+  stage.append(canvas, overlay);
   body.append(stage);
   const note = node("p", "bm-note card-note");
   note.append(node("strong", undefined, "Live view — not evidence"), " · drawn from the public stream since connect; no history before connect. History needs the recorder (OF5).");
@@ -215,7 +223,13 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   let heatTarget = null;
   let heatSampledAt = -Infinity;
   let heatScratch = new Float32Array(0);
+  let over = null;
+  let sprites = null;
+  const cells = createBubbleCells();
+  let cellMs = null;
+  let cellPrice = null;
   let bubbleReference = null;
+  let keyCorner = 0;
   let tableKey = "";
   let table = null;
   let groupSizes = new Float32Array(0);
@@ -265,7 +279,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       syncControls();
       invalidate();
     }, `bookmap-group-${multiple}`));
-  const slider = (label, key, min, max, step, control) => {
+  const slider = (label, key, min, max, step, control, unit = null) => {
     const wrap = node("label", "bm-slider");
     wrap.append(node("span", undefined, label));
     const input = node("input");
@@ -273,8 +287,10 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     Object.assign(input, { min: String(min), max: String(max), step: String(step), value: String(settings[key]) });
     input.dataset.control = control;
     input.setAttribute("aria-label", label);
-    input.addEventListener("input", () => { settings[key] = Number(input.value); save(); invalidate(); });
+    const shown = unit === null ? null : node("output", undefined, `${settings[key]}${unit}`);
+    input.addEventListener("input", () => { settings[key] = Number(input.value); if (shown) shown.textContent = `${settings[key]}${unit}`; save(); invalidate(); });
     wrap.append(input);
+    if (shown) wrap.append(shown);
     return wrap;
   };
   const rampSelect = node("select", "bm-ramp");
@@ -287,18 +303,18 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   }
   rampSelect.value = settings.ramp;
   rampSelect.addEventListener("change", () => { settings.ramp = rampSelect.value; save(); invalidate(); });
-  // #644 K4: bubble "min size" filter (small prints join the next bubble) and size scale.
+  // Bubble "min size" filter (smaller bubbles are not drawn) and size scale.
   const bubbleMinSelect = node("select", "bm-bubble-min");
   bubbleMinSelect.dataset.control = "bookmap-bubble-min";
-  bubbleMinSelect.setAttribute("aria-label", "Bubble min size: smaller prints join the next bubble on their side");
-  bubbleMinSelect.title = "Bubble min size (notional, USDT): smaller prints join the next bubble on their side";
+  bubbleMinSelect.setAttribute("aria-label", "Bubble min size: smaller bubbles are hidden");
+  bubbleMinSelect.title = "Bubble min size (value in USDT): smaller bubbles are hidden, not added to another one";
   for (const value of BUBBLE_MIN_NOTIONALS) {
     const option = node("option", undefined, value ? `Min ${shortSize(value)} USDT` : "Min size: all");
     option.value = String(value);
     bubbleMinSelect.append(option);
   }
   bubbleMinSelect.value = String(settings.bubbleMin);
-  bubbleMinSelect.addEventListener("change", () => { settings.bubbleMin = Number(bubbleMinSelect.value); save(); invalidate(); });
+  bubbleMinSelect.addEventListener("change", () => { settings.bubbleMin = Number(bubbleMinSelect.value); bubbleReference = null; save(); invalidate(); });
   const groupLabel = node("span", "bm-group-label");
   const presetGroup = node("span", "bm-group");
   presetGroup.append(...presetButtons);
@@ -313,7 +329,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
   displaySummary.title = "Contrast, brightness, colour ramp, bubble size and min size";
   const displayBody = node("div", "bm-display-body");
   displayBody.append(slider("Contrast", "contrast", 0.5, 3, 0.1, "bookmap-contrast"), slider("Brightness", "brightness", -0.5, 0.5, 0.05, "bookmap-brightness"), rampSelect,
-    bubbleMinSelect, slider("Bubble size", "bubbleScale", 0.5, 2, 0.1, "bookmap-bubble-scale"));
+    bubbleMinSelect, slider("Bubble size", "bubbleScale", 0.5, 2, 0.1, "bookmap-bubble-scale", "×"));
   display.append(displaySummary, displayBody);
   let displayChosen = false;
   displaySummary.addEventListener("click", () => { displayChosen = true; });
@@ -360,6 +376,20 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       context = canvas.getContext?.("2d") ?? null;
       image = null;
       invalidate();
+    }
+    // The same box as the heatmap, at the screen's real pixels.
+    const density = Math.min(3, globalThis.devicePixelRatio || 1);
+    const overWidth = Math.round((canvas.clientWidth || width) * density);
+    const overHeight = Math.round((canvas.clientHeight || tall) * density);
+    if (overlay.width !== overWidth || overlay.height !== overHeight || !over) {
+      overlay.width = overWidth;
+      overlay.height = overHeight;
+      overlay.style.height = `${tall}px`;
+      over = overlay.getContext?.("2d") ?? null;
+    }
+    if (over) {
+      over.setTransform(overWidth / width, 0, 0, overHeight / tall, 0, 0);
+      over.clearRect(0, 0, width, tall);
     }
   };
 
@@ -471,7 +501,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
 
   const draw = () => {
     resize();
-    if (!context) return;
+    if (!context || !over) return;
     const state = getState();
     const columns = state?.columns;
     const tape = state?.tape;
@@ -600,6 +630,7 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     context.clip();
     // #663 K12: before connect nothing exists: blank, hatched and labelled.
     let recordedShown = false;
+    const taken = []; // labels the size key must not cover
     root.dataset.beforeConnect = "0";
     root.dataset.beforeConnectLabel = "none";
     if (state.connectedAt && state.connectedAt > left) {
@@ -641,6 +672,8 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       root.dataset.connectedChipTop = String(chipTop);
       context.fillStyle = "rgba(11,15,20,0.85)";
       context.fillRect(x + 2, chipTop, chipWidth, 16);
+      taken.push({ x: x + 2, y: chipTop, w: chipWidth, h: 16 });
+      if (recordedShown) taken.push({ x: 0, y: 0, w: x, h: 80 });
       context.fillStyle = "#5eead4";
       context.textAlign = "left";
       context.fillText(connected, x + 7, chipTop + 12);
@@ -649,11 +682,9 @@ export function createBookmapView({ document, getState, height = 460, storage = 
       // across when the words fit, else upright along the blank strip.
       root.dataset.beforeConnectLabel = recordedShown ? "recorded" : beforeConnectLabel(context, x, L.heatH);
     }
-    // Last-trade line and bubbles (per 4 px bin and side) from the tape.
-    let bubbles = 0;
+    // Last-trade line from the tape.
+    const balls = [];
     if (tape?.count) {
-      const bin = 4;
-      const bins = new Map();
       context.strokeStyle = "#f8fafc";
       context.lineWidth = 1.5;
       context.beginPath();
@@ -666,99 +697,75 @@ export function createBookmapView({ document, getState, height = 460, storage = 
         const y = priceToY(tape.prices[index]);
         if (lastY === null) context.moveTo(x, y); else { context.lineTo(x, lastY); context.lineTo(x, y); }
         lastY = y;
-        const binX = Math.floor(x / bin);
-        const keyBin = binX * 2 + tape.sides[index];
-        const entry = bins.get(keyBin) ?? { x: binX * bin + bin / 2, side: tape.sides[index], quantity: 0, notional: 0 };
-        entry.quantity += tape.quantities[index];
-        entry.notional += tape.quantities[index] * tape.prices[index];
-        bins.set(keyBin, entry);
       }
       if (lastY !== null && view.follow) context.lineTo(L.nowX, lastY);
       context.stroke();
-      // #644 K4: percentile sizing within the visible window; labels on large prints only.
-      const filtered = mergeSmallBubbles([...bins.values()], settings.bubbleMin);
-      // #663 K10: sized by value against a stable reference; outlined and filled to stand out on the heatmap.
-      bubbleReference = nextBubbleReference(bubbleReference, filtered.map((item) => item.notional));
-      root.dataset.bubbleReference = String(Math.round(bubbleReference ?? 0));
-      // #667 M2: at most 5% of the plot height (≤ 40 px); neighbours that would
-      // overlap by more than half become one bubble with the summed value.
-      const maxPx = bubbleMaxPx(L.heatH);
-      const shown = mergeOverlappingBubbles(filtered, (item) => ({ x: item.x, y: priceToY(item.notional / item.quantity),
-        d: bubbleSize({ notional: item.notional, reference: bubbleReference, percentile: 0, scale: settings.bubbleScale, max: maxPx }) }));
-      const ranks = percentileRanks(shown.map((item) => item.quantity));
-      const valueRanks = percentileRanks(shown.map((item) => item.notional));
-      root.dataset.bubbleLimitPx = maxPx.toFixed(1);
-      root.dataset.bubblesMerged = String(filtered.length - shown.length);
-      let labels = 0;
-      let smallest = Infinity;
-      let biggest = 0;
-      for (const [k, item] of shown.entries()) {
-        const y = priceToY(item.notional / item.quantity);
-        const diameter = bubbleSize({ notional: item.notional, reference: bubbleReference, percentile: ranks[k], scale: settings.bubbleScale, max: maxPx });
-        const radius = diameter / 2;
-        smallest = Math.min(smallest, diameter);
-        biggest = Math.max(biggest, diameter);
-        context.fillStyle = item.side ? "rgba(34,197,94,0.78)" : "rgba(239,68,68,0.78)";
-        context.beginPath();
-        context.arc(item.x, y, radius, 0, Math.PI * 2);
-        context.fill();
-        context.strokeStyle = "#0b0f14";
-        context.lineWidth = 1.5;
-        context.stroke();
-        if (radius > 4) {
-          context.strokeStyle = item.side ? "rgba(220,252,231,0.75)" : "rgba(254,226,226,0.75)";
-          context.lineWidth = 1;
-          context.beginPath();
-          context.arc(item.x, y, radius - 2, 0, Math.PI * 2);
-          context.stroke();
-        }
-        // #667 M2: labels on the top 10% by value only; inside when it fits, else just above.
-        if (shown.length > 1 ? valueRanks[k] >= LABEL_PERCENTILE : true) {
-          context.font = "bold 10px system-ui, sans-serif";
-          context.textAlign = "center";
-          const text = shortSize(item.quantity);
-          const inside = diameter >= 18;
-          if (!inside) {
-            context.fillStyle = "rgba(11,15,20,0.8)";
-            const w = context.measureText(text).width + 4;
-            context.fillRect(item.x - w / 2, y - radius - 13, w, 12);
-          }
-          context.fillStyle = "#f8fafc";
-          context.fillText(text, item.x, inside ? y + 3 : y - radius - 4);
-          labels += 1;
-        }
-        bubbles += 1;
+      // Bubbles: cells of about 10 × 10 px fixed to time and price; whole cells
+      // only, so nothing changes at the edges while the chart scrolls.
+      cellMs = cellStep(cellMs, BUBBLE_CELL_PX / pxPerMs);
+      cellPrice = cellStep(cellPrice, BUBBLE_CELL_PX * perPx);
+      if (cells.update(tape, cellMs, cellPrice)) bubbleReference = null;
+      const topPx = bubbleTopPx(L.heatH, settings.bubbleScale);
+      const reach = topPx / 2;
+      for (const item of cells.list(left - reach / pxPerMs, right, settings.bubbleMin)) {
+        const x = timeToX(item.time);
+        const y = priceToY(item.price);
+        if (x > -reach && y > -reach && y < L.heatH + reach) balls.push({ ...item, x, y });
       }
-      root.dataset.bubbleLabels = String(labels);
-      root.dataset.bubbleMinPx = bubbles ? smallest.toFixed(1) : "";
-      root.dataset.bubbleMaxPx = bubbles ? biggest.toFixed(1) : "";
+      const onScreen = balls.filter((ball) => ball.x >= 0 && ball.y >= 0 && ball.y <= L.heatH);
+      const before = bubbleReference;
+      bubbleReference = nextBubbleReference(before, onScreen.map((ball) => ball.quantity));
+      // Keep drawing until the sizes have settled, also when no new data comes.
+      if (before && Math.abs(bubbleReference / before - 1) > 0.001) dirty = true;
+      for (const ball of balls) ball.d = bubbleDiameter(ball.quantity, bubbleReference, topPx);
+      balls.sort((a, b) => b.quantity - a.quantity || a.time - b.time); // large first, small on top
+      root.dataset.bubbleReference = String(Number((bubbleReference ?? 0).toPrecision(4)));
+      root.dataset.bubbleLimitPx = topPx.toFixed(1);
+      root.dataset.bubbleCell = `${cellMs}|${cellPrice}`;
+      root.dataset.bubbleMinPx = balls.length ? balls.at(-1).d.toFixed(1) : "";
+      root.dataset.bubbleMaxPx = balls.length ? balls[0].d.toFixed(1) : "";
     }
+    context.restore();
+    // From here to the crosshair: the bubble layer, over the heatmap.
+    sprites ??= ballSprites(document);
+    over.save();
+    over.beginPath();
+    over.rect(0, 0, L.plotRight, L.heatH);
+    over.clip();
+    drawBalls(over, sprites, balls);
+    root.dataset.bubbleLabels = String(drawBubbleLabels(over, balls, { width: L.nowX, height: L.heatH }).length);
     // Now line.
-    context.strokeStyle = "#e2e8f0";
-    context.setLineDash([4, 4]);
-    context.beginPath();
-    context.moveTo(L.nowX + 0.5, 0);
-    context.lineTo(L.nowX + 0.5, L.heatH);
-    context.stroke();
-    context.setLineDash([]);
-    context.fillStyle = "#cbd5e1";
-    context.font = "11px system-ui, sans-serif";
+    over.strokeStyle = "#e2e8f0";
+    over.setLineDash([4, 4]);
+    over.beginPath();
+    over.moveTo(L.nowX + 0.5, 0);
+    over.lineTo(L.nowX + 0.5, L.heatH);
+    over.stroke();
+    over.setLineDash([]);
+    over.fillStyle = "#cbd5e1";
+    over.font = "11px system-ui, sans-serif";
     // #660 B7: the label stays whole: right of the now line when it fits,
     // otherwise ending just left of it (the arrow still points at the book).
     const bookLabel = "book now →";
-    const fits = L.nowX + 5 + context.measureText(bookLabel).width <= L.plotRight - 2;
-    context.textAlign = fits ? "left" : "right";
-    context.fillText(bookLabel, fits ? L.nowX + 5 : L.nowX - 5, 14);
+    const fits = L.nowX + 5 + over.measureText(bookLabel).width <= L.plotRight - 2;
+    over.textAlign = fits ? "left" : "right";
+    over.fillText(bookLabel, fits ? L.nowX + 5 : L.nowX - 5, 14);
     root.dataset.bookLabel = fits ? "right" : "left";
     if (view.syncedTime !== null) {
       const x = timeToX(view.syncedTime);
-      context.strokeStyle = "rgba(148,163,184,0.7)";
-      context.beginPath();
-      context.moveTo(x, 0);
-      context.lineTo(x, L.heatH);
-      context.stroke();
+      over.strokeStyle = "rgba(148,163,184,0.7)";
+      over.beginPath();
+      over.moveTo(x, 0);
+      over.lineTo(x, L.heatH);
+      over.stroke();
     }
-    context.restore();
+    const coin = String(state.symbol ?? "").replace(/(USDT|USDC|USD)$/i, "").toUpperCase();
+    const corner = balls.length && width >= SIZE_KEY_MIN_WIDTH
+      ? drawSizeKey(over, sprites[1], { reference: bubbleReference, top: bubbleTopPx(L.heatH, settings.bubbleScale), coin, plotWidth: L.nowX, plotHeight: L.heatH, balls, taken, current: keyCorner })
+      : null;
+    if (corner) keyCorner = corner.index;
+    root.dataset.bubbleKey = corner ? String(corner.index) : "hidden";
+    over.restore();
 
     // Volume strip (buy green / sell red, stacked) under the heatmap.
     context.fillStyle = "#0b0f14";
@@ -833,26 +840,37 @@ export function createBookmapView({ document, getState, height = 460, storage = 
     // Crosshair readout at the pointer.
     if (view.pointer && view.pointer.x < L.plotRight && view.pointer.y < L.heatH) {
       const { x, y } = view.pointer;
-      context.strokeStyle = "rgba(226,232,240,0.6)";
-      context.beginPath();
-      context.moveTo(x, 0); context.lineTo(x, L.heatH);
-      context.moveTo(0, y); context.lineTo(L.plotRight, y);
-      context.stroke();
+      over.strokeStyle = "rgba(226,232,240,0.6)";
+      over.beginPath();
+      over.moveTo(x, 0); over.lineTo(x, L.heatH);
+      over.moveTo(0, y); over.lineTo(L.plotRight, y);
+      over.stroke();
+      // A ball under the pointer: ringed, and named in the crosshair text.
+      const ball = bubbleAt(balls, x, y);
+      if (ball) {
+        over.strokeStyle = "#ffffff";
+        over.lineWidth = 2;
+        over.beginPath();
+        over.arc(ball.x, ball.y, ball.d / 2 + 2, 0, Math.PI * 2);
+        over.stroke();
+        over.lineWidth = 1;
+      }
       const price = yToPrice(y);
       const time = right - (L.nowX - x) / pxPerMs;
       const column = x >= L.nowX ? latest : columnAt(x);
       const size = column >= 0 ? columns.groups(column, groupLow, groupCount, step, groupSizes)[Math.floor((price - groupLow) / step)] ?? 0 : 0;
-      const text = `${price.toFixed(Math.max(decimals, 2))} · ${x >= L.nowX ? "book now" : `${new Date(time).toISOString().slice(11, 19)} UTC`} · resting ${shortSize(size)}`;
-      context.font = "12px system-ui, sans-serif";
-      context.fillStyle = "rgba(11,15,20,0.85)";
-      context.fillRect(8, L.heatH - 26, context.measureText(text).width + 12, 20);
-      context.fillStyle = "#f8fafc";
-      context.textAlign = "left";
-      context.fillText(text, 14, L.heatH - 12);
-    }
+      const text = ball ? bubbleText(ball, { coin, decimals: Math.max(decimals, 2) }) : `${price.toFixed(Math.max(decimals, 2))} · ${x >= L.nowX ? "book now" : `${new Date(time).toISOString().slice(11, 19)} UTC`} · resting ${shortSize(size)}`;
+      over.font = "12px system-ui, sans-serif";
+      over.fillStyle = "rgba(11,15,20,0.85)";
+      over.fillRect(8, L.heatH - 26, over.measureText(text).width + 12, 20);
+      over.fillStyle = ball ? (ball.side ? "#86efac" : "#fca5a5") : "#f8fafc";
+      over.textAlign = "left";
+      over.fillText(text, 14, L.heatH - 12);
+      root.dataset.pointed = ball ? text : "";
+    } else root.dataset.pointed = "";
     // Readers and tests.
     root.dataset.columns = String(columns.count);
-    root.dataset.bubbles = String(bubbles);
+    root.dataset.bubbles = String(balls.length);
     root.dataset.windowSeconds = String(Math.round(windowMs / 1000));
     root.dataset.step = String(step);
     root.dataset.redraw = shift === -1 ? "full" : "incremental";

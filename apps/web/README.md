@@ -55,10 +55,7 @@ Bookmap and volume profile (#644): the Bookmap toolbar has +, − (time zoom),
 price axis scales price and a double-click resets. Auto (the default) fits the
 price axis to the visible trades, the last price and the best bid / ask, with a
 margin of at least 0.15% or 10 grouped rows; moving or scaling price turns it
-off and Reset turns it back on. Bubbles are sized by quantity percentile within
-the visible window (6–28 px across, then the size slider); "Min size" merges
-smaller prints into the next bubble on their side. The volume profile (candle
-proxy) has its own strip, about 15% of the plot width, left of the DOM ladder's
+off and Reset turns it back on. The volume profile (candle proxy) has its own strip, about 15% of the plot width, left of the DOM ladder's
 strip. Its default "Visible range" re-profiles the validated candles on screen
 whenever you zoom or pan ("Whole snapshot" is an option), and its bars and
 POC / VAH / VAL lines follow the price scale. Research results maps tournament
@@ -113,11 +110,15 @@ are scaled to about the 95th percentile of the visible cells (smoothed), not
 the single largest wall (#667). Trades and the book share one
 clock (this PC's receive time); Time & Sales shows the exchange's trade time,
 and one chip says whether the clock is in sync or how far it is off (over 1 s).
-Bubbles are sized by trade value against a stable reference (8 px up to 5% of
-the plot height, never above 40 px), with a dark outline and a light inner
-ring; neighbours on the same side that would overlap by more than half merge
-into one bubble with the summed value, and only the top 10% by value are
-labelled (#667). With the live view on, the display indicators include the
+Trade bubbles are 3D balls (green buys, red sells) whose area follows the
+traded volume in the coin. Trades are added up per side in cells of about
+10 × 10 px fixed to time and price, and each ball sits at the volume-weighted
+time and price of its own trades; neighbours are not joined. The largest ball
+is 9% of the plot height, at most 56 px, for about the 99th percentile of the
+volumes on screen; the smallest is 4 px. "Bubble size" scales the balls and
+that limit together, and "Min size" hides bubbles below a value in USDT. Up to
+14 of the largest balls show their volume, a small key shows three sizes, and
+pointing at a ball names its side, volume, value, price and time. With the live view on, the display indicators include the
 live candles: the served EMA 20/50/500, Bollinger 20, RSI 14, ATR 14, MACD
 12-26-9, Stochastic 14-3, CCI 20 and realized volatility 20 are continued with
 the backend's formulas, and VWAP, the volume profile and the other browser
