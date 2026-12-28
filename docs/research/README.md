@@ -2763,6 +2763,22 @@ One read of a frozen candidate on 2025-01-01 to 2026-11-30, all 13 coins. Two ca
 - **Output,** in `research-output/broad-signal-sealed`: the freeze record, and `<candidate>-result.md` and `.json`. For the book only its own figures, never a member's. How the texts were read is listed in `broad_sealed.READINGS` and printed in the report.
 - **The screen is unchanged:** it still refuses every row from 2025 on and every check coin (`broad_data.SCREEN`).
 
+## Confirmation study, stages 1 and 2 (`confirmation-study`, Lane R)
+
+Does a second signal's agreement add anything? [Approved text](data/broad-signal-confirmation-study-v1.md), sections 1 to 3 and 5 to 9 ([approval](data/broad-signal-sealed-m6-approval.md)). B1, T5 and L4 on 4h, each with company (A), trend and volume (B) and both, on the seven design coins, 2020-07 to 2024-12. Data already seen: no counted trial, no ledger row. Paper research only.
+
+```powershell
+.venv\Scripts\python -m trading_platform_api.research confirmation-study `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 <of that json> --rules-sha256 <of the stored minimums>
+```
+
+- **Stage 1:** each entry runs once unfiltered and its trades are divided by the mark of their signal; each filter also runs as a book of its own; 1,000 random draws of whole days for description. Every hold and side.
+- **Stage 2:** `BOOK KA`, `KB` and `KAB` with their two controls. At most two go on; nothing replaces one that fails.
+- **Not here:** the sealed read of a chosen book. Each needs the owner's own yes and a pull request of its own.
+- **It refuses** every row from 2025 on, every check coin, a changed text and a changed file.
+- **Output,** in `research-output/confirmation-study-v1`: `confirmation-report.md` and `.json`, and six csv tables with their hashes in the report: every row, the same by coin, year, market type and session, confirmed against other trades, the correlations, every signal with its marks, and every trade for a recount. How the text was read is listed in `broad_confirm.NOTES`.
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.
