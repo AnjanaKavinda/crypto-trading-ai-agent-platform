@@ -25,7 +25,9 @@ def upgrade() -> None:
         sa.Column("resulting_state", sa.String(length=32), nullable=False),
         sa.Column("event_type", sa.String(length=32), nullable=False),
         sa.Column("cause", sa.String(length=64), nullable=False),
-        sa.Column("source_references", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+        sa.Column(
+            "source_references", postgresql.JSONB(astext_type=sa.Text()), nullable=False
+        ),
         sa.Column("event_time", sa.DateTime(timezone=True), nullable=False),
         sa.Column("recorded_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("correlation_id", sa.String(length=128), nullable=False),

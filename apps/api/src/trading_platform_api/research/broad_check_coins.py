@@ -12,6 +12,9 @@ opened:
   figure. Then the record of everything that is fixed. Its sha256 is posted on #516.
 - ``read``: once. That it began is kept in the user's own folder before the first data
   file is opened, and from there on every other read is refused, also after a crash.
+
+``broad_t1_check`` makes the other approved read of these coins with the parts of this
+module. ``OneRead`` holds what differs; each read has a mark of its own.
 """
 
 from __future__ import annotations
@@ -387,46 +390,48 @@ def register() -> Path:
     return Path.home() / ".all-weather-plan-v2-reads"
 
 
-def _entry() -> Path:
-    return register() / f"{KEY}.json"
+def _entry(key: str = KEY) -> Path:
+    return register() / f"{key}.json"
 
 
-def refuse_a_second() -> None:
+def refuse_a_second(study: str = STUDY, key: str = KEY) -> None:
     """Whatever the register's file says, and even if it cannot be understood."""
     try:
         rows, _ = trial_ledger.load()
     except trial_ledger.LedgerError as exc:
         raise ReadOnlyError(f"LEDGER: {exc}") from exc
-    if any(row.study_id == STUDY and row.candidate == KEY for row in rows):
-        raise ReadOnlyError(f"READ_BEFORE: {KEY} is in the trial ledger")
-    if _entry().exists():
+    if any(row.study_id == study and row.candidate == key for row in rows):
+        raise ReadOnlyError(f"READ_BEFORE: {key} is in the trial ledger")
+    if _entry(key).exists():
         raise ReadOnlyError(
             "READ_BEFORE: this read has begun once. It is not repeated, also if it"
             " broke off"
         )
 
 
-def read_once(freeze_sha256: str, work: Callable[[], str]) -> str:
+def read_once(
+    freeze_sha256: str, work: Callable[[], str], study: str = STUDY, key: str = KEY
+) -> str:
     """``work`` opens the data, writes the report and returns its sha256. The register
     has its entry before that, and keeps it however ``work`` ends."""
-    refuse_a_second()
+    refuse_a_second(study, key)
     entry = {
-        "study": STUDY,
-        "candidate": KEY,
+        "study": study,
+        "candidate": key,
         "state": "opened",
         "freeze_sha256": freeze_sha256,
         "began": _now(),
     }
-    write_whole(_entry(), _bytes(entry))
+    write_whole(_entry(key), _bytes(entry))
     try:
         digest = work()
     except BaseException as exc:
         # Neither a figure nor a path stands in what is kept.
         entry |= {"state": "broke off", "ended": _now(), "cause": type(exc).__name__}
-        write_whole(_entry(), _bytes(entry))
+        write_whole(_entry(key), _bytes(entry))
         raise
     entry |= {"state": "read", "ended": _now(), "result_sha256": digest}
-    write_whole(_entry(), _bytes(entry))
+    write_whole(_entry(key), _bytes(entry))
     return digest
 
 
@@ -506,14 +511,17 @@ def write(
     frozen: Mapping[str, Any],
     freeze_sha256: str,
     minimums_read_on: str,
+    *,
+    name: tuple[str, str, str] = (STUDY, KEY, REPORT),
+    text: Callable[[Mapping[str, Any], str], str] | None = None,
 ) -> tuple[str, str]:
-    """The report's sha256 and text."""
+    """The report's sha256 and text. ``name``: the study, the candidate, the file."""
     made = tables(study)
-    for name, data in made.items():
-        write_whole(out / name, data)
+    for file, data in made.items():
+        write_whole(out / file, data)
     report = {
-        "study": STUDY,
-        "candidate": KEY,
+        "study": name[0],
+        "candidate": name[1],
         "label": "SYNTHETIC DATA: no result about any market"
         if study.market.synthetic
         else "One read of coins not used to choose, on old years. No claim of an edge",
@@ -541,10 +549,11 @@ def write(
         "freeze_sha256": freeze_sha256,
         "minimums_read_on": minimums_read_on,
         "tables": {
-            name: hashlib.sha256(data).hexdigest() for name, data in made.items()
+            file: hashlib.sha256(data).hexdigest() for file, data in made.items()
         },
     }
-    return write_pair(out, REPORT, json.loads(json.dumps(report)), to_markdown)
+    whole = json.loads(json.dumps(report))
+    return write_pair(out, name[2], whole, text or to_markdown)
 
 
 def _by_lines(row: Mapping[str, Any]) -> Iterator[str]:
@@ -559,13 +568,8 @@ def _by_lines(row: Mapping[str, Any]) -> Iterator[str]:
     yield ""
 
 
-def to_markdown(report: Mapping[str, Any], digest: str) -> str:
-    rows, frozen = report["rows"], report["frozen"]
-    book = rows[0]["figures"]
-    skipped = "; ".join(f"{why}: {n:,}" for why, n in book["skipped"].items())
-    lines = [
-        f"# `{STUDY}`, step 5, layer 1: the chosen book on the six check coins",
-        "",
+def _verdict_lines(report: Mapping[str, Any]) -> list[str]:
+    return [
         f"_{report['label']}_",
         "",
         f"**Verdict: {report['verdict']}**",
@@ -577,6 +581,17 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
             for one in report["conditions"]
         ),
         "",
+    ]
+
+
+def to_markdown(report: Mapping[str, Any], digest: str) -> str:
+    rows = report["rows"]
+    book = rows[0]["figures"]
+    skipped = "; ".join(f"{why}: {n:,}" for why, n in book["skipped"].items())
+    lines = [
+        f"# `{STUDY}`, step 5, layer 1: the chosen book on the six check coins",
+        "",
+        *_verdict_lines(report),
         f"The book: {', '.join(MEMBERS)}, each with {FORM}. USDT on a starting book of"
         " 1,000, after 1.5x costs. AVAX, LINK, LTC, DOT, TRX and BCH, 2020-07 to"
         " 2024-12. Read once; one counted trial.",
@@ -600,6 +615,14 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         " by the entry in the all-hours view. Each member's parts stand in"
         " `check-coins-table-by.csv`.",
         "",
+        *_last_lines(report, digest),
+    ]
+    return "\n".join(lines)
+
+
+def _last_lines(report: Mapping[str, Any], digest: str) -> list[str]:
+    frozen = report["frozen"]
+    return [
         "**What was known about these coins in these years**",
         "",
         *(f"- {one}" for one in frozen["known_before"]),
@@ -620,7 +643,6 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f"- Counted trials before this read: {frozen['ledger_trials_before']}",
         "",
     ]
-    return "\n".join(lines)
 
 
 # ---- the self-check, on synthetic data ---------------------------------------------------------
@@ -688,14 +710,21 @@ def _at(text: str) -> int:
     return ms(text.replace(" ", "T"))
 
 
-def recount(market: Market, made: Mapping[str, bytes]) -> dict[str, Any]:
+def recount(
+    market: Market,
+    made: Mapping[str, bytes],
+    row: str = THE_BOOK,
+    *,
+    leaves_out: bool = True,
+) -> dict[str, Any]:
     """The book once more from the written lists and the candles, with its own
-    arithmetic. Refuses at the first trade that breaks a rule."""
+    arithmetic. Refuses at the first trade that breaks a rule. ``leaves_out``: no new
+    trades while BTC is falling."""
     lists = {
         name: [
             one
             for one in _lines_of(made[f"check-coins-{name}.csv.gz"])
-            if (one["row"], one["view"]) == (THE_BOOK, hs.HAND)
+            if (one["row"], one["view"]) == (row, hs.HAND)
         ]
         for name in ("trades", "signals", "days")
     }
@@ -703,9 +732,14 @@ def recount(market: Market, made: Mapping[str, bytes]) -> dict[str, Any]:
 
     def falling(now: int) -> bool:
         day = days.index(now) - 1
-        return day >= 28 and D(days.close[day]) / days.close[day - 28] < D("0.9")
+        return (
+            leaves_out
+            and day >= 28
+            and D(days.close[day]) / days.close[day - 28] < D("0.9")
+        )
 
     coins: dict[str, Decimal] = defaultdict(Decimal)
+    nets: list[Decimal] = []
     still: list[dict[str, Any]] = []
     for one in lists["trades"]:
         now, entry, out = (
@@ -744,6 +778,7 @@ def recount(market: Market, made: Mapping[str, bytes]) -> dict[str, Any]:
         _need(a_side <= SIDE_RISK + D("1e-4"), "over 2% at risk on a side")
         _need(sum(t["size"] for t in still) <= BOOK, "over 100% of the book")
         coins[coin] += net
+        nets.append(net)
     for one in lists["signals"]:
         left = one["what"] == LEFT_OUT
         _need(
@@ -759,6 +794,7 @@ def recount(market: Market, made: Mapping[str, bytes]) -> dict[str, Any]:
         "total": sum(coins.values(), D(0)),
         "coins": coins,
         "years": years,
+        "nets": nets,
         "trades": len(lists["trades"]),
         "left_out": sum(one["what"] == LEFT_OUT for one in lists["signals"]),
     }
@@ -833,12 +869,46 @@ def self_check() -> str:
 # ---- the command -----------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class OneRead:
+    """What one read of these coins has of its own. The way to it is the same."""
+
+    study: str
+    key: str  # its mark, and its candidate in the ledger
+    report: str
+    freeze: str
+    lock: str
+    texts: Callable[[Path], None]
+    self_check: Callable[[], str]
+    facts: Callable[[str, Mapping[str, Any], str, str], dict[str, Any]]
+    run: Callable[[Market, Mapping[str, Minimums]], tuple[CheckStudy, dict[str, Any]]]
+    write: Callable[..., tuple[str, str]]
+
+
+LAYER_1 = OneRead(
+    study=STUDY,
+    key=KEY,
+    report=REPORT,
+    freeze=FREEZE,
+    lock="lock",
+    texts=hs.require,
+    self_check=lambda: self_check(),
+    facts=facts_of,
+    run=run,
+    write=write,
+)
+
+
 def add_command(commands: Any) -> None:
     command = commands.add_parser(
         "check-coins-read",
         help=f"{STUDY} (#516), step 5, layer 1: the one read of the chosen book on the"
         " six check coins before 2025. Refuses a second one, also after a crash.",
     )
+    add_options(command, Path(f"research-output/{STUDY}-layer-1"))
+
+
+def add_options(command: Any, out: Path) -> None:
     command.add_argument(
         "--stage", choices=("self-check", "freeze", "read"), required=True
     )
@@ -847,16 +917,15 @@ def add_command(commands: Any) -> None:
     command.add_argument("--files", type=Path, default=broad / f"{FILES_REPORT}.json")
     command.add_argument("--files-sha256", help="Of the file check's json, as posted")
     command.add_argument("--texts", type=Path, default=library.TEXTS_FOLDER)
-    out = Path(f"research-output/{STUDY}-layer-1")
     command.add_argument("--out", type=Path, default=out)
     command.add_argument("--rules", type=Path, default=broad / RULES_FILE)
     command.add_argument("--rules-sha256", help="Of Binance's order minimums as stored")
     command.add_argument("--freeze-sha256", help="Of the freeze record, as posted")
 
 
-def run_command(args: Any) -> int:
+def run_command(args: Any, one: OneRead = LAYER_1) -> int:
     def work(commit: str) -> None:
-        hs.require(args.texts)
+        one.texts(args.texts)
         if args.stage != "self-check":
             if not args.files_sha256 or not args.rules_sha256:
                 raise ReadOnlyError(
@@ -864,44 +933,44 @@ def run_command(args: Any) -> int:
                 )
             if args.stage == "read" and not args.freeze_sha256:
                 raise ReadOnlyError("NEEDS_THE_FREEZE: give --freeze-sha256")
-            refuse_a_second()
+            refuse_a_second(one.study, one.key)
         low_priority()
         started = time.monotonic()
-        print(self_check(), flush=True)
+        print(one.self_check(), flush=True)
         if args.stage == "self-check":
             return
-        with only_one(register() / "lock"):
-            refuse_a_second()
+        with only_one(register() / one.lock):
+            refuse_a_second(one.study, one.key)
             check = read_check(args.files, args.files_sha256)
             minimums, read_on = read_rules(args.rules, args.rules_sha256)
             if not set(CHECK_COINS) <= set(minimums):
                 raise ReadOnlyError("WRONG_RULES: a coin is missing")
-            facts = facts_of(commit, check, args.files_sha256, args.rules_sha256)
+            facts = one.facts(commit, check, args.files_sha256, args.rules_sha256)
             if args.stage == "freeze":
                 load(args.data, check)
                 print("the files are whole and every row can be loaded", flush=True)
                 data = _bytes(facts | {"written_at": _now()})
-                write_whole(args.out / FREEZE, data)
-                print(f"wrote {FREEZE}, sha256 {hashlib.sha256(data).hexdigest()}")
+                write_whole(args.out / one.freeze, data)
+                print(f"wrote {one.freeze}, sha256 {hashlib.sha256(data).hexdigest()}")
                 print(
                     "Post this sha256 on #516 before the read. No signal, trade or"
                     " figure was worked out."
                 )
                 return
-            as_frozen(args.out / FREEZE, args.freeze_sha256, facts)
+            as_frozen(args.out / one.freeze, args.freeze_sha256, facts)
 
             def read() -> str:
-                study, beside = run(load(args.data, check), minimums)
-                digest, _ = write(
+                study, beside = one.run(load(args.data, check), minimums)
+                digest, _ = one.write(
                     args.out, study, beside, facts, args.freeze_sha256, read_on
                 )
                 print(f"Verdict: {beside['verdict']}")
                 return digest
 
-            digest = read_once(args.freeze_sha256, read)
+            digest = read_once(args.freeze_sha256, read, one.study, one.key)
         sys.stdout.write(
-            f"Read once, in {time.monotonic() - started:.0f} s. Wrote {REPORT}.md,"
-            f" {REPORT}.json (sha256 {digest}) and five tables in the output folder.\n"
+            f"Read once, in {time.monotonic() - started:.0f} s. Wrote {one.report}.md,"
+            f" {one.report}.json (sha256 {digest}) and five tables in the output folder.\n"
         )
 
     folders = (args.data, args.files, args.texts, args.out, args.rules, register())
