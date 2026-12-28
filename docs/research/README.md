@@ -2742,7 +2742,7 @@ One method for every signal of one library, on the seven design coins, 2020-07 t
 
 ## Broad signal study: the sealed read (`broad-sealed`, Lane R)
 
-One read of a frozen candidate on 2025-01-01 to 2026-11-30, all 13 coins. Two candidates: `book-l-4h` ([the choice](data/broad-signal-sealed-choice.md)) and `m6-4h-buys` ([section 4](data/broad-signal-confirmation-study-v1.md), [approval](data/broad-signal-sealed-m6-approval.md)). **The read of `BOOK L` has no approval yet: the program refuses it until a pull request puts the address of the owner's yes into `broad_sealed.CANDIDATES`.** Paper research only; no order path.
+One read of a frozen candidate on 2025-01-01 to 2026-11-30, all 13 coins. Two candidates: `book-l-4h` ([the choice](data/broad-signal-sealed-choice.md), [approval](data/broad-signal-sealed-book-l-approval.md)) and `m6-4h-buys` ([section 4](data/broad-signal-confirmation-study-v1.md), [approval](data/broad-signal-sealed-m6-approval.md)). Each is read only with the address of its own approval. Limits of `PASS_TO_FORWARD` and the nine readings: [answers](data/broad-signal-sealed-readings.md), [approval](data/broad-signal-sealed-limits-approval.md). Paper research only; no order path.
 
 ```powershell
 # 1. Which rows are held. Names, dates, rows, gaps and hashes; no price, no result.
@@ -2758,8 +2758,8 @@ One read of a frozen candidate on 2025-01-01 to 2026-11-30, all 13 coins. Two ca
 ```
 
 - **Freeze and read run on the same code commit.** The read is refused if the code, a text, a file check, the minimums or the ledger differs from the freeze record.
-- **Once:** `.broad-signal-sealed-reads` in the user's home folder keeps what was read, so another output folder or checkout does not open a second read. Do not delete it. A run that broke off before its result may be run again with the same freeze record. The ledger row that follows the read must name the candidate as the command does (`m6-4h-buys`, `book-l-4h`); from then on the ledger refuses it too.
-- **Rows opened:** 2024-12-01 to 2026-11-30, the first month to warm up only. `BOOK L` needs 10 days and 4 hours of it, M6 needs 9 days.
+- **Once:** `.broad-signal-sealed-reads` in the user's home folder keeps what was read, so another output folder or checkout does not open a second read. Do not delete it. The register says "read" before any figure is written or shown, and nothing opens a repeat after that. A run that broke off before that mark may be run again with the same freeze record; the report shows the break and the repeat with their times. The ledger row that follows the read must name the candidate as the command does (`m6-4h-buys`, `book-l-4h`); from then on the ledger refuses it too.
+- **Rows opened:** 2024-12-01 to 2026-11-30, the first month to warm up only, with no trade and no figure before 2025-01-01. `BOOK L` needs 10 days and 4 hours of it, M6 needs 9 days.
 - **Output,** in `research-output/broad-signal-sealed`: the freeze record, and `<candidate>-result.md` and `.json`. For the book only its own figures, never a member's. How the texts were read is listed in `broad_sealed.READINGS` and printed in the report.
 - **The screen is unchanged:** it still refuses every row from 2025 on and every check coin (`broad_data.SCREEN`).
 

@@ -88,8 +88,8 @@ TEXTS = {
         "d9788753459ceba59487f851e1ec3342e1aaef778bf7b39802549e56cebe74e0",  # pragma: allowlist secret
     ),
 }
-# The sealed read (``broad_sealed``). The first text is pinned as its approval names
-# it: the body with the line end that ``gh --jq`` prints.
+# The sealed read (``broad_sealed``). The study text and the readings are pinned as
+# their approvals name them: the body with the line end that ``gh --jq`` prints.
 SEALED_TEXTS = {
     "broad-signal-confirmation-study-v1.md": (
         "issuecomment-8136189251",
@@ -106,6 +106,18 @@ SEALED_TEXTS = {
     "broad-signal-sealed-build-approval.md": (
         "issuecomment-8136789222",
         "1312562960634b3e45d1582a4e85ec5364e73ad6d4425554e0a4b082204b81b5",  # pragma: allowlist secret
+    ),
+    "broad-signal-sealed-book-l-approval.md": (
+        "issuecomment-8138656825",
+        "af72cd6ba79a0b7d42ef650a47758fc155c534996e641f82c6e93c50ce898f32",  # pragma: allowlist secret
+    ),
+    "broad-signal-sealed-limits-approval.md": (
+        "issuecomment-8138505183",
+        "20224a460bf7ba4c307c550e11b9be3884631156a224eaa0b0abcce41a872fe3",  # pragma: allowlist secret
+    ),
+    "broad-signal-sealed-readings.md": (
+        "issuecomment-8138265103",
+        "32f6d94b464bd8bc2db58c92c6c3425cfaaf6a1ad5e68e7ec68d847542479b14",  # pragma: allowlist secret
     ),
 }
 TEXTS_FOLDER = Path("docs/research/data")

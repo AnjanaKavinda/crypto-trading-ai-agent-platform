@@ -1,8 +1,8 @@
 """`broad-signal-study-v1`: the one sealed read of a frozen candidate, 2025-01-01 to
 2026-11-30, on all 13 coins.
 
-Two candidates exist: ``BOOK L`` on 4h (issuecomment-8127493360), whose read the owner
-has not approved yet, and M6 on 4h, buys only (issuecomment-8136189251, section 4;
+Two candidates exist: ``BOOK L`` on 4h (issuecomment-8127493360; approved in
+issuecomment-8138656825) and M6 on 4h, buys only (issuecomment-8136189251, section 4;
 approved in issuecomment-8136922521). Three stages, in this order:
 
 - ``files``: which rows of the window are held. No price, no result.
@@ -22,7 +22,7 @@ import json
 import random
 import sys
 from collections import defaultdict, deque
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -51,6 +51,7 @@ from trading_platform_api.research.broad_table import (
     block_draws,
     compact,
     daily,
+    drawdown,
     measures,
     score,
     series,
@@ -79,7 +80,10 @@ D = Decimal
 FRAME = "4h"
 RESAMPLES, SEED = 200_000, 20261228  # statistics rules v3: a first check
 LEAST_DAYS, LEAST_COINS = 10, 7
-PROMISING_P, CLAIM_P, GOOD_SCORE = D("0.10"), D("0.005"), D("1.0")
+PROMISING_P, GOOD_SCORE = D("0.10"), D("1.0")
+# PASS_TO_FORWARD, on the six check coins (issuecomment-8138505183)
+CLAIM_P, CLAIM_SHARPE, CLAIM_FALL = D("0.005"), D("0.3"), D("0.25")
+CLAIM_TRADES, CLAIM_DAYS = 50, 20
 SIX_PLACES = 7  # addendum 1, section C: one seventh on the six check coins
 FIRST, END = window.WINDOW.start // DAY_MS, window.WINDOW.end // DAY_MS
 
@@ -166,7 +170,7 @@ class Candidate:
     rule: str
     signals: tuple[Signal, ...]
     side: int | None
-    approval: str | None  # the owner's yes to this very read; None: not given
+    approval: str  # the address of the owner's yes to this very read
     single: bool  # a single rule can reach PASS_TO_FORWARD, a book cannot
     market_guard: bool
 
@@ -198,7 +202,7 @@ CANDIDATES = {
             " its default hold with an equal share; standard stop; both sides; all hours",
             (_entry("L3"), _entry("L4")),
             None,
-            None,  # its own yes is still to come: set by a pull request
+            _ISSUE + "8138656825",
             single=False,
             market_guard=False,
         ),
@@ -217,30 +221,31 @@ CANDIDATES = {
     )
 }
 
-READINGS = (
-    "WARM-UP: rows are opened from 2024-12-01 for all 13 coins, so also for the six"
-    " check coins, whose data before 2025 'stay unused' (study text, section 7). They"
-    " only warm up the formulas and the ATR: no trade, signal count or average there.",
+READINGS = (  # answered in issuecomment-8138265103, approved in issuecomment-8138505183
+    "WARM-UP: rows are opened from 2024-12-01 00:00 UTC for all 13 coins, to warm up the"
+    " formulas and the ATR only. No trade and no figure before 2025-01-01 00:00 UTC.",
     "START: the first signal that counts is the one of the 4h candle that is complete"
     " at 2025-01-01 00:00; its entry is at 00:15. L4 may retest a level that broke, and"
     " company may count a break, in the last days of 2024.",
-    "END: a trade is opened only if its whole hold ends inside the window, as on the"
-    " screen. The last entry is 2026-11-28 20:15 for a hold of 48 hours and 2026-11-20"
-    " 20:15 for 10 days. Later signals count as signals and are listed without a trade.",
+    "END: a trade is opened only if its whole hold ends inside the window. The last entry"
+    " is 2026-11-28 20:15 for a hold of 48 hours and 2026-11-20 20:15 for 10 days. Later"
+    " signals count as signals and are listed without a trade.",
+    "PASS_TO_FORWARD for M6 is judged on the six check coins alone: p at or below 0.005,"
+    " above zero at 1x and 1.5x costs, at least 50 trades and 20 days with a signal, a"
+    " yearly Sharpe of at least 0.3 and a largest fall of at most 25% of the book (daily"
+    " account value), both at 1x costs, and the market guard.",
+    "The market guard is judged on all 13 coins for GOOD CASE and PROMISING, and on the"
+    " six check coins for PASS_TO_FORWARD, with the 13-coin figure beside it.",
+    "GOOD CASE is open to M6.",
+    "'In 2025' and 'in 2026' go by the year of the entry.",
     "'Above the market' uses each coin's average hourly move of 2025, and of 2026 up to"
     " the window's end.",
-    "'In 2025' and 'in 2026' go by the year of the entry.",
-    "M6 can reach GOOD CASE: addendum 3 names 'a pick', and section 6 of"
-    " issuecomment-8136189251 gives its chance of that shelf.",
-    "The market guard is judged on all 13 coins for every shelf, PASS_TO_FORWARD"
-    " included. The same figure on the six check coins is shown beside it.",
-    "PASS_TO_FORWARD: the limits for the sample, the Sharpe ratio and the drawdown are"
-    " named but not stated in the approved texts. They are shown as open, and the shelf"
-    " is not given while they are.",
-    "On the six check coins a trade is one seventh of the book (addendum 1, section C)."
-    " It changes the size of the sums and the fall, not p or the score.",
-    "p: 200,000 resamples, seed 20261228, on the daily results at 1.5x costs. A family"
-    " book has the level of a single pick, 0.10.",
+    "On the six check coins a trade is one seventh of the book. It does not change p or"
+    " the Sharpe; it sets the scale of the 25% limit.",
+    "p: 200,000 resamples, mean block 10 days, seed 20261228, on the daily results at"
+    " 1.5x costs, for the claim too. The level is 0.10 for the book as for a single rule.",
+    "A run that broke off may be repeated with the same freeze record only if no figure"
+    " was written or shown. The break and the repeat stand in this report.",
     "The owner's hours: the same rule run on the signals of those hours alone, as on"
     " the screen.",
 )
@@ -279,6 +284,17 @@ def days_of(trades: Iterable[Trade], places: int) -> list[Decimal]:
     return series(daily(trades, places), FIRST, END)
 
 
+def sharpe_1x(trades: Iterable[Trade], places: int) -> Decimal | None:
+    """A year's Sharpe ratio of the daily results at 1x costs, days without any kept."""
+    found: dict[int, Decimal] = defaultdict(Decimal)
+    for t in trades:
+        found[t.out // DAY_MS] += t.net_1x / places
+    try:
+        return moments(series(found, FIRST, END)).annualised_sharpe
+    except StatisticsError:
+        return None
+
+
 def figures(
     trades: Sequence[Trade], signals: Heard, places: int, *, whole: bool = True
 ) -> dict[str, Any]:
@@ -295,6 +311,7 @@ def figures(
             sharpe = None
         found["score_1_5x"] = _show(score(values), 3)
         found["sharpe_a_year_1_5x"] = _show(sharpe, 3)
+        found["sharpe_a_year_1x"] = _show(sharpe_1x(trades, places), 3)
     return found | {
         "after_costs_1x_less_market": _show(
             _sum((t.net_1x - t.market for t in trades), places)
@@ -309,7 +326,55 @@ def figures(
 class Condition:
     what: str
     found: str
-    met: bool | None  # None: the approved texts leave the limit open
+    met: bool
+
+
+def _above(what: str, value: Decimal) -> Condition:
+    return Condition(f"above zero {what}", str(_show(value)), value > 0)
+
+
+def _at_most(what: str, value: Decimal, limit: Decimal, digits: int) -> Condition:
+    return Condition(
+        f"{what} at or below {limit}", str(_show(value, digits)), value <= limit
+    )
+
+
+def claim(
+    *,
+    p: Decimal,
+    net_1x: Decimal,
+    net_1_5x: Decimal,
+    trades: int,
+    days: int,
+    sharpe: Decimal | None,
+    fall: Decimal,
+    guard: Decimal,
+    guard_13: Decimal,
+) -> list[Condition]:
+    """PASS_TO_FORWARD: every figure but the last is that of the six check coins."""
+    market = _above("against the market after 1.5x costs, six", guard)
+    return [
+        _at_most("six check coins: p", p, CLAIM_P, 5),
+        _above("at 1x costs, six", net_1x),
+        _above("at 1.5x costs, six", net_1_5x),
+        Condition(
+            f"at least {CLAIM_TRADES} trades, six", str(trades), trades >= CLAIM_TRADES
+        ),
+        Condition(
+            f"at least {CLAIM_DAYS} days with a signal, six",
+            str(days),
+            days >= CLAIM_DAYS,
+        ),
+        Condition(
+            f"Sharpe a year at 1x costs at least {CLAIM_SHARPE}, six",
+            str(_show(sharpe, 3)),
+            sharpe is not None and sharpe >= CLAIM_SHARPE,
+        ),
+        _at_most("six: largest fall at 1x costs", fall, CLAIM_FALL, 6),
+        Condition(
+            market.what, f"{market.found} (13 coins: {_show(guard_13)})", market.met
+        ),
+    ]
 
 
 def shelves(
@@ -322,19 +387,13 @@ def shelves(
 ) -> tuple[str, dict[str, list[Condition]]]:
     """The first shelf whose every condition is met, and all conditions."""
 
-    def above(what: str, value: Decimal) -> Condition:
-        return Condition(f"above zero {what}", str(_show(value)), value > 0)
-
-    def at_most(p: Decimal, level: Decimal, where: str) -> Condition:
-        return Condition(f"p at or below {level}, {where}", f"{p:.5f}", p <= level)
-
     coins: dict[str, Decimal] = defaultdict(Decimal)
     years: dict[int, Decimal] = defaultdict(Decimal)
     for t in trades:
         coins[t.coin] += t.net_stress / places
         years[year(t.entry)] += t.net_stress / places
     many = sum(value > 0 for value in coins.values())
-    total = above(
+    total = _above(
         "in total at 1.5x costs", _sum((t.net_stress for t in trades), places)
     )
     in_coins = Condition(
@@ -343,30 +402,31 @@ def shelves(
         many >= LEAST_COINS,
     )
     guard = []
+    less = _sum((t.net_stress - t.market for t in trades), places)
     if candidate.market_guard:
-        less = _sum((t.net_stress - t.market for t in trades), places)
-        guard = [above("against the market after 1.5x costs, 13 coins", less)]
+        guard = [_above("against the market after 1.5x costs, 13 coins", less)]
     found_score = score(days_of(trades, places))
     found: dict[str, list[Condition]] = {}
     if candidate.single:
         assert p_six is not None
         six = [t for t in trades if t.coin in CHECK_COINS]
-        found["PASS_TO_FORWARD"] = [
-            at_most(p_six, CLAIM_P, "six check coins"),
-            above("at 1x costs, six", _sum((t.net_1x for t in six), SIX_PLACES)),
-            above("at 1.5x costs, six", _sum((t.net_stress for t in six), SIX_PLACES)),
-            *guard,
-            *(
-                Condition(f"{name} limit, six check coins", "limit not stated", None)
-                for name in ("sample", "Sharpe", "drawdown")
-            ),
-        ]
+        found["PASS_TO_FORWARD"] = claim(
+            p=p_six,
+            net_1x=_sum((t.net_1x for t in six), SIX_PLACES),
+            net_1_5x=_sum((t.net_stress for t in six), SIX_PLACES),
+            trades=len(six),
+            days=len({now // DAY_MS for now, coin in signals if coin in CHECK_COINS}),
+            sharpe=sharpe_1x(six, SIX_PLACES),
+            fall=drawdown(six, D(1), SIX_PLACES),
+            guard=_sum((t.net_stress - t.market for t in six), SIX_PLACES),
+            guard_13=less,
+        )
     found["PROMISING, NOT PROVEN"] = [
         total,
-        above("in 2025", years[2025]),
-        above("in 2026", years[2026]),
+        _above("in 2025", years[2025]),
+        _above("in 2026", years[2026]),
         in_coins,
-        at_most(p_all, PROMISING_P, "13 coins"),
+        _at_most("13 coins: p", p_all, PROMISING_P, 5),
         *guard,
     ]
     found["GOOD CASE"] = [
@@ -488,11 +548,6 @@ def register() -> Path:
 
 def require_approval(candidate: Candidate, address: str | None) -> str:
     library.require_yes(address, f"the sealed read of {candidate.name}")
-    if candidate.approval is None:
-        raise ReadOnlyError(
-            f"NO_APPROVAL_YET: the owner has not approved the read of {candidate.name}."
-            " A pull request puts the address of his yes into the program"
-        )
     if address != candidate.approval:
         raise ReadOnlyError(
             f"WRONG_APPROVAL: that is not the owner's yes to {candidate.name}"
@@ -518,7 +573,8 @@ def read_before(candidate: Candidate) -> dict[str, Any] | None:
         raise ReadOnlyError("READ_BEFORE: the register cannot be understood") from exc
     if state != "opened":
         raise ReadOnlyError(
-            f"READ_BEFORE: {candidate.key}, result sha256 {found.get('result_sha256')}"
+            f"READ_BEFORE: {candidate.key}, result sha256 {found.get('result_sha256')}."
+            " Another run needs the owner's own yes"
         )
     return found
 
@@ -583,8 +639,9 @@ def freeze(candidate: Candidate, facts: Mapping[str, Any], out: Path) -> str:
 
 def open_read(
     candidate: Candidate, facts: Mapping[str, Any], out: Path, freeze_sha256: str
-) -> None:
-    """The last step before the first row of the window is opened."""
+) -> dict[str, Any]:
+    """The last step before the first row of the window is opened. Returns the register's
+    entry, with every run so far."""
     path = out / f"{candidate.key}-freeze.json"
     if not path.is_file():
         raise ReadOnlyError("NO_FREEZE: the freeze record comes before the read")
@@ -602,16 +659,51 @@ def open_read(
     before = read_before(candidate)
     if before is not None and before.get("freeze_sha256") != freeze_sha256:
         raise ReadOnlyError("READ_BEFORE: it was opened under another freeze record")
-    # A run that broke off before its result may be run again, with the same record
-    # and so the same code and data: it can only give the same figures.
-    _mark(candidate, {"state": "opened", "freeze_sha256": freeze_sha256})
+    # A run that broke off while the register says "opened" has written and shown no
+    # figure. It may be run again with the same record, so the same code and data.
+    runs = before["runs"] if before else []
+    if runs and "broke_off" not in runs[-1]:
+        runs[-1] |= {
+            "broke_off": "at a time not known",
+            "cause": "not known: the program was stopped from outside",
+        }
+    entry = {
+        "candidate": candidate.key,
+        "state": "opened",
+        "freeze_sha256": freeze_sha256,
+        "runs": [*runs, {"began": _now()}],
+    }
+    _mark(candidate, entry)
+    return entry
 
 
-def _mark(candidate: Candidate, record: Mapping[str, Any]) -> None:
-    write_whole(
-        register() / f"{candidate.key}.json",
-        _bytes(dict(record) | {"candidate": candidate.key, "at": _now()}),
+def _mark(candidate: Candidate, entry: Mapping[str, Any]) -> None:
+    write_whole(register() / f"{candidate.key}.json", _bytes(entry))
+
+
+def read_once(
+    candidate: Candidate,
+    entry: dict[str, Any],
+    work: Callable[[], dict[str, Any]],
+    out: Path,
+) -> str:
+    """Work out the report, and only then write it. The register says "read" before the
+    first figure leaves the program; from there on nothing opens a repeat."""
+    try:
+        report = work() | {"runs": entry["runs"]}
+        digest = hashlib.sha256(_bytes(report)).hexdigest()
+        to_markdown(report, digest)  # a report that cannot be made is no read yet
+    except BaseException as exc:
+        # Neither a figure nor a path stands in what is kept.
+        cause = str(exc) if isinstance(exc, ReadOnlyError) else type(exc).__name__
+        entry["runs"][-1] |= {"broke_off": _now(), "cause": cause}
+        _mark(candidate, entry)
+        raise
+    _mark(
+        candidate,
+        entry | {"state": "read", "result_sha256": digest, "read_at": _now()},
     )
+    return write_pair(out, f"{candidate.key}-result", report, to_markdown)[1]
 
 
 # ---- the report ----------------------------------------------------------------------------
@@ -627,6 +719,7 @@ _LINES = {
     "after_costs_1_5x_less_market": "Above the market, after costs, 1.5x",
     "drawdown_1x": "Largest fall, 1x",
     "drawdown_1_5x": "Largest fall, 1.5x",
+    "sharpe_a_year_1x": "Sharpe a year (1x)",
     "sharpe_a_year_1_5x": "Sharpe a year (1.5x)",
     "signals": "Signals",
     "days_with_a_signal": "Days with a signal",
@@ -654,7 +747,7 @@ def _table(columns: Mapping[str, Mapping[str, Any]]) -> Iterator[str]:
 
 def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     found, frozen = report["result"], report["frozen"]
-    met = {True: "met", False: "NOT met", None: "open"}
+    met = {True: "met", False: "NOT met"}
     main = {"All 13 coins": found["all_13_coins"]}
     main |= {y: one for y, one in found["by_year"].items()}
     main["Owner's hours"] = found["owners_hours"]
@@ -667,7 +760,9 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         " edge, and none allows live use.",
         "",
         f"{frozen['rule']}. Window {frozen['window'][0]} to {frozen['window'][1]} (UTC,"
-        " end not included). Results are shares of the starting book.",
+        f" end not included). Rows from {frozen['warm_up_from']} on were read to warm up"
+        " only: no trade and no figure before the window. Results are shares of the"
+        " starting book.",
         "",
         "| Shelf | Condition | Found | |",
         "|---|---|---:|---|",
@@ -705,6 +800,15 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         lines.append(
             f"Signals lost because a peer's history is missing: {lost['count']:,}{listed}."
         )
+    lines += ["", "**Runs of this read**", ""]
+    for run in report["runs"]:
+        end = "gave this report"
+        if "broke_off" in run:
+            end = (
+                f"broke off {run['broke_off']} ({run['cause']}); no figure was written"
+                " or shown"
+            )
+        lines.append(f"- Began {run['began']}: {end}.")
     lines += [
         "",
         "**How the texts were read**",
@@ -782,25 +886,18 @@ def _candidate(args: Any, commit: str) -> None:
         if not args.freeze_sha256:
             raise ReadOnlyError("NEEDS_THE_FREEZE: give --freeze-sha256")
         low_priority()
-        open_read(candidate, facts, args.out, args.freeze_sha256)
-        report = {
-            "study": STUDY,
-            "frozen": facts,
-            "freeze_sha256": args.freeze_sha256,
-            "order_minimums_read_on": read_on,
-            "result": result(window.load(args.data, check), candidate, minimums),
-        }
-        digest, text = write_pair(
-            args.out, f"{candidate.key}-result", report, to_markdown
-        )
-        _mark(
-            candidate,
-            {
-                "state": "read",
+        entry = open_read(candidate, facts, args.out, args.freeze_sha256)
+
+        def work() -> dict[str, Any]:
+            return {
+                "study": STUDY,
+                "frozen": facts,
                 "freeze_sha256": args.freeze_sha256,
-                "result_sha256": digest,
-            },
-        )
+                "order_minimums_read_on": read_on,
+                "result": result(window.load(args.data, check), candidate, minimums),
+            }
+
+        text = read_once(candidate, entry, work, args.out)
     sys.stdout.write(text.encode("ascii", "replace").decode() + "\n")
     print(f"wrote {candidate.key}-result.json and .md in the output folder")
 

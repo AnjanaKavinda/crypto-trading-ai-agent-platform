@@ -308,13 +308,99 @@ def test_each_shelf_needs_each_of_its_conditions() -> None:
     assert [one.met for one in found[1]["GOOD CASE"]] == [True, True, False, True]
 
 
-def test_a_claim_stays_open_while_its_limits_are_not_stated() -> None:
-    six = [trade(c, "2025-05-05", "0.02") for c in window.COINS]
-    name, found = shelf(six, p=("0.5", "0.001"))
-    claim = found["PASS_TO_FORWARD"]
-    assert name != "PASS_TO_FORWARD"
-    assert [one.met for one in claim] == [True] * 4 + [None] * 3
-    assert shelf(six, p=("0.5", "0.0051"))[1]["PASS_TO_FORWARD"][0].met is False
+LIMITS: dict[str, Any] = {
+    "p": D("0.005"),
+    "net_1x": D("0.01"),
+    "net_1_5x": D("0.01"),
+    "trades": 50,
+    "days": 20,
+    "sharpe": D("0.3"),
+    "fall": D("0.25"),
+    "guard": D("0.01"),
+    "guard_13": D("0.01"),
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "place", "below", "at", "above"),
+    [
+        ("p", 0, True, True, False),
+        ("net_1x", 1, False, False, True),
+        ("net_1_5x", 2, False, False, True),
+        ("trades", 3, False, True, True),
+        ("days", 4, False, True, True),
+        ("sharpe", 5, False, True, True),
+        ("fall", 6, True, True, False),
+        ("guard", 7, False, False, True),
+    ],
+)
+def test_each_limit_of_the_claim_at_and_beside_its_number(
+    name: str, place: int, below: bool, at: bool, above: bool
+) -> None:
+    limit = D(0) if name in ("net_1x", "net_1_5x", "guard") else LIMITS[name]
+    step = 1 if isinstance(limit, int) else D("1e-12")
+    for value, met in ((limit - step, below), (limit, at), (limit + step, above)):
+        found = [one.met for one in sealed.claim(**LIMITS | {name: value})]
+        assert found == [True] * place + [met] + [True] * (7 - place)
+
+
+def test_the_claim_looks_at_the_six_check_coins_alone() -> None:
+    six, days = (
+        bf.CHECK_COINS,
+        [f"2025-{m:02}-{d:02}" for m in (3, 5, 9) for d in (4, 9, 14)],
+    )
+    good = [trade(coin, day, "0.02", "0.001") for coin in six for day in days]
+    signals = [(t.now, t.coin) for t in good]
+
+    def claimed(
+        trades: list[tr.Trade], heard: list[tuple[int, str]], p: str = "0.005"
+    ) -> tuple[str, list[bool]]:
+        name, found = sealed.shelves(M6, trades, heard, 13, D("0.5"), D(p))
+        return name, [one.met for one in found["PASS_TO_FORWARD"]]
+
+    # 54 trades, 9 days with a signal on the six: signals of others do not count.
+    others = [(bf.ms("2025-06-01") + k * DAY, "BTCUSDT") for k in range(30)]
+    name, met = claimed(good, signals + others)
+    assert name != "PASS_TO_FORWARD" and met == [True] * 4 + [False] + [True] * 3
+    more = [(bf.ms("2025-06-01") + k * DAY, "LTCUSDT") for k in range(11)]
+    assert claimed(good, signals + more) == ("PASS_TO_FORWARD", [True] * 8)
+    assert claimed(good, signals + more[:-1])[1][4] is False
+    # Bad design coins: the guard on 13 falls under zero, the claim's own does not.
+    bad = [trade(coin, days[0], "-0.9") for coin in bf.DESIGN_COINS]
+    name, found = sealed.shelves(
+        M6, good + bad, signals + more, 13, D("0.5"), D("0.005")
+    )
+    assert name == "PASS_TO_FORWARD" and "(13 coins: -" in found[name][-1].found
+    assert not found["GOOD CASE"][-1].met and not found["PROMISING, NOT PROVEN"][-1].met
+    # And the other way round.
+    beaten = [replace(t, market=D("0.03")) for t in good]
+    rich = [trade(coin, days[0], "0.9") for coin in bf.DESIGN_COINS]
+    name, found = sealed.shelves(
+        M6, beaten + rich, signals + more, 13, D("0.5"), D("0.005")
+    )
+    assert not found["PASS_TO_FORWARD"][-1].met and found["GOOD CASE"][-1].met
+    # The largest fall: 7 x 25% of one trade is 25% of the book, one seventh a trade.
+    for loss, held in (("-1.7499", True), ("-1.75", True), ("-1.7501", False)):
+        fallen = [*good, trade("LTCUSDT", "2025-01-02", loss)]
+        assert claimed(fallen, signals)[1][6] is held
+
+
+def test_sharpe_and_fall_of_the_claim_are_at_1x_costs() -> None:
+    trades = [
+        replace(trade("LTCUSDT", f"2025-03-{d:02}", net), cost_in=D("0.01"))
+        for d, net in ((3, "0.03"), (5, "-0.02"), (9, "0.04"))
+    ]
+    days = [D(0)] * 699
+    for d, net in ((3, "0.02"), (5, "-0.03"), (9, "0.03")):
+        days[59 + d - 1] = D(net) / 7
+    mean = sum(days) / 699
+    spread = (sum((x - mean) ** 2 for x in days) / 698).sqrt()
+    found = sealed.sharpe_1x(trades, 7)
+    assert found == pytest.approx(mean / spread * D(365).sqrt(), abs=D("1e-15"))
+    signals = [(t.now, t.coin) for t in trades]
+    part = sealed.shelves(M6, trades, signals * 1, 13, D(1), D(1))[1]["PASS_TO_FORWARD"]
+    assert part[6].found == str(bt._show(D("0.03") / 7))
+    assert part[5].found == str(bt._show(found, 3))
 
 
 def test_p_is_that_of_statistics_rules_v3() -> None:
@@ -549,10 +635,11 @@ def test_the_read_happens_once_after_its_yes_and_its_freeze(
         refused(stage, "NEEDS_A_YES", approval=None)
         refused(stage, "NEEDS_A_YES", approval="yes")
         refused(stage, "WRONG_APPROVAL", approval=YES + "8136789222")
-        # BOOK L has no yes yet, whatever address is given.
-        for address in ("8127493360", "8136922521", "8199999999"):
+        # Each candidate has its own yes.
+        refused(stage, "WRONG_APPROVAL", approval=YES + "8138656825")
+        for address in ("8127493360", "8136922521", "8138505183", "8199999999"):
             refused(
-                stage, "NO_APPROVAL_YET", candidate="book-l-4h", approval=YES + address
+                stage, "WRONG_APPROVAL", candidate="book-l-4h", approval=YES + address
             )
         refused(stage, "NEEDS_A_CANDIDATE", candidate=None)
         refused(stage, "WRONG_FILE_CHECK", files_sha256="0" * 64)
@@ -563,7 +650,7 @@ def test_the_read_happens_once_after_its_yes_and_its_freeze(
     assert held.run("freeze") == 0
     record = json.loads((held.out / "m6-4h-buys-freeze.json").read_bytes())
     assert record["holds_in_hours"] == {"M6": 240} and record["code_commit"] == "a" * 40
-    assert len(record["files_sha256"]) == 39 and len(record["texts_sha256"]) == 20
+    assert len(record["files_sha256"]) == 39 and len(record["texts_sha256"]) == 23
     refused("read", "WRONG_FREEZE", freeze_sha256="0" * 64)
     monkeypatch.setattr(provenance, "code_commit", lambda git: "b" * 40)
     refused("read", "NOT_AS_FROZEN: code_commit")
@@ -588,10 +675,98 @@ def test_the_read_happens_once_after_its_yes_and_its_freeze(
         assert f"| {part} |" in text
     assert report["result"]["all_13_coins"]["small_account"] in ("yes", "no")
     capsys.readouterr()
+    # The break and the repeat stand in the report.
+    broke, again = report["runs"]
+    assert "CHANGED: TRXUSDT_klines_15m.csv" in broke["cause"]
+    assert broke["broke_off"].endswith(" UTC") and list(again) == ["began"]
+    assert f"Began {broke['began']}: broke off {broke['broke_off']} (CHANGED" in text
+    assert f"Began {again['began']}: gave this report" in text
+    assert "Rows from 2024-12-01 00:00 on were read to warm up only" in text
     refused("read", "READ_BEFORE")
     refused("freeze", "READ_BEFORE")
     refused("freeze", "READ_BEFORE", out=held.out.parent / "other")
     assert opened == ["opened", "opened"]
+
+
+def test_no_figure_leaves_before_the_register_says_read(
+    held: SimpleNamespace,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    book = {"candidate": "book-l-4h", "approval": YES + "8138656825"}
+    register = held.home / "book-l-4h.json"
+
+    def state() -> dict[str, Any]:
+        found: dict[str, Any] = json.loads(register.read_bytes())
+        return found
+
+    def written() -> list[str]:
+        return sorted(path.name for path in held.out.glob("book-l-4h-result*"))
+
+    assert held.run("files") == 0 and held.run("freeze", **book) == 0
+    book["freeze_sha256"] = sha(held.out / "book-l-4h-freeze.json")
+    capsys.readouterr()
+
+    # 1. The power goes while the figures are worked out: nothing is caught or kept.
+    mark = sealed._mark
+    with monkeypatch.context() as patch:
+        patch.setattr(sealed, "result", lambda *a: 1 / 0)
+        patch.setattr(
+            sealed,
+            "_mark",
+            lambda c, e: None if "broke_off" in e["runs"][-1] else mark(c, e),
+        )
+        with pytest.raises(ZeroDivisionError):
+            held.run("read", **book)
+    assert state()["state"] == "opened" and list(state()["runs"][0]) == ["began"]
+
+    # 2. Stopped by hand.
+    def stopped(*_: Any) -> Any:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sealed, "result", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            held.run("read", **book)
+    assert state()["runs"][1]["cause"] == "KeyboardInterrupt"
+    # 3. The mark itself cannot be written: no figure either.
+    with monkeypatch.context() as patch:
+
+        def full(c: Any, e: Any) -> None:
+            if e["state"] == "read":
+                raise OSError
+            mark(c, e)
+
+        patch.setattr(sealed, "_mark", full)
+        assert held.run("read", **book) == 2
+    said = capsys.readouterr()
+    assert written() == [] and "Score" not in said.out + said.err
+    assert state()["state"] == "opened"
+
+    # 4. The gap: a break right after the mark, before the first file.
+    kept: list[Any] = []
+
+    def broken(out: Path, name: str, report: Any, markdown: Any) -> tuple[str, str]:
+        assert state()["state"] == "read" and written() == []
+        assert "Score" not in capsys.readouterr().out
+        kept.append(report)
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sealed, "write_pair", broken)
+        assert held.run("read", **book) == 2
+    raw = (json.dumps(kept[0], indent=1, sort_keys=True) + "\n").encode()
+    assert state()["result_sha256"] == hashlib.sha256(raw).hexdigest()
+    causes = [run.get("cause", "") for run in kept[0]["runs"]]
+    assert len(causes) == 4 and "stopped from outside" in causes[0] and causes[3] == ""
+    capsys.readouterr()
+    for stage in ("read", "freeze"):
+        assert held.run(stage, **book) == 2
+        said = capsys.readouterr()
+        assert "READ_BEFORE" in said.err and "Score" not in said.out
+    assert written() == []
+    assert "L3" not in json.dumps(kept[0]["result"])
+    assert "L4" not in json.dumps(kept[0]["result"])
 
 
 def test_a_row_in_the_ledger_is_a_read_too(monkeypatch: pytest.MonkeyPatch) -> None:
