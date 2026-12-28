@@ -189,6 +189,60 @@ before any later operator action and never substitute a broad cleanup command.
 The one-shot worker is removed through its independently labelled cleanup path.
 The runner never invokes migrations or the `prune-hot` command.
 
+## Record files backup
+
+Some records are files, not database rows, so the backup above does not hold them:
+the two paper records, our own Fear & Greed record, the owner's notes on paper trades
+and the marks of the one-time reads. `record_files_backup` puts them into one small
+file a night, encrypted with the same key and the same `backup.env`. It needs neither
+Docker nor the database, and it only reads the records.
+
+```powershell
+$records = @(
+  "--hand-paper-record", "<folder>", "--vt-ema-paper-record", "<folder>",
+  "--fear-greed-own-record", "<folder>", "--hand-paper-marks", "<folder>")
+.venv\Scripts\python.exe -m trading_platform_api.lineage.record_files_backup `
+  --config <external backup.env> make @records
+```
+
+It writes `record-files/YYYY/MM/DD/records-<UTC time>Z.zip` under the backup root, whole
+or not at all, and reads it back before it says `Record files verified`. The folders of
+the one-time marks are found by the program.
+
+| Exit | Meaning | In the nightly log |
+|---|---|---|
+| 0 | Good | `status=OK exit=0` |
+| 3 | A file was made and must be copied too, but a `WARNING` line needs a look | `status=WARNING exit=3` |
+| 2 | Nothing was made | `status=FAILED exit=2` |
+
+- **Warnings:** a record's folder is not there (the notes and the marks may be absent
+  until they first exist), a file saved before is gone, a `.jsonl` log lost older lines,
+  a file could not be read or was still being written after five tries, or a link or a
+  file that may hold a secret was left out.
+- **A missing file is named every night.** If it is meant to be gone, run `make` once by
+  hand with `--accept-missing`.
+- **Its own log:** never write these lines into the database backup's log. The daily
+  check reads them with `--records-log` and reports the two backups apart.
+- **Nothing is deleted** by the command, neither records nor older files.
+
+**Check or open one file**, for example one downloaded again from the cloud copy:
+
+```powershell
+.venv\Scripts\python.exe -m trading_platform_api.lineage.record_files_backup `
+  --config <external backup.env> check <file> --compare @records
+.venv\Scripts\python.exe -m trading_platform_api.lineage.record_files_backup `
+  --config <external backup.env> open <file> --to <new empty folder>
+```
+
+`check` writes nothing. `--compare` also says for each file whether the original is the
+same now. `open` refuses a folder that holds anything or lies near the originals. The
+encryption is tied to the file's name: if a download was renamed, add
+`--name records-<UTC time>Z.zip`.
+
+**Putting a record back** is a separate step that needs the owner's yes. Add a mark of a
+one-time read only when it is missing. Never replace one with an older copy: a read that
+has happened could then look as if it had not.
+
 ## Retained data boundary
 
 Do not use the operator commands on `spot-research` as part of routine testing

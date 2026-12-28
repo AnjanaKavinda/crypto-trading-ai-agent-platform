@@ -659,6 +659,12 @@ the check adds one line on the nightly database backup. Without them the line sa
 - **Google Drive copy:** `drive=OK` or `drive=FAILED` in a line, from the last good
   backup on, is shown too. Any word other than `OK` is a PROBLEM; no field, or
   `drive=SKIP...`, shows as "not in the log".
+- **The record files backup has its own line:** `--records-log <its own log>` checks
+  the newest `record-files/YYYY/MM/DD/records-<UTC time>Z.zip` under the same backup
+  root in the same way, with 100 MB as its limit. `status=WARNING exit=3` means that a
+  file was made but something needs a look; that is a PROBLEM too. The two backups never
+  share a folder or a log, so one cannot hide or blame the other. See
+  [the guide](../operations/windows-docker-local-backup.md#record-files-backup).
 
 **Desk Futures data (#675).** Before the signal engine runs, the daily check
 also refreshes the desk's Futures research data in

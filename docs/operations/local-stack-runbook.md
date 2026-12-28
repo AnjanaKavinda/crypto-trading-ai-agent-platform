@@ -96,6 +96,9 @@ docker compose up -d --wait
 
 Accept it only if `PG_VERSION` is listed. Note the size and hash with it.
 
+The small record files (paper records, our Fear & Greed record, the owner's notes, the
+marks of the one-time reads) have
+[a nightly file of their own](windows-docker-local-backup.md#record-files-backup).
 Neither kind includes `.env`, the encryption keys, `research-data\` or
 `research-output\`. Keep the keys and a private copy of `.env` separately: without
 the key an encrypted backup cannot be opened.
