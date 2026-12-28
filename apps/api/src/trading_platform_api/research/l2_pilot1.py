@@ -3,13 +3,17 @@
 Fixed texts, each pinned by hash: the approved text (issuecomment-7993440803)
 and clarifications 1 (issuecomment-8030445432), 2 (issuecomment-8031859485) and 3
 (issuecomment-8036144905); changes 1 (issuecomment-8099721376) and 2
-(issuecomment-8100367243) to its checks, with their approvals.
+(issuecomment-8100367243) to its checks, with their approvals; change 3
+(issuecomment-8112555260); and the 16 coin-days of 2025 and 2026 first
+(issuecomment-8139475448, approved in issuecomment-8141295645).
 
 The run takes days on the owner's PC. BTCUSDT on 2026-10-01 is processed twice and
 must give the same files; then ETHUSDT on that day; then only the timings and the
-projection are printed, and over 10 days the run stops for the owner. After that BTC
-and ETH go first, then the other coins. Until every coin-day is done, progress is all
-that is printed: no count, on screen or in a log. The mids saved for stage 2 are
+projection are printed, and over 10 days the run stops for the owner. After that the
+other coin-days of the plan go in a fixed order. When the vendor's rate limit asks for
+a long wait the run ends and names the date. Until every coin-day is done, progress is
+all that is printed: no count, on screen or in a log. A run of a fixed plan prints no
+count at its end either: ``l2_read`` makes the one read. The mids saved for stage 2 are
 written once and never read.
 
 Information only: no price move, ranking, verdict or ledger row.
@@ -26,7 +30,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -44,17 +48,21 @@ from trading_platform_api.research.l2_pilot0 import (
     STUDY_ID,
     SUBSET_MONTHS,
     TRADES,
+    Blocked,
     Listing,
     NoAnswer,
     NotOffered,
     Status,
     Vendor,
+    digests,
     fetch,
+    file_name,
     peak_memory,
     read_sizes,
     sized,
 )
 from trading_platform_api.research.l2_report import (
+    FLAG_YEARS,
     MAX_FAR,
     MIN_MATCH,
     MIN_USED,
@@ -117,11 +125,34 @@ TEXTS = {
     Path(
         "docs/research/data/l2-free-pilot-v1-change-2-approval.md"
     ): "8cbde5b1ab796c4b0447ee720301c5291362839ceefbb6453ce3a21e10bc494a",  # pragma: allowlist secret
+    # Change 3 and the days of 2025 and 2026 first, with their approvals.
+    Path(
+        "docs/research/data/l2-free-pilot-v1-change-3.md"
+    ): "5566ef1b5fffe615b5871fe82857e4585f082db7c39eb89639ee3c552fba9394",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-change-3-approval.md"
+    ): "a6386aa44ed0a92ea86d60f2424d224400269a7ec34b9ba8fd80c58c47383521",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-2025-2026-first.md"
+    ): "a017c29af0757d26d73c4ca6aa8f2af7e835b5fba010a5148c82e6fcc903c90a",  # pragma: allowlist secret
+    Path(
+        "docs/research/data/l2-free-pilot-v1-2025-2026-first-approval.md"
+    ): "95f8acc8afe8d584b2491002f77b1d55a9e79a24d1c5c895bea591ff7cd51a64",  # pragma: allowlist secret
 }
 TIMED_DAY = date(2026, 10, 1)
 FIRST_COINS = ("BTCUSDT", "ETHUSDT")
 MAX_DAYS = stage0.MAX_WALL_DAYS
-PLANS = ("all", "quarterly")
+# Fixed in issuecomment-8139475448, section 3: the first days of January, April, July
+# and October of 2025 and 2026; with their other 32 monthly days; and then with the
+# older days of the smaller plan. Every plan but the first needs the owner's own yes.
+FIRST_16, FIRST_48, ALL_88 = "16-days", "48-days", "88-days"
+FIXED_PLANS = (FIRST_16, FIRST_48, ALL_88)
+PLANS = (*FIXED_PLANS, "all", "quarterly")
+# No request before the vendor's block ends, unless it permits that in writing. The
+# last date, 2027-03-01, is for the first 16 coin-days only: an extension may go on
+# until the owner decides on 2027-03-15.
+BLOCK_ENDS = datetime(2027, 1, 15, 9, 55, tzinfo=UTC)
+FIRST_16_CLOSED = datetime(2027, 3, 2, tzinfo=UTC)
 OUTAGE_WAIT, OUTAGE_TRIES = 600, 36  # six hours without the vendor, then stop
 NOTE_EVERY = 10  # seconds between two notes of how far the present file is
 PACE_FROM = 0.05  # of the first file; before that the pace says too little
@@ -175,9 +206,10 @@ def coin_plan(files: Mapping[str, Mapping[str, Sequence[Any]]]) -> CoinPlan:
     def at(kind: str, day: date) -> Sequence[Any]:
         return files[kind][day.isoformat()]
 
-    first = next((d for d in DAYS if all(sized(at(k, d)) for k in KINDS)), None)
+    asked = [d for d in DAYS if all(d.isoformat() in files[k] for k in KINDS)]
+    first = next((d for d in asked if all(sized(at(k, d)) for k in KINDS)), None)
     gone: list[tuple[date, Status]] = []
-    for day in DAYS:
+    for day in asked:
         if first is not None and day >= first:
             break
         for kind in KINDS:
@@ -186,15 +218,48 @@ def coin_plan(files: Mapping[str, Mapping[str, Sequence[Any]]]) -> CoinPlan:
                 gone.append((day, status))
                 break
     out = {day for day, _ in gone}
-    return CoinPlan(first, tuple(d for d in DAYS if d not in out), tuple(gone))
+    return CoinPlan(first, tuple(d for d in asked if d not in out), tuple(gone))
 
 
 def timed_items() -> list[CoinDay]:
     return [(coin, TIMED_DAY) for coin in FIRST_COINS]
 
 
+def fixed_days(plan: str) -> list[date]:
+    """The days of a fixed plan, part after part, each part from its newest day."""
+    late = {day: day.year in FLAG_YEARS for day in DAYS}
+    quarter = {day: day.month in SUBSET_MONTHS for day in DAYS}
+    parts = (
+        [day for day in DAYS if late[day] and quarter[day]],
+        [day for day in DAYS if late[day] and not quarter[day]],
+        [day for day in DAYS if not late[day] and quarter[day]],
+    )
+    chosen = parts[: FIXED_PLANS.index(plan) + 1]
+    return [day for part in chosen for day in reversed(part)]
+
+
+def fixed_order(listing: Listing, plan: str) -> list[CoinDay]:
+    """BTC before ETH on each day. A day of 2025 or 2026 never leaves the plan; an
+    older one does when it is not offered before the coin's first day."""
+    gone = {
+        coin: {day for day, _ in coin_plan(listing[coin]).not_offered}
+        for coin in FIRST_COINS
+    }
+    timed = timed_items()
+    rest = [
+        (coin, day)
+        for day in fixed_days(plan)
+        for coin in FIRST_COINS
+        if (day.year in FLAG_YEARS or day not in gone[coin])
+        and (coin, day) not in timed
+    ]
+    return [*timed, *rest]
+
+
 def order_of(listing: Listing, plan: str) -> list[CoinDay]:
     """The two timed coin-days, then BTC and ETH, then the other coins."""
+    if plan in FIXED_PLANS:
+        return fixed_order(listing, plan)
     timed = timed_items()
     coins = [*FIRST_COINS, *(coin for coin in COINS if coin not in FIRST_COINS)]
     rest = [
@@ -283,6 +348,11 @@ class Run:
     alignment_choice: str | None = None  # where the owner said so
     listing: Listing = field(default_factory=dict)
     plan: str = "all"
+    vendor_permission: str | None = None  # where it is recorded: before BLOCK_ENDS
+    raw_files: Path | None = None  # may hold the two finished days' raw files
+    download_again: str | None = None  # where the owner's yes to that is recorded
+    # What the report states of the run, kept beside each coin-day's timing.
+    facts: Mapping[str, Any] = field(default_factory=dict)
     # The coin-day during which a plan over the limit already ends the run.
     watched: CoinDay | None = None
     noted: float | None = None
@@ -606,32 +676,101 @@ def compute(
     return first
 
 
+def kept_files(run: Run, item: CoinDay) -> dict[str, dict[str, Any]] | None:
+    """The raw files of a finished coin-day, when both are still there and are, by
+    their hash, the ones the first run wrote down in the manifest."""
+    (coin, day), manifest = item, run.root / "manifest" / f"{item[0]}.jsonl"
+    if run.raw_files is None or not manifest.is_file():
+        return None
+    noted: dict[str, str] = {}
+    for line in manifest.read_text("utf-8").splitlines():
+        entry = json.loads(line)
+        if entry.get("stage") == 1 and entry["day"] == day.isoformat():
+            noted.setdefault(entry["kind"], entry["sha256"])
+    found = {}
+    for kind in KINDS:
+        path = run.raw_files / file_name(kind, coin, day)
+        if not path.is_file() or digests(path)[0] != noted.get(kind):
+            return None
+        found[kind] = {
+            "file": path.name,
+            "bytes": path.stat().st_size,
+            "sha256": noted[kind],
+            "download_seconds": 0.0,
+        }
+    return found
+
+
+def check_finished_days(run: Run, order: Sequence[CoinDay]) -> None:
+    """The approved text counts 14 more coin-days to download. The two others may be
+    processed again; downloading them again needs the owner's own yes."""
+    if run.plan not in FIXED_PLANS or run.download_again:
+        return
+    gone = [
+        run.name(item)
+        for item in order[: len(FIRST_COINS)]
+        if not run.done(item) and kept_files(run, item) is None
+    ]
+    if gone:
+        raise ReadOnlyError(
+            f"RAW_FILES_GONE: {', '.join(gone)}: no raw files with the hashes of the"
+            " first run in --raw-files (a run deletes them after each coin-day)."
+            " Nothing was asked of the vendor. Downloading them again needs"
+            " --download-again with the #516 comment that holds the owner's yes"
+        )
+
+
+def check_dates(run: Run, order: Sequence[CoinDay]) -> None:
+    """Before any request, and again before each coin-day."""
+    now = run.vendor.now()
+    if now < BLOCK_ENDS and not run.vendor_permission:
+        raise ReadOnlyError(
+            f"TOO_EARLY: no request before {BLOCK_ENDS:%Y-%m-%d %H:%M} UTC without"
+            " --vendor-permission, the #516 comment that records the vendor's"
+            " written permission"
+        )
+    if run.plan in FIXED_PLANS and now >= FIRST_16_CLOSED:
+        days = fixed_days(FIRST_16)
+        if any(day in days and not run.done((coin, day)) for coin, day in order):
+            raise ReadOnlyError(
+                "LAST_DATE_PASSED: the first 16 coin-days were not complete by the end"
+                " of 2027-03-01 UTC. Nothing more is downloaded, and no count is"
+                " opened. This date is for the first 16 only: an extension after them"
+                " may go on until the owner decides on 2027-03-15"
+            )
+
+
 def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
     """Download both files, process, write, delete. Nothing is kept of a coin-day
-    that did not finish."""
+    that did not finish. Raw files that were kept are read where they are."""
     coin, day = item
     tmp = run.root / "tmp" / "stage1"
     shutil.rmtree(tmp, ignore_errors=True)  # an unfinished coin-day's raw files
     tmp.mkdir(parents=True)
     needed = sum(run.listing[coin][k][day.isoformat()][1] or 0 for k in KINDS)
+    fixed = run.plan in FIXED_PLANS
+    kept = kept_files(run, item) if fixed and item in timed_items() else None
+    if kept:
+        run.say(f"{run.name(item)}: raw files kept and as first noted: no download")
     try:
         check_space(run.root, FLOOR_BYTES + needed)
-        entries: dict[str, dict[str, Any]] = {}
+        entries: dict[str, dict[str, Any]] = dict(kept or {})
         try:
-            for kind in KINDS:
+            for kind in () if kept else KINDS:
                 entries[kind] = fetch(run.vendor, tmp, kind, coin, day)
         except NotOffered as exc:
-            write_whole(
-                run.path(item, "timing"),
-                (json.dumps({"missing": exc.status}) + "\n").encode(),
-            )
+            if fixed and exc.status in (401, 403):  # no access is not "no file"
+                raise
+            missing = {"missing": exc.status, "finished_utc": now_utc(run)}
+            write_whole(run.path(item, "timing"), (json.dumps(missing) + "\n").encode())
             return
-        except NoAnswer:
+        except (NoAnswer, Blocked):
             raise
         except ReadOnlyError as exc:
             raise StageStop("1 files", run.name(item), str(exc)) from None
         run.check_stop()
-        files = {kind: tmp / entry["file"] for kind, entry in entries.items()}
+        source = run.raw_files if kept and run.raw_files else tmp
+        files = {kind: source / entry["file"] for kind, entry in entries.items()}
         fetched = {
             "download_seconds": round(
                 sum(e["download_seconds"] for e in entries.values()), 2
@@ -656,6 +795,10 @@ def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
             "process_peak_memory_bytes": peak_memory(),
             "mids_sha256": hashlib.sha256(mids).hexdigest(),
             "counts_sha256": hashlib.sha256(counts).hexdigest(),
+            "finished_utc": now_utc(run),
+            "raw_files": "kept, not downloaded again" if kept else "downloaded",
+            "accepted_by_hand": run.name(item) in run.accepted,
+            "run": dict(run.facts),
         }
         write_whole(
             run.path(item, "timing"),
@@ -669,12 +812,18 @@ def coin_day(run: Run, item: CoinDay, passes: int = 1) -> None:
         raise ReadOnlyError("TEMP_NOT_DELETED: a raw file is still in the tmp folder")
 
 
+def now_utc(run: Run) -> str:
+    return run.vendor.now().astimezone(UTC).isoformat(timespec="seconds")
+
+
 def patient(run: Run, work: Callable[[], None]) -> None:
-    """Hours without the network do not end a run of days."""
+    """Hours without the network do not end a run of days. A rate limit does."""
     for attempt in range(OUTAGE_TRIES + 1):
         try:
             return work()
         except NoAnswer as exc:
+            if exc.status == 429:
+                raise Blocked("the last file", None) from None
             if attempt == OUTAGE_TRIES:
                 raise
             run.say(f"no answer from the vendor ({exc.status}); trying again in 10 min")
@@ -697,26 +846,56 @@ class Choice:
 
 
 def load_listing(run: Run) -> Listing:
+    """Asked once for each file of the plan; a longer plan asks for its new days."""
     path = run.folder / "sizes.json"
-    if not path.is_file():
-        run.say("reading the size of every file (headers only)")
-        write_json(path, {"files": read_sizes(run.vendor, run.say)})
-    found: Listing = json.loads(path.read_text("utf-8"))["files"]
-    return found
+    known: dict[str, Any] = {}
+    if path.is_file():
+        known = json.loads(path.read_text("utf-8"))["files"]
+    if run.plan in FIXED_PLANS:
+        days = {coin: sorted(fixed_days(run.plan)) for coin in FIRST_COINS}
+    else:
+        days = {coin: list(DAYS) for coin in COINS}
+    new = {
+        coin: [day for day in chosen if day.isoformat() not in known[coin][BOOK]]
+        if coin in known
+        else chosen
+        for coin, chosen in days.items()
+    }
+    if new := {coin: chosen for coin, chosen in new.items() if chosen}:
+        run.say("reading the size of every file of the plan (headers only)")
+        for coin, kinds in read_sizes(run.vendor, run.say, new).items():
+            for kind, files in kinds.items():
+                known.setdefault(coin, {}).setdefault(kind, {}).update(files)
+        write_json(path, {"files": known})
+    return known
 
 
 def run_stage1(
     run: Run, choice: Choice, recheck: Callable[[], None] = lambda: None
 ) -> dict[str, Any] | None:
-    """The report, or None when the projection sends it back to the owner."""
+    """The report, or None when the projection sends it back to the owner. A fixed
+    plan gives no report: only how many coin-days are done and which are missing."""
+    run.plan = choice.plan
+    run.facts = {
+        "run_approval": choice.run_approval,
+        "owner_choice": choice.owner_choice,
+        "vendor_permission": run.vendor_permission,
+        "download_again": run.download_again,
+    }
+    if run.plan in FIXED_PLANS:
+        wanted = [(coin, day) for day in fixed_days(run.plan) for coin in FIRST_COINS]
+        check_dates(run, wanted)
+        check_finished_days(run, timed_items())
+    else:
+        check_dates(run, [])
     run.listing = load_listing(run)
     order = order_of(run.listing, choice.plan)
-    run.plan = choice.plan
     check_alignment(run, order)
     run.watched = None if choice.owner_choice else order[0]
     for item in order[: len(FIRST_COINS)]:
         if not run.done(item):
             recheck()
+            check_dates(run, order)
             passes = 2 if item[0] == FIRST_COINS[0] else 1
             run.say(f"{run.name(item)}: timing this coin-day")
             try:
@@ -751,6 +930,7 @@ def run_stage1(
     for item in left:
         run.check_stop()
         recheck()
+        check_dates(run, order)
         before = run.vendor.clock()
         patient(run, lambda item=item: coin_day(run, item))  # type: ignore[misc]
         finished += 1
@@ -762,12 +942,17 @@ def run_stage1(
             f"{run.name(item)}: done in {clock_text(run.vendor.clock() - before)}; "
             f"{len(left) - finished} left, about {days:.1f} days"
         )
+    if choice.plan in FIXED_PLANS:
+        return {
+            "coin_days": len(order),
+            "missing": [i for i in order if "missing" in run.read(i, "timing")],
+        }
     return build_report(
         [
             (coin, day, run.read((coin, day), "timing"), load_counts(run, (coin, day)))
             for coin, day in order
         ],
-        {coin: coin_plan(run.listing[coin]) for coin in COINS},
+        {coin: coin_plan(run.listing[coin]) for coin in COINS if coin in run.listing},
         projection,
         {
             "report": REPORT,
@@ -820,10 +1005,34 @@ def add_command(commands: Any) -> None:
     command.add_argument(
         "--run-approval", help="address of the #516 comment with the owner's yes"
     )
-    command.add_argument("--plan", choices=PLANS, default="all")
+    command.add_argument(
+        "--plan",
+        choices=PLANS,
+        default=FIRST_16,
+        help=f"{FIRST_16}: BTC and ETH on four days a year of 2025 and 2026. Every other"
+        " plan needs --owner-choice",
+    )
     command.add_argument(
         "--owner-choice",
-        help="address of the #516 comment with the owner's choice after the 10-day stop",
+        help="address of the #516 comment with the owner's choice after the 10-day"
+        f" stop, or with the owner's yes to a plan other than {FIRST_16}",
+    )
+    command.add_argument(
+        "--vendor-permission",
+        help="address of the #516 comment that records the vendor's written permission:"
+        f" only for a start before {BLOCK_ENDS:%Y-%m-%d %H:%M} UTC",
+    )
+    command.add_argument(
+        "--raw-files",
+        type=Path,
+        help="a folder that may still hold the raw files of the two finished days"
+        " (BTC and ETH, 2026-10-01). They are only read, and only used when their"
+        " hashes are the ones the first run wrote down",
+    )
+    command.add_argument(
+        "--download-again",
+        help="address of the #516 comment with the owner's yes to downloading those"
+        " two days again, because their raw files are gone",
     )
     command.add_argument(
         "--accept-day",
@@ -933,9 +1142,9 @@ def show_progress(root: Path, commit: str, plan: str) -> None:
 
 
 def run_command(args: Any, vendor: Vendor | None = None) -> int:
-    """Exit 0: complete, the report is written; 1: over 10 days, back to the owner;
+    """Exit 0: complete (the report is written, or for a fixed plan nothing is shown); 1: over 10 days, back to the owner;
     2: refused, or an automatic stop; 3: stopped on request; 4: paused, only the exact
-    match of a timed coin-day is low."""
+    match of a timed coin-day is low; 5: the vendor's rate limit asks for a long wait."""
     outcome = 0
 
     def say(text: str) -> None:
@@ -977,7 +1186,7 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
             return
         root = folder()
         approval = check_comment(args.run_approval, "--run-approval", "with the yes")
-        if args.owner_choice or args.plan != "all":
+        if args.owner_choice or args.plan != FIRST_16:
             check_comment(args.owner_choice, "--owner-choice", "with the choice")
         for day in (*args.accept_day, *args.continue_alignment):
             if not re.fullmatch(r"[A-Z]+-\d{4}-\d{2}-\d{2}", day):
@@ -988,6 +1197,12 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
             check_comment(
                 args.alignment_choice, "--alignment-choice", "with the choice"
             )
+        for given, name in (
+            (args.vendor_permission, "--vendor-permission"),
+            (args.download_again, "--download-again"),
+        ):
+            if given:
+                check_comment(given, name, "that records it")
         run = Run(
             root,
             args.commit,
@@ -996,6 +1211,9 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
             frozenset(args.accept_day),
             frozenset(args.continue_alignment),
             args.alignment_choice,
+            vendor_permission=args.vendor_permission,
+            raw_files=args.raw_files,
+            download_again=args.download_again,
         )
         with only_one(root / "stage1.lock"):
             run.stop_file.unlink(missing_ok=True)
@@ -1013,13 +1231,26 @@ def run_command(args: Any, vendor: Vendor | None = None) -> int:
                 say("paused: back to the owner. Both raw files are deleted")
                 outcome = 4
                 return
+            except Blocked as exc:
+                say(f"{exc}. The run has ended and asks nothing more")
+                say("finished coin-days stay. The same command goes on from here then")
+                outcome = 5
+                return
         if report is None:
             say("STOP: over 10 days. Back to the owner; no count is shown")
             outcome = 1
+            return
+        if args.plan in FIXED_PLANS:
+            missing = ", ".join(run.name(item) for item in report["missing"])
+            say(
+                f"complete: {report['coin_days']} coin-days; not offered by the vendor:"
+                f" {missing or 'none'}. No count is shown: l2-pilot-read makes the one"
+                " read, with its own yes from the owner"
+            )
             return
         _, text = write_pair(args.out, REPORT, report, to_markdown)
         print(text)
         print(f"wrote {REPORT}.json and {REPORT}.md in the output folder")
 
-    code = guarded_plain(work, (args.data, args.out, args.checkout))
+    code = guarded_plain(work, (args.data, args.out, args.checkout, args.raw_files))
     return outcome if code == 0 else code

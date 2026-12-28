@@ -38,8 +38,9 @@ import zlib
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +127,7 @@ EMPTY_BYTES = 100  # a file with no data is an empty gzip of about 20 bytes
 MAX_LISTED = 40  # files named in the markdown; the json has all
 UNANSWERED_IN_A_ROW = 5  # then the vendor is down, not a file missing
 PAUSE = 0.25  # seconds between requests
+LONGEST_WAIT = 600.0  # seconds; a vendor that asks for more is asked nothing more
 
 
 def file_name(kind: str, coin: str, day: date) -> str:
@@ -167,6 +169,32 @@ class NoAnswer(ReadOnlyError):
         self.status = status
 
 
+class Blocked(ReadOnlyError):
+    """The vendor's rate limit asks for a long wait. It is respected: no more requests."""
+
+    def __init__(self, name: str, until: datetime | None) -> None:
+        when = (
+            f"until {until:%Y-%m-%d %H:%M} UTC"
+            if until
+            else "and gives no date: ask again on another day"
+        )
+        super().__init__(f"BLOCKED on {name}: HTTP 429, the vendor asks to wait {when}")
+        self.until = until
+
+
+def wait_asked(response: httpx.Response, now: datetime) -> float | None:
+    """The seconds of a Retry-After header, which may also be a date."""
+    text = response.headers.get("retry-after", "").strip()
+    if text.isdigit():
+        return float(text)
+    try:
+        when = parsedate_to_datetime(text)
+    except ValueError:
+        return None
+    when = when if when.tzinfo else when.replace(tzinfo=UTC)
+    return max((when - now).total_seconds(), 0.0)
+
+
 class NotOffered(ReadOnlyError):
     def __init__(self, name: str, status: int) -> None:
         super().__init__(f"NOT_OFFERED: {name}: HTTP {status}")
@@ -180,6 +208,7 @@ class Vendor:
     transport: httpx.BaseTransport | None = None
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     def _tries(self, once: Callable[[], httpx.Response], name: str) -> httpx.Response:
         failures = throttled = 0
@@ -190,11 +219,15 @@ class Vendor:
                 with _quiet_http():
                     response = once()
                 problem = response.status_code
-                if response.status_code == 429 and throttled < MAX_THROTTLED:
-                    throttled += 1
-                    later = response.headers.get("retry-after", "")
-                    self.sleep(min(float(later) if later.isdigit() else 60.0, 600.0))
-                    continue
+                if response.status_code == 429:
+                    now = self.now()
+                    wait = wait_asked(response, now)
+                    if wait is not None and wait > LONGEST_WAIT:
+                        raise Blocked(name, now + timedelta(seconds=wait))
+                    if throttled < MAX_THROTTLED:
+                        throttled += 1
+                        self.sleep(60.0 if wait is None else wait)
+                        continue
                 if response.status_code < 500 and response.status_code != 429:
                     return response
             except httpx.HTTPError as exc:
@@ -263,18 +296,23 @@ Listing = Mapping[str, Mapping[str, Mapping[str, Sequence[Any]]]]
 
 
 def read_sizes(
-    vendor: Vendor, say: Callable[[str], None] = lambda _: None
+    vendor: Vendor,
+    say: Callable[[str], None] = lambda _: None,
+    wanted: Mapping[str, Sequence[date]] | None = None,
 ) -> dict[str, dict[str, dict[str, list[Any]]]]:
-    """The status and size of every file, as the vendor's headers give them."""
+    """The status and size of every file, as the vendor's headers give them; or of the
+    ``wanted`` days alone, where a rate limit that lasts ends the reading."""
     found: dict[str, dict[str, dict[str, list[Any]]]] = {}
     unanswered = 0
-    for coin in COINS:
+    for coin, days in (wanted or dict.fromkeys(COINS, DAYS)).items():
         found[coin] = {}
         for kind in KINDS:
             files = found[coin][kind] = {}
-            for day in DAYS:
+            for day in days:
                 name = file_name(kind, coin, day)
                 status, size = vendor.size(file_url(kind, coin, day), name)
+                if wanted is not None and status == 429:
+                    raise Blocked(name, None)
                 answered = isinstance(status, int) and status != 429 and status < 500
                 unanswered = 0 if answered else unanswered + 1
                 if unanswered == UNANSWERED_IN_A_ROW:

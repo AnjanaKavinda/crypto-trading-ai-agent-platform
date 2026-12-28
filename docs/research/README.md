@@ -2685,7 +2685,7 @@ The corrected report replaces the first one (issuecomment-8029880979). Results o
 
 ## Free L2 pilot, stage 1 (`l2-free-pilot-v1`, Lane R)
 
-Built from fixed texts, each pinned by hash in `l2_pilot1.py`: [the approved text](data/l2-free-pilot-v1-prereg.md), clarifications [1](data/l2-free-pilot-v1-clarification-1.md), [2](data/l2-free-pilot-v1-clarification-2.md) and [3](data/l2-free-pilot-v1-clarification-3.md). Changes [1](data/l2-free-pilot-v1-change-1.md) ([approval](data/l2-free-pilot-v1-change-1-approval.md)) and [2](data/l2-free-pilot-v1-change-2.md) ([approval](data/l2-free-pilot-v1-change-2-approval.md)) to its checks are pinned too. Counts and labels about measurement only: no price move, ranking, verdict or ledger row. **The run needs its own yes from the owner** (`--run-approval`).
+Built from fixed texts, each pinned by hash in `l2_pilot1.py`: [the approved text](data/l2-free-pilot-v1-prereg.md), clarifications [1](data/l2-free-pilot-v1-clarification-1.md), [2](data/l2-free-pilot-v1-clarification-2.md) and [3](data/l2-free-pilot-v1-clarification-3.md). Changes [1](data/l2-free-pilot-v1-change-1.md) ([approval](data/l2-free-pilot-v1-change-1-approval.md)) and [2](data/l2-free-pilot-v1-change-2.md) ([approval](data/l2-free-pilot-v1-change-2-approval.md)) to its checks are pinned too, and so are change [3](data/l2-free-pilot-v1-change-3.md) ([approval](data/l2-free-pilot-v1-change-3-approval.md)) and [2025 and 2026 first](data/l2-free-pilot-v1-2025-2026-first.md) ([approval](data/l2-free-pilot-v1-2025-2026-first-approval.md)). Counts and labels about measurement only: no price move, ranking, verdict or ledger row. **The run needs its own yes from the owner** (`--run-approval`).
 
 **Its own checkout.** The shared `.venv` is an editable install: Python imports the package from the *normal* checkout, even when the command is started in another folder. `PYTHONPATH` puts the run's own checkout first, and the run refuses if any part of the package came from elsewhere, if the checkout is not at `--commit`, or if a file in it was changed. This is checked again before every coin-day.
 
@@ -2700,17 +2700,23 @@ git worktree add --detach $run $commit
 $env:PYTHONPATH = "$run\apps\api\src"
 .venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --self-check --checkout $run --commit $commit
 
-# start, and also continue after a stop, a sleep or a power cut
+# start, and also continue after a stop, a sleep, a power cut or a block
 $env:PYTHONPATH = "$run\apps\api\src"
 .venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 `
-  --checkout $run --commit $commit --env-file .env --run-approval <address of the yes>
+  --checkout $run --commit $commit --env-file .env --plan 16-days `
+  --run-approval <address of the yes> --download-again <address of the yes to that>
 
 # how far it is, and ask it to stop: from a second window
 .venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --progress --commit $commit
 .venv\Scripts\python -m trading_platform_api.research l2-pilot-stage1 --stop
 ```
 
-- **Order:** BTCUSDT 2026-10-01 twice (the files must be the same), ETHUSDT 2026-10-01, then only the timings and the projection. Over 10 days it stops (exit 1). To go on after the owner's choice, add `--owner-choice <address>`, and `--plan quarterly` for January, April, July and October only.
+- **Order:** BTCUSDT 2026-10-01 twice (the files must be the same), ETHUSDT 2026-10-01, then only the timings and the projection. Over 10 days it stops (exit 1); to go on after the owner's choice, add `--owner-choice <address>`.
+- **Plans.** `16-days`, the default: BTC and ETH on the first of January, April, July and October of 2025 and 2026, newest day first, BTC before ETH. `48-days` adds the other 32 monthly days of these two years, `88-days` then the older quarterly days. Every plan but the first needs `--owner-choice`. On the same commit a longer plan repeats nothing. Sizes are asked for the plan's own days only. (`all` and `quarterly` are the earlier plans of all seven coins.)
+- **No count at the end.** A fixed plan only says "complete" and names any day the vendor does not offer. `l2-pilot-read` below makes the one read.
+- **The two finished days** (BTC and ETH, 2026-10-01). A run deletes raw files after each coin-day. If they were kept elsewhere, `--raw-files <folder>` uses them, when their hashes are the ones in the manifest. If not, the run refuses before any request, unless `--download-again <address>` names the owner's yes to downloading these two again.
+- **The vendor's block, exit 5.** At a 429 with a wait of over 10 minutes, or one that lasts without a date, the run ends at once, names the date and asks nothing more. Finished days stay; start the same command on that date.
+- **Dates.** No request before 2027-01-15 09:55 UTC, unless `--vendor-permission <address>` names the recorded written permission. From 2027-03-02 UTC nothing is downloaded while one of the first 16 is not done. That date is for the first 16 only: an extension may go on until the owner decides on 2027-03-15.
 - **Far too slow?** During the first pass of the first day it stops with exit 1 as soon as the time already spent, by itself, puts the whole plan over 10 days; or, from 5% of the file on, when its pace means more than 20 days.
 - **`--progress`** shows how many coin-days are done and, for a running one, how much of the book file is read and the time so far. Timings only.
 - **Until every coin-day is done** it prints progress only. Do not open the folder `stage1` in the data folder: the counts and the saved mids are there.
@@ -2719,7 +2725,26 @@ $env:PYTHONPATH = "$run\apps\api\src"
 - **The two timed days** are also checked for sizes, by a simple second reader (stop check 10: "pass", or the first failing file, row and field), and by check 3 as changed: good seconds and W at least 95%, M at least 90%, F at 100 ms at most 5%, and at least 50,000 used orders and 10% of all orders. BTCUSDT 2026-10-01 must also give the diagnostic's figures again.
 - **Paused, exit 4: "price alignment unresolved".** Only M is low on a timed day. The run measures the match at 15 shifts, prints it, deletes the raw files and ends. The same command says the same again and downloads nothing. If the owner chooses to go on, add `--continue-alignment COIN-2026-10-01 --alignment-choice <address of the choice>`. It is refused if the match is highest beyond 20 ms from no shift or the other side's share is 5% or more, and it holds for this commit, that day and the same files only. `--accept-day` does not cover it.
 - **Automatic stops** (clarification 2, section 7) end the run with exit 2 and name the check, the coin-day and its value. After a person has looked at a day that is honestly bad (checks 4 and 5): `--accept-day COIN-YYYY-MM-DD`.
-- **Exit 0:** complete, the report is in `research-output/l2-free-pilot-v1`. **1:** back to the owner. **2:** refused or an automatic stop. **3:** stopped on request.
+- **Exit 0:** complete. **1:** back to the owner. **2:** refused or an automatic stop. **3:** stopped on request. **4:** paused, above. **5:** the vendor's block.
+
+### The one read (`l2-pilot-read`)
+
+It reads the 16 finished coin-days once. **The read needs its own yes from the owner** (`--read-approval`).
+
+```powershell
+$env:PYTHONPATH = "$run\apps\api\src"
+# on synthetic data only: opens nothing real
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-read --self-check --checkout $run --commit $commit
+# the read, once
+.venv\Scripts\python -m trading_platform_api.research l2-pilot-read --checkout $run --commit $commit `
+  --env-file .env --read-approval <address of the yes to the read>
+```
+
+- **Read-only.** It writes, locks and renames nothing in the run's checkout or output. It copies counts, timings and the size list to `research-output/l2-free-pilot-v1`, checks each count file against the hash the run wrote, and works on the copies. The saved mids are never opened.
+- **Once.** Not complete: it refuses, and the read is not used up. Otherwise a mark goes into `.l2-free-pilot-v1-reads` in the user's home folder before the first count is opened, and the read never starts again, also after a crash. **Never delete that folder.**
+- **Result,** from detector B on BTC and ETH in 2025 and 2026. *Closed:* a coin-year with enough orders and events is not `RELIABLE`; this wins over Thin. *Thin:* a coin-year has under 1,000 used orders or under 100 events; it gets no label. *Open:* all four are `RELIABLE`. *Insufficient evidence:* one of the 16 is not offered, or they were not complete by the end of 2027-03-01 UTC; no count is opened then. Flags are shown beside the result.
+- **After Thin only:** when the `48-days` plan is complete on the same commit, `--second <sha256 of the first report's json>` makes the second and final read. A coin-year that is still thin makes it Insufficient evidence.
+- **Not built:** the read of days added after Open. It belongs to the text of stage 2.
 
 ## Free L2 pilot, trade-check diagnostic (`l2-free-pilot-v1`, finished)
 
