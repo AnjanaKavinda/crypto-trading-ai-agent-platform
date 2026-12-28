@@ -2740,6 +2740,29 @@ One method for every signal of one library, on the seven design coins, 2020-07 t
 - **Data:** read only. Each file is checked against its hash of the rows before 2025. A coin counts for a signal from when its files have begun and every input is warm; the report has the table.
 - **Beside another run:** one core, below-normal priority, about 600 MB at most. On the PC: part 1 took 12 minutes, the whole library about 40 to 60 minutes (estimate; 28 minutes on synthetic data of full size on the build machine). The breakdown table of the whole library is about 25 MB.
 
+## Broad signal study: the sealed read (`broad-sealed`, Lane R)
+
+One read of a frozen candidate on 2025-01-01 to 2026-11-30, all 13 coins. Two candidates: `book-l-4h` ([the choice](data/broad-signal-sealed-choice.md)) and `m6-4h-buys` ([section 4](data/broad-signal-confirmation-study-v1.md), [approval](data/broad-signal-sealed-m6-approval.md)). **The read of `BOOK L` has no approval yet: the program refuses it until a pull request puts the address of the owner's yes into `broad_sealed.CANDIDATES`.** Paper research only; no order path.
+
+```powershell
+# 1. Which rows are held. Names, dates, rows, gaps and hashes; no price, no result.
+.venv\Scripts\python -m trading_platform_api.research broad-sealed --stage files --data <the if1-study data folder>
+# 2. The freeze record. Opens no candle. Post its sha256 on #516.
+.venv\Scripts\python -m trading_platform_api.research broad-sealed --stage freeze `
+  --candidate m6-4h-buys --approval <address of the owner's yes> `
+  --files-sha256 <of broad-sealed-files.json> --rules-sha256 <of the stored minimums>
+# 3. The read, once.
+.venv\Scripts\python -m trading_platform_api.research broad-sealed --stage read --data <the if1-study data folder> `
+  --candidate m6-4h-buys --approval <the same address> `
+  --files-sha256 <the same> --rules-sha256 <the same> --freeze-sha256 <as posted>
+```
+
+- **Freeze and read run on the same code commit.** The read is refused if the code, a text, a file check, the minimums or the ledger differs from the freeze record.
+- **Once:** `.broad-signal-sealed-reads` in the user's home folder keeps what was read, so another output folder or checkout does not open a second read. Do not delete it. A run that broke off before its result may be run again with the same freeze record. The ledger row that follows the read must name the candidate as the command does (`m6-4h-buys`, `book-l-4h`); from then on the ledger refuses it too.
+- **Rows opened:** 2024-12-01 to 2026-11-30, the first month to warm up only. `BOOK L` needs 10 days and 4 hours of it, M6 needs 9 days.
+- **Output,** in `research-output/broad-signal-sealed`: the freeze record, and `<candidate>-result.md` and `.json`. For the book only its own figures, never a member's. How the texts were read is listed in `broad_sealed.READINGS` and printed in the report.
+- **The screen is unchanged:** it still refuses every row from 2025 on and every check coin (`broad_data.SCREEN`).
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.

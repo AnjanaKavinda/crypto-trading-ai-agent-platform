@@ -6,7 +6,8 @@ seven coins, and handed out as exact ``Decimal`` candles one at a time.
 **Guards.** Files are opened only after the library file is approved and pinned
 (``broad_library.require``); a check coin is refused; and only the bytes before
 2025-01-01 are read, checked against the hash of the file check. ``Tape`` itself
-refuses a row from 2025 on, so no other way in exists either.
+refuses a row from 2025 on, so no other way in exists either. The one exception is
+the sealed read (``broad_sealed``), which brings its own ``Limits``.
 """
 
 from __future__ import annotations
@@ -21,10 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from trading_platform_api.research.broad_files import (
-    CHECK_COINS,
     DESIGN_COINS,
     SCREEN_END,
     STUDY,
+    ms,
     stamp,
     too_few,
 )
@@ -42,6 +43,19 @@ STEP = {
 }
 QUARTER = STEP["15m"]
 PRICE_DIGITS, VOLUME_DIGITS = 8, 6
+SCREEN_START = ms("2020-07-01")  # the first entry of the screen
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Which coins a market may hold, and the times of its entries and rows."""
+
+    coins: tuple[str, ...]
+    start: int  # no entry before it
+    end: int  # no row from here on
+
+
+SCREEN = Limits(DESIGN_COINS, SCREEN_START, SCREEN_END)
 TAKER, SPOT = "taker-buy volume", "spot candles"
 NO_LOW = 2**62  # a missing candle: never the lowest low, never the highest high
 
@@ -68,13 +82,18 @@ def _whole(text: str, digits: int) -> int:
     return number
 
 
+def _outside(limits: Limits) -> str:
+    return "FROM_2025" if limits.end == SCREEN_END else "AFTER_THE_WINDOW"
+
+
 class Tape:
     """One coin's candles of one length, without holes in the index: a missing
     candle is a place that ``held`` says is empty."""
 
-    def __init__(self, coin: str, timeframe: str) -> None:
-        if coin in CHECK_COINS or coin not in DESIGN_COINS:
-            raise ReadOnlyError(f"CHECK_COIN: {coin} is not one of the design coins")
+    def __init__(self, coin: str, timeframe: str, limits: Limits = SCREEN) -> None:
+        if coin not in limits.coins:
+            raise ReadOnlyError(f"CHECK_COIN: {coin} is not a coin of this read")
+        self.limits = limits
         self.coin, self.timeframe, self.step = coin, timeframe, STEP[timeframe]
         self.first = -1
         self.open, self.high = array("q"), array("q")
@@ -86,10 +105,8 @@ class Tape:
         return len(self.open)
 
     def add(self, at: int, values: tuple[int, int, int, int, int, int]) -> None:
-        if at >= SCREEN_END:
-            raise ReadOnlyError(
-                f"FROM_2025: {self.coin} {stamp(at)} belongs to the unseen window"
-            )
+        if at >= self.limits.end:
+            raise ReadOnlyError(f"{_outside(self.limits)}: {self.coin} {stamp(at)}")
         if at % self.step or (self.first >= 0 and at < self.time(len(self))):
             raise ReadOnlyError(f"BAD_ORDER: {self.coin} {stamp(at)}")
         if self.first < 0:
@@ -143,7 +160,7 @@ class Tape:
 
 def built_from_hours(hours: Tape, timeframe: str) -> Tape:
     """4h and 1D candles. One that lacks an hour is left out, never patched."""
-    tape = Tape(hours.coin, timeframe)
+    tape = Tape(hours.coin, timeframe, hours.limits)
     size = tape.step // HOUR_MS
     at = hours.first + (-hours.first) % tape.step
     while at + tape.step <= hours.time(len(hours)):
@@ -182,6 +199,7 @@ class Market:
     # Data beyond the candles and funding: TAKER, SPOT. Otherwise why it is missing.
     has: frozenset[str] = frozenset()
     missing: Mapping[str, str] = field(default_factory=dict)
+    limits: Limits = SCREEN
 
     def tape(self, coin: str, timeframe: str) -> Tape:
         return self.coins[coin].tapes[timeframe]
@@ -202,9 +220,10 @@ def coin_data(
     hours: Iterable[list[str]],
     funding: Iterable[tuple[int, Decimal]],
     extra: Extra | None = None,
+    limits: Limits = SCREEN,
 ) -> CoinData:
     """From rows as they stand in the files."""
-    tapes = {"15m": Tape(coin, "15m"), "1h": Tape(coin, "1h")}
+    tapes = {name: Tape(coin, name, limits) for name in ("15m", "1h")}
     for tape, rows in ((tapes["15m"], quarters), (tapes["1h"], hours)):
         for row in rows:
             opened, high, low, close = (_whole(text, PRICE_DIGITS) for text in row[1:5])
@@ -224,8 +243,8 @@ def coin_data(
         for timeframe in ("4h", "1d"):
             tapes[timeframe].spot = built_from_hours(extra.spot, timeframe)
     settled = tuple(funding)
-    if any(at >= SCREEN_END for at, _ in settled):
-        raise ReadOnlyError(f"FROM_2025: {coin} funding belongs to the unseen window")
+    if any(at >= limits.end for at, _ in settled):
+        raise ReadOnlyError(f"{_outside(limits)}: {coin} funding")
     if any(a[0] >= b[0] for a, b in zip(settled, settled[1:], strict=False)):
         raise ReadOnlyError(f"BAD_ORDER: {coin} funding")
     return CoinData(tapes, settled)

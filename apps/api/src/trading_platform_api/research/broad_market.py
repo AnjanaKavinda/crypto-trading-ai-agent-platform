@@ -24,7 +24,6 @@ from trading_platform_api.research.broad_times import year
 from trading_platform_api.research.broad_trades import (
     ENTRY_DELAY,
     HALF,
-    SCREEN_START,
     Tools,
     Trade,
     counts_from,
@@ -110,7 +109,7 @@ def _hourly(market: Market, coin: str) -> dict[int, Decimal]:
     count: dict[int, int] = defaultdict(int)
     for index in range(len(tape)):
         at = tape.time(index)
-        if at >= SCREEN_START and tape.held(index):
+        if at >= market.limits.start and tape.held(index):
             total[year(at)] += D(tape.close[index]) / tape.open[index] - 1
             count[year(at)] += 1
     return {y: value / count[y] for y, value in total.items()}

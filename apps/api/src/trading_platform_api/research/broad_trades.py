@@ -22,7 +22,6 @@ from trading_platform_api.research.broad_data import (
     Market,
     Tape,
 )
-from trading_platform_api.research.broad_files import SCREEN_END, ms
 from trading_platform_api.research.broad_library import (
     FUNDING,
     OWN,
@@ -37,7 +36,6 @@ from trading_platform_api.research.intraday_futures import MAJORS, WilderAtr
 from trading_platform_api.research.read_only_report import ReadOnlyError
 
 D = Decimal
-SCREEN_START = ms("2020-07-01")
 ENTRY_DELAY = QUARTER  # 15 minutes after the candle that gave the signal
 FEE = D("0.0005")
 SLIPPAGE_MAJORS, SLIPPAGE_OTHERS = D("0.0003"), D("0.0005")
@@ -93,15 +91,17 @@ def counts_from(market: Market, signal: Signal, timeframe: str) -> dict[str, int
     the formula is warm, and the 1h ATR of the standard stop exists."""
     found = {}
     for coin, data in market.coins.items():
-        times = [SCREEN_START - ENTRY_DELAY]
+        times = [market.limits.start - ENTRY_DELAY]
         needs = [("1h", ATR_PERIOD + 1), *signal.warm_up.items()]
         for name, count in needs:
             if name == FUNDING:
                 settled = data.funding[count - 1 : count]
-                times.append(settled[0][0] if settled else SCREEN_END)
+                times.append(settled[0][0] if settled else market.limits.end)
                 continue
             tape = data.tapes[clock(timeframe) if name == OWN else name]
-            times.append(tape.first + count * tape.step if len(tape) else SCREEN_END)
+            times.append(
+                tape.first + count * tape.step if len(tape) else market.limits.end
+            )
         found[coin] = max(times)
     return found
 
@@ -310,13 +310,13 @@ class Tools:
         self.market, self.minimums = market, minimums
         self.slots = slots(market)
         self.members = 1  # of a family book, each with an equal share of it
-        # The day's end that a trade may not pass: no row from 2025 on exists.
+        # The day's end that a trade may not pass: the market has no row after it.
         self.end = max(
             data.tapes["15m"].time(len(data.tapes["15m"]))
             for data in market.coins.values()
         )
-        if self.end > SCREEN_END:
-            raise ReadOnlyError("FROM_2025: the candles reach into the unseen window")
+        if self.end > market.limits.end:
+            raise ReadOnlyError("AFTER_THE_WINDOW: the candles pass the market's end")
         self.atr: dict[str, tuple[list[int], list[Decimal]]] = {}
         self.funding: dict[str, tuple[list[int], list[Decimal]]] = {}
         for coin, data in market.coins.items():
