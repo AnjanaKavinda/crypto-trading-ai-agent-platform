@@ -602,27 +602,35 @@ def _fall(days: Mapping[int, Decimal]) -> Decimal:
 class _Lines:
     """A csv kept packed, since it can hold a million lines."""
 
+    AT_ONCE = 5_000
+
     def __init__(self) -> None:
-        self.raw = io.BytesIO()
-        self.pack = gzip.GzipFile(fileobj=self.raw, mode="wb", mtime=0, compresslevel=6)
-        self.text = io.TextIOWrapper(self.pack, "utf-8", newline="")
-        self.table: Any = None
-        self.count = 0
-        self.closed: bytes | None = None
+        self.raw, self.count = io.BytesIO(), 0
+        self.columns: list[str] = []
+        self.waiting: list[Mapping[str, Any]] = []
 
     def add(self, line: Mapping[str, Any]) -> None:
-        if self.table is None:
-            # The hand view's own line comes first and has every column.
-            self.table = csv.DictWriter(self.text, list(line), lineterminator="\n")
-            self.table.writeheader()
-        self.table.writerow(line)
+        # The hand view's own line comes first and has every column.
+        self.columns = self.columns or list(line)
+        self.waiting.append(line)
         self.count += 1
+        if len(self.waiting) >= self.AT_ONCE:
+            self._pack()
+
+    def _pack(self) -> None:
+        text = io.StringIO(newline="")
+        table = csv.DictWriter(text, self.columns, lineterminator="\n")
+        if not self.raw.tell():
+            table.writeheader()
+        table.writerows(self.waiting)
+        self.waiting = []
+        # Packed parts one after another are one packed file.
+        self.raw.write(gzip.compress(text.getvalue().encode(), 6, mtime=0))
 
     def data(self) -> bytes:
-        if self.closed is None:
-            self.text.close()
-            self.closed = self.raw.getvalue()
-        return self.closed
+        if self.waiting or not self.raw.tell():
+            self._pack()
+        return self.raw.getvalue()
 
 
 # ---- step 4: the choosing rule ----------------------------------------------------------------------
@@ -887,6 +895,9 @@ def run(
         for one in units
     }
     unavailable = {name: lacks for name, lacks in unavailable.items() if lacks}
+    if unavailable and not market.synthetic:
+        # The choice is made over the whole pool or not at all.
+        raise ReadOnlyError(f"POOL_NOT_WHOLE: no data for {', '.join(unavailable)}")
     needed = {one.name for one in down_units(units)}
     needed |= {"T1 4h", "R2 1h", "T3 4h", *(f"{code} 4h" for code in FOUR_WAY)}
     kept: dict[str, Said] = {}
@@ -1264,6 +1275,10 @@ def run_command(args: Any) -> int:
             return
         if not args.files_sha256 or not args.rules_sha256:
             raise ReadOnlyError("NEEDS_HASHES: give --files-sha256 and --rules-sha256")
+        if not args.perp_sha256 or not args.spot_sha256:
+            raise ReadOnlyError(
+                "NEEDS_HASHES: U3 and U5 need --perp-sha256 and --spot-sha256"
+            )
         low_priority()
         started = time.monotonic()
         rules, read_on = read_rules(args.rules, args.rules_sha256)
