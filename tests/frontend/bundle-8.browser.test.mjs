@@ -132,7 +132,7 @@ test("K1: Bookmap toolbar has +, −, ◀ ▶, Reset, Auto, Log and %; + / − z
     await page.locator('[data-control="bookmap-zoom-out"]').click();
     await until(page, ([selector, value]) => Number(document.querySelector(selector).dataset.windowMs) > value, [BM, before]);
     // Keyboard: + zooms back in, ← pans (stops following live).
-    await page.locator(`${BM} canvas`).focus();
+    await page.locator(`${BM} .bm-canvas`).focus();
     const wide = Number(await data(page, "windowMs"));
     await page.keyboard.press("+");
     await until(page, ([selector, value]) => Number(document.querySelector(selector).dataset.windowMs) < value, [BM, wide]);
@@ -155,7 +155,7 @@ test("K2: wheel zooms time; Shift+wheel zooms price; dragging the price axis sca
   const { page, sockets } = await openDesk({ layout: "panels" });
   try {
     await liveBookmap(page, sockets);
-    const canvas = page.locator(`${BM} canvas`);
+    const canvas = page.locator(`${BM} .bm-canvas`);
     const box = await canvas.boundingBox();
     const windowBefore = Number(await data(page, "windowMs"));
     await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4);
@@ -200,7 +200,7 @@ test("K3: by default the price axis fits the visible trades and book with a marg
     assert.ok(first.bottom < 99.97 && first.top > 100.03, JSON.stringify(first));
     const margin = Math.max(100 * 0.0015, 10 * first.step);
     assert.ok(first.top - first.bottom <= 0.06 + 2 * margin + 4 * first.step + 1e-9, `fitted, not the old ${90 * first.step} wide default: ${JSON.stringify(first)}`);
-    const box = await page.locator(`${BM} canvas`).boundingBox();
+    const box = await page.locator(`${BM} .bm-canvas`).boundingBox();
     await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4);
     await page.keyboard.down("Control");
     await page.mouse.wheel(0, 400);
@@ -217,37 +217,75 @@ test("K3: by default the price axis fits the visible trades and book with a marg
   }
 });
 
-test("K4: in a quiet SYNTHETIC burst every bubble is at least 6 px; the min-size filter merges small prints; the size slider scales them", async () => {
+test("Bubbles (SYNTHETIC trades): area follows volume at every slider setting, Min size hides, a pointed ball is named, sharp at 1.5× scaling, the old saved size starts at 1 once", async () => {
   const { page, sockets } = await openDesk({ layout: "panels" });
   try {
-    // Quiet: 12 tiny prints (0.001–0.004 at about 100 USDT).
-    // #663 K12: the window is the 15-minute preset from connect; zoom time in to the 10 s minimum so the burst spreads.
+    // Zoom time in to the 10 s minimum so the burst spreads.
     for (let k = 0; k < 24; k += 1) await page.locator('[data-control="bookmap-zoom-in"]').click();
     const { send } = await liveBookmap(page, sockets, { trades: 12, quantity: (k) => 0.001 + (k % 4) / 1000 });
-    await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbles) >= 6, BM);
-    assert.ok(Number(await data(page, "bubbleMinPx")) >= 6, `smallest bubble ${await data(page, "bubbleMinPx")} px`);
-    // #667 M2: bubbles are capped at 5% of the plot height (≤ 40 px).
-    const limit = Number(await data(page, "bubbleLimitPx"));
-    const largest = Number(await data(page, "bubbleMaxPx"));
-    assert.ok(largest >= 8 + 0.8 * (Math.min(20, limit) - 8) - 1e-9 && largest <= limit + 1e-9, `the largest prints in the window are drawn large, up to the cap (equal sizes share a rank): ${largest} of ${limit} px`);
-    // Bigger SYNTHETIC prints (8 × 100 = 800 USDT each), one bubble apart.
-    for (let k = 0; k < 8; k += 1) {
-      send({ e: "aggTrade", p: "100.01", q: "8", T: Date.now(), m: false });
-      await new Promise((resolve) => setTimeout(resolve, 120));
+    for (let k = 0; k < 4; k += 1) {
+      send({ e: "aggTrade", p: "100.01", q: k === 3 ? "40" : "10", T: Date.now(), m: false });
+      await new Promise((resolve) => setTimeout(resolve, 400));
     }
-    await page.waitForTimeout(200);
-    const all = Number(await data(page, "bubbles"));
-    // #660 C2: in a narrow panel these sit behind the Display toggle.
+    // Stop following 2 s back, with every print still on screen: the bubbles stand still.
+    await page.waitForTimeout(2200);
+    await page.locator('[data-control="bookmap-pan-left"]').click();
     if (!(await page.locator('[data-control="bookmap-bubble-min"]').isVisible())) await page.locator('[data-control="bookmap-display"]').click();
-    await page.locator('[data-control="bookmap-bubble-min"]').selectOption("1000");
-    await until(page, ([selector, count]) => Number(document.querySelector(selector).dataset.bubbles) < count, [BM, all]);
-    assert.ok(Number(await data(page, "bubbles")) > 0, "merged prints still show");
+    const settled = () => until(page, (selector) => { const d = document.querySelector(selector).dataset; return Math.abs(Number(d.bubbleReference) - 40) < 0.5; }, BM);
+    await page.locator('[data-control="bookmap-bubble-min"]').selectOption("1000"); // the four large prints are 1,000 USDT and more
+    await settled();
+    const hidden = Number(await data(page, "bubbles"));
+    assert.ok(hidden >= 2 && hidden <= 4, `only the large prints show: ${hidden}`);
+    for (const scale of ["0.5", "1", "2"]) {
+      await page.locator('[data-control="bookmap-bubble-scale"]').fill(scale);
+      const top = await page.waitForFunction(([selector, k]) => {
+        const node = document.querySelector(selector);
+        const plot = node.querySelector("canvas").height - 72;
+        const limit = Math.min(56, plot * 0.09) * k;
+        return Math.abs(Number(node.dataset.bubbleLimitPx) - limit) < 0.06 && Math.abs(Number(node.dataset.bubbleMaxPx) - limit) < 0.6 ? limit : null;
+      }, [BM, Number(scale)]).then((handle) => handle.jsonValue());
+      const smallest = Number(await data(page, "bubbleMinPx"));
+      assert.ok(Math.abs(smallest - top / 2) < 0.6, `a quarter of the volume is half as wide at ${scale}×: ${smallest} of ${top.toFixed(1)} px`);
+    }
+    assert.equal(await page.locator('.bm-slider:has([data-control="bookmap-bubble-scale"]) output').innerText(), "2×");
     await page.locator('[data-control="bookmap-bubble-min"]').selectOption("0");
-    await page.locator('[data-control="bookmap-bubble-scale"]').fill("2");
-    // #667 M2: the slider scales them up to the cap, never past it.
-    await until(page, (selector) => Number(document.querySelector(selector).dataset.bubbleMaxPx) >= Number(document.querySelector(selector).dataset.bubbleLimitPx) - 1e-9, BM);
-    assert.ok(Number(await data(page, "bubbleMaxPx")) <= Number(await data(page, "bubbleLimitPx")) + 1e-9);
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("spot-research.bookmap.v2")).bubbleScale), 2, "remembered");
+    await until(page, ([selector, count]) => Number(document.querySelector(selector).dataset.bubbles) > count, [BM, hidden]);
+    // Point along the row of the large prints until one is named (one light row of the crosshair text; no new panel).
+    const y = await page.locator(BM).evaluate((node) => { const d = node.dataset; return ((Number(d.priceTop) - 100.01) / Number(d.priceSpan)) * (node.querySelector("canvas").height - 72); });
+    const box = await page.locator(`${BM} .bm-canvas`).boundingBox();
+    const seen = new Set();
+    for (let x = 4; x < box.width * 0.75; x += 8) {
+      await page.mouse.move(box.x + x, box.y + y);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const text = await data(page, "pointed");
+      if (text) seen.add(text);
+    }
+    assert.ok([...seen].some((text) => /^BUY 40 BTC · 4\.0K USDT · 100\.01\d* · \d\d:\d\d:\d\d UTC$/.test(text)), [...seen].join(" | "));
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("spot-research.bookmap.v2")));
+    assert.equal(saved.bubbleScale, 2, "remembered");
+    // Sharp: the bubble layer has the screen's real pixels, over exactly the heatmap's box, and lets the pointer through.
+    const cdp = await page.context().newCDPSession(page);
+    const size = page.viewportSize();
+    await cdp.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1.5, mobile: false });
+    const layer = () => page.locator(BM).evaluate((node) => {
+      const [heat, over] = node.querySelectorAll("canvas");
+      const [a, b] = [heat.getBoundingClientRect(), over.getBoundingClientRect()];
+      return { same: Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.width - b.width) + Math.abs(a.height - b.height), ratio: over.width / over.clientWidth, events: getComputedStyle(over).pointerEvents };
+    });
+    await page.locator('[data-control="bookmap-live"]').click();
+    await until(page, (selector) => { const over = document.querySelector(selector).querySelectorAll("canvas")[1]; return Math.abs(over.width / over.clientWidth - 1.5) < 0.01; }, BM);
+    const at = await layer();
+    assert.ok(at.same < 0.1, `the two layers line up (${at.same})`);
+    assert.equal(at.events, "none");
+    // A size saved for the old sizing starts at 1; the other settings stay, and a new choice is kept.
+    const reopen = () => page.evaluate(async () => {
+      const { createBookmapView } = await import("/src/bookmap-panel.mjs");
+      const { bubbleScale, contrast, ramp } = createBookmapView({ document, getState: () => null }).settings;
+      return { bubbleScale, contrast, ramp };
+    });
+    assert.equal((await reopen()).bubbleScale, 2, "the new choice is kept");
+    await page.evaluate(() => localStorage.setItem("spot-research.bookmap.v2", JSON.stringify({ bubbleScale: 1.8, contrast: 2, ramp: "heat" })));
+    assert.deepEqual(await reopen(), { bubbleScale: 1, contrast: 2, ramp: "heat" });
   } finally {
     await page.close();
   }

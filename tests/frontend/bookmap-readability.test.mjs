@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { bookBaseStep, COLUMN_CAPACITY, COLUMN_ROWS, createColumnBuffer, createTradeBuffer } from "../../apps/web/src/bookmap-data.mjs";
-import { autoPriceRange, BUBBLE_MAX_PX, BUBBLE_MIN_PX, bubbleSize, nextBubbleReference } from "../../apps/web/src/bookmap-view.mjs";
+import { autoPriceRange } from "../../apps/web/src/bookmap-view.mjs";
 import { bookmapWindow, clockChip } from "../../apps/web/src/bookmap-panel.mjs";
 import { tapeRows } from "../../apps/web/src/time-and-sales.mjs";
 
@@ -24,19 +24,6 @@ test("K12: the time window is the preset from the moment of connecting (it does 
   assert.equal(bookmapWindow({ presetMs: 120_000 }), 120_000);
 });
 
-test("K10: bubbles by trade value against a stable reference: 8–40 px, never below the percentile floor; one large print barely moves the reference", () => {
-  assert.equal(BUBBLE_MIN_PX, 8);
-  assert.equal(BUBBLE_MAX_PX, 40);
-  const size = (notional, percentile = 0) => bubbleSize({ notional, reference: 10_000, percentile });
-  assert.equal(size(0), 8);
-  assert.equal(size(10_000), 40);
-  assert.equal(size(2_500), 24, "sqrt(0.25) of the range: 8 + 0.5 × 32");
-  assert.ok(size(100, 1) >= 20, "the percentile is a floor");
-  assert.equal(bubbleSize({ notional: 1, reference: 10_000, percentile: 0, scale: 0.5 }), 8, "never below 8 px");
-  const reference = nextBubbleReference(10_000, [9_000, 10_000, 11_000, 1_000_000]);
-  assert.ok(reference < 10_000 * 1.2 + 1_000_000 * 0.1, "smoothed");
-  assert.ok(nextBubbleReference(10_000, Array.from({ length: 40 }, (_, i) => (i === 39 ? 1_000_000 : 10_000))) < 11_000, "one large print does not resize every bubble");
-});
 
 test("K11: trades sit on the receive time (the book's clock); Time & Sales keeps the exchange time; one clock chip", () => {
   const tape = createTradeBuffer(10);

@@ -312,7 +312,7 @@ test("#705 review: Book heatmap in log mode: a price-range change redraws the re
     await page.waitForFunction((s) => { const n = document.querySelector(s); return n?.dataset.scale === "log" && n.dataset.recordedProjection === `log|${n.dataset.priceTop}|${n.dataset.priceBottom}`; }, sel, { timeout: 10000 });
     const before = await current();
     // Change the price range (Shift + wheel zooms price) and pan it.
-    const box = await page.locator(`${sel} canvas`).first().boundingBox();
+    const box = await page.locator(`${sel} .bm-canvas`).first().boundingBox();
     await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
     await page.keyboard.down("Shift");
     await page.mouse.wheel(0, -400);

@@ -146,7 +146,7 @@ async function liveOn(page, sockets) {
 const rangeOf = (text) => { const [, from, to] = text.match(/Showing candles (\d+)–(\d+)/); return { from: Number(from), to: Number(to), count: Number(to) - Number(from) + 1 }; };
 const bm = (page) => page.locator(BM).evaluate((node) => ({ ...node.dataset, height: node.querySelector("canvas").height }));
 
-test("K12 + K7 + K10 + K11: from the moment of connecting the window is the preset (incremental redraws, before-connect labelled); fine rows; outlined value-sized bubbles ≥ 8 px; trades on the book's clock with one clock chip", async () => {
+test("K12 + K7 + K10 + K11: from the moment of connecting the window is the preset (incremental redraws, before-connect labelled); fine rows; volume-sized bubbles ≥ 4 px; trades on the book's clock with one clock chip", async () => {
   const { page, sockets, requests } = await openDesk({ layout: "panels" });
   try {
     await page.locator('#of-panels [data-panel="heatmap"]').waitFor();
@@ -169,8 +169,8 @@ test("K12 + K7 + K10 + K11: from the moment of connecting the window is the pres
     const last = samples.at(-1);
     const rowPx = (last.height - 72) / (Number(last.priceSpan) / Number(last.step));
     assert.ok(rowPx >= 1 && rowPx <= 6, `row ${rowPx.toFixed(1)} px (step ${last.step}, span ${last.priceSpan})`);
-    // K10: at least 8 px across, sized against a stable value reference.
-    assert.ok(Number(last.bubbleMinPx) >= 8, `smallest bubble ${last.bubbleMinPx}`);
+    // Bubbles: at least 4 px across, sized against a stable volume reference.
+    assert.ok(Number(last.bubbleMinPx) >= 4, `smallest bubble ${last.bubbleMinPx}`);
     assert.ok(Number(last.bubbleReference) > 0);
     // K11: one clock chip; the offset is called out over 1 s.
     const chip = page.locator(`${BM} .bm-clock`);
@@ -228,7 +228,7 @@ async function trade(send, n = 30, spread = 0.03) {
   }
 }
 
-test("#667 M1 + M2 + M3: Bookmap Auto grouping (2–4 px rows), p95 reference, bubbles ≤ 5% of the plot height, before-connect labelled", async () => {
+test("#667 M1 + M2 + M3: Bookmap Auto grouping (2–4 px rows), p95 heat reference, bubbles ≤ 9% of the plot height, before-connect labelled", async () => {
   const { page, sockets } = await openDesk({ layout: "panels", width: 1570 });
   try {
     await page.locator('#of-panels [data-panel="heatmap"]').waitFor();
@@ -242,10 +242,10 @@ test("#667 M1 + M2 + M3: Bookmap Auto grouping (2–4 px rows), p95 reference, b
     const rowPx = Number(s.rowPx);
     assert.ok(rowPx >= 2 && (rowPx < 4 || Number(s.step) === 0.002), `row ${rowPx} px at step ${s.step}`);
     assert.ok(Number(s.heatReference) > 0, "a heat reference from the visible cells");
-    // Same frame: the cap that frame used (5% of its plot height, ≤ 40 px) and its largest bubble.
+    // Same frame: the cap that frame used (9% of its plot height, ≤ 56 px) and its largest bubble.
     const limit = Number(s.bubbleLimitPx);
     const heatPx = Number(s.rowPx) * (Number(s.priceSpan) / Number(s.step));
-    assert.ok(limit <= 40 && Math.abs(limit - Math.max(8, Math.min(40, heatPx * 0.05))) < 0.2, `cap ${limit} px for a ${heatPx.toFixed(0)} px plot`);
+    assert.ok(limit <= 56 && Math.abs(limit - Math.min(56, heatPx * 0.09)) < 0.2, `cap ${limit} px for a ${heatPx.toFixed(0)} px plot`);
     assert.ok(Number(s.bubbleMaxPx) <= limit + 0.05, `bubbles ≤ the cap: ${s.bubbleMaxPx} ≤ ${limit}`);
     assert.ok(Number(s.beforeConnect) > 16 && s.beforeConnectLabel !== "none", `before connect labelled: ${s.beforeConnectLabel} at ${s.beforeConnect} px`);
     // Manual 1× stays a choice.

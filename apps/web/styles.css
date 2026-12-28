@@ -992,6 +992,7 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .bm-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; min-width: 0; }
 .bm-stage { position: relative; min-width: 0; }
 .bm-canvas { display: block; width: 100%; border: 1px solid var(--border); border-radius: .4rem; background: #0b0f14; touch-action: none; cursor: crosshair; }
+.bm-bubbles { position: absolute; top: 0; left: 0; width: 100%; border: 1px solid transparent; pointer-events: none; }
 .bm-note { margin: 0; font-size: .76rem; }
 /* #614 B2 Time & Sales. */
 .tape-panel { display: grid; gap: .3rem; align-content: start; width: 230px; max-height: 520px; padding: .45rem; border: 1px solid var(--border); border-radius: .4rem; background: #0d131b; font-size: .76rem; min-width: 0; }
