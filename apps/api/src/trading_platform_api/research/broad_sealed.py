@@ -146,6 +146,7 @@ def lost_to_history(market: Market) -> list[tuple[int, str]]:
         for say, others, blind in company.moment(now, candles)
         if say.side == LONG
         and now >= counts[say.coin]
+        and now + ENTRY_DELAY < market.limits.end
         and others < company.needed <= others + blind
     ]
 
@@ -278,19 +279,23 @@ def days_of(trades: Iterable[Trade], places: int) -> list[Decimal]:
     return series(daily(trades, places), FIRST, END)
 
 
-def figures(trades: Sequence[Trade], signals: Heard, places: int) -> dict[str, Any]:
+def figures(
+    trades: Sequence[Trade], signals: Heard, places: int, *, whole: bool = True
+) -> dict[str, Any]:
+    """``whole``: over the whole window, the only length with a score."""
     days = len({now // DAY_MS for now, _ in signals})
     found = measures(trades, len(signals), days, places)
     if not trades:
         return found
-    values = days_of(trades, places)
-    try:
-        sharpe = moments(values).annualised_sharpe
-    except StatisticsError:
-        sharpe = None
+    if whole:
+        values = days_of(trades, places)
+        try:
+            sharpe = moments(values).annualised_sharpe
+        except StatisticsError:
+            sharpe = None
+        found["score_1_5x"] = _show(score(values), 3)
+        found["sharpe_a_year_1_5x"] = _show(sharpe, 3)
     return found | {
-        "score_1_5x": _show(score(values), 3),
-        "sharpe_a_year_1_5x": _show(sharpe, 3),
         "after_costs_1x_less_market": _show(
             _sum((t.net_1x - t.market for t in trades), places)
         ),
@@ -400,6 +405,10 @@ def result(
     why: dict[str, int] = defaultdict(int)
     for signal in candidate.signals:
         said = listen(market, [signal], FRAME)[signal.code]
+        # The candle that ends with the window speaks for an entry after it.
+        said.enters = [
+            one for one in said.enters if one[0] + ENTRY_DELAY < market.limits.end
+        ]
         bench = Bench(tools, signal, FRAME, said, baseline)
         make = bench.maker(bench.default, True)
         for owner_hours in trades:
@@ -435,6 +444,7 @@ def result(
                 [t for t in every if year(t.entry) == y],
                 [s for s in signals_all if year(s[0] + ENTRY_DELAY) == y],
                 places,
+                whole=False,
             )
             for y in (2025, 2026)
         },

@@ -232,6 +232,7 @@ def test_the_window_ends_with_whole_holds() -> None:
         assert late == "too late for this hold"
         found = result(m, candidate)
         assert found["signals_without_a_trade"]["too late for this hold"] > 0
+        assert "no candle at the entry" not in found["signals_without_a_trade"]
 
 
 def test_nothing_is_known_before_its_candle_is_complete(early: bd.Market) -> None:
