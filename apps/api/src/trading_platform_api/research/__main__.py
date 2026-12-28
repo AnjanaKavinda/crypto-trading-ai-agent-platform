@@ -38,6 +38,7 @@ from trading_platform_api.research import (
     broad_hand_study,
     broad_sealed,
     broad_study,
+    broad_t1_check,
     daily_check,
     design_coin,
     execution_costs,
@@ -672,6 +673,7 @@ def _parser() -> argparse.ArgumentParser:
     broad_confirm.add_command(commands)
     broad_hand_study.add_command(commands)
     broad_check_coins.add_command(commands)
+    broad_t1_check.add_command(commands)
     hand_paper_record.add_command(commands)
     broad_extra.add_command(commands)
     broad_counts.add_command(commands)
@@ -1018,6 +1020,8 @@ def main(argv: list[str] | None = None) -> int:
         return broad_hand_study.run_command(args)
     if args.command == "check-coins-read":
         return broad_check_coins.run_command(args)
+    if args.command == "t1-check-coins-read":
+        return broad_t1_check.run_command(args)
     if args.command == "confirmation-study":
         return broad_confirm.run_command(args)
     if args.command == "broad-sealed":

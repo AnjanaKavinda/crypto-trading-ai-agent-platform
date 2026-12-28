@@ -143,6 +143,17 @@ HAND_TEXTS = {
         "b2e1e660c47672123c899171d1b89923df67e3821e55c8b8038066cf2f694072",  # pragma: allowlist secret
     ),
 }
+# The one test of T1 on the check coins (``broad_t1_check``).
+T1_TEXTS = {
+    "broad-signal-t1-check-coins.md": (
+        "issuecomment-8145708162",
+        "ee281f2ba7e3fc3b16ced0fee2d038556c015940b9a15b8e2c484511b79e34b9",  # pragma: allowlist secret
+    ),
+    "broad-signal-t1-check-coins-approval.md": (
+        "issuecomment-8145755054",
+        "321c7b1eac7ad1299e4dc930175ce056b2aaa448835eb799f8d88c8f920a7753",  # pragma: allowlist secret
+    ),
+}
 TEXTS_FOLDER = Path("docs/research/data")
 _ADDRESS = re.compile(
     r"https://github\.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516"

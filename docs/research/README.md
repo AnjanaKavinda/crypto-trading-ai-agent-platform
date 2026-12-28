@@ -2839,10 +2839,33 @@ Step 5, layer 1, of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) (
 ```
 
 - **It says `PASSED` or `NOT_SHOWN` by itself.** Passed: after 1.5x costs above zero in total, in 4 of 6 coins and in 3 of the 4 years 2021 to 2024, with a score of at least 1.0.
-- **Once:** `.all-weather-plan-v2-reads` in the user's home folder keeps that the read began, before the first data file is opened. From then on every read is refused, also after a crash, from another checkout or for another output folder. Do not delete it. The ledger row that follows must name study `all-weather-plan-v2` and candidate `layer-1`; the ledger then refuses it too.
+- **Once:** `.all-weather-plan-v2-reads` in the user's home folder keeps that the read began, before the first data file is opened. From then on every read is refused, also after a crash, from another checkout or for another output folder. Do not delete it. The ledger row must name study `all-weather-plan-v2` and candidate `layer-1`; the ledger then refuses it too. It is entered only after the T1 read below is done as well.
 - **The self-check comes first in every stage:** the whole way from candles to the report on synthetic data, recounted from its lists, and the refusals.
 - **It refuses** every row from 2025 on, every other coin, a changed text or file, and a commit, file or ledger that differs from the freeze record.
 - **Output,** in `research-output/all-weather-plan-v2-layer-1`: the freeze record, `check-coins-result.md` and `.json`, two csv tables, and every trade, signal and day packed (`.csv.gz`). Signals left out while BTC was falling are listed too. What was already known about these coins, and how the text was read, stand in the report (`broad_check_coins.KNOWN` and `READINGS`).
+
+## T1 on the six check coins, once (`t1-check-coins-read`, Lane R)
+
+[`t1-check-coins-v1`](data/broad-signal-t1-check-coins.md) ([approval](data/broad-signal-t1-check-coins-approval.md)). T1 on 4h (EMA20 crosses EMA50, buys and sells) with its own exit: the opposite cross, a stop of 2 ATR, or 10 days at the latest. Alone, in the hand view, on AVAX, LINK, LTC, DOT, TRX and BCH, 2020-07 to 2024-12. One counted trial. Paper research only. The way is that of `check-coins-read` above.
+
+```powershell
+# The self-check on synthetic data alone. Opens no data file; can be repeated.
+.venv\Scripts\python -m trading_platform_api.research t1-check-coins-read --stage self-check
+# 1. Are the files whole? No signal, trade or figure. Post the freeze record's sha256 on #516.
+.venv\Scripts\python -m trading_platform_api.research t1-check-coins-read --stage freeze `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00 `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d
+# 2. The read, once: the same command with --stage read --freeze-sha256 <as posted>
+```
+
+- **It says `PASSED` or `NOT_SHOWN` by itself.** All seven lines are needed after 1.5x costs: the four of layer 1, and 2023 with 2024 above zero, still above zero without the five best trades, and no coin with more than half of the total.
+- **A mark of its own** beside layer 1's in `.all-weather-plan-v2-reads`: neither read blocks the other, and each is refused a second time. Do not delete it. The ledger row must name study `t1-check-coins-v1` and candidate `t1-4h`.
+- **Both programs are frozen from the same commit and ledger,** and both ledger rows are entered only after both reads. A merge or a ledger row between a freeze and its read means a new freeze.
+- **BTC only labels** the market type of a trade. No signal is left out while BTC is falling.
+- **The last days of 2024:** a signal whose 10-day limit falls outside the data is skipped and counted. The entry time alone decides it, before any cross or stop is looked at.
+- **To be read by 2027-01-31.** The text says that T1 is not read on these coins afterwards. The program does not check the date.
+- **Output,** in `research-output/t1-check-coins-v1`: the freeze record, `t1-check-coins-result.md` and `.json`, two csv tables, and every trade, signal and day packed (`.csv.gz`).
 
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
