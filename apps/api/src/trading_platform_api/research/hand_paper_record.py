@@ -1,35 +1,32 @@
-"""``near-miss-paper-record-v1``: four near misses followed on paper, on new days only.
+"""``hand-paper-record-v1``: three leads followed on paper, on new days only.
 
-Text: ``claude-question:near-miss-paper-record-v1`` (issuecomment-8136189481), approved
-in ``owner-answer:confirmation-m6-near-miss`` (issuecomment-8136922521). Three readings
-were answered by the owner in ``owner-answer:near-miss-record-readings``
-(issuecomment-8139698448): the pair's R2 takes the R2 member's hold; an open trade's
-daily value carries only the entry cost it paid; the start is the next 00:00 UTC after
-the freeze record is written.
+Text: ``all-weather-plan-v2``, step 2 (issuecomment-8140887302), approved with two
+additions in issuecomment-8141122448; addition 1, section 5 (issuecomment-8141289282),
+approved in issuecomment-8141342174. Four readings were answered by the owner in
+``owner-answer:hand-paper-record-readings`` (issuecomment-8141463938). It replaces
+``near-miss-paper-record-v1``, which is never started.
 
-- **The group:** M6 on 4h (both sides), T5 on 4h, R2 on 1h and ``BOOK T`` on 1D (T3 and
-  T5 at their default holds), four equal shares, the seven design coins, the standard
-  stop, the study's costs. The rules are the library's own, run by the engine of
+- **Members:** T1 on 4h with its own exit and stop, R2 on 1h for 24 hours, T3 on 4h for
+  48 hours; the seven design coins; the rules are the library's own, run by the engine of
   ``broad-signal-study-v1`` (``broad_trades``), imported and not changed.
-- **Holds:** a single rule takes the hold that the approved final-hold rule gives on the
-  data before 2025 (``broad_table.unit``). The freeze command works it out and writes it
-  in the freeze record, whose sha256 is posted on #516 before the start. Nobody types a
-  hold.
-- **Three lines beside it, for information only:** M6's buys on 4h for 10 days; half M6's
-  buys and half R2 on 1h; T5 on 1D, buys only, 5 days. Never judged, never promoted.
-- **Start and warm-up:** the group starts flat at the start named in the freeze record.
-  The candles of the 150 days before it are read for the indicators only: no trade is
-  taken in them, no result is stored and nothing from them is shown.
-- **Daily value** at each UTC day's end: closed trades after 1.5x fee and slippage and
-  funding as settled; an open trade at the day's last close with its funding, less the
-  1.5x entry cost it paid. Each trade is one seventh of its member's share.
-- **The stop:** the group ends for good at a day's end at or below 75% of its highest
-  daily value (the start included). Open trades are closed at the next 15m open, with
-  1.5x costs. A stopped or discontinued group cannot pass.
+- **The main result is the hand view** of step 1 (the owner's hours, risk-based sizing on
+  a 1,000 USDT book, day-by-day booking). It is Lane R's code and is connected here once
+  that is merged; until then the freeze command refuses and nothing starts. The
+  trend-and-volume mark on T1's and T3's trades (addition 1, section 5) and the form "no
+  new trades while BTC is falling" come from Lane R's code too.
+- **Shown beside, for information:** the all-hours view with the study's sizing (computed
+  here); T5 on 4h at the hold the final-hold rule gives on data before 2025 (reading 1);
+  the group with no new trades while BTC is falling (reading 3); each member's sells
+  alone, one line per member (reading 2). Lines are never judged or promoted.
+- **Freeze record:** the start (the next 00:00 UTC), T5's hold, the members' holds, each
+  member's hand-view result on 2020-2024 after 1.5x costs (reading 4) and the readings.
+  A member below zero there does not start and is not replaced.
+- **Unchanged from the approved record:** new days only, a flat start, the warm-up of 150
+  days read for the indicators only, the fault rules, a report after 12 months, one
+  judgement after 24 months as a counted trial, the stop at 75% of the highest value.
 
-"Near miss — followed on paper, nothing passed" is in every answer. SIMULATED: no order
-path, no exchange keys, no size advice, no verdict, qualification or execution authority.
-The 24-month judgement and the counted trial are not computed here.
+"Lead — followed on paper, nothing passed" is in every answer. SIMULATED: no order path,
+no exchange keys, no size advice, no verdict, qualification or execution authority.
 """
 
 from __future__ import annotations
@@ -46,7 +43,6 @@ from pathlib import Path
 from typing import Any
 
 from trading_platform_api.research import broad_approved as library
-from trading_platform_api.research.broad_books import books_of
 from trading_platform_api.research.broad_data import (
     DAY_MS,
     PRICE_DIGITS,
@@ -56,7 +52,7 @@ from trading_platform_api.research.broad_data import (
     coin_data,
 )
 from trading_platform_api.research.broad_files import DESIGN_COINS
-from trading_platform_api.research.broad_library import LONG, Enter, Signal
+from trading_platform_api.research.broad_library import LONG, SHORT, Enter, Signal
 from trading_platform_api.research.broad_market import Baseline
 from trading_platform_api.research.broad_table import Bench, unit
 from trading_platform_api.research.broad_trades import (
@@ -81,25 +77,52 @@ from trading_platform_api.research.report import StudyError
 
 D = Decimal
 ISSUE = "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516"
-RECORD_ID = "near-miss-paper-record-v1"
-LABEL = "Near miss — followed on paper, nothing passed"
-TEXT = f"{ISSUE}#issuecomment-8136189481"
-# Named so that .gitattributes keeps its line ends (docs/research/data/broad-signal-*.md).
-TEXT_FILE = "broad-signal-near-miss-paper-record-v1.md"
-# sha256 of the comment body as `gh api ... --jq .body` prints it (the approval names it).
-TEXT_SHA256 = "dfca687b7b26caf8c78c0b5073423688d99bd86b5b1497121f2eb1148524145a"  # pragma: allowlist secret
-APPROVAL = f"{ISSUE}#issuecomment-8136922521"
-APPROVAL_FILE = "broad-signal-sealed-m6-approval.md"  # the same comment, pinned already
-READINGS = f"{ISSUE}#issuecomment-8139698448"
+RECORD_ID = "hand-paper-record-v1"
+LABEL = "Lead — followed on paper, nothing passed"
+# The approved texts, pinned by the sha256 of the comment body as `gh api ... --jq .body`
+# prints it. Named so that .gitattributes keeps their line ends.
+TEXTS = {
+    "broad-signal-all-weather-plan-v2.md": (
+        f"{ISSUE}#issuecomment-8140887302",
+        "95cccd18f9b437bb081198ab2e364d041053f2fdb5e38e276e47affda22c9ae4",  # pragma: allowlist secret
+    ),
+    "broad-signal-all-weather-plan-v2-approval.md": (
+        f"{ISSUE}#issuecomment-8141122448",
+        "1fa68eb19d35422eb78f4d53011fb636a2558f816b4e1e4d1107eae1595e79b8",  # pragma: allowlist secret
+    ),
+    "broad-signal-all-weather-plan-v2-addition-1.md": (
+        f"{ISSUE}#issuecomment-8141289282",
+        "7609afae4470470ba34667fe1e751525ae4437fdf1e44e8c2af0e5623e61323d",  # pragma: allowlist secret
+    ),
+    "broad-signal-all-weather-plan-v2-addition-1-approval.md": (
+        f"{ISSUE}#issuecomment-8141342174",
+        "68b5679cc8fb5d4c6f9f36eaca0e3f263c5678dc409fff7e801d483568469ff4",  # pragma: allowlist secret
+    ),
+}
+TEXT, TEXT_SHA256 = TEXTS["broad-signal-all-weather-plan-v2.md"]
+APPROVAL = TEXTS["broad-signal-all-weather-plan-v2-approval.md"][0]
+READINGS = f"{ISSUE}#issuecomment-8141463938"
+# owner-answer:hand-paper-record-readings, his selections as given.
+OWNER_READINGS = (
+    "T5 on 4h (shown line): Final-hold rule output",
+    "Each member's sells alone: One line per member",
+    "BTC falling: Engine's 'trend down'",
+    "Freeze check of each member's 2020-2024 hand-view result: 1.5x costs",
+)
 COINS = DESIGN_COINS
-SLOTS = 7  # a trade is one seventh of its member's share (seven design coins)
+SLOTS = 7  # all-hours view: a trade is one seventh of its member's share
 WARM_UP_DAYS = 150
 STOP_LEVEL = D("0.75")
 REVIEW_MONTHS, JUDGEMENT_MONTHS = 12, 24
-FOLDER = "near-miss-paper-record"
+FOLDER = "hand-paper-record"
 FREEZE_FILE = "freeze.json"
 RUNS_FILE = "runs.jsonl"
 TOO_LATE = "too late for this hold"  # broad_trades: the hold runs past the data
+NOT_CONNECTED = (
+    "HAND_VIEW_NOT_CONNECTED: the hand view (step 1), its 100% entry-value limit, the "
+    "trend-and-volume mark and the form 'no new trades while BTC is falling' are Lane "
+    "R's code; this record is connected to it once that is merged"
+)
 # The owner's word to end the record (section 4), added by a reviewed PR:
 # (00:00 UTC ISO date at which it ends, #516 address). Final.
 DISCONTINUED: tuple[tuple[str, str], ...] = ()
@@ -108,13 +131,16 @@ LIMITATIONS = (
     "Paper record, not a test of any member: only the group is judged, once, after "
     "24 months, at 1.5x costs. That judgement is a counted trial entered in the trial "
     "ledger when the record starts; it is not computed by this version.",
+    "The main result is the hand view of all-weather-plan-v2, step 1. The all-hours "
+    "view beside it uses the study's sizing (each trade one seventh of its member's "
+    "share, equal shares, not compounded) and is for information only.",
     "Trades are the engine's of broad-signal-study-v1: entry at the 15m open 15 "
-    "minutes after the signal candle, the standard stop, 5 bps fee and 3 bps (BTC, "
-    "ETH) or 5 bps slippage a side at 1.5x, funding as settled. Modelled fills, not "
-    "exchange fills.",
-    "Daily value: closed trades after costs; an open trade at the day's last close "
-    "with its funding, less the 1.5x entry cost it paid (owner-answer:"
-    "near-miss-record-readings). Shares of the starting book, not compounded.",
+    "minutes after the signal candle, the standard stop or the rule's own, 5 bps fee "
+    "and 3 bps (BTC, ETH) or 5 bps slippage a side at 1.5x, funding as settled. "
+    "Modelled fills, not exchange fills.",
+    "All-hours daily value: closed trades after costs; an open trade at the day's "
+    "last close with its funding, less the 1.5x entry cost it paid (the engine's "
+    "largest-fall method).",
     "Above the market: before costs, closed trades only, against each coin's mean "
     "1h move in each hour's own calendar year, counted from the start (the "
     "engine's method). It moves while the current year runs.",
@@ -132,9 +158,9 @@ class Leg:
     code: str
     timeframe: str
     side: int | None  # None: both sides
-    hold: str  # "final": the freeze record's; "default"; or a column name ("240h")
+    hold: str  # a column name ("own exit", "24h"), or "final": the freeze record's
     share: Decimal  # of its book
-    unit: str = ""  # the freeze record's unit whose final hold it takes
+    member: str = ""  # the member it belongs to: it follows that member's start
 
 
 @dataclass(frozen=True)
@@ -142,43 +168,51 @@ class Book:
     key: str
     name: str
     legs: tuple[Leg, ...]
+    waits_for: str = ""  # a part of Lane R's code it needs: not shown until connected
 
 
-FINAL_UNITS = {"M6 4h": ("M6", "4h"), "T5 4h": ("T5", "4h"), "R2 1h": ("R2", "1h")}
-HALF = D("0.5")
+THIRD = ONE / 3
 MEMBERS = (
     Book(
-        "m6-4h", "M6 on 4h, both sides", (Leg("M6", "4h", None, "final", ONE, "M6 4h"),)
+        "t1-4h",
+        "T1 on 4h, its own exit and stop",
+        (Leg("T1", "4h", None, "own exit", ONE, "t1-4h"),),
     ),
-    Book("t5-4h", "T5 on 4h", (Leg("T5", "4h", None, "final", ONE, "T5 4h"),)),
-    Book("r2-1h", "R2 on 1h", (Leg("R2", "1h", None, "final", ONE, "R2 1h"),)),
-    Book(
-        "book-t-1d",
-        "BOOK T on 1D (T3 and T5)",
-        (
-            Leg("T3", "1d", None, "default", HALF),
-            Leg("T5", "1d", None, "default", HALF),
-        ),
-    ),
+    Book("r2-1h", "R2 on 1h, 24 hours", (Leg("R2", "1h", None, "24h", ONE, "r2-1h"),)),
+    Book("t3-4h", "T3 on 4h, 48 hours", (Leg("T3", "4h", None, "48h", ONE, "t3-4h"),)),
 )
+FINAL_UNITS = {"T5 4h": ("T5", "4h")}  # reading 1: the final-hold rule's output
 LINES = (
     Book(
-        "m6-4h-buys",
-        "M6 on 4h, buys only, 10 days",
-        (Leg("M6", "4h", LONG, "240h", ONE),),
+        "t5-4h",
+        "T5 on 4h (shown, never judged)",
+        (Leg("T5", "4h", None, "final", ONE),),
     ),
     Book(
-        "pair",
-        "Half M6's buys on 4h (10 days), half R2 on 1h",
-        (
-            Leg("M6", "4h", LONG, "240h", HALF),
-            Leg("R2", "1h", None, "final", HALF, "R2 1h"),
+        "group-btc-not-falling",
+        "The group with no new trades while BTC is falling",
+        tuple(
+            Leg(m.legs[0].code, m.legs[0].timeframe, None, m.legs[0].hold, THIRD, m.key)
+            for m in MEMBERS
         ),
+        waits_for="the form 'no new trades while BTC is falling' (Lane R, step 3)",
     ),
-    Book(
-        "t5-1d-buys",
-        "T5 on 1D, buys only, 5 days",
-        (Leg("T5", "1d", LONG, "120h", ONE),),
+    *(
+        Book(
+            f"{m.key}-sells",
+            f"{m.name}: its sells alone",
+            (
+                Leg(
+                    m.legs[0].code,
+                    m.legs[0].timeframe,
+                    SHORT,
+                    m.legs[0].hold,
+                    ONE,
+                    m.key,
+                ),
+            ),
+        )
+        for m in MEMBERS
     ),
 )
 
@@ -198,10 +232,12 @@ def _spec(column: Column) -> dict[str, Any]:
     }
 
 
-def _book_t() -> None:
-    members = books_of(library.LIBRARY).get(("T", "1d"))
-    if members != ("T3", "T5"):
-        raise StudyError(f"BOOK T on 1D is not T3 and T5 in the library: {members}")
+def _named(tools: Tools | None, leg: Leg) -> Column:
+    bench = Bench(tools, signal(leg.code), leg.timeframe, Said())  # type: ignore[arg-type]
+    column = next((c for c in bench.columns if c.name == leg.hold), None)
+    if column is None:
+        raise StudyError(f"{leg.code} {leg.timeframe} has no hold {leg.hold}.")
+    return column
 
 
 # ---- the freeze record (data before 2025) ---------------------------------------------
@@ -213,10 +249,10 @@ def next_midnight(now: datetime) -> datetime:
 
 
 def frozen_holds(market: Market) -> dict[str, dict[str, Any]]:
-    """The approved final-hold rule on the screen's data before 2025: the engine's own
-    output for each single rule (``broad_table.unit``), and BOOK T's default holds.
-    Refuses if no hold keeps to the cost cap: that goes back to the owner."""
-    _book_t()
+    """The members' holds as the text names them, and T5's: the approved final-hold
+    rule on the screen's data before 2025, the engine's own output
+    (``broad_table.unit``). Refuses if no hold of T5 keeps to the cost cap: that goes
+    back to the owner."""
     tools = Tools(market)
     found: dict[str, dict[str, Any]] = {}
     for name, (code, timeframe) in FINAL_UNITS.items():
@@ -231,15 +267,22 @@ def frozen_holds(market: Market) -> dict[str, dict[str, Any]]:
             )
         column = next(c for c in bench.columns if c.name == hold)
         found[name] = {"rare": chosen.rare, "column": _spec(column)}
-    defaults = {}
-    for leg in MEMBERS[3].legs:
-        bench = Bench(tools, signal(leg.code), leg.timeframe, Said())
-        defaults[f"{leg.code} {leg.timeframe}"] = _spec(bench.default)
-    return {"final_holds": found, "book_t_default_holds": defaults}
+    members = {m.key: _spec(_named(tools, m.legs[0])) for m in MEMBERS}
+    return {"final_holds": found, "member_holds": members}
+
+
+HAND_VIEW_CONNECTED = False  # set with the connection to Lane R's hand view
+
+
+def member_checks(market: Market) -> dict[str, Decimal]:
+    """Each member's hand-view result on 2020-2024 after 1.5x costs (reading 4), from
+    Lane R's hand view: connected once that is merged."""
+    raise ReadOnlyError(NOT_CONNECTED)
 
 
 def freeze_facts(
     holds: Mapping[str, Mapping[str, Any]],  # ``frozen_holds``
+    checks: Mapping[str, Decimal],  # each member's hand view on 2020-2024, 1.5x costs
     minimums: Mapping[str, Minimums],
     read_on: str,
     *,
@@ -248,24 +291,38 @@ def freeze_facts(
     files_sha256: str,
     rules_sha256: str,
 ) -> dict[str, Any]:
-    _book_t()
     if set(COINS) - set(minimums):
         raise ReadOnlyError("WRONG_RULES: a design coin is missing")
+    if set(checks) != {m.key for m in MEMBERS}:
+        raise ReadOnlyError("CHECK_MISSING: every member's hand-view result is needed")
+    started = [m.key for m in MEMBERS if checks[m.key] > 0]
+    if not started:
+        raise ReadOnlyError("NO_MEMBER_STARTS: every member is at or below zero")
     start = next_midnight(now)
     return {
         "record_id": RECORD_ID,
         "label": LABEL,
+        "texts": {
+            name: {"comment": c, "sha256": sha} for name, (c, sha) in TEXTS.items()
+        },
         "text": TEXT,
         "text_sha256": TEXT_SHA256,
         "approval": APPROVAL,
         "readings": READINGS,
+        "owner_readings": list(OWNER_READINGS),
         "start": _iso_ms(_ms(start)),
         "warm_up_from": _iso_ms(_ms(start - timedelta(days=WARM_UP_DAYS))),
         "coins": list(COINS),
         "members": [_book_facts(book) for book in MEMBERS],
         "lines": [_book_facts(book) for book in LINES],
+        "member_check": {
+            "rule": "each member's hand-view result on 2020-2024 after 1.5x costs; "
+            "a member at or below zero does not start and is not replaced",
+            "results": {key: str(value) for key, value in checks.items()},
+            "started": started,
+        },
         "final_holds": dict(holds["final_holds"]),
-        "book_t_default_holds": dict(holds["book_t_default_holds"]),
+        "member_holds": dict(holds["member_holds"]),
         "costs": "1.5x fee and slippage, funding as settled",
         "stop_level": str(STOP_LEVEL),
         "first_review": _iso_ms(_ms(add_months(start, REVIEW_MONTHS))),
@@ -294,8 +351,12 @@ def _book_facts(book: Book) -> dict[str, Any]:
             {
                 "signal": leg.code,
                 "timeframe": leg.timeframe,
-                "side": "both" if leg.side is None else "buys",
-                "hold": leg.unit or leg.hold,
+                "side": "both"
+                if leg.side is None
+                else "sells"
+                if leg.side == SHORT
+                else "buys",
+                "hold": leg.hold,
                 "share_of_book": str(leg.share),
             }
             for leg in book.legs
@@ -313,12 +374,13 @@ class Frozen:
     sha256: str
     start: int
     warm_up_from: int
-    columns: Mapping[str, Mapping[str, Any]]  # unit -> column spec
+    columns: Mapping[str, Mapping[str, Any]]  # unit or member -> column spec
     minimums: Mapping[str, Minimums]
+    started: tuple[str, ...]  # the members that start
 
 
 def read_freeze(raw: bytes) -> Frozen:
-    """The freeze record as written by ``near-miss-freeze`` (raises if it is not one)."""
+    """The freeze record as written by ``hand-record-freeze`` (raises if it is not one)."""
     facts = json.loads(raw)
     if (
         facts.get("record_id") != RECORD_ID
@@ -326,22 +388,27 @@ def read_freeze(raw: bytes) -> Frozen:
         or facts.get("approval") != APPROVAL
         or facts.get("coins") != list(COINS)
         or set(facts.get("final_holds", {})) != set(FINAL_UNITS)
+        or set(facts.get("member_holds", {})) != {m.key for m in MEMBERS}
     ):
-        raise StudyError("The freeze record is not one of near-miss-paper-record-v1.")
+        raise StudyError("The freeze record is not one of hand-paper-record-v1.")
     start = _parse(facts["start"])
     warm = _parse(facts["warm_up_from"])
     if start % DAY_MS or start - warm != WARM_UP_DAYS * DAY_MS:
         raise StudyError(
             "The freeze record's start or warm-up is not as the text says."
         )
+    check = facts["member_check"]
+    started = tuple(m.key for m in MEMBERS if m.key in check["started"])
+    if not started or any(D(check["results"][k]) <= 0 for k in started):
+        raise StudyError("The freeze record's member check is not as the text says.")
     columns = {name: one["column"] for name, one in facts["final_holds"].items()}
-    columns |= dict(facts["book_t_default_holds"])
+    columns |= dict(facts["member_holds"])
     minimums = {
         coin: Minimums(D(one["notional"]), D(one["step"]), D(one["quantity"]))
         for coin, one in facts["order_minimums"].items()
     }
     return Frozen(
-        facts, hashlib.sha256(raw).hexdigest(), start, warm, columns, minimums
+        facts, hashlib.sha256(raw).hexdigest(), start, warm, columns, minimums, started
     )
 
 
@@ -441,17 +508,17 @@ def is_open_at(held: Held, end: int) -> bool:
 
 
 def _column(bench: Bench, leg: Leg, frozen: Frozen) -> Column:
+    """The leg's hold as the freeze record has it: T5's from the final-hold rule, a
+    member's (and its lines') as the text names it."""
     if leg.hold == "final":
-        wanted = frozen.columns[leg.unit]
-    elif leg.hold == "default":
         wanted = frozen.columns[f"{leg.code} {leg.timeframe}"]
     else:
-        wanted = None
-    name = wanted["name"] if wanted is not None else leg.hold
+        wanted = frozen.columns[leg.member]
+    name = wanted["name"]
     column = next((c for c in bench.columns if c.name == name), None)
-    if leg.hold == "default" and column != bench.default:
+    if leg.hold not in ("final", name):
         column = None
-    if column is None or (wanted is not None and _spec(column) != dict(wanted)):
+    if column is None or _spec(column) != dict(wanted):
         raise StudyError(
             f"NOT_AS_FROZEN: {leg.code} {leg.timeframe} has no hold {name} as frozen."
         )
@@ -629,14 +696,29 @@ class Run:
     end: int
     trades: dict[tuple[str, bool], list[Held]]  # (book key, owner's hours)
     not_traded: dict[str, dict[str, int]]
+    members: tuple[Book, ...]  # the members that started
+    lines: tuple[Book, ...]  # the lines shown now
+
+
+def books_of(frozen: Frozen) -> tuple[tuple[Book, ...], tuple[Book, ...]]:
+    """The started members, and the lines that need nothing still to be connected and
+    whose members all started (a line follows its members)."""
+    members = tuple(m for m in MEMBERS if m.key in frozen.started)
+    lines = tuple(
+        line
+        for line in LINES
+        if not line.waits_for
+        and all(not leg.member or leg.member in frozen.started for leg in line.legs)
+    )
+    return members, lines
 
 
 def replay(rows: Mapping[str, CoinRows], frozen: Frozen, end: int) -> Run:
-    _book_t()
     market = build_market(rows, frozen, end)
     tools = Tools(market, frozen.minimums)
     baseline = Baseline(market)
-    legs = [(book, leg) for book in (*MEMBERS, *LINES) for leg in book.legs]
+    members, lines = books_of(frozen)
+    legs = [(book, leg) for book in (*members, *lines) for leg in book.legs]
     said: dict[tuple[str, str], Said] = {}
     for timeframe in sorted({leg.timeframe for _, leg in legs}):
         wanted = sorted({leg.code for _, leg in legs if leg.timeframe == timeframe})
@@ -645,9 +727,9 @@ def replay(rows: Mapping[str, CoinRows], frozen: Frozen, end: int) -> Run:
     trades: dict[tuple[str, bool], list[Held]] = defaultdict(list)
     not_traded: dict[str, dict[str, int]] = {}
     for book, leg in legs:
-        members = len(MEMBERS) if book in MEMBERS else 1
+        shares = len(members) if book in members else 1
         own = copy.copy(tools)
-        own.members = int(members / leg.share)  # the small-account size of section 6
+        own.members = int(shares / leg.share)  # the trade's size for the small account
         heard = said[leg.code, leg.timeframe]
         column = _column(
             Bench(own, signal(leg.code), leg.timeframe, heard), leg, frozen
@@ -667,14 +749,14 @@ def replay(rows: Mapping[str, CoinRows], frozen: Frozen, end: int) -> Run:
             trades[book.key, hours] += found
             if not hours:
                 not_traded[f"{book.key} {leg.code} {leg.timeframe}"] = why
-    return Run(market, tools, baseline, end, dict(trades), not_traded)
+    return Run(market, tools, baseline, end, dict(trades), not_traded, members, lines)
 
 
 def _group(run: Run, hours: bool, stress: Decimal, end: int) -> dict[int, Decimal]:
     found: dict[int, Decimal] = defaultdict(Decimal)
-    for book in MEMBERS:
+    for book in run.members:
         for day, value in changes(run.trades[book.key, hours], stress, end).items():
-            found[day] += value / len(MEMBERS)
+            found[day] += value / len(run.members)
     return found
 
 
@@ -691,7 +773,16 @@ def ended(run: Run, at: int, why: str) -> Run:
                 held = close_at(run.tools, run.baseline, held, at, why)
             kept.append(held)
         trades[key] = kept
-    return Run(run.market, run.tools, run.baseline, at, trades, run.not_traded)
+    return Run(
+        run.market,
+        run.tools,
+        run.baseline,
+        at,
+        trades,
+        run.not_traded,
+        run.members,
+        run.lines,
+    )
 
 
 def _pct(value: Decimal | None) -> str | None:
@@ -807,6 +898,21 @@ def _review(frozen: Frozen, as_of: datetime, final: bool) -> dict[str, Any]:
     }
 
 
+def _hand_view_waiting(frozen: Frozen) -> dict[str, Any]:
+    return {
+        "view": "hand view (all-weather-plan-v2, step 1)",
+        "status": "NOT_CONNECTED",
+        "reason": NOT_CONNECTED,
+        "trend_and_volume_mark": {
+            "members": [m for m in ("t1-4h", "t3-4h") if m in frozen.started],
+            "status": "NOT_CONNECTED",
+            "note": "Each T1 and T3 trade marked at entry 'with trend and volume' or "
+            "'without', with the result per trade of both sets; a mark on the "
+            "member's own trades, never judged (addition 1, section 5).",
+        },
+    }
+
+
 def _base(frozen: Frozen | None, as_of: datetime) -> dict[str, Any]:
     return {
         "label": LABEL,
@@ -824,9 +930,9 @@ def _base(frozen: Frozen | None, as_of: datetime) -> dict[str, Any]:
             "note": "Compare with the sha256 posted on #516 before the start.",
             "start": _iso_ms(frozen.start),
             "warm_up_from": _iso_ms(frozen.warm_up_from),
-            "final_holds": {
-                k: v["column"]["name"] for k, v in frozen.facts["final_holds"].items()
-            },
+            "members_started": list(frozen.started),
+            "holds": {key: one["name"] for key, one in sorted(frozen.columns.items())},
+            "owner_readings": frozen.facts.get("owner_readings"),
             "code_commit": frozen.facts.get("code_commit"),
         },
         "authority": {
@@ -888,6 +994,7 @@ def paper_record(
             f"No input covers the first day ({_iso_ms(frozen.start)}).",
         )
     run = replay(rows, frozen, end)
+    # Connected with the hand view: the stop and the days are then judged on it.
     group = values(_group(run, False, STRESS, end), frozen.start, end)
     stop: tuple[int, str] | None = None
     fell = stop_day(group)
@@ -905,21 +1012,21 @@ def paper_record(
         group = values(_group(run, False, STRESS, end), frozen.start, end)
     after = stop is not None
     members = [
-        {"key": b.key, "name": b.name, "share_of_group": "1/4"}
+        {"key": b.key, "name": b.name, "share_of_group": f"1/{len(run.members)}"}
         | _figures(run, b.key, frozen.start, end, after=after)
-        for b in MEMBERS
+        for b in run.members
     ]
     lines = [
         {"key": b.key, "name": b.name, "for_information_only": True}
         | _figures(run, b.key, frozen.start, end, after=after)
-        for b in LINES
+        for b in run.lines
     ]
-    every = [h for b in MEMBERS for h in run.trades[b.key, False]]
-    by_hand = [h for b in MEMBERS for h in run.trades[b.key, True]]
-    quarter = D(len(MEMBERS))
+    every = [h for b in run.members for h in run.trades[b.key, False]]
+    by_hand = [h for b in run.members for h in run.trades[b.key, True]]
+    quarter = D(len(run.members))
 
     def group_result(hours: bool, stress: Decimal) -> Decimal:
-        """Equal shares, not compounded: the mean of the four members."""
+        """Equal shares, not compounded: the mean of the members."""
         if after:
             helds = by_hand if hours else every
             return _result(helds, stress, frozen.start, end, True) / quarter
@@ -943,6 +1050,14 @@ def paper_record(
         "last_update": min(
             (r.fetched_at for r in rows.values() if r.fetched_at), default=None
         ),
+        "main_result": _hand_view_waiting(frozen),
+        "all_hours_view_note": "For information: all hours, the study's sizing. The "
+        "main result is the hand view.",
+        "lines_waiting": [
+            {"key": b.key, "name": b.name, "waits_for": b.waits_for}
+            for b in LINES
+            if b.waits_for
+        ],
         "group": {
             "result_after_costs_1_5x_pct": _pct(group_result(False, STRESS)),
             "result_after_costs_1x_pct": _pct(group_result(False, ONE)),
@@ -1028,9 +1143,10 @@ def add_command(commands: Any) -> None:
     from trading_platform_api.research.broad_files import REPORT, STUDY
 
     command = commands.add_parser(
-        "near-miss-freeze",
-        help=f"{RECORD_ID} (#516): the freeze record (holds from the data before 2025,"
-        " the start). Once; its sha256 is posted on #516 before the start.",
+        "hand-record-freeze",
+        help=f"{RECORD_ID} (#516): the freeze record (T5's hold and each member's hand"
+        " view on the data before 2025, the start). Once; its sha256 is posted on #516"
+        " before the start.",
     )
     study = Path(f"research-output/{STUDY}")
     command.add_argument(
@@ -1062,23 +1178,18 @@ def run_command(args: Any) -> int:
         if args.approval != APPROVAL:
             raise ReadOnlyError(f"WRONG_APPROVAL: the owner's yes is {APPROVAL}")
         library.require(args.texts)  # the study's texts, before any data file
-        mine = {
-            TEXT_FILE: (TEXT, TEXT_SHA256),
-            APPROVAL_FILE: library.SEALED_TEXTS[APPROVAL_FILE],
-        }
-        library.require(args.texts, mine)
+        library.require(args.texts, TEXTS)
         path = args.out / FREEZE_FILE
         if path.exists():
             raise ReadOnlyError("FROZEN_BEFORE: the record has its freeze record")
-        try:
-            _book_t()
-        except StudyError as exc:
-            raise ReadOnlyError(str(exc)) from exc
+        if not HAND_VIEW_CONNECTED:
+            raise ReadOnlyError(NOT_CONNECTED)
         minimums, read_on = read_rules(args.rules, args.rules_sha256)
         low_priority()
         market = load(args.data, args.files, args.files_sha256)  # before 2025 only
         facts = freeze_facts(
             frozen_holds(market),
+            member_checks(market),
             minimums,
             read_on,
             now=datetime.now(UTC),
@@ -1089,7 +1200,10 @@ def run_command(args: Any) -> int:
         data = freeze_bytes(facts)
         write_whole(path, data)
         holds = {k: v["column"]["name"] for k, v in facts["final_holds"].items()}
-        print(f"start {facts['start']}; holds {holds}")
+        started = facts["member_check"]["started"]
+        print(
+            f"start {facts['start']}; T5's hold {holds}; members that start {started}"
+        )
         print(f"wrote {FREEZE_FILE}, sha256 {hashlib.sha256(data).hexdigest()}")
         print("Post this sha256 on #516 before the start.")
 

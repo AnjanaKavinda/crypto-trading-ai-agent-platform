@@ -1,14 +1,14 @@
-"""Read-only ``near-miss-paper-record-v1`` answer for the app (#516).
+"""Read-only ``hand-paper-record-v1`` answer for the app (#516).
 
-``GET /api/research/near-miss-paper-record`` computes the record from the files under
-``<root>/near-miss-paper-record/`` (``<root>`` is ``TRADING_PLATFORM_FUTURES_RESEARCH_ROOT``,
+``GET /api/research/hand-paper-record`` computes the record from the files under
+``<root>/hand-paper-record/`` (``<root>`` is ``TRADING_PLATFORM_FUTURES_RESEARCH_ROOT``,
 ``./research-data`` in the Docker stack): ``freeze.json`` (written once by
-``near-miss-freeze``), ``um-futures/`` (the seven design coins' 15m and 1h klines and
+``hand-record-freeze``), ``um-futures/`` (the seven design coins' 15m and 1h klines and
 funding, stored by the daily check) and ``runs.jsonl``. Every file is re-validated on
 read. Missing or unreadable inputs give the status ``DATA_MISSING`` (or ``NOT_FROZEN``);
 nothing is fetched, repaired or written here.
 
-Every answer, an error too, carries "Near miss — followed on paper, nothing passed". No
+Every answer, an error too, carries "Lead — followed on paper, nothing passed". No
 order path, no keys, no account data, no verdict.
 """
 
@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from trading_platform_api.research import near_miss_record as record
+from trading_platform_api.research import hand_paper_record as record
 from trading_platform_api.research.candles import CandleDataError
 from trading_platform_api.research.read_only_report import ReadOnlyError
 from trading_platform_api.research.report import StudyError
@@ -103,10 +103,10 @@ def record_answer(now: datetime) -> dict[str, Any]:
     return answer
 
 
-def create_near_miss_record_router() -> APIRouter:
-    router = APIRouter(prefix="/api/research", tags=["near-miss-paper-record"])
+def create_hand_paper_record_router() -> APIRouter:
+    router = APIRouter(prefix="/api/research", tags=["hand-paper-record"])
 
-    @router.get("/near-miss-paper-record")
+    @router.get("/hand-paper-record")
     async def read(request: Request) -> JSONResponse:
         settings = request.app.state.settings
         if settings.mode.value != "research" or settings.environment.value not in {
@@ -116,7 +116,7 @@ def create_near_miss_record_router() -> APIRouter:
             return JSONResponse(
                 {
                     "label": record.LABEL,
-                    "code": "NEAR_MISS_RECORD_LOCAL_RESEARCH_REQUIRED",
+                    "code": "HAND_PAPER_RECORD_LOCAL_RESEARCH_REQUIRED",
                     "detail": "The paper record is served in local research mode only.",
                 },
                 status_code=403,

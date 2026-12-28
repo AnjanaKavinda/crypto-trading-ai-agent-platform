@@ -28,7 +28,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from trading_platform_api.research import near_miss_record as near_miss
+from trading_platform_api.research import hand_paper_record as hand_record
 from trading_platform_api.research import vt_paper_record as vt_record
 from trading_platform_api.research.candles import CandleDataError, parse_candle_csv
 from trading_platform_api.research.carry_inputs import load_margin_schedule
@@ -269,7 +269,7 @@ def run_daily_check(
     announcements_read: Callable[[], list[Any]] | None = None,
     vt_record_data: Path | None = None,
     vt_margin_tiers: Path | None = None,
-    near_miss_data: Path | None = None,
+    hand_record_data: Path | None = None,
 ) -> list[CheckResult]:
     transport = _waits_its_turn(transport, sleep)
     base = base_url.rstrip("/")
@@ -345,11 +345,11 @@ def run_daily_check(
             vt_record_check(as_of, vt_record_data, vt_margin_tiers, futures_fetch)
         )
     if (
-        near_miss_data is not None
-        and (near_miss_data / near_miss.FREEZE_FILE).is_file()
+        hand_record_data is not None
+        and (hand_record_data / hand_record.FREEZE_FILE).is_file()
     ):
-        # near-miss-paper-record-v1 (#516): only once its freeze record exists.
-        results.append(near_miss_check(as_of, near_miss_data, futures_fetch))
+        # hand-paper-record-v1 (#516): only once its freeze record exists.
+        results.append(hand_record_check(as_of, hand_record_data, futures_fetch))
     if desk_futures is not None:
         # #675: the desk's Futures research data, once a day, per symbol.
         results.extend(
@@ -672,10 +672,10 @@ def vt_record_check(
     return CheckResult(name, ready, detail, record)
 
 
-def near_miss_check(
+def hand_record_check(
     now: datetime, root: Path, futures_fetch: Callable[..., dict[str, str]]
 ) -> CheckResult:
-    """``near-miss-paper-record-v1`` (#516): fetch, validate, store, compute.
+    """``hand-paper-record-v1`` (#516): fetch, validate, store, compute.
 
     The seven design coins' perpetuals: 15m and 1h klines and funding, from the warm-up
     (150 days before the start named in ``freeze.json``). Everything is fetched and
@@ -684,9 +684,9 @@ def near_miss_check(
     "not running"). The warm-up candles are stored as candles only: no result of them is
     computed, stored or shown.
     """
-    name = f"{near_miss.RECORD_ID} ({near_miss.LABEL})"
+    name = f"{hand_record.RECORD_ID} ({hand_record.LABEL})"
     try:
-        frozen = near_miss.read_freeze((root / near_miss.FREEZE_FILE).read_bytes())
+        frozen = hand_record.read_freeze((root / hand_record.FREEZE_FILE).read_bytes())
         start = datetime.fromtimestamp(frozen.start / 1000, UTC)
         if now < start + timedelta(hours=1):
             return CheckResult(
@@ -696,7 +696,7 @@ def near_miss_check(
             )
         warm = datetime.fromtimestamp(frozen.warm_up_from / 1000, UTC)
         documents: dict[str, str] = {}
-        for symbol in near_miss.COINS:
+        for symbol in hand_record.COINS:
             for interval, keep in (("15m", ("klines",)), ("1h", ("klines", "funding"))):
                 fetched = futures_fetch(
                     symbol=symbol,
@@ -722,15 +722,15 @@ def near_miss_check(
         for filename, document in sorted(documents.items()):
             if filename not in kept:
                 (folder / filename).write_text(document, encoding="utf-8", newline="\n")
-        with (root / near_miss.RUNS_FILE).open(
+        with (root / hand_record.RUNS_FILE).open(
             "a", encoding="utf-8", newline="\n"
         ) as log:
             log.write(json.dumps({"ran_at": now.astimezone(UTC).isoformat()}) + "\n")
-        record = near_miss.paper_record(
-            near_miss.load_inputs(root),
+        record = hand_record.paper_record(
+            hand_record.load_inputs(root),
             frozen,
             as_of=now,
-            runs=near_miss.read_runs(root),
+            runs=hand_record.read_runs(root),
         )
     except (
         httpx.HTTPError,

@@ -1,4 +1,4 @@
-"""``near-miss-paper-record-v1`` (#516). ALL DATA SYNTHETIC: no result about any market."""
+"""``hand-paper-record-v1`` (#516). ALL DATA SYNTHETIC: no result about any market."""
 
 from __future__ import annotations
 
@@ -15,10 +15,9 @@ import pytest
 from test_signal_engine import FakeSpot
 from test_spot_research_api import client_for
 from trading_platform_api import futures_api
-from trading_platform_api import near_miss_record_api as api
-from trading_platform_api.research import broad_approved as library
+from trading_platform_api import hand_paper_record_api as api
 from trading_platform_api.research import daily_check
-from trading_platform_api.research import near_miss_record as rec
+from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research.broad_data import DAY_MS, QUARTER
 from trading_platform_api.research.broad_table import Bench
 from trading_platform_api.research.broad_trades import (
@@ -56,25 +55,31 @@ def spec(column: Any) -> dict[str, Any]:
     return rec._spec(column)
 
 
-def own_column(code: str, timeframe: str) -> Any:
+def own_columns(code: str, timeframe: str) -> list[Any]:
     bench = Bench(None, rec.signal(code), timeframe, Said())  # type: ignore[arg-type]
-    return next(column for column in bench.columns if column.own)
+    return [column for column in bench.columns if column.own]
 
 
-HOLDS = {  # SYNTHETIC: the freeze command works these out on the data before 2025
-    "final_holds": {
-        "M6 4h": {"rare": False, "column": spec(hold(240))},
-        "T5 4h": {"rare": False, "column": spec(own_column("T5", "4h"))},
-        "R2 1h": {"rare": False, "column": spec(own_column("R2", "1h"))},
+def own_column(code: str, timeframe: str) -> Any:
+    return own_columns(code, timeframe)[0]
+
+
+HOLDS = {  # SYNTHETIC: the freeze command works T5's out on the data before 2025
+    "final_holds": {"T5 4h": {"rare": False, "column": spec(own_column("T5", "4h"))}},
+    "member_holds": {
+        "t1-4h": spec(next(c for c in own_columns("T1", "4h") if c.own_stop)),
+        "r2-1h": spec(hold(24)),
+        "t3-4h": spec(hold(48)),
     },
-    "book_t_default_holds": {"T3 1d": spec(hold(120)), "T5 1d": spec(hold(120))},
 }
+CHECKS = {"t1-4h": D("0.1"), "r2-1h": D("0.2"), "t3-4h": D("0.3")}  # SYNTHETIC
 MINIMUMS = {coin: Minimums(D(5), D("0.001"), D("0.001")) for coin in rec.COINS}
 
 
-def freeze_raw() -> bytes:
+def freeze_raw(checks: dict[str, Decimal] = CHECKS) -> bytes:
     facts = rec.freeze_facts(
         HOLDS,
+        checks,
         MINIMUMS,
         "2026-12-27",
         now=WRITTEN,
@@ -149,39 +154,52 @@ def answer(rows: dict[str, rec.CoinRows], day: int, **more: Any) -> dict[str, An
 # ---- the text and the freeze record -----------------------------------------------------
 
 
-def test_the_approved_text_is_pinned_as_the_owner_approved_it() -> None:
-    text = (DOCS / rec.TEXT_FILE).read_bytes()
-    assert hashlib.sha256(text).hexdigest() == rec.TEXT_SHA256
-    assert b"near-miss-paper-record-v1" in text
-    approval = (DOCS / rec.APPROVAL_FILE).read_bytes()
+def test_the_approved_texts_are_pinned_as_the_owner_approved_them() -> None:
+    for name, (comment, sha) in rec.TEXTS.items():
+        assert hashlib.sha256((DOCS / name).read_bytes()).hexdigest() == sha, name
+        assert comment.startswith(rec.ISSUE + "#issuecomment-")
     assert (
-        hashlib.sha256(approval).hexdigest()
-        == library.SEALED_TEXTS[rec.APPROVAL_FILE][1]
+        b"hand-paper-record-v1"
+        in (DOCS / "broad-signal-all-weather-plan-v2.md").read_bytes()
     )
-    assert rec.APPROVAL.endswith(library.SEALED_TEXTS[rec.APPROVAL_FILE][0])
+    assert rec.LABEL == "Lead — followed on paper, nothing passed"
 
 
-def test_the_four_members_three_lines_and_book_t() -> None:
-    assert [b.key for b in rec.MEMBERS] == ["m6-4h", "t5-4h", "r2-1h", "book-t-1d"]
-    assert [b.key for b in rec.LINES] == ["m6-4h-buys", "pair", "t5-1d-buys"]
-    rec._book_t()  # T3 and T5 on 1D, as the library's books have it
-    pair = rec.LINES[1].legs
-    assert (pair[0].code, pair[0].side, pair[0].hold, pair[0].share) == (
-        "M6",
-        1,
-        "240h",
-        D("0.5"),
-    )
-    # owner-answer:near-miss-record-readings 1: the R2 member's hold.
-    assert (pair[1].code, pair[1].hold, pair[1].unit) == ("R2", "final", "R2 1h")
+def test_three_members_and_the_shown_lines() -> None:
+    members = [
+        (b.key, b.legs[0].code, b.legs[0].timeframe, b.legs[0].hold)
+        for b in rec.MEMBERS
+    ]
+    assert members == [
+        ("t1-4h", "T1", "4h", "own exit"),
+        ("r2-1h", "R2", "1h", "24h"),
+        ("t3-4h", "T3", "4h", "48h"),
+    ]
+    # T1's own exit is the column with its own stop, not the long trend.
+    t1 = next(c for c in own_columns("T1", "4h") if c.name == "own exit")
+    assert t1.own_stop and not t1.long_trend
+    assert [b.key for b in rec.LINES] == [
+        "t5-4h",
+        "group-btc-not-falling",
+        "t1-4h-sells",
+        "r2-1h-sells",
+        "t3-4h-sells",
+    ]
+    assert rec.LINES[0].legs[0].hold == "final"  # reading 1
+    assert all(leg.side == -1 for b in rec.LINES[2:] for leg in b.legs)  # reading 2
+    assert [b.key for b in rec.LINES if b.waits_for] == ["group-btc-not-falling"]
+    assert {"M6", "T5"} & {leg.code for b in rec.MEMBERS for leg in b.legs} == set()
 
 
-def test_the_freeze_record_names_the_start_and_the_warm_up() -> None:
+def test_the_freeze_record_names_the_start_the_check_and_the_readings() -> None:
     facts = json.loads(freeze_raw())
     assert facts["start"] == "2027-02-28T00:00:00Z"  # the next 00:00 UTC
     assert facts["warm_up_from"] == "2026-10-01T00:00:00Z"  # 150 days before
     assert facts["judgement"] == "2029-02-28T00:00:00Z"
     assert facts["label"] == rec.LABEL
+    assert facts["owner_readings"] == list(rec.OWNER_READINGS)
+    assert facts["readings"].endswith("8141463938")
+    assert facts["member_check"]["started"] == ["t1-4h", "r2-1h", "t3-4h"]
     assert FROZEN.sha256 == hashlib.sha256(freeze_raw()).hexdigest()
     with pytest.raises(StudyError):
         rec.read_freeze(json.dumps(facts | {"text_sha256": "0" * 64}).encode())
@@ -191,7 +209,19 @@ def test_the_freeze_record_names_the_start_and_the_warm_up() -> None:
         )
 
 
-def test_the_holds_are_the_engines_final_hold_output(
+def test_a_member_at_or_below_zero_does_not_start_and_is_not_replaced() -> None:
+    frozen = rec.read_freeze(freeze_raw(CHECKS | {"r2-1h": D(0)}))
+    assert frozen.started == ("t1-4h", "t3-4h")
+    members, lines = rec.books_of(frozen)
+    assert [b.key for b in members] == ["t1-4h", "t3-4h"]
+    assert [b.key for b in lines] == ["t5-4h", "t1-4h-sells", "t3-4h-sells"]
+    with pytest.raises(rec.ReadOnlyError, match="NO_MEMBER_STARTS"):
+        freeze_raw(dict.fromkeys(CHECKS, D("-0.1")))
+    with pytest.raises(rec.ReadOnlyError, match="CHECK_MISSING"):
+        freeze_raw({"t1-4h": D(1)})
+
+
+def test_t5s_hold_is_the_engines_final_hold_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class Unit:
@@ -205,14 +235,9 @@ def test_the_holds_are_the_engines_final_hold_output(
     monkeypatch.setattr(rec, "Tools", lambda market: None)
     found = rec.frozen_holds(None)  # type: ignore[arg-type]
     assert {k: v["column"]["name"] for k, v in found["final_holds"].items()} == {
-        "M6 4h": "120h",
-        "T5 4h": "120h",
-        "R2 1h": "120h",
+        "T5 4h": "120h"
     }
-    assert found["book_t_default_holds"] == {
-        "T3 1d": spec(hold(120)),
-        "T5 1d": spec(hold(120)),
-    }
+    assert found["member_holds"] == HOLDS["member_holds"]
     Unit.final = type("Final", (), {"name": None})()
     with pytest.raises(rec.ReadOnlyError, match="NO_FINAL_HOLD"):
         rec.frozen_holds(None)  # type: ignore[arg-type]
@@ -227,7 +252,7 @@ def engine_trades(
     """broad_trades.cell on a market with much more data after ``end``."""
     run = rec.replay(rows, FROZEN, end)  # for the market and its tools only
     found = {}
-    for book in (*rec.MEMBERS, *rec.LINES):
+    for book in (*run.members, *run.lines):
         for leg in book.legs:
             said = rec.listen(run.market, [rec.signal(leg.code)], leg.timeframe)[
                 leg.code
@@ -248,7 +273,7 @@ def test_closed_and_open_trades_are_the_engines_own(
     record = rec.replay(rows, FROZEN, middle)
     later = engine_trades(rows, START_MS + (DAYS - 1) * DAY_MS)
     count = opened = 0
-    for book in (*rec.MEMBERS, *rec.LINES):
+    for book in (*record.members, *record.lines):
         for leg in book.legs:
             mine = [h for h in record.trades[book.key, False] if h.leg == leg]
             theirs = {
@@ -279,9 +304,13 @@ def test_each_trade_is_a_seventh_of_its_members_share(
     weights = {
         (h.book, h.leg.code): h.weight for helds in run.trades.values() for h in helds
     }
-    assert weights[("m6-4h", "M6")] == D(1) / 7
-    assert weights[("book-t-1d", "T3")] == D("0.5") / 7
-    assert weights[("pair", "R2")] == D("0.5") / 7
+    assert weights[("t1-4h", "T1")] == D(1) / 7
+    assert weights[("t3-4h-sells", "T3")] == D(1) / 7
+    assert weights[("t5-4h", "T5")] == D(1) / 7
+    sells = [
+        h for key in ("t1-4h-sells", "r2-1h-sells") for h in run.trades[key, False]
+    ]
+    assert sells and all(h.trade.side == -1 for h in sells)
 
 
 def test_the_owners_hours_hold_signals_from_03_to_17_utc(rows) -> None:
@@ -289,7 +318,6 @@ def test_the_owners_hours_hold_signals_from_03_to_17_utc(rows) -> None:
     for book in rec.MEMBERS:
         for held in run.trades[book.key, True]:
             assert 3 * HOUR_MS <= held.trade.now % DAY_MS <= 17 * HOUR_MS
-    assert run.trades["book-t-1d", True] == []  # 1D signals come at 00:00 UTC
 
 
 # ---- values, the stop and the answer ----------------------------------------------------
@@ -315,13 +343,13 @@ def trade(**more: Any) -> Trade:
 
 
 def test_an_open_trade_carries_its_entry_cost_only() -> None:
-    held = rec.Held(trade(), D(1) / 7, "m6-4h", rec.MEMBERS[0].legs[0], True)
+    held = rec.Held(trade(), D(1) / 7, "t1-4h", rec.MEMBERS[0].legs[0], True)
     end = START_MS + 3 * DAY_MS
     found = rec.values(rec.changes([held], STRESS, end), START_MS, end)
     paid = STRESS * D("0.0008")
     expected = [1 + (m - paid) / 7 for m in held.trade.marks]
     assert [round(v, 20) for _, v in found] == [round(v, 20) for v in expected]
-    closed = rec.Held(trade(), D(1) / 7, "m6-4h", rec.MEMBERS[0].legs[0], False)
+    closed = rec.Held(trade(), D(1) / 7, "t1-4h", rec.MEMBERS[0].legs[0], False)
     later = rec.values(
         rec.changes([closed], STRESS, end + DAY_MS), START_MS, end + DAY_MS
     )
@@ -339,8 +367,19 @@ def test_the_stop_at_75_percent_of_the_highest_day() -> None:
 
 def test_a_running_record_shows_the_label_positions_and_review(rows) -> None:
     body = answer(rows, 20)
-    assert body["label"] == "Near miss — followed on paper, nothing passed"
+    assert body["label"] == "Lead — followed on paper, nothing passed"
     assert body["status"] == "RECORDING"
+    # The main result is Lane R's hand view, connected once that is merged.
+    assert body["main_result"]["status"] == "NOT_CONNECTED"
+    mark = body["main_result"]["trend_and_volume_mark"]
+    assert mark["members"] == ["t1-4h", "t3-4h"]  # R2 gets no such mark
+    assert [w["key"] for w in body["lines_waiting"]] == ["group-btc-not-falling"]
+    assert [line["key"] for line in body["lines"]] == [
+        "t5-4h",
+        "t1-4h-sells",
+        "r2-1h-sells",
+        "t3-4h-sells",
+    ]
     assert body["computed_through"] == "2027-03-20T00:00:00Z"
     assert body["authority"]["order_path"] is False
     assert body["authority"]["size_advice"] is False
@@ -353,7 +392,7 @@ def test_a_running_record_shows_the_label_positions_and_review(rows) -> None:
     shown = [p for m in body["members"] for p in m["present_positions"]]
     assert shown and all(p["entry_at"] >= "2027-02-28T00:15:00Z" for p in shown)
     group = D(body["group"]["result_after_costs_1_5x_pct"])
-    mean = sum(D(m["result_after_costs_1_5x_pct"]) for m in body["members"]) / 4
+    mean = sum(D(m["result_after_costs_1_5x_pct"]) for m in body["members"]) / 3
     assert abs(group - mean) <= D("0.01")
     last = D(body["days"][-1]["group_value_1_5x"]) * 100 - 100
     assert abs(last - group) <= D("0.01")
@@ -471,7 +510,7 @@ def test_daily_check_stores_the_files_and_the_api_reads_them(
     folder = tmp_path / rec.FOLDER
     folder.mkdir()
     (folder / rec.FREEZE_FILE).write_bytes(freeze_raw())
-    result = daily_check.near_miss_check(now, folder, fake_fetch)
+    result = daily_check.hand_record_check(now, folder, fake_fetch)
     assert result.ready, result.detail
     warm = datetime(2026, 10, 1, tzinfo=UTC)
     assert ("DOGEUSDT", "15m", warm, False, True, True) in calls
@@ -491,7 +530,7 @@ def test_the_check_waits_for_the_start(tmp_path: Path) -> None:
         raise AssertionError("nothing is fetched")
 
     (tmp_path / rec.FREEZE_FILE).write_bytes(freeze_raw())
-    waiting = daily_check.near_miss_check(START, tmp_path, no_fetch)
+    waiting = daily_check.hand_record_check(START, tmp_path, no_fetch)
     assert waiting.ready and "waiting for the start" in waiting.detail
 
 
@@ -501,12 +540,12 @@ def test_the_route_is_read_only_and_labelled(
     api._CACHE.clear()
     monkeypatch.setenv(futures_api.ROOT_ENV, str(tmp_path))
     with client_for(FakeSpot()) as client:  # type: ignore[arg-type]
-        response = client.get("/api/research/near-miss-paper-record")
+        response = client.get("/api/research/hand-paper-record")
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"
         assert response.json()["label"] == rec.LABEL
         assert response.json()["status"] == "NOT_FROZEN"
-        assert client.post("/api/research/near-miss-paper-record").status_code == 405
+        assert client.post("/api/research/hand-paper-record").status_code == 405
 
 
 def test_the_fall_to_75_percent_ends_the_record_for_good(
@@ -525,7 +564,7 @@ def test_the_fall_to_75_percent_ends_the_record_for_good(
     assert later["group"] == body["group"]
 
 
-def test_the_freeze_command_writes_once_with_the_owners_yes(
+def test_the_freeze_command_waits_for_the_hand_view_then_writes_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from trading_platform_api.research import __main__ as cli
@@ -553,7 +592,7 @@ def test_the_freeze_command_writes_once_with_the_owners_yes(
     def run(approval: str = rec.APPROVAL) -> int:
         return cli.main(
             [
-                "near-miss-freeze",
+                "hand-record-freeze",
                 "--approval",
                 approval,
                 "--files-sha256",
@@ -568,6 +607,14 @@ def test_the_freeze_command_writes_once_with_the_owners_yes(
         )
 
     assert run(rec.ISSUE + "#issuecomment-1") == 2 and not loaded
+    # Until Lane R's hand view is connected nothing is opened or written.
+    assert run() == 2 and not loaded and not out.exists()
+    assert "HAND_VIEW_NOT_CONNECTED" in capsys.readouterr().err
+    # SYNTHETIC: how it runs once connected.
+    monkeypatch.setattr(rec, "HAND_VIEW_CONNECTED", True)
+    monkeypatch.setattr(
+        rec, "member_checks", lambda market: CHECKS if market == "screen" else {}
+    )
     assert run() == 0
     said = capsys.readouterr().out
     raw = (out / rec.FREEZE_FILE).read_bytes()
