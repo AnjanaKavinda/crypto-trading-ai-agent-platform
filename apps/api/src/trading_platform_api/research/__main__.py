@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from trading_platform_api.research import (
+    broad_confirm,
     broad_counts,
     broad_extra,
     broad_files,
@@ -666,6 +667,7 @@ def _parser() -> argparse.ArgumentParser:
     broad_files.add_command(commands)
     broad_study.add_command(commands)
     broad_sealed.add_command(commands)
+    broad_confirm.add_command(commands)
     near_miss_record.add_command(commands)
     broad_extra.add_command(commands)
     broad_counts.add_command(commands)
@@ -1008,6 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
         return broad_counts.run_command(args)
     if args.command == "broad-extra":
         return broad_extra.run_command(args)
+    if args.command == "confirmation-study":
+        return broad_confirm.run_command(args)
     if args.command == "broad-sealed":
         return broad_sealed.run_command(args)
     if args.command == "broad-study":
