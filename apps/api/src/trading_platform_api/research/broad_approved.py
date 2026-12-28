@@ -120,6 +120,29 @@ SEALED_TEXTS = {
         "32f6d94b464bd8bc2db58c92c6c3425cfaaf6a1ad5e68e7ec68d847542479b14",  # pragma: allowlist secret
     ),
 }
+# The hand view and the old-years table (``broad_hand``, ``broad_hand_study``).
+HAND_TEXTS = {
+    "broad-signal-hand-plan-v2.md": (
+        "issuecomment-8140887302",
+        "95cccd18f9b437bb081198ab2e364d041053f2fdb5e38e276e47affda22c9ae4",  # pragma: allowlist secret
+    ),
+    "broad-signal-hand-plan-v2-approval.md": (
+        "issuecomment-8141122448",
+        "15d0a40441b5d3c215d3d854d98872a301208449241437ca378f3a37dffe5f25",  # pragma: allowlist secret
+    ),
+    "broad-signal-hand-plan-v2-addition-1.md": (
+        "issuecomment-8141289282",
+        "7609afae4470470ba34667fe1e751525ae4437fdf1e44e8c2af0e5623e61323d",  # pragma: allowlist secret
+    ),
+    "broad-signal-hand-plan-v2-addition-1-approval.md": (
+        "issuecomment-8141342174",
+        "4801e652ccd2edc9127cd856bf4ae7febfb07bd8a0789d953aad141dccf41e1e",  # pragma: allowlist secret
+    ),
+    "broad-signal-hand-answers.md": (
+        "issuecomment-8141490245",
+        "b2e1e660c47672123c899171d1b89923df67e3821e55c8b8038066cf2f694072",  # pragma: allowlist secret
+    ),
+}
 TEXTS_FOLDER = Path("docs/research/data")
 _ADDRESS = re.compile(
     r"https://github\.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516"
