@@ -565,7 +565,7 @@ def test_the_daily_line_says_no_result_yet_until_the_first_day_closes(
     )
     assert waiting.ready, waiting.detail
     assert waiting.detail == (
-        "WAITING_FOR_FIRST_DAY through None: No result yet (Paper record — not proven)"
+        "WAITING_FOR_FIRST_DAY: No result yet (Paper record — not proven)"
     )
     # The day has closed: the record's own figure, worded as before.
     futures_api._CACHE.clear()
@@ -582,6 +582,34 @@ def test_the_daily_line_says_no_result_yet_until_the_first_day_closes(
         f"RECORDING through 2026-12-29T00:00:00Z: total {total}% after costs "
         "(Paper record — not proven)"
     )
+
+
+@pytest.mark.parametrize("case", ["DATA_MISSING", "DATA_FAULT"])
+def test_the_daily_line_names_a_first_day_without_a_result_as_a_problem(
+    tmp_path: Path, case: str
+) -> None:
+    futures_api._CACHE.clear()
+    data = coins(START + DAY, UP)  # SYNTHETIC prices
+    btc = data["BTCUSDT"]
+    marks = list(btc.marks)
+    # The last hour is not in yet, or an hour inside the day has no mark.
+    del marks[-1 if case == "DATA_MISSING" else 5]
+    data["BTCUSDT"] = rec.CoinData(
+        btc.daily_closes, btc.klines, marks, btc.funding, 8, "synthetic"
+    )
+    result = daily_check.vt_record_check(
+        datetime(2026, 12, 29, 2, 10, tzinfo=UTC),
+        tmp_path / rec.FOLDER,
+        _tiers(tmp_path / "if1-margin-tiers.json"),
+        _fetch(data),
+    )
+    assert not result.ready
+    assert result.evidence["status"] == case
+    assert result.detail == (
+        f"{case}: no result, because no day could be worked out. "
+        f"{result.evidence['status_reason']} (Paper record — not proven)"
+    )
+    assert "None" not in result.detail and "No result yet" not in result.detail
 
 
 def test_the_margin_fault_returns_from_2028_01_01(tmp_path: Path) -> None:

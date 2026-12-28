@@ -573,6 +573,34 @@ def test_the_check_waits_for_the_start(tmp_path: Path) -> None:
     assert waiting.ready and "waiting for the start" in waiting.detail
 
 
+@pytest.mark.parametrize("closed", [False, True])
+def test_the_daily_line_without_a_worked_out_day(
+    raw, tmp_path: Path, closed: bool
+) -> None:
+    futures_api._CACHE.clear()
+    # SYNTHETIC candles to 02:00 of the first day; then the day is still open, or it
+    # has closed and its candles are missing.
+    cut = ms(at_day(0, 120))
+    short = {
+        coin: {name: [r for r in rows if int(r[0]) < cut] for name, rows in one.items()}
+        for coin, one in raw.items()
+    }
+    now = at_day(1 if closed else 0, 130)
+    (tmp_path / rec.FREEZE_FILE).write_bytes(freeze_raw())
+    result = daily_check.hand_record_check(
+        now,
+        tmp_path,
+        lambda **ask: documents(short, ask["symbol"], now)[ask["interval"]],
+    )
+    assert result.ready is not closed
+    assert result.detail == (
+        "DATA_MISSING: no result, because no day could be worked out. "
+        "No input covers the first day (2027-02-28T00:00:00Z)."
+        if closed
+        else "WAITING_FOR_FIRST_DAY: No result yet"
+    )
+
+
 def test_the_route_is_read_only_and_labelled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
