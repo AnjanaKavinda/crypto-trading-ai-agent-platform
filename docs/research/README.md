@@ -2799,6 +2799,27 @@ Steps 1, 3 and 4 of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) (
 - **It refuses** every row from 2025 on, every check coin, a changed text and a changed file.
 - **Output,** in `research-output/all-weather-plan-v2`: `hand-report.md` and `.json`, four csv tables and three packed ones (`.csv.gz`): every trade, every signal with what became of it, and every day's booking. In `hand-table-by.csv` a year's result is by the day booked, its trade count by the day of entry.
 
+## The chosen book on the six check coins, once (`check-coins-read`, Lane R)
+
+Step 5, layer 1, of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) ([approval](data/broad-signal-hand-plan-v2-approval.md)). The book that step 4 chose (issuecomment-8144827853): U1, B3 and C1 on 4h, each with no new trades while BTC is falling, as one book in the hand view. AVAX, LINK, LTC, DOT, TRX and BCH, 2020-07 to 2024-12. BTC only tells whether BTC is falling. One counted trial. Paper research only.
+
+```powershell
+# The self-check on synthetic data alone. Opens no data file; can be repeated.
+.venv\Scripts\python -m trading_platform_api.research check-coins-read --stage self-check
+# 1. Are the files whole? No signal, trade or figure. Post the freeze record's sha256 on #516.
+.venv\Scripts\python -m trading_platform_api.research check-coins-read --stage freeze `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00 `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d
+# 2. The read, once: the same command with --stage read --freeze-sha256 <as posted>
+```
+
+- **It says `PASSED` or `NOT_SHOWN` by itself.** Passed: after 1.5x costs above zero in total, in 4 of 6 coins and in 3 of the 4 years 2021 to 2024, with a score of at least 1.0.
+- **Once:** `.all-weather-plan-v2-reads` in the user's home folder keeps that the read began, before the first data file is opened. From then on every read is refused, also after a crash, from another checkout or for another output folder. Do not delete it. The ledger row that follows must name study `all-weather-plan-v2` and candidate `layer-1`; the ledger then refuses it too.
+- **The self-check comes first in every stage:** the whole way from candles to the report on synthetic data, recounted from its lists, and the refusals.
+- **It refuses** every row from 2025 on, every other coin, a changed text or file, and a commit, file or ledger that differs from the freeze record.
+- **Output,** in `research-output/all-weather-plan-v2-layer-1`: the freeze record, `check-coins-result.md` and `.json`, two csv tables, and every trade, signal and day packed (`.csv.gz`). Signals left out while BTC was falling are listed too. What was already known about these coins, and how the text was read, stand in the report (`broad_check_coins.KNOWN` and `READINGS`).
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.
