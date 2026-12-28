@@ -36,7 +36,7 @@ import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -108,6 +108,13 @@ OWNER_READINGS = (
     "Each member's sells alone: One line per member",
     "BTC falling: Engine's 'trend down'",
     "Freeze check of each member's 2020-2024 hand-view result: 1.5x costs",
+)
+# The build session's reading of step 2 (2026-12-28), listed in the freeze record.
+LINE_READING = (
+    "A line follows its members. A member that does not start takes its sells line "
+    "with it, and the line 'no new trades while BTC is falling' holds only the members "
+    "that started, in equal shares. If no member starts, the record does not start. "
+    "T5 is not a member: its line does not depend on the check."
 )
 COINS = DESIGN_COINS
 SLOTS = 7  # all-hours view: a trade is one seventh of its member's share
@@ -297,7 +304,10 @@ def freeze_facts(
         raise ReadOnlyError("CHECK_MISSING: every member's hand-view result is needed")
     started = [m.key for m in MEMBERS if checks[m.key] > 0]
     if not started:
-        raise ReadOnlyError("NO_MEMBER_STARTS: every member is at or below zero")
+        raise ReadOnlyError(
+            "NO_MEMBER_STARTS: every member is at or below zero on 2020-2024; the record"
+            " does not start"
+        )
     start = next_midnight(now)
     return {
         "record_id": RECORD_ID,
@@ -310,6 +320,7 @@ def freeze_facts(
         "approval": APPROVAL,
         "readings": READINGS,
         "owner_readings": list(OWNER_READINGS),
+        "line_reading": LINE_READING,
         "start": _iso_ms(_ms(start)),
         "warm_up_from": _iso_ms(_ms(start - timedelta(days=WARM_UP_DAYS))),
         "coins": list(COINS),
@@ -700,17 +711,27 @@ class Run:
     lines: tuple[Book, ...]  # the lines shown now
 
 
+def lines_of(frozen: Frozen) -> tuple[Book, ...]:
+    """``LINE_READING``: a line keeps only the legs of members that started, in equal
+    shares; a line left without a leg is not shown. T5's line has no member."""
+    found = []
+    for line in LINES:
+        legs = [
+            leg for leg in line.legs if not leg.member or leg.member in frozen.started
+        ]
+        if not legs:
+            continue
+        if len(legs) < len(line.legs):
+            legs = [replace(leg, share=ONE / len(legs)) for leg in legs]
+        found.append(replace(line, legs=tuple(legs)))
+    return tuple(found)
+
+
 def books_of(frozen: Frozen) -> tuple[tuple[Book, ...], tuple[Book, ...]]:
-    """The started members, and the lines that need nothing still to be connected and
-    whose members all started (a line follows its members)."""
+    """The started members, and the lines shown now (not those still waiting for a
+    part of Lane R's code)."""
     members = tuple(m for m in MEMBERS if m.key in frozen.started)
-    lines = tuple(
-        line
-        for line in LINES
-        if not line.waits_for
-        and all(not leg.member or leg.member in frozen.started for leg in line.legs)
-    )
-    return members, lines
+    return members, tuple(line for line in lines_of(frozen) if not line.waits_for)
 
 
 def replay(rows: Mapping[str, CoinRows], frozen: Frozen, end: int) -> Run:

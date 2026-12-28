@@ -215,6 +215,18 @@ def test_a_member_at_or_below_zero_does_not_start_and_is_not_replaced() -> None:
     members, lines = rec.books_of(frozen)
     assert [b.key for b in members] == ["t1-4h", "t3-4h"]
     assert [b.key for b in lines] == ["t5-4h", "t1-4h-sells", "t3-4h-sells"]
+    group = next(b for b in rec.lines_of(frozen) if b.key == "group-btc-not-falling")
+    assert [(leg.code, leg.share) for leg in group.legs] == [
+        ("T1", D("0.5")),
+        ("T3", D("0.5")),
+    ]
+    assert json.loads(freeze_raw())["line_reading"] == rec.LINE_READING
+    alone = rec.read_freeze(freeze_raw(dict.fromkeys(CHECKS, D(0)) | {"t3-4h": D(1)}))
+    assert [b.key for b in rec.lines_of(alone)] == [
+        "t5-4h",
+        "group-btc-not-falling",
+        "t3-4h-sells",
+    ]
     with pytest.raises(rec.ReadOnlyError, match="NO_MEMBER_STARTS"):
         freeze_raw(dict.fromkeys(CHECKS, D("-0.1")))
     with pytest.raises(rec.ReadOnlyError, match="CHECK_MISSING"):
