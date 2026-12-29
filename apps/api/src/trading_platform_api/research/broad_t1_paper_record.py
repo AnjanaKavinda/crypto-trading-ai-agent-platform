@@ -54,7 +54,7 @@ from trading_platform_api.research.broad_t1_paper import (
 from trading_platform_api.research.broad_t1_paper_data import Fetch, Run, Store
 from trading_platform_api.research.broad_trades import Minimums, cost_a_side
 from trading_platform_api.research.crowded_positioning import http_get
-from trading_platform_api.research.futures_data import HOUR_MS, fetch_futures_data
+from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.long_run import low_priority, only_one, write_whole
 from trading_platform_api.research.read_only_report import (
     ReadOnlyError,
@@ -467,9 +467,11 @@ def day(
     end, state = _valued(plan, store, until - until % DAY_MS)
     today = run.at - run.at % DAY_MS
     check = due_today(plan, store, run.at, end, state)
+    refused: Mapping[str, str] = {}
     if wanted := payments.wanted(store, plan.first, until, run.at, check):
         run_2 = Run(run.at)
         payments.ask(run_2, wanted, files)
+        refused = run_2.failed
         run_2.at = max(run.at, clock()) if clock else run.at
         data.save(folder, store, run_2, plan.record)
     if answers := questions(plan, store, store.last_ran_at, end, state):
@@ -492,7 +494,16 @@ def day(
         store.last_ran_at + 1,
     )
     return _status(
-        folder, plan, store, run.at, said, end, state, run.failed, open_payments
+        folder,
+        plan,
+        store,
+        run.at,
+        said,
+        end,
+        state,
+        run.failed,
+        open_payments,
+        refused,
     )
 
 
@@ -519,6 +530,7 @@ def _status(
     state: State | None,
     failed: Mapping[str, str],
     open_payments: Sequence[Mapping[str, Any]] = (),
+    refused: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The file that the daily check may read. Its fields are listed in the README."""
     gaps = data.gaps_shown(store, plan.first, end) if end is not None else []
@@ -533,6 +545,7 @@ def _status(
         "fetch_failed": sorted(failed),
         "missing_rows": sum(one["rows"] for one in gaps),
         "payments_not_verified": list(open_payments),
+        "archive_refused": dict(refused or {}),
         "changed_rows": len(store.changed),
         "coins_gone": sorted(store.gone),
         "open_trades": None if state is None else state.open_trades,
@@ -582,6 +595,8 @@ def line_of(status: Mapping[str, Any]) -> str:
                 for one in status["payments_not_verified"]
             )
         )
+    for name, why in status["archive_refused"].items():
+        parts.append(f"no answer for {name}: {why}")
     if stop := status["safety_stop"]:
         parts.append(
             f"safety stop of {' and '.join(stop['accounts'])} on {stop['day']}, to be"
@@ -1168,7 +1183,7 @@ def run_command(args: Any) -> int:
                 raise ReadOnlyError("NEEDS_THE_START: give --start-sha256")
             plan = plan_of(args.folder, args.start_sha256, commit)
             if args.stage == "day":
-                said = day(args.folder, plan, now, fetch_futures_data, _clock, http_get)
+                said = day(args.folder, plan, now, data.fetch_rows, _clock, http_get)
                 print(line_of(said))
             elif args.stage == "gone":
                 yes = read_yes(args.yes, "gone", str(args.coin), str(args.ended))
@@ -1177,7 +1192,7 @@ def run_command(args: Any) -> int:
                 except ValueError:
                     raise ReadOnlyError("WRONG_TIME: give --ended") from None
                 at = coin_gone(
-                    args.folder, plan, args.coin, ended, yes, now, fetch_futures_data
+                    args.folder, plan, args.coin, ended, yes, now, data.fetch_rows
                 )
                 print(f"{args.coin}: the last candle closed at {stamp(at)} UTC")
             elif args.stage == "discontinue":

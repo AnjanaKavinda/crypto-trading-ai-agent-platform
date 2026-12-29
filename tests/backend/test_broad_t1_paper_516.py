@@ -16,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import test_broad_hand_516 as second
 from trading_platform_api.research import broad_files as bf
@@ -1086,6 +1087,9 @@ def test_an_open_payment(
     assert story.payments == [one] and story.files.asked == []
     story.run(32)  # over, and not published yet
     assert story.payments == [one] and len(story.files.asked) == 1
+    said_now = r.line_of(json.loads((tmp_path / r.STATUS).read_bytes()))
+    name = "BTCUSDT-fundingRate-2027-01.zip"
+    assert f"no answer for BTCUSDT archive 2027-01: {name} is not published" in said_now
     january = [S + k * 8 * HOUR for k in range(93)]
     same = [at for at in january if at != PAID]
     story.files.times = {(BTC, "2027-01"): same}
@@ -1176,7 +1180,8 @@ def test_the_status_file(
     assert status == json.loads((tmp_path / r.STATUS).read_bytes())
     assert set(status) == {
         "record_id", "label", "status", "ran_at", "start", "end", "complete_to",
-        "fetch_failed", "missing_rows", "payments_not_verified", "changed_rows", "coins_gone", "open_trades",
+        "fetch_failed", "missing_rows", "payments_not_verified", "archive_refused",
+        "changed_rows", "coins_gone", "open_trades",
         "safety_stop", "checking_days", "decided",
     }  # fmt: skip
     assert "USDT" not in r.line_of(status) and "result" not in r.line_of(status)
@@ -1244,6 +1249,72 @@ def test_the_end_of_a_coin_needs_its_record_and_settled_gaps(
     assert story.run(6) == "RECORDING"  # nothing of that coin is due any more
     with pytest.raises(ReadOnlyError, match="WRONG_COIN"):
         gone(7)
+
+
+def binance(status: str, last: int, after: int = 200) -> httpx.MockTransport:
+    """SYNTHETIC: a coin with this status and candles before ``last``; what is later has
+    an empty answer, or a refusal."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        path, asked = request.url.path, request.url.params
+        if path.endswith("exchangeInfo"):
+            one = {"contractType": "PERPETUAL", "quoteAsset": "USDT", "status": status}
+            every = [{**one, "symbol": c, "onboardDate": 0} for c in p.COINS]
+            return httpx.Response(200, json={"symbols": every})
+        if path.endswith("fundingInfo"):
+            return httpx.Response(200, json=[])
+        a, b = int(asked["startTime"]), int(asked["endTime"])
+        if a >= last and after != 200:
+            return httpx.Response(after, json={"code": -1122})
+        if path.endswith("fundingRate"):
+            due = range(a + -a % (8 * HOUR), min(b + 1, last), 8 * HOUR)
+            rows: list[Any] = [
+                {"symbol": asked["symbol"], "fundingTime": t, "fundingRate": "0.0001"}
+                for t in due
+            ]
+        else:
+            step = d.GRID[asked["interval"]]
+            rows = [
+                [t, "10", "11", "9", "10", "5", t + step - 1, "50", 1, "2", "20", "0"]
+                for t in range(a, min(b + 1, last), step)
+            ]
+        return httpx.Response(200, json=rows)
+
+    return httpx.MockTransport(answer)
+
+
+@pytest.mark.parametrize("coin", ["DOGEUSDT", "ADAUSDT", "SOLUSDT"])
+@pytest.mark.parametrize("status", ["SETTLING", "CLOSE", "TRADING"])
+def test_a_coin_that_is_not_traded_any_more_can_still_be_asked_for(
+    coin: str, status: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(r, "WARM_UP", DAY)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    plan = r.Plan(S, S + 60 * DAY, r.SYNTHETIC_MINIMUMS, "S", "c")
+    ended, yes = S + 3 * DAY + 9 * HOUR, r.Yes("https://a", 0, "")
+
+    def ask(after: int) -> d.Fetch:
+        return lambda **given: d.fetch_rows(
+            transport=binance(status, ended, after), **given
+        )
+
+    def gone(day: int, after: int = 200) -> int:
+        return r.coin_gone(tmp_path, plan, coin, ended, yes, S + day * DAY, ask(after))
+
+    store, run = d.Store(), d.Run(S + 2 * DAY)
+    wanted = d.all_missing(store, plan.first, S + 2 * DAY)
+    d.ask(store, run, {k: x for k, x in wanted.items() if k[0] == coin}, ask(200))
+    assert not run.failed
+    d.save(tmp_path, store, run, "S")
+    with pytest.raises(ReadOnlyError, match="NOT_GONE"):
+        gone(4)
+    # If Binance refuses the question, there is no answer, and no end can be entered.
+    with pytest.raises(ReadOnlyError, match="NOT_ASKED"):
+        gone(5, after=400)
+    assert gone(5) == ended
+    store = d.read(tmp_path, "S")
+    assert store.gone == {coin: ended}
+    assert len(store.rows[coin, "15m"]) == (ended - S + DAY) // QUARTER
 
 
 def test_a_record_that_the_owner_ends_has_no_word(

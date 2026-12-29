@@ -40,6 +40,7 @@ from trading_platform_api.research.futures_data import (
     HOUR_MS,
     RowValidator,
     document_lines,
+    fetch_futures_data,
 )
 from trading_platform_api.research.long_run import write_whole
 from trading_platform_api.research.read_only_report import ReadOnlyError
@@ -302,6 +303,42 @@ def _checked(
             look.expected = at
         look.add(row)  # one that the exchange closed early is final: its time is over
         yield ",".join(row[:6])
+
+
+class _Client(httpx.Client):
+    """Binance, without the question whether a coin is still traded. The project's fetch
+    asks it first for some coins and refuses any other status, so the last candles of a
+    coin that has ended could never be asked for. The seven coins of this record are
+    fixed, and their end is entered by hand. Candles and payments are asked as ever."""
+
+    def __init__(self, coin: str, transport: httpx.BaseTransport | None) -> None:
+        super().__init__(timeout=20.0, transport=transport)
+        self.coin = coin
+
+    def get(self, url: Any, **more: Any) -> httpx.Response:
+        known: Any
+        if str(url).endswith("/exchangeInfo"):
+            known = {
+                "symbols": [
+                    {
+                        "symbol": self.coin, "contractType": "PERPETUAL",
+                        "quoteAsset": "USDT", "status": "TRADING", "onboardDate": 0,
+                    }
+                ]
+            }  # fmt: skip
+        elif str(url).endswith("/fundingInfo"):
+            known = []  # the interval is not used: every payment time is looked at here
+        else:
+            return super().get(url, **more)
+        return httpx.Response(200, json=known, request=httpx.Request("GET", url))
+
+
+def fetch_rows(
+    *, transport: httpx.BaseTransport | None = None, **given: Any
+) -> Mapping[str, str]:
+    """The project's own fetch, for a coin of this record whether it is traded or not."""
+    with _Client(given["symbol"], transport) as client:
+        return fetch_futures_data(client=client, **given)
 
 
 def _body(document: str) -> list[list[str]]:
