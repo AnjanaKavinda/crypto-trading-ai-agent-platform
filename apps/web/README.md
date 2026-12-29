@@ -263,6 +263,11 @@ nothing passed" is always on screen. The screen never makes a judgement.
   note". A note is final, never an order, and never changes the record. After a 504 or
   no answer the screen reads the desk again (up to about 3 minutes) before it says
   whether the note was saved.
+- **Hide and show:** every section has a button. The group result and the open trades
+  start open, the others hidden. The browser remembers each press
+  (`spot-research.paper-record-sections.v1`); nothing is sent. "Your mark is needed" has
+  no button while a note is missing, signals could not be checked, or the record differs
+  from what the owner saw. The short line of a hidden section never holds a result.
 - **Code:** `src/paper-record-state.mjs` (words and figures, no DOM) and
   `src/paper-record.mjs` (page, reading, saving).
 

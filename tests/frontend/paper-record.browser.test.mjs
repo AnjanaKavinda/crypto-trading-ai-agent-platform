@@ -41,12 +41,17 @@ const json = (status, body) => ({ status, contentType: "application/json", heade
 const GATEWAY = { status: 504, contentType: "text/html", headers: HEADERS, body: "<html>504 Gateway Time-out</html>" };
 
 // `api.desk` is the answer of the next read, `api.save` answers a POST.
-async function openTab({ body = desk(), now = NOW, width = 1440, save = () => json(500, {}) } = {}) {
+// `stored`: the browser's stored choices before the first load; here every section open, null is a first visit.
+const KEY = "spot-research.paper-record-sections.v1";
+const ALL = ["need", "group", "rules", "open", "finished", "marks", "left", "extra", "judged"];
+const ALL_OPEN = JSON.stringify(Object.fromEntries(ALL.map((key) => [key, true])));
+async function openTab({ body = desk(), now = NOW, width = 1440, save = () => json(500, {}), stored = ALL_OPEN } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const api = { desk: body, save, reads: 0, posts: [], hold: null, errors: [] };
   page.on("pageerror", (error) => api.errors.push(String(error)));
   await page.clock.install({ time: now });
+  if (stored !== null) await page.addInitScript(([key, text]) => { if (localStorage.getItem(key) === null) localStorage.setItem(key, text); }, [KEY, stored]);
   await page.route(`${API}/**`, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -77,6 +82,7 @@ const marked = (mark) => desk((b) => { Object.assign(b.open_trades[2], { mark, c
 const shot = async (page, name, fullPage = true) => {
   if (!screenshotDir()) return;
   await mkdir(screenshotDir(), { recursive: true });
+  if (fullPage) await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: join(screenshotDir(), `paper-record-${name}.png`), fullPage });
 };
 
@@ -313,4 +319,160 @@ test("shown in Futures mode too, never wider than the page, and other tabs are a
       assert.deepEqual(api.errors, []);
     } finally { await page.close(); }
   }
+});
+
+// ---------- hide and show ----------
+const section = (page, key) => page.locator(`#paper-record [data-section="${key}"]`);
+const toggle = (page, key) => section(page, key).locator(".pr-toggle");
+const lineOf = (page, key) => section(page, key).locator(".pr-section-top .pr-note");
+const openOnes = (page) => page.locator("#paper-record [data-section]").evaluateAll((nodes) => nodes.filter((node) => node.querySelector(".pr-section-body").childElementCount).map((node) => node.dataset.section));
+const storedNow = (page) => page.evaluate((key) => localStorage.getItem(key), KEY);
+const quiet = (change = () => {}) => desk((b) => { Object.assign(b.open_trades[2], { mark: note(true, true, "2027-01-11T11:20:00Z"), can_mark: false }); b.today.signals = []; change(b); });
+const readAgain = async (page, api, body) => { api.desk = body; const { reads } = api; await page.clock.runFor(65_000); await page.waitForTimeout(200); assert.ok(api.reads > reads); };
+
+test("hide and show: the first visit, and a press is remembered after loading the page again", async () => {
+  const { page, api } = await openTab({ stored: null });
+  try {
+    await ready(page, "recording");
+    assert.deepEqual(await openOnes(page), ["need", "group", "open"]);
+    assert.equal(await storedNow(page), null, "nothing is stored without a press");
+    assert.equal(await lineOf(page, "marks").innerText(), "5 of 6 finished trades have your mark");
+    assert.equal(await lineOf(page, "extra").innerText(), "8 extra lines");
+    assert.equal(await lineOf(page, "group").count(), 0, "no line while it is open");
+    await shot(page, "first-visit");
+    await toggle(page, "rules").click();
+    assert.match(await lineOf(page, "rules").innerText(), /^Each rule’s part of the group result/, "the grey text is back");
+    await toggle(page, "group").click();
+    assert.equal(await lineOf(page, "group").innerText(), "Result, largest fall, safety stop and the account chart");
+    assert.deepEqual(JSON.parse(await storedNow(page)), { rules: true, group: false });
+    await page.reload();
+    await ready(page, "recording");
+    assert.deepEqual(await openOnes(page), ["need", "rules", "open"]);
+    for (const key of ALL.slice(1)) if (!(await openOnes(page)).includes(key)) await toggle(page, key).click();
+    assert.deepEqual(await openOnes(page), ALL);
+    await shot(page, "all-open");
+    assert.equal(api.posts.length, 0);
+    assert.deepEqual(api.errors, []);
+  } finally { await page.close(); }
+});
+
+test("hide and show: a stored choice that cannot be read, and a browser that stores nothing", async () => {
+  for (const stored of ["{broken", '{"group":"no","rules":1}']) {
+    const { page, api } = await openTab({ stored });
+    try {
+      await ready(page, "recording");
+      assert.deepEqual(await openOnes(page), ["need", "group", "open"], stored);
+      assert.equal(await storedNow(page), stored, "only a press changes it");
+      await toggle(page, "judged").click();
+      assert.deepEqual(JSON.parse(await storedNow(page)), { judged: true });
+      assert.deepEqual(api.errors, []);
+    } finally { await page.close(); }
+  }
+  const { page, api } = await openTab({ stored: null });
+  try {
+    await page.addInitScript((key) => { for (const name of ["getItem", "setItem"]) { const real = Storage.prototype[name]; Storage.prototype[name] = function blocked(one, ...rest) { if (one === key) throw new Error("synthetic: storage blocked"); return real.call(this, one, ...rest); }; } }, KEY);
+    await page.reload();
+    await ready(page, "recording");
+    await toggle(page, "rules").click();
+    assert.deepEqual(await openOnes(page), ["need", "group", "rules", "open"]);
+    assert.deepEqual(api.errors, []);
+  } finally { await page.close(); }
+});
+
+test("“Your mark is needed” cannot be hidden while the owner must see it, and opens by itself for a new note", async () => {
+  const need = JSON.stringify({ need: false });
+  const must = { "a note is missing": desk(), "not checked": quiet((b) => { b.today.status = "NOT_CHECKED"; b.today.reason = "SYNTHETIC."; }),
+    "a difference": quiet((b) => { b.differences = [{ signal_id: "t1-4h:DOGEUSDT:long:2027-01-11T08:00:00Z", check: { entry_price: "0.3155" }, record: null }]; }) };
+  for (const [why, body] of Object.entries(must)) {
+    const { page } = await openTab({ body, stored: need });
+    try {
+      await ready(page, "recording");
+      assert.equal(await toggle(page, "need").count(), 0, why);
+      assert.ok((await openOnes(page)).includes("need"), why);
+      assert.equal(await storedNow(page), need, why);
+    } finally { await page.close(); }
+  }
+  const mark = note(true, false, "2027-01-12T08:07:30Z");
+  const { page, api } = await openTab({ body: quiet(), stored: null, save: () => { api.desk = marked(mark); api.desk.today.signals = []; return json(201, { signal_id: BTC, mark }); } });
+  try {
+    await ready(page, "recording");
+    assert.equal(await lineOf(page, "need").innerText(), "Your own note about each signal. It is not an order and it never changes the record.", "it starts open");
+    await toggle(page, "need").click();
+    assert.equal(await lineOf(page, "need").innerText(), "No note is missing");
+    await shot(page, "need-hidden", false);
+    await readAgain(page, api, quiet((b) => { b.today.status = "CHECKING"; }));
+    assert.equal(await lineOf(page, "need").count(), 0, "no line while a check is running");
+    assert.equal(await toggle(page, "need").getAttribute("aria-expanded"), "false");
+    await readAgain(page, api, quiet((b) => { b.open_trades[2].mark = null; b.today.exits = [{ signal_id: BTC, exit_at: "2027-01-12T08:00:00Z", exit_price: "44069", exit_reason: "stop" }]; }));
+    assert.equal(await lineOf(page, "need").count(), 0, "no line when a trade ended without a note");
+    assert.equal(await toggle(page, "need").getAttribute("aria-expanded"), "false", "it may stay hidden");
+    await readAgain(page, api, desk((b) => { b.today.signals = []; }));
+    assert.equal(await toggle(page, "need").count(), 0);
+    assert.equal(await cardOf(page, BTC).isVisible(), true);
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), "Your mark is needed: 1", "the focus stays in the section");
+    assert.deepEqual(JSON.parse(await storedNow(page)), { need: false }, "only a press changes the stored choice");
+    await answer(page, BTC);
+    await press(page, BTC);
+    await cardOf(page, BTC).getByText("Note saved 12 Jan, 13:37,").waitFor();
+    await toggle(page, "need").waitFor();
+    assert.equal(await toggle(page, "need").getAttribute("aria-expanded"), "true", "saving the last note does not hide it");
+    assert.equal(await cardOf(page, BTC).isVisible(), true);
+  } finally { await page.close(); }
+});
+
+test("the reading once a minute changes no section and does not move the focus; without figures the choice stays", async () => {
+  const { page, api } = await openTab({ stored: null });
+  try {
+    await ready(page, "recording");
+    await toggle(page, "finished").click();
+    await toggle(page, "open").click();
+    const before = await openOnes(page);
+    await toggle(page, "extra").focus();
+    const scroll = await page.evaluate(() => window.scrollY);
+    await readAgain(page, api, desk((b) => { b.record.main_result.group.skipped["a trade was open"] = 5; b.finished_trades.count = 7; b.record.review.judgement = "2028-12-30"; b.record.main_result.lines.pop(); }));
+    assert.equal(await lineOf(page, "left").innerText(), "40 signals so far");
+    assert.equal(await lineOf(page, "extra").innerText(), "7 extra lines");
+    assert.deepEqual(await openOnes(page), before);
+    assert.equal(await toggle(page, "extra").evaluate((node) => node === document.activeElement), true);
+    assert.equal(await page.evaluate(() => window.scrollY), scroll);
+    const said = await storedNow(page);
+    await readAgain(page, api, desk(STATES.faulty.change));
+    assert.equal(await toggle(page, "finished").count(), 0);
+    await readAgain(page, api, desk());
+    assert.deepEqual(await openOnes(page), before);
+    assert.equal(await storedNow(page), said);
+  } finally { await page.close(); }
+});
+
+test("hide and show with the keyboard and for a screen reader; beside the title on a narrow screen", async () => {
+  const { page, api } = await openTab({ stored: null, width: 390 });
+  try {
+    await ready(page, "recording");
+    const names = await page.locator("#paper-record .pr-toggle").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
+    assert.deepEqual(names, ["Hide: The group’s result so far", "Show: The three rules", "Hide: Open trades (3)", "Show: Finished trades (6)", "Show: What your marks show", "Show: Signals the record did not take",
+      "Show: Extra lines, for information only (never judged)", "Show: How it will be judged"]);
+    assert.equal(await page.locator("#paper-record .pr-toggle").evaluateAll((nodes) => nodes.every((node) => node.tagName === "BUTTON" && document.getElementById(node.getAttribute("aria-controls")) && node.firstElementChild.getAttribute("aria-hidden") === "true")), true);
+    // Tab goes from one hidden section's button straight to the next one's.
+    await toggle(page, "finished").focus();
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.focus), "toggle|marks");
+    for (const [key, open] of [["Enter", "true"], ["Space", "false"], ["Space", "true"]]) {
+      await page.keyboard.press(key);
+      assert.equal(await toggle(page, "marks").getAttribute("aria-expanded"), open, key);
+      assert.equal(await toggle(page, "marks").evaluate((node) => node === document.activeElement), true, "the focus stays on the button");
+    }
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.className), "pr-scroll", "the open section's table is reached");
+    assert.match(await toggle(page, "marks").innerText(), /▾\s*Hide/);
+    await section(page, "judged").locator("h3").click();
+    assert.equal(await toggle(page, "judged").getAttribute("aria-expanded"), "false", "only the button reacts");
+    for (const key of ["rules", "extra", "judged"]) {
+      const [title, button, line] = await Promise.all([section(page, key).locator("h3").boundingBox(), toggle(page, key).boundingBox(), lineOf(page, key).boundingBox()]);
+      assert.ok(button.x >= title.x + title.width && button.y < title.y + title.height, `${key}: beside the title`);
+      assert.ok(line.y >= title.y + title.height - 1, `${key}: the line under the title`);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await shot(page, "narrow-first-visit");
+    assert.deepEqual(api.errors, []);
+  } finally { await page.close(); }
 });

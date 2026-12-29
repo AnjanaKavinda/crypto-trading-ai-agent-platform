@@ -3,11 +3,13 @@
 // note on a signal, sent only by "Save my note". A note is final, never an order
 // and never changes the record. Read again once a minute while the tab is open and
 // visible, never while a read is still running. What it says: paper-record-state.mjs.
+// Each section can be hidden; the choice stays in this browser only.
 import { API_ORIGIN } from "./runtime-config.mjs";
 import {
   cardsView, checkView, coinName, clock, day, dayClock, daysView, differenceCards, endingText, extraLines, figure,
   groupView, isDecimal, LABEL, leftOutView, longDate, markCells, ms, openEnding, openNote, openTrades, progressView,
-  readDesk, RESULT_LATER, rule, RULES, sideName, signed, statusView, summaryView, unreachable,
+  readDesk, RESULT_LATER, rule, RULES, sectionOpen, SECTIONS_KEY,
+  shortLines, sideName, signed, statusView, storedSections, summaryView, unreachable,
 } from "./paper-record-state.mjs";
 
 export const DESK_PATH = "/api/research/hand-paper-record/desk";
@@ -76,8 +78,31 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   let readAt = -Infinity;
   const drafts = new Map(); // signal -> { seen, take, busy, message }
   const saved = new Map(); // signal -> the note the server confirmed in this visit
-  const open = { days: false, extra: true };
+  let daysOpen = false;
+  let lines = {}; // the short line of each hidden section
   const draft = (id) => { if (!drafts.has(id)) drafts.set(id, {}); return drafts.get(id); };
+
+  // ---------- hide and show ----------
+  const stored = () => { try { return storedSections(globalThis.localStorage.getItem(SECTIONS_KEY)); } catch { return {}; } };
+  const choices = stored(); // as stored, then as pressed or opened in this visit
+  // Only a press is stored, and only for its own section.
+  function choose(key, shown) {
+    choices[key] = shown;
+    try { globalThis.localStorage.setItem(SECTIONS_KEY, JSON.stringify({ ...stored(), [key]: shown })); } catch { /* this visit only */ }
+    render();
+  }
+  // `fixed`: always open, without the button. The body element is always there; what is hidden is not in the page.
+  function section(key, { title, note, fixed = false, look = "pr-panel pr-section" }, ...children) {
+    const shown = fixed || sectionOpen(key, choices);
+    const beside = shown ? note : lines[key];
+    const id = `paper-record-${key}`;
+    return h("section", { class: look, "data-section": key },
+      h("div", { class: "pr-section-top" },
+        h("div", { class: "pr-head" }, h("h3", { tabindex: "-1", text: title }), beside && h("span", { class: "pr-note", text: beside })),
+        !fixed && h("button", { type: "button", class: "pr-btn pr-toggle", "aria-expanded": String(shown), "aria-controls": id, "aria-label": `${shown ? "Hide" : "Show"}: ${title}`,
+          "data-focus": `toggle|${key}`, on: () => choose(key, !shown) }, h("span", { "aria-hidden": "true", text: shown ? "▾" : "▸" }), shown ? "Hide" : "Show")),
+      h("div", { id, class: "pr-section-body" }, shown ? children.flat() : []));
+  }
 
   // ---------- reading ----------
   // One read at a time; a second caller gets the one that is running.
@@ -165,8 +190,6 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   }
 
   // ---------- parts ----------
-  const panel = (...children) => h("section", { class: "pr-panel" }, ...children);
-  const heading = (title, note) => h("div", { class: "pr-head" }, h("h3", { text: title }), note && h("span", { class: "pr-note", text: note }));
   const message = (view, ...more) => h("div", { class: `pr-panel pr-message pr-${view.tone ?? "plain"}`, "data-kind": view.kind },
     h("strong", { text: view.title }), view.text && h("div", { text: view.text }), ...more);
   const amount = (value) => (value.text === undefined ? value : h("span", { class: `pr-mono pr-${value.tone}`, text: value.text }));
@@ -237,8 +260,10 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const check = checkView(desk, waiting, at);
     const differs = differenceCards(desk, saved);
     if (!cards.length && !check && !differs.length) return null;
-    return h("section", { class: "pr-stack" },
-      h("div", { class: "pr-head" }, h("h3", { text: `Your mark is needed: ${waiting}` }), h("span", { class: "pr-note", text: "Your own note about each signal. It is not an order and it never changes the record." })),
+    // Never hidden while the owner must see it. Opened by itself, it stays open in this visit; the stored choice stays as it is.
+    const fixed = waiting > 0 || check?.kind === "not-checked" || differs.length > 0;
+    if (fixed) choices.need = true;
+    return section("need", { title: `Your mark is needed: ${waiting}`, note: "Your own note about each signal. It is not an order and it never changes the record.", fixed, look: "pr-need" },
       check && message(check),
       cards.length + differs.length > 0 && h("div", { class: "pr-cards" }, cards.map(cardNode), differs.map((one) => h("article", { class: "pr-panel pr-message pr-warn", "data-kind": "differs", "data-signal": one.id }, h("strong", { text: one.title }), h("div", { text: one.text }), h("div", { class: "pr-note", text: one.rule })))));
   }
@@ -278,24 +303,25 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     return node;
   }
 
-  const details = (key, title, ...children) => {
-    const node = h("details", { open: open[key], class: `pr-details-${key}` }, h("summary", { "data-focus": key, text: title }), ...children);
-    node.addEventListener("toggle", () => { open[key] = node.open; });
+  const daysTable = (...children) => {
+    const node = h("details", { open: daysOpen, class: "pr-details-days" }, h("summary", { "data-focus": "days", text: "Show the days as a table" }), ...children);
+    node.addEventListener("toggle", () => { daysOpen = node.open; });
     return node;
   };
 
   function groupSection() {
     const view = groupView(desk);
-    if (!view) return panel(h("h3", { text: "The group’s result so far" }), empty("No result yet"));
+    const title = "The group’s result so far";
+    if (!view) return section("group", { title }, empty("No result yet"));
     const { days, points } = daysView(desk.record);
     const fact = (name, value, note) => h("div", { class: "pr-fact" }, h("span", { class: "pr-fact-name", text: name }), h("span", { class: "pr-mono pr-fact-value", text: value }), h("span", { class: "pr-note", text: note }));
-    return h("section", { class: "pr-panel pr-group" },
-      h("div", { class: "pr-stack" }, h("h3", { text: "The group’s result so far" }),
+    return section("group", { title }, h("div", { class: "pr-group" },
+      h("div", { class: "pr-stack" },
         h("div", { class: "pr-fact" }, h("span", { class: "pr-fact-name", text: "Result after costs (1.5 times the normal costs)" }), h("span", { class: `pr-mono pr-big pr-${view.result.tone}`, text: view.result.text }), h("span", { class: "pr-note", text: view.account })),
         h("div", { class: "pr-facts" }, fact("Largest fall so far", view.fall, "From the highest day close"), fact("Trades", view.trades, view.gained), fact("Safety stop", view.stop, view.stopNote))),
       h("div", {}, h("div", { class: "pr-chart-title", text: "Account value at each day close, USDT" }), points.length > 1 ? chart(points) : empty("No result yet"),
-        days.length > 0 && details("days", "Show the days as a table", table(420, [["Day closed (Colombo)", 40], ["Value, USDT", 30], ["How the day was recorded", 30]],
-          days.map((one) => [dayClock(one.at), mono(figure(one.value)), one.source])))));
+        days.length > 0 && daysTable(table(420, [["Day closed (Colombo)", 40], ["Value, USDT", 30], ["How the day was recorded", 30]],
+          days.map((one) => [dayClock(one.at), mono(figure(one.value)), one.source]))))));
   }
 
   function rulesSection() {
@@ -306,11 +332,11 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
       const last = !members ? ["No result yet"] : none ? ["No trade yet"] : [amount(signed(one.result_after_costs_1_5x_usdt))];
       return [[words.name, sub([words.code, words.frame].filter(Boolean).join(" · "))], words.waits, words.ends, members ? String(one.trades_closed) : "–", members ? String(one.trades_open) : "–", last];
     });
-    return panel(heading("The three rules", "Each rule’s part of the group result. Only the group is judged, never one rule alone. A stop works at any hour. Any other exit that falls at night waits until 08:30."),
+    return section("rules", { title: "The three rules", note: "Each rule’s part of the group result. Only the group is judged, never one rule alone. A stop works at any hour. Any other exit that falls at night waits until 08:30." },
       table(980, [["Rule", 14], ["What it waits for", 34], ["When a trade ends", 26], ["Finished", 7], ["Open", 6], ["Result so far, USDT", 13]], rows));
   }
 
-  const missingTrades = (title) => panel(h("h3", { text: title }), desk.record.main_result
+  const missingTrades = (key, title) => section(key, { title }, desk.record.main_result
     ? h("div", { class: "pr-text" }, h("b", { text: "The trades cannot be shown now." }), " ", desk.trades_problem ?? "") : empty("No result yet"));
   const TRADE_COLUMNS = (last, how, result) => [["Coin and rule", 14], ["Side", 6], ["Signal (Colombo)", 12], ["Entry price", 8], [last, 8], ["Stop price", 8], ["Size, USDT", 8], [how, 15], [result, 9], ["Seen in time?", 6], ["Would take?", 6]];
   const noteCells = (row) => {
@@ -326,9 +352,9 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
 
   function openSection(at) {
     const trades = openTrades(desk, saved);
-    if (!trades) return missingTrades("Open trades");
+    if (!trades) return missingTrades("open", "Open trades");
     const hidden = () => h("span", { class: "pr-amber", text: "Hidden until you mark it" });
-    return panel(heading(`Open trades (${trades.length})`, openNote(desk, trades)), trades.length
+    return section("open", { title: `Open trades (${trades.length})`, note: openNote(desk, trades) }, trades.length
       ? table(1180, TRADE_COLUMNS("Last price", "How it ends", "Result so far, USDT"), trades.map((row) => tradeCells(row,
         row.exit ? [mono(figure(row.exit.exit_price)), sub("exit price")] : row.hidden ? hidden() : mono(figure(row.last_price)),
         openEnding(row, at),
@@ -339,8 +365,8 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
 
   function finishedSection() {
     const finished = desk.finished_trades;
-    if (!finished) return missingTrades("Finished trades");
-    return panel(heading(`Finished trades (${finished.count})`, "Newest first. Results are after fees, slippage and funding."), finished.trades.length
+    if (!finished) return missingTrades("finished", "Finished trades");
+    return section("finished", { title: `Finished trades (${finished.count})`, note: "Newest first. Results are after fees, slippage and funding." }, finished.trades.length
       ? table(1180, TRADE_COLUMNS("Exit price", "How it ended", "Result, USDT"), finished.trades.map((row) => tradeCells(row, mono(figure(row.exit_price)),
         { title: endingText(row.exit_reason), sub: dayClock(ms(row.exit_at)) }, amount(signed(row.result_after_costs_1_5x_usdt)))))
       : empty(noTrade() ? "No trade yet" : "No finished trade yet"));
@@ -350,11 +376,11 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const mine = summaryView(desk, at);
     const left = leftOutView(desk);
     return h("div", { class: "pr-pair" },
-      panel(heading("What your marks show", "Your notes, kept apart from the record."),
+      section("marks", { title: "What your marks show", note: "Your notes, kept apart from the record." },
         mine.rows ? table(380, [["Your mark", 52], ["Finished trades", 22], ["Result, USDT", 26]], mine.rows.map((row) => [row.name, String(row.count ?? "No value"), row.value ? amount(row.value) : h("span", { class: "pr-quiet", text: "No trade yet" })]))
           : h("div", { class: "pr-text" }, h("b", { text: mine.problem }), mine.text && ` ${mine.text}`),
         mine.note && h("div", { class: "pr-note", text: mine.note })),
-      panel(heading("Signals the record did not take", "No trade, so no mark is needed."),
+      section("left", { title: "Signals the record did not take", note: "No trade, so no mark is needed." },
         left.cards.map((card) => h("article", { class: "pr-left-out", "data-signal": card.id }, h("div", { class: "pr-card-top" }, h("strong", { text: card.coin }), sideTag(card.side), h("span", { class: "pr-card-rule", text: card.rule }), h("span", { class: "pr-tag", text: card.at })), h("div", { class: "pr-text" }, h("b", { text: card.title }), " ", card.text))),
         left.rows.length ? table(380, [["Why the record did not take it", 76], ["Signals", 24]], left.rows.map((row) => [row.text, String(row.count)])) : empty("No result yet"),
         left.notes.map((note) => h("div", { class: "pr-note", "data-signal": note.id, text: note.text }))));
@@ -363,15 +389,15 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   function extraSection() {
     const rows = extraLines(desk.record);
     const cell = (part) => [part.count, part.value && amount(part.value), part.tail].filter(Boolean);
-    return panel(details("extra", "Extra lines, for information only (never judged)", rows
+    return section("extra", { title: "Extra lines, for information only (never judged)" }, rows
       ? table(760, [["Extra line", 46], ["Result so far, USDT", 24], ["What it shows", 30]], rows.map((row) => [row.name, cell(row.result), row.without ? ["Without: ", ...cell(row.without)] : row.shows]))
-      : empty("No result yet")));
+      : empty("No result yet"));
   }
 
   function judgedSection() {
     const { review, freeze } = desk.record;
     if (!review || !freeze) return null;
-    return panel(heading("How it will be judged", "Fixed before the start. Nobody can change it now."), h("div", { class: "pr-judged" },
+    return section("judged", { title: "How it will be judged", note: "Fixed before the start. Nobody can change it now." }, h("div", { class: "pr-judged" },
       h("div", { text: `Once, after 24 months, on ${longDate(ms(`${review.judgement}T00:00:00Z`))}. The group passes only if it is above zero in total, above zero in at least 4 of the 7 coins, and has a score of at least 1.0. All after 1.5 times the normal costs.` }),
       h("div", { text: "Until then, a good month or a bad month proves nothing. If the safety stop is reached first, the record ends and cannot pass." }),
       h("div", { class: "pr-note" }, "Coins: BTC, ETH, BNB, SOL, XRP, DOGE, ADA. Freeze record: ", h("span", { class: "pr-mono", title: freeze.sha256, text: `${String(freeze.sha256).slice(0, 8)}…${String(freeze.sha256).slice(-6)}` }), ", posted on #516 before the start.")));
@@ -396,7 +422,10 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     holder.replaceChildren(...(node ? [node] : []));
     holder.hidden = !node;
     [...holder.querySelectorAll(".pr-scroll")].forEach((one, index) => { one.scrollLeft = scrolled[index] ?? 0; });
-    if (focus) [...holder.querySelectorAll("[data-focus]")].find((one) => one.dataset.focus === focus)?.focus();
+    if (!focus) return;
+    const same = [...holder.querySelectorAll("[data-focus]")].find((one) => one.dataset.focus === focus);
+    // The button went away because a note is needed: stay at its section.
+    (same ?? (focus.startsWith("toggle|") ? holder.querySelector("h3") : null))?.focus({ preventScroll: true });
   }
 
   function render() {
@@ -408,6 +437,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     place("top", top ? topPanel(top) : h("p", { class: "pr-empty", role: "status", text: "Reading the paper record…" }));
     root.dataset.state = top?.kind ?? "reading";
     const answered = Boolean(top) && !failed;
+    lines = answered ? shortLines(desk, at, saved) : {};
     place("marks", answered && desk.record.freeze ? marksSection(at) : null);
     const figures = answered && top.figures;
     place("group", figures ? groupSection() : null);
