@@ -113,8 +113,11 @@ def ask(run: Run, wanted: Wanted, files: Files) -> None:
             run.failed[f"{coin} archive {month}"] = str(exc)
             continue
         except (httpx.HTTPError, OSError, CrowdedError) as exc:
-            # The archive cannot be reached: a later run asks again.
-            run.failed[f"{coin} archive {month}"] = f"{type(exc).__name__}: {exc}"
+            # The archive cannot be reached: a later run asks again. The kind alone: the
+            # text can hold a folder of this computer.
+            run.failed[f"{coin} archive {month}"] = (
+                f"the archive could not be asked ({type(exc).__name__})"
+            )
             return
         run.archive.append(
             {"coin": coin, "month": month, "file_sha256": digest, "times": times}

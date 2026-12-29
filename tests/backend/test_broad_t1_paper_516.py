@@ -763,6 +763,33 @@ def test_a_file_that_is_not_right_is_no_answer() -> None:
     assert len(files.asked) == 1  # it does not knock again at every file
 
 
+def test_no_folder_of_this_computer_is_shown(
+    tmp_path: Path, two_months: r.Exchange, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither in the line nor in any file of the record."""
+    place = "C:/Users/some-name/Temp"
+    whole = copy.copy(two_months)
+    whole.funding = dict(two_months.funding) | {
+        BTC: {at: x for at, x in two_months.funding[BTC].items() if at != PAID}
+    }
+    story = Story(tmp_path, whole, monkeypatch, None, None)
+
+    def broken(*_: Any, **given: Any) -> Any:
+        if given and given["symbol"] != "ADAUSDT":
+            return story.fetch(**given)
+        raise PermissionError(13, "Access is denied", place)
+
+    now = S + 32 * DAY + 2 * HOUR
+    status = r.day(tmp_path, story.plan, now, broken, files=broken)
+    assert status["fetch_failed"] == ["ADAUSDT"]
+    assert status["archive_refused"] == {
+        "BTCUSDT archive 2027-01": "the archive could not be asked (PermissionError)"
+    }
+    written = [gzip.decompress(x.read_bytes()) for x in (tmp_path / d.RUNS).iterdir()]
+    written += [(tmp_path / r.STATUS).read_bytes(), r.line_of(status).encode()]
+    assert len(written) >= 4 and not any(b"some-name" in one for one in written)
+
+
 @pytest.mark.parametrize(
     ("answers", "arrives", "verified"),
     [
