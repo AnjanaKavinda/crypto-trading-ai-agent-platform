@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from trading_platform_api.research import broad_funding_archive as second
 from trading_platform_api.research import broad_window as window
 from trading_platform_api.research.broad_check_coins import BTC, CheckMarket
 from trading_platform_api.research.broad_data import (
@@ -67,6 +68,11 @@ REPORT = "t1-new-years-files"
 # are taken from it.
 OLD_CHECK = "6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00"  # pragma: allowlist secret
 FUNDING_STEP = 8 * HOUR_MS
+FUNDING_HOURS = ("1h", "2h", "4h", "8h")  # what the downloader takes
+FUNDING_SOURCE = "binance-usdm-rest-fundingRate"
+VERIFIED, UNVERIFIED = "FUNDING_VERIFIED", "FUNDING_COVERAGE_UNVERIFIED"
+MATCHES, REFUSED = "FUNDING_MATCHES_THE_ARCHIVE", "FUNDING_REFUSED"
+D = Decimal
 Markets = dict[str, Market]
 
 
@@ -92,6 +98,75 @@ def old_facts(path: Path) -> dict[str, dict[str, Any]]:
     }
 
 
+def _gap(before: int, at: int, step: int) -> list[tuple[int, int]]:
+    """The steps without a row between two rows."""
+    count = -((before - at) // step) - 1
+    return [(before + step, count)] if count > 0 else []
+
+
+def _longest(gaps: list[tuple[int, int]], unit: str) -> list[str]:
+    ranked = sorted(gaps, key=lambda gap: (-gap[1], gap[0]))[:LISTED_GAPS]
+    return [
+        f"from {stamp(at)}: {count} {unit}{'' if count == 1 else 's'}"
+        for at, count in ranked
+    ]
+
+
+def _candle_facts(
+    gaps: list[tuple[int, int]], expected: int, present: int
+) -> dict[str, Any]:
+    return {
+        "expected_window": expected,
+        "present_window": present,
+        "missing_window": expected - present,
+        "longest_gaps": _longest(gaps, "candle"),
+        "rows_in_between": None,
+        "stretches_in_between": [],
+    }
+
+
+def _funding_facts(times: list[int], step: int) -> tuple[dict[str, Any], list[str]]:
+    """Every payment time of the window against the steps of the file's own interval,
+    and the rows in between: times alone, never a rate."""
+    faults, held = [], set(times)
+    regular = range(SCREEN_END + -SCREEN_END % step, UNSEEN_END, step)
+    present = [at for at in regular if at in held]
+    gaps: list[tuple[int, int]] = []
+    last = regular.start - step
+    for at in (*present, regular.start + len(regular) * step):
+        gaps += _gap(last, at, step)
+        last = at
+    if off := sum(at % HOUR_MS != 0 for at in times):
+        faults.append(f"OFF_THE_HOUR: {off:,} payments")
+    if missing := len(regular) - len(present):
+        faults.append(f"FUNDING_MISSING: {missing:,} of {len(regular):,} regular times")
+    between = [at for at in times if at % step]
+    stretches: list[list[int]] = []
+    for at in between:
+        if stretches and at - stretches[-1][-1] <= step:
+            stretches[-1].append(at)
+        else:
+            stretches.append([at])
+    told = []
+    for one in stretches:
+        # The regular payments around it belong to its spacing.
+        around = [at for at in times if one[0] - step <= at <= one[-1] + step]
+        apart = sorted({b - a for a, b in zip(around, around[1:], strict=False)})
+        hours = " and ".join(f"{D(gap) / HOUR_MS:f}" for gap in apart)
+        told.append(
+            f"{stamp(one[0])} to {stamp(one[-1])}: {len(one)} in between, payments"
+            f" {hours} hours apart"
+        )
+    return {
+        "expected_window": len(regular),
+        "present_window": len(present),
+        "missing_window": missing,
+        "longest_gaps": _longest(gaps, "payment"),
+        "rows_in_between": len(between),
+        "stretches_in_between": told,
+    }, faults
+
+
 def one_file(
     path: Path, coin: str, dataset: str, interval: str, old: Mapping[str, Any] | None
 ) -> tuple[list[str], dict[str, Any]]:
@@ -106,8 +181,9 @@ def one_file(
     whole, before = hashlib.sha256(), hashlib.sha256()
     size = rows = early = early_bytes = bad = 0
     first = last = -1
+    # The gaps of the window alone: the first step without a row, and how many.
     gaps: list[tuple[int, int]] = []
-    slots: set[int] = set()  # the 8-hour steps of the window with a funding row
+    times: list[int] = []  # of the window's rows, for the funding alone
     with path.open("rb") as handle:
         top, names = handle.readline(), handle.readline()
         try:
@@ -121,6 +197,8 @@ def one_file(
             for key, value in (stated | {"venue": "BINANCE-USDM"}).items()
         ):
             faults.append("WRONG_HEADER: not the file its name says")
+        if not candles and meta.get("source") != FUNDING_SOURCE:
+            faults.append("WRONG_SOURCE: not written by the project's downloader")
         if columns not in (
             (CSV_HEADER, CSV_HEADER_TAKER) if candles else (FUNDING_COLUMNS,)
         ):
@@ -143,7 +221,8 @@ def one_file(
             size += len(line)
             rows += 1
             if at >= SCREEN_END:
-                slots.add(at // FUNDING_STEP)
+                if not candles:
+                    times.append(at)
             else:
                 before.update(line)
                 early += 1
@@ -158,11 +237,12 @@ def one_file(
                     bad += not Decimal(row[1]).is_finite()
             except InvalidOperation:
                 bad += 1
-            if last >= 0 and at - last > step and at >= SCREEN_END:
-                gaps.append((last, at - last))
+            if at >= SCREEN_END:
+                gaps += _gap(max(last, SCREEN_END - step), at, step)
             first, last = (at if first < 0 else first), at
     if not early or rows == early:
         return [*faults, "EMPTY: no row before 2025, or none after it"], {}
+    gaps += _gap(last, UNSEEN_END, step)
     if content.hexdigest() != meta.get("content_sha256"):
         faults.append("CHANGED: its text does not match the hash in its header")
     if bad:
@@ -171,10 +251,12 @@ def one_file(
         faults.append(f"WRONG_START: {stamp(first)}")
     if last + step < UNSEEN_END:
         faults.append(f"TOO_SHORT: ends {stamp(last)}")
-    if candles and rows - early < LEAST_SHARE * ((UNSEEN_END - SCREEN_END) // step):
+    expected = (UNSEEN_END - SCREEN_END) // step
+    if candles and rows - early < LEAST_SHARE * expected:
         faults.append("TOO_FEW: over 1% of the window's candles are missing")
     steps = (UNSEEN_END - SCREEN_END) // FUNDING_STEP
-    if not candles and len(slots) < LEAST_SHARE * steps:
+    blocks = {at // FUNDING_STEP for at in times}
+    if not candles and len(blocks) < LEAST_SHARE * steps:
         faults.append("TOO_FEW: over 1% of the window's 8-hour steps have no funding")
     if (
         old is None
@@ -182,23 +264,16 @@ def one_file(
         or old.get("bytes_before_2025") != len(names) + early_bytes
     ):
         faults.append("NOT_THE_OLD_ROWS: before 2025 it differs from the old reads")
-    longest = sorted(gaps, key=lambda gap: (-gap[1], gap[0]))[:LISTED_GAPS]
-    empty = None if candles else steps - len(slots)
+    facts = _candle_facts(gaps, expected, rows - early)
+    if not candles:
+        facts, more = _funding_facts(times, step)
+        faults += more
     return faults, {
         "first": stamp(first),
         "last": stamp(last),
         "rows_before_2025": early,
         "rows_window": rows - early,
-        "gaps_window": len(gaps),
-        "missing_candles_window": sum(long // step - 1 for _, long in gaps)
-        if candles
-        else None,
-        "steps_without_funding_window": empty,
-        "longest_gaps": [
-            f"after {stamp(at)}: "
-            + (f"{long // step - 1} candles" if candles else f"{long // HOUR_MS} hours")
-            for at, long in longest
-        ],
+        **facts,
         "begin": len(top) + len(names),
         "bytes": size,
         "sha256": whole.hexdigest(),
@@ -206,7 +281,65 @@ def one_file(
     }
 
 
-def check(data: Path, old_files: Path, commit: str, approval: str) -> dict[str, Any]:
+def _funding(
+    folder: Path, coins: Mapping[str, Any], archive: Path | None
+) -> tuple[str, dict[str, Any], list[str]]:
+    """The word for the funding of all coins, what the archive says of the coins with
+    payments in between, and what stops the way."""
+    held = {coin: one["files"].get("funding", {}) for coin, one in coins.items()}
+    if any(not file or file["faults"] for file in held.values()):
+        return REFUSED, {}, []
+    word, compared, problems = VERIFIED, {}, []
+    for coin, file in held.items():
+        if not file["rows_in_between"]:
+            continue
+        why = "the file cannot show that every one is there"
+        if archive is not None:
+            rows = window._rows(folder / file["name"], file)
+            ours = [at for at in (int(row[0]) for row in rows) if at >= SCREEN_END]
+            try:
+                one = second.compare(archive, coin, ours, SCREEN_END, UNSEEN_END)
+            except second.NotUsable as exc:
+                why = f"the archive cannot be used: {exc}"
+            else:
+                compared[coin] = one
+                more, less = one["only_in_the_archive"], one["only_in_our_file"]
+                if not more and not less:
+                    word = MATCHES if word == VERIFIED else word
+                    continue
+                why = (
+                    f"{more:,} payments only in the archive, {less:,} only in our file"
+                )
+        word = UNVERIFIED
+        problems.append(
+            f"{file['name']}: {UNVERIFIED}: {file['rows_in_between']:,} payments in"
+            f" between; {why}"
+        )
+    return word, compared, problems
+
+
+def scope(word: str, compared: Collection[str]) -> list[str]:
+    """What the word for the funding says, and what it does not."""
+    lines = []
+    if word in (VERIFIED, MATCHES):
+        lines.append(
+            f"{word} means that all required payment times were present. The comparison"
+            " with the exchange's archive was made only for the coins listed below. The"
+            " amounts of the payments were not verified independently."
+        )
+    others = [coin for coin in COINS if coin not in compared]
+    for name, coins in (("Compared", compared), ("Not compared", others)):
+        lines.append(f"{name} with the archive: {', '.join(coins) or 'none'}.")
+    return lines
+
+
+def check(
+    data: Path,
+    old_files: Path,
+    commit: str,
+    approval: str,
+    archive: Path | None = None,
+) -> dict[str, Any]:
     """Every file, and then, if each is whole, whether the read could begin and end."""
     folder, old = data / "um-futures", old_facts(old_files)
     if not folder.is_dir():
@@ -222,10 +355,12 @@ def check(data: Path, old_files: Path, commit: str, approval: str) -> dict[str, 
         ]
         names = sorted(path.name for path in folder.glob(f"{coin}_funding_*h.csv"))
         hours = names[0][:-4].rsplit("_", 1)[1] if len(names) == 1 else ""
-        if hours[:-1].isdigit() and int(hours[:-1]):
+        if hours in FUNDING_HOURS:
             wanted.append(("funding", names[0], "funding", hours))
         else:
-            problems.append(f"{coin} funding: {len(names)} usable files, one needed")
+            problems.append(
+                f"{coin} funding: {len(names)} files, one of 1, 2, 4 or 8 hours needed"
+            )
         for kind, name, dataset, interval in wanted:
             faults, facts = one_file(
                 folder / name, coin, dataset, interval, old.get(name)
@@ -236,6 +371,8 @@ def check(data: Path, old_files: Path, commit: str, approval: str) -> dict[str, 
     if not problems:  # every row is loaded once as the read will load it
         for market in load(data, {"coins": coins}).values():
             problems += not_ready(market)
+    funding, compared, more = _funding(folder, coins, archive)
+    problems += more
     return {
         "study": STUDY,
         "report": REPORT,
@@ -243,6 +380,8 @@ def check(data: Path, old_files: Path, commit: str, approval: str) -> dict[str, 
         " result",
         "window": [stamp(SCREEN_END), stamp(UNSEEN_END)],
         "ready": not problems,
+        "funding": funding,
+        "funding_archive": compared,
         "missing_or_faulty": problems,
         "coins": coins,
         "old_file_check_sha256": OLD_CHECK,
@@ -259,33 +398,53 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f"_{report['label']}._ Rows from each file's first one; the window is"
         f" {report['window'][0]} to {report['window'][1]} (UTC, end not included).",
         "",
-        f"**Ready: {'yes' if report['ready'] else 'NO'}.** Ready means: every file is"
-        " whole and matches the hash in its own header, at least 99% of the window's candles"
-        " and funding steps are there, the rows before 2025 are those of the two old reads, every formula and"
-        " both BTC labels are known on the first day of 2025, and every trade that may"
-        " be opened has a price for its end inside the window.",
+        f"**Ready: {'yes' if report['ready'] else 'NO'}. {report['funding']}.** Ready"
+        " means: every file is whole and matches the hash in its own header, at least 99%"
+        " of the window's candles are there, every regular funding time has its payment"
+        " and none lies in between that was not found in the archive too, the rows before"
+        " 2025 are those of the two old reads, every formula and both BTC labels are"
+        " known on the first day of 2025, and every trade that may be opened has a price"
+        " for its end inside the window.",
         "",
         *(f"- {problem}" for problem in problems),
         *([""] if problems else []),
-        "| Coin | File | First | Last | Rows before 2025 | Window rows | Gaps in the"
-        " window | Missing there: candles, or 8-hour steps of funding | sha256 of all these rows |",
-        "|---|---|---|---|---:|---:|---:|---:|---|",
+        *scope(report["funding"], report["funding_archive"]),
+        "",
+        "Of the window: expected are all candles, or all regular payment times of the"
+        " file's own interval.",
+        "",
+        "| Coin | File | First | Last | Rows before 2025 | Expected | Present | Missing |"
+        " Longest gap | Payments in between | sha256 of all these rows |",
+        "|---|---|---|---|---:|---:|---:|---:|---|---:|---|",
     ]
+    stretches = []
     for coin, held in report["coins"].items():
         for file in held["files"].values():
             start = f"| {coin} | `{file['name']}` | "
             if "rows_window" not in file:
-                lines.append(start + "- | - | - | - | - | - | - |")
+                lines.append(start + "- | " * 9)
                 continue
-            missing = file["missing_candles_window"]
-            if missing is None:
-                missing = file["steps_without_funding_window"]
+            between = file["rows_in_between"]
             lines.append(
                 start + f"{file['first']} | {file['last']} |"
-                f" {file['rows_before_2025']:,} | {file['rows_window']:,} |"
-                f" {file['gaps_window']:,} |"
-                f" {missing:,} |"
+                f" {file['rows_before_2025']:,} | {file['expected_window']:,} |"
+                f" {file['present_window']:,} | {file['missing_window']:,} |"
+                f" {(file['longest_gaps'] or ['none'])[0]} |"
+                f" {'-' if between is None else format(between, ',')} |"
                 f" `{file['sha256']}` |"
+            )
+            stretches += [f"- {coin}: {one}" for one in file["stretches_in_between"]]
+    if stretches:
+        lines += ["", "**Payments in between the regular times**", "", *stretches]
+    if report["funding_archive"]:
+        lines += ["", "**Against the exchange's archive (times only)**", ""]
+        for coin, one in report["funding_archive"].items():
+            some = one["first_only_in_the_archive"] + one["first_only_in_our_file"]
+            lines.append(
+                f"- {coin}: {one['times']:,} payments in {len(one['files_sha256'])}"
+                f" month files; {one['only_in_the_archive']:,} only there,"
+                f" {one['only_in_our_file']:,} only in our file"
+                + (f" (the first: {', '.join(some)})" if some else "")
             )
     lines += [
         "",
@@ -308,6 +467,7 @@ def read_check(path: Path, sha256: str) -> dict[str, Any]:
     if (
         report.get("report") != REPORT
         or report.get("ready") is not True
+        or report.get("funding") not in (VERIFIED, MATCHES)
         or set(report["coins"]) != set(COINS)
         or report["window"] != [stamp(SCREEN_END), stamp(UNSEEN_END)]
         or report["old_file_check_sha256"] != OLD_CHECK
@@ -334,14 +494,19 @@ def file_hashes(report: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
-def missing_rows(report: Mapping[str, Any]) -> dict[str, int]:
-    """File name -> its missing candles, or 8-hour steps without funding, in the window."""
+def counts(report: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """File name -> the window's candles, or regular payment times: expected, present and
+    missing, with the longest gap; and the payments in between."""
     return {
-        file["name"]: file["steps_without_funding_window"]
-        if kind == "funding"
-        else file["missing_candles_window"]
+        file["name"]: {
+            "expected": file["expected_window"],
+            "present": file["present_window"],
+            "missing": file["missing_window"],
+            "longest_gap": (file["longest_gaps"] or ["none"])[0],
+            "rows_in_between": file["rows_in_between"],
+        }
         for held in report["coins"].values()
-        for kind, file in held["files"].items()
+        for file in held["files"].values()
     }
 
 

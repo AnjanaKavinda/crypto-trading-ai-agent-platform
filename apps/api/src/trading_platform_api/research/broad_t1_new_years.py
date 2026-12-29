@@ -43,6 +43,7 @@ from trading_platform_api.research.broad_data import (
 )
 from trading_platform_api.research.broad_extra import RULES_FILE, read_rules
 from trading_platform_api.research.broad_files import (
+    CANDLES,
     CHECK_COINS,
     DESIGN_COINS,
     SCREEN_END,
@@ -100,8 +101,9 @@ D = Decimal
 KEY = "t1-4h"  # with STUDY, the candidate of the ledger row
 MARK = "t1-4h-new-years"  # the name of this read's own mark
 REPORT, FREEZE = "t1-new-years-result", "t1-new-years-freeze.json"
-TEXT, APPROVAL, BUILD = (
-    f"issuecomment-{n}" for n in (8174084196, 8174259515, 8182423197)
+TEXT, APPROVAL, BUILD, NOTE, NOTE_APPROVAL = (
+    f"issuecomment-{n}"
+    for n in (8174084196, 8174259515, 8182423197, 8184240431, 8189438200)
 )
 TEXTS = {
     "broad-signal-t1-new-years.md": (
@@ -116,8 +118,17 @@ TEXTS = {
         BUILD,
         "65ee106ebc81f1bbce5a802858c7a0eeb09ddefe62e614eedd1aa5afbd180181",  # pragma: allowlist secret
     ),
+    "broad-signal-t1-new-years-readings.md": (
+        NOTE,
+        "aa625a777e37952435e9d7e123707dd2c13df4a472055ae77df8979c95b332bb",  # pragma: allowlist secret
+    ),
+    "broad-signal-t1-new-years-readings-approval.md": (
+        NOTE_APPROVAL,
+        "220c19de180dc1a92db778897bdb55904af8525c627c908ca98abe87187dfda5",  # pragma: allowlist secret
+    ),
 }
-READ_MARKER = "<!-- owner-answer:t1-new-years-v1-read"  # how the owner's yes begins
+# How the owner's yes begins. Whole, as another record begins "...-v1-readings-1".
+READ_MARKER = "<!-- owner-answer:t1-new-years-v1-read -->"
 LAST_MOMENT = ms("2027-02-28T18:30")  # the end of 2027-02-28 in Colombo
 
 BOTH = "both"
@@ -150,15 +161,21 @@ READINGS = (
     "A fault of the input that can be known beforehand stops the way at the file check:"
     " a file that is not whole, other rows before 2025 than in the two old reads, a"
     " formula or BTC label not known on the first day, no price for the end of the last"
-    " possible trade. Other faults: a file that does not match the"
-    " hash in its own header, and over 1% of the window's candles, or of its 8-hour steps"
-    " of funding, missing.",
-    "Fewer missing candles than that are no fault. Without the candle at the entry there"
-    " is no trade, and the signal is listed as such. Without the candle at an exit the"
-    " exit is at the open of the next one that is there and inside his hours. A stop"
-    " cannot be reached in a missing candle; if the next one opens beyond the stop, it is"
-    " filled at that open. An open trade is booked at the last known price."
-    " A missing funding payment is neither paid nor received.",
+    " possible trade."
+    " So do a file that does not match the hash in its own header and over 1% of the"
+    " window's candles missing.",
+    "Funding: a payment must stand at every regular time of the file's own interval. If a"
+    " coin was also paid in between, its file cannot show that every such payment is"
+    " there; then the times must be exactly those of the exchange's own archive, or the"
+    " way stops before the freeze.",
+    "Fewer missing candles than 1% are no fault. Without the candle at the entry there is"
+    " no trade, and the signal is listed as such. Without the candle at an exit the exit"
+    " is at the open of the next one that is there and inside his hours. A stop cannot be"
+    " seen in a missing candle, which can favour T1; if the next one opens beyond the"
+    " stop, it is filled at that open. A 4h candle that lacks a 1h candle is left out, so"
+    " it gives no signal and the averages go on with the next whole one. A day of BTC that"
+    " lacks one is left out of both labels. An open trade is booked at the last known"
+    " price.",
     "Judged after 1.5x costs, on exact values. A coin's and an account's result is the"
     " sum of its trades. Zero is not above zero.",
     "Line 4: one score on the 699 daily results of both accounts added, as the hand view"
@@ -664,7 +681,7 @@ def require_yes(address: str | None, what: str) -> str:
     """An address of a comment that can be a yes to this step. That it is the owner's
     own, and to this command, a person must check."""
     given = library.require_yes(address, what)
-    if given.rsplit("#", 1)[1] in (TEXT, APPROVAL, BUILD):
+    if given.rsplit("#", 1)[1] in (TEXT, APPROVAL, BUILD, NOTE, NOTE_APPROVAL):
         raise ReadOnlyError(
             f"WRONG_APPROVAL: that comment does not cover {what}; it needs its own yes"
         )
@@ -774,6 +791,8 @@ def facts_of(
         "text": TEXT,
         "approval_of_the_text": APPROVAL,
         "approval_of_the_build": BUILD,
+        "readings_note": NOTE,
+        "approval_of_the_readings_note": NOTE_APPROVAL,
         "unit": THE_UNIT,
         "changed_versions": [],
         "longest_hold_in_hours": LONGEST,
@@ -803,7 +822,9 @@ def facts_of(
         "file_check_sha256": files_sha256,
         "file_check_approval": check["approval"],
         "files_sha256": files.file_hashes(check),
-        "missing_in_window": files.missing_rows(check),
+        "funding": check["funding"],
+        "funding_archive": check["funding_archive"],
+        "counts_in_window": files.counts(check),
         "order_minimums_sha256": rules_sha256,
         "texts_sha256": {f"{n} ({at})": sha for n, (at, sha) in pinned.items()},
         "ledger_sha256": ledger_sha256,
@@ -923,6 +944,23 @@ def _scope(key: str, one: Mapping[str, Any]) -> Iterator[str]:
     yield ""
 
 
+def _missing(frozen: Mapping[str, Any]) -> list[str]:
+    """Said under the word if any candle of the window is missing."""
+    found = {frame: 0 for frame in CANDLES}
+    for name, one in frozen["counts_in_window"].items():
+        for frame in CANDLES:
+            if name.endswith(f"_klines_{frame}.csv"):
+                found[frame] += one["missing"]
+    if not any(found.values()):
+        return []
+    said = " and ".join(f"{count:,} of {frame}" for frame, count in found.items())
+    return [
+        f"With {sum(found.values()):,} missing candles ({said}), handled as readings note"
+        " 1 says.",
+        "",
+    ]
+
+
 def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     beside, frozen = report["beside"], report["frozen"]
     failed = [str(one["line"]) for one in report["lines"] if not one["met"]]
@@ -935,6 +973,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f"**Word: {report['word']}.** Lines that failed: {', '.join(failed) or 'none'}."
         f" USDT after 1.5x costs: {totals}.",
         "",
+        *_missing(frozen),
         MEANING[report["word"]]
         + " No word says anything about real fills by hand, about the future, or about"
         " proof.",
@@ -968,7 +1007,9 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
     ]
     for key in NAMES:
         lines += _scope(key, beside[key])
-    lines += ["## The read", ""]
+    lines += ["## The funding", ""]
+    said = files.scope(frozen["funding"], frozen["funding_archive"])
+    lines += [*(f"- {one}" for one in said), "", "## The read", ""]
     for one in report["runs"]:
         end = "gave this report"
         if "broke_off" in one:
@@ -1006,7 +1047,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
 SYNTHETIC_MINIMUMS = {coin: Minimums(D(5), D("0.0001"), D("0.0001")) for coin in COINS}
 SYNTHETIC_FACTS = {
     "known_before": (), "readings": (), "file_check_sha256": "",
-    "order_minimums_sha256": "", "order_minimums_read_on": "", "code_commit": "", "ledger_trials_before": 0,
+    "order_minimums_sha256": "", "counts_in_window": {}, "funding": "", "funding_archive": {}, "order_minimums_read_on": "", "code_commit": "", "ledger_trials_before": 0,
 }  # fmt: skip
 
 
@@ -1147,6 +1188,12 @@ def add_command(commands: Any) -> None:
         default=broad / f"{OLD_FILES}.json",
         help="The file check that the two old reads of T1 used",
     )
+    command.add_argument(
+        "--funding-archive",
+        type=Path,
+        help="Only for --stage files, and only if a coin was paid at extra times: a"
+        " folder with Binance's month files of it and their checksums",
+    )
     command.add_argument("--files", type=Path, default=out / f"{files.REPORT}.json")
     command.add_argument("--files-sha256", help="Of the json of --stage files")
     command.add_argument("--texts", type=Path, default=library.TEXTS_FOLDER)
@@ -1163,7 +1210,9 @@ def add_command(commands: Any) -> None:
 
 
 def _check_files(args: Any, commit: str, approval: str) -> None:
-    report = files.check(args.data, args.old_files, commit, approval)
+    report = files.check(
+        args.data, args.old_files, commit, approval, args.funding_archive
+    )
     digest, text = write_pair(args.out, files.REPORT, report, files.to_markdown)
     sys.stdout.write(text.encode("ascii", "replace").decode() + "\n")
     if not report["ready"]:
@@ -1235,4 +1284,6 @@ def run_command(args: Any) -> int:
             raise ReadOnlyError(f"MISSING_OUTPUT: {', '.join(report['missing'])}")
 
     folders = (args.data, args.old_files, args.files, args.texts, args.out, args.rules)
-    return guarded(work, (*folders, args.approval_text, register()))
+    return guarded(
+        work, (*folders, args.approval_text, args.funding_archive, register())
+    )

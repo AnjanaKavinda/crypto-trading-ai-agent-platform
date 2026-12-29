@@ -2956,15 +2956,15 @@ Step 5, layer 1, of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) (
 
 ## Unchanged T1 on 2025 and 2026, once (`t1-new-years`, Lane R)
 
-[`t1-new-years-v1`](data/broad-signal-t1-new-years.md), issue 3 ([approval of the text](data/broad-signal-t1-new-years-approval.md), [approval to build](data/broad-signal-t1-new-years-build-approval.md)). T1 on 4h exactly as in its two reads on the old years, on 2025-01-01 to 2026-11-30, all 13 coins, in two accounts of 1,000 USDT: seven design coins and six check coins. No changed version rides along, because none came through the old years. One counted trial. Paper research only.
+[`t1-new-years-v1`](data/broad-signal-t1-new-years.md), issue 3 ([approval of the text](data/broad-signal-t1-new-years-approval.md), [approval to build](data/broad-signal-t1-new-years-build-approval.md)), with [readings note 1](data/broad-signal-t1-new-years-readings.md) on missing input ([approval](data/broad-signal-t1-new-years-readings-approval.md)). T1 on 4h exactly as in its two reads on the old years, on 2025-01-01 to 2026-11-30, all 13 coins, in two accounts of 1,000 USDT: seven design coins and six check coins. No changed version rides along, because none came through the old years. One counted trial. Paper research only.
 
-**The approvals so far cover the text and the build. The file check, the freeze and the read each need the owner's own yes to that command.** The file check opens rows of 2025 and 2026 too, though it shows no price.
+**The approvals so far cover the text, the readings note and the build. The file check, any look at the archive, the freeze and the read each need the owner's own yes to that command.** The file check opens rows of 2025 and 2026 too, though it shows no price.
 
 ```powershell
 # The self-check on synthetic data alone. Opens no data file; can be repeated.
 .venv\Scripts\python -m trading_platform_api.research t1-new-years --stage self-check
 # 1. Are the files whole, and could the read begin and end? No price, signal or figure.
-#    It shows how many candles and funding steps are missing; the freeze record keeps that.
+#    It shows what is missing in each file and the longest gap; the freeze record keeps that.
 .venv\Scripts\python -m trading_platform_api.research t1-new-years --stage files `
   --data <the if1-study data folder> --old-files <its broad-signal-files.json> `
   --approval <address of the owner's yes to this step>
@@ -2985,17 +2985,23 @@ gh api repos/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/comments/<num
 ```
 
 - **It says one of three words by itself:** `PASSED` (all eight lines hold), `ABOVE_ZERO_NOT_PROVEN` (lines 1, 2, 3 and 7 hold and another fails) or `NOT_SHOWN`. The lines stand in section 3 of the text.
-- **What the program checks of a yes:** the address is a comment on #516 and none of the three known ones (text, approval of the text, approval to build); for the read, the saved text begins with the marker and names this freeze record.
+- **What the program checks of a yes:** the address is a comment on #516 and none of the five known ones (the text, the note, their approvals, the approval to build); for the read, the saved text begins with the marker and names this freeze record.
 - **What a person must check, because the program cannot,** before each step:
   1. The comment at that address is the owner's own yes, in his words, to this very command, and the saved file is its text.
   2. For the read, that the freeze record's sha256 was posted on #516 before it.
   3. The checkout is the reviewed commit, and one operator works on one computer.
   4. No earlier start exists anywhere: no `t1-4h-new-years.json` in `.broad-signal-sealed-reads` in the home folder of any computer that was used, no result in any output folder, and no result on #516. The mark is kept on one computer only; another computer does not know of it.
+- **The word for the funding,** in the file check and the freeze record:
+  - `FUNDING_VERIFIED`: a payment stands at every regular time of every file (00:00, 08:00 and 16:00 UTC for an 8-hour file), and none lies in between.
+  - `FUNDING_COVERAGE_UNVERIFIED`: a coin was also paid in between. Its file cannot show that every such payment is there. **The way stops before the freeze.** The only way on is step 1 again with `--funding-archive <folder>`, on the owner's own yes. The folder holds, for that coin and the 23 months 2025-01 to 2026-11, Binance's public `<COIN>-fundingRate-<YYYY-MM>.zip` with its `.CHECKSUM` (or the `funding` folder of the signal-runners study with its manifest). The program downloads nothing. It compares times alone, taken at the hour if they are within one second of it, and shows no rate.
+  - `FUNDING_MATCHES_THE_ARCHIVE`: every such coin has exactly the archive's payment times. The archive is a second publication of the same exchange, not an independent source.
+  - `FUNDING_REFUSED`: a file is faulty.
+- **Missing candles** within the 1% stop nothing, but they can favour T1, as a stop cannot be seen in a candle that is not there. The report then says under its word how many were missing.
 - **The mark** `t1-4h-new-years.json` has three states. Never delete or edit it.
   - `opened`: a read began, or broke off. Nothing was saved or shown. It is written after the files' hashes were compared and before the first row is worked through. A repeat is possible under the same freeze record only, with a new yes at a new address. Every start is kept in the mark and listed in the report. **After a start that broke off: stop, send the mark's text, and ask.**
   - `used`: written before the first list is saved. The read is used up for good, also if it then breaks off. Lists that are whole are kept, missing ones are named, nothing is repeated.
   - `read`: done, with the report's sha256.
-- **Refused before the read begins, so nothing is used up:** a missing or changed file, other rows before 2025 than in the two old reads, a formula or BTC label not known on the first day, no price for the end of the last possible trade, a file that does not match the hash in its own header, over 1% of the window's candles or of its 8-hour funding steps missing, a changed text, commit, ledger or freeze record, and any date after 2027-02-28 (Colombo).
+- **Refused before the read begins, so nothing is used up:** a missing or changed file, other rows before 2025 than in the two old reads, a formula or BTC label not known on the first day, no price for the end of the last possible trade, a file that does not match the hash in its own header, over 1% of the window's candles missing, a regular funding time without its payment, payments in between that the archive does not confirm, a changed text, commit, ledger or freeze record, and any date after 2027-02-28 (Colombo).
 - **The last entry** is on 2026-11-20, 16:15 UTC. The entry time alone decides that; no later cross, stop or price lets a later signal in. Rows from 2026-12-01 on only pass through the hash of the file as bytes: none is read, used or shown.
 - **Between the freeze and the read the checkout and the ledger stay as they are;** another commit or a new ledger row needs a new freeze. The ledger row (study `t1-new-years-v1`, candidate `t1-4h`) is entered only after the read, and then refuses every other one.
 - **Output,** in `research-output/t1-new-years-v1`: the file check, the freeze record, `t1-new-years-result.md` and `.json`, and for each account every trade, signal and day (`.csv.gz`). How the text was read stands in the report (`broad_t1_new_years.READINGS`).

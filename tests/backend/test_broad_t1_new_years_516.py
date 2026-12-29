@@ -10,6 +10,7 @@ import io
 import json
 import random
 import re
+import zipfile
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
@@ -24,6 +25,7 @@ from trading_platform_api.research import broad_approved as library
 from trading_platform_api.research import broad_check_coins as check
 from trading_platform_api.research import broad_data as bd
 from trading_platform_api.research import broad_files as bf
+from trading_platform_api.research import broad_funding_archive as fa
 from trading_platform_api.research import broad_hand as bh
 from trading_platform_api.research import broad_library as bl
 from trading_platform_api.research import broad_new_years_files as nf
@@ -893,16 +895,17 @@ def test_a_mark_or_a_result_that_is_there_already(
 
 def test_the_yes_to_the_read_names_the_freeze_record(tmp_path: Path) -> None:
     path = tmp_path / "yes.md"
-    good = f"{n.READ_MARKER} -->\nHis words. Freeze record `{FREEZE_SHA}`.\n"
+    good = f"{n.READ_MARKER}\nHis words. Freeze record `{FREEZE_SHA}`.\n"
     for encoding in ("utf-8", "utf-8-sig", "utf-16"):
         path.write_text(good, encoding=encoding)
         found = n.approval_text(path, FREEZE_SHA)
         assert found == hashlib.sha256(path.read_bytes()).hexdigest()
     with pytest.raises(ReadOnlyError, match="does not name this freeze"):
         n.approval_text(path, "0" * 64)
-    path.write_text(good.replace("v1-read", "v1-build"))
-    with pytest.raises(ReadOnlyError, match="not the yes to this read"):
-        n.approval_text(path, FREEZE_SHA)
+    for other in ("v1-build", "v1-readings-1"):
+        path.write_text(good.replace("v1-read", other))
+        with pytest.raises(ReadOnlyError, match="not the yes to this read"):
+            n.approval_text(path, FREEZE_SHA)
     path.write_bytes(b"\xff\x00\xd8")
     with pytest.raises(ReadOnlyError, match="WRONG_APPROVAL"):
         n.approval_text(path, FREEZE_SHA)
@@ -910,7 +913,7 @@ def test_the_yes_to_the_read_names_the_freeze_record(tmp_path: Path) -> None:
         with pytest.raises(ReadOnlyError, match="NEEDS_THE_YES"):
             n.approval_text(nothing, FREEZE_SHA)
     assert n.require_yes(YES, "x") == YES
-    for old in (n.TEXT, n.APPROVAL, n.BUILD):
+    for old in (n.TEXT, n.APPROVAL, n.BUILD, n.NOTE, n.NOTE_APPROVAL):
         with pytest.raises(ReadOnlyError, match="WRONG_APPROVAL"):
             n.require_yes(ISSUE + old.removeprefix("issuecomment-"), "x")
     for bad in (None, "", "yes", YES + "x"):
@@ -931,6 +934,8 @@ def test_the_texts_are_the_approved_ones() -> None:
     at, sha = n.TEXTS["broad-signal-t1-new-years.md"]
     assert at in approval and sha in approval and at in build and sha in build
     assert '"1 yes, 2 yes, 3 yes, 4 yes"' in build
+    note = (TEXTS / "broad-signal-t1-new-years-readings-approval.md").read_text("utf-8")
+    assert all(one in note for one in n.TEXTS["broad-signal-t1-new-years-readings.md"])
     for coin, key in (("BTCUSDT", n.SEVEN), ("LTCUSDT", n.SIX)):
         with pytest.raises(ReadOnlyError, match="AFTER_THE_WINDOW"):
             bd.Tape(coin, "15m", nf.limits_of(key)).add(
@@ -949,7 +954,8 @@ STOP = bf.ms("2025-07-03")  # the window's end in these tests
 
 
 def text_of(coin: str, dataset: str, interval: str, rows: Iterable[list[str]]) -> bytes:
-    top = f"# venue=BINANCE-USDM symbol={coin} dataset={dataset} interval={interval}\n"
+    source = "klines" if dataset == "klines" else "fundingRate"
+    top = f"# source=binance-usdm-rest-{source} venue=BINANCE-USDM symbol={coin} dataset={dataset} interval={interval}\n"
     body = "".join(",".join(row) + "\n" for row in rows)
     return (top + COLUMNS[dataset] + "\n" + body).encode()
 
@@ -1054,7 +1060,7 @@ def test_the_file_check_names_every_fault(
         {},
     )
     if not said:
-        gone = facts["missing_candles_window"]
+        gone = facts["missing_window"]
         assert gone == (path.read_bytes().count(b"\n") < 55_683)
         assert facts["last"] == "2025-07-02 23:45"
         assert facts["first"] == "2023-12-01 00:00"
@@ -1063,11 +1069,64 @@ def test_the_file_check_names_every_fault(
         )
 
 
+@pytest.mark.parametrize("frame", ["15m", "1h"])
+def test_missing_candles_are_those_of_the_window_alone(
+    frame: str, folder: Path, small_window: None, tmp_path: Path
+) -> None:
+    """At its start, inside, at its end, and just before it, which is no part of it."""
+    name = f"LTCUSDT_klines_{frame}.csv"
+    step = nf.interval_ms(frame)
+    data, path = (folder / "um-futures" / name).read_bytes(), tmp_path / name
+    lines = data.splitlines(True)
+    first = next(
+        k
+        for k, line in enumerate(lines)
+        if line.startswith(str(bf.SCREEN_END).encode())
+    )
+    end = first + (STOP - bf.SCREEN_END) // step  # the row after the last candle
+    january, last = "2025-01-01 00:00", bf.stamp(STOP - step)
+    for gone, count, said, gaps in (
+        ([end - 1], 1, ["TOO_SHORT"], [f"from {last}: 1 candle"]),
+        ([first - 1], 0, [], []),
+        ([first], 1, [], [f"from {january}: 1 candle"]),
+        (
+            [first - 2, first - 1, first, first + 1],
+            2,
+            [],
+            [f"from {january}: 2 candles"],
+        ),
+        (
+            [first + 9, first + 50, first + 51, end - 1],
+            4,
+            ["TOO_SHORT"],
+            [
+                f"from {bf.stamp(bf.SCREEN_END + 50 * step)}: 2 candles",
+                f"from {bf.stamp(bf.SCREEN_END + 9 * step)}: 1 candle",
+                f"from {last}: 1 candle",
+            ],
+        ),
+    ):
+        left = [line for k, line in enumerate(lines) if k not in gone]
+        path.write_bytes(signed(b"".join(left)))
+        early = [k for k in range(2, first) if k not in gone]
+        rows = lines[1] + b"".join(lines[k] for k in early)
+        old = {  # as if the old reads had had the same gap before 2025
+            "bytes_before_2025": len(rows),
+            "sha256_rows_before_2025": hashlib.sha256(rows).hexdigest(),
+        }
+        faults, facts = nf.one_file(path, "LTCUSDT", "klines", frame, old)
+        assert [fault.split(":")[0] for fault in faults] == said, gone
+        assert facts["missing_window"] == count, gone
+        assert facts["expected_window"] == facts["present_window"] + count
+        assert facts["longest_gaps"] == gaps, gone
+
+
 def test_only_a_whole_file_check_of_this_window_is_taken(tmp_path: Path) -> None:
     kinds = {"candles_15m": "klines_15m", "candles_1h": "klines_1h", "funding": "f"}
     whole: dict[str, Any] = {
         "report": nf.REPORT,
         "ready": True,
+        "funding": nf.VERIFIED,
         "window": ["2025-01-01 00:00", "2026-12-01 00:00"],
         "old_file_check_sha256": nf.OLD_CHECK,
         "coins": {
@@ -1082,9 +1141,12 @@ def test_only_a_whole_file_check_of_this_window_is_taken(tmp_path: Path) -> None
         return nf.read_check(path, sha(path))
 
     assert told() == whole
+    assert told(funding=nf.MATCHES)["funding"] == nf.MATCHES
     fewer = dict(list(whole["coins"].items())[1:])
     for change in (
         {"ready": False},
+        {"funding": nf.UNVERIFIED},
+        {"funding": nf.REFUSED},
         {"report": "broad-sealed-files"},
         {"window": ["2025-01-01 00:00", "2027-01-01 00:00"]},
         {"old_file_check_sha256": "0"},
@@ -1123,28 +1185,284 @@ def test_a_file_that_is_not_the_text_its_header_states(
         assert [fault.split(":")[0] for fault in faults] == ["CHANGED"]
 
 
-def test_missing_funding_is_a_fault(
+def test_every_regular_payment_must_be_there(
     folder: Path, small_window: None, tmp_path: Path
 ) -> None:
-    """183 days of 3 steps: 5 of the 549 may be missing, 6 are over 1%."""
+    """183 days of 3 payments. One missing is a fault; over 1% is the older one too."""
     name = "ETHUSDT_funding_8h.csv"
     old = nf.old_facts(folder / "old.json")[name]
     data, path = (folder / "um-futures" / name).read_bytes(), tmp_path / name
+    lines = data.splitlines(True)
     start = str(bf.SCREEN_END).encode()
-    place = next(k for k, o in enumerate(data.splitlines()) if o.startswith(start))
-    for gone, said in ((0, []), (5, []), (6, ["TOO_FEW"]), (547, ["TOO_FEW"])):
-        path.write_bytes(signed(line_out(data, place, gone)))
+    first = next(k for k, one in enumerate(lines) if one.startswith(start))
+    count = 183 * 3
+
+    def told(left: list[bytes]) -> tuple[list[str], dict[str, Any]]:
+        path.write_bytes(signed(b"".join(left)))
         faults, facts = nf.one_file(path, "ETHUSDT", "funding", "8h", old)
-        assert [fault.split(":")[0] for fault in faults] == said
-        assert facts["steps_without_funding_window"] == gone
-    # More rows in other steps do not make up for the missing ones.
-    lines = line_out(data, place, 6).splitlines(True)
-    at, rate = lines[place + 1].split(b",")
-    lines[place + 2 : place + 2] = [
-        str(int(at) + k * HOUR).encode() + b"," + rate for k in range(1, 8)
+        return [fault.split(":")[0] for fault in faults], facts
+
+    january = "from 2025-01-01 00:00: "
+    for begin, gone, said, longest in (
+        (0, 0, [], []),
+        (0, 1, ["FUNDING_MISSING"], [january + "1 payment"]),
+        (0, 5, ["FUNDING_MISSING"], [january + "5 payments"]),
+        (0, 6, ["TOO_FEW", "FUNDING_MISSING"], [january + "6 payments"]),
+        (
+            count - 1,
+            1,
+            ["TOO_SHORT", "FUNDING_MISSING"],
+            ["from 2025-07-02 16:00: 1 payment"],
+        ),
+    ):
+        faults, facts = told(lines[: first + begin] + lines[first + begin + gone :])
+        assert faults == said
+        assert facts["longest_gaps"] == longest
+        held = {"ETH": {"files": {"funding": facts | {"name": name}}}}
+        assert nf.counts({"coins": held})[name] == {
+            "expected": count,
+            "present": count - gone,
+            "missing": gone,
+            "longest_gap": (longest or ["none"])[0],
+            "rows_in_between": 0,
+        }
+    # The outside reviewer's file: every 8-hour block has a row, at 04:00, 12:00, 20:00.
+    moved = [
+        str(int(one.split(b",")[0]) + 4 * HOUR).encode() + b",0.0001\n"
+        for one in lines[first : first + count]
     ]
-    path.write_bytes(signed(b"".join(lines)))
-    assert nf.one_file(path, "ETHUSDT", "funding", "8h", old)[0][0][:7] == "TOO_FEW"
+    faults, facts = told(lines[:first] + moved + lines[first + count :])
+    assert faults == ["FUNDING_MISSING"]
+    assert (facts["present_window"], facts["rows_in_between"]) == (0, count)
+    # A payment some milliseconds late was never stored so by the downloader.
+    late = lines[first].replace(start, str(bf.SCREEN_END + 5).encode())
+    assert told([*lines[:first], late, *lines[first + 1 :]])[0] == [
+        "OFF_THE_HOUR",
+        "FUNDING_MISSING",
+    ]
+    other = [lines[0].replace(b"rest-fundingRate", b"archive"), *lines[1:]]
+    assert told(other)[0] == ["WRONG_SOURCE"]
+
+
+def with_extra(data: bytes, extra: Iterable[int]) -> bytes:
+    """SYNTHETIC: more payments, at these times, in their place."""
+    top, names, *rows = data.splitlines(True)
+    held = [one for one in rows if one[:13].isdigit() and int(one[:13]) < STOP]
+    more = [f"{at},0.0003\n".encode() for at in extra]
+    tail = rows[len(held) :]
+    ordered = sorted(held + more, key=lambda one: int(one.split(b",")[0]))
+    return signed(b"".join([top, names, *ordered, *tail]))
+
+
+MARCH = bf.ms("2025-03-01")
+EXTRA = [MARCH + 4 * HOUR + k * 8 * HOUR for k in range(9)]  # every 4 hours, 3 days
+
+
+def test_payments_in_between_are_told_with_their_spacing(
+    folder: Path, small_window: None, tmp_path: Path
+) -> None:
+    name = "ETHUSDT_funding_8h.csv"
+    old = nf.old_facts(folder / "old.json")[name]
+    data, path = (folder / "um-futures" / name).read_bytes(), tmp_path / name
+    hourly = [MARCH + 30 * DAY + k * HOUR for k in (1, 2, 3, 5, 6, 7)]
+    path.write_bytes(with_extra(data, [*EXTRA, *hourly]))
+    faults, facts = nf.one_file(path, "ETHUSDT", "funding", "8h", old)
+    assert faults == [] and facts["rows_in_between"] == 15
+    assert facts["missing_window"] == 0
+    assert facts["stretches_in_between"] == [
+        "2025-03-01 04:00 to 2025-03-03 20:00: 9 in between, payments 4 hours apart",
+        "2025-03-31 01:00 to 2025-03-31 07:00: 6 in between, payments 1 and 2 hours"
+        " apart",
+    ]
+
+    path.write_bytes(with_extra(data, [MARCH + 5 * HOUR]))
+    assert nf.one_file(path, "ETHUSDT", "funding", "8h", old)[1][
+        "stretches_in_between"
+    ] == [
+        "2025-03-01 05:00 to 2025-03-01 05:00: 1 in between, payments 3 and 5 hours apart"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("hours", "faults", "between", "only_there"),
+    [
+        ((4, 12, 20), ["FUNDING_MISSING"], 3, None),
+        ((0, 4, 16), ["FUNDING_MISSING"], 1, None),
+        ((0, 4, 8, 16), [], 1, 1),  # 12 was lost; the archive has it
+        ((0, 8, 16), [], 0, None),  # 4 was lost, and nothing here can show it
+        ((0, 8, 8, 16), ["OUT_OF_ORDER"], None, None),
+    ],
+)
+def test_the_reviewers_examples_of_one_day(
+    hours: tuple[int, ...],
+    faults: list[str],
+    between: int | None,
+    only_there: int | None,
+    folder: Path,
+    small_window: None,
+    tmp_path: Path,
+) -> None:
+    name = "ETHUSDT_funding_8h.csv"
+    old = nf.old_facts(folder / "old.json")[name]
+    data, path = (folder / "um-futures" / name).read_bytes(), tmp_path / name
+    day = {str(MARCH + k * 8 * HOUR).encode() for k in range(3)}
+    left = [one for one in data.splitlines(True) if one.split(b",")[0] not in day]
+    path.write_bytes(with_extra(b"".join(left), [MARCH + h * HOUR for h in hours]))
+    found, facts = nf.one_file(path, "ETHUSDT", "funding", "8h", old)
+    assert [fault.split(":")[0] for fault in found] == faults
+    assert facts.get("rows_in_between") == between
+    if only_there is not None:
+        theirs = sorted([*REGULAR, MARCH + 4 * HOUR, MARCH + 12 * HOUR])
+        month_files(tmp_path / "archive", "ETHUSDT", theirs)
+        ours = [at for at in theirs if at < STOP and at != MARCH + 12 * HOUR]
+        one = fa.compare(tmp_path / "archive", "ETHUSDT", ours, bf.SCREEN_END, STOP)
+        assert (one["only_in_the_archive"], one["only_in_our_file"]) == (only_there, 0)
+
+
+@pytest.mark.parametrize(
+    ("frame", "expected", "most"), [("15m", 67_104, 671), ("1h", 16_776, 167)]
+)
+def test_the_one_percent_of_the_whole_window(
+    frame: str, expected: int, most: int, tmp_path: Path
+) -> None:
+    """SYNTHETIC candles for all 699 days, with the real borders."""
+    step, first = nf.interval_ms(frame), bf.ms("2020-06-01")
+    path = tmp_path / f"BTCUSDT_klines_{frame}.csv"
+    january = bf.SCREEN_END
+    early = [[str(first), "5", "5", "5", "5", "1", str(first + step - 1)]]
+    rows = early + [
+        [str(at), "5", "5", "5", "5", "1", str(at + step - 1)]
+        for at in range(january, bf.UNSEEN_END, step)
+    ]
+    assert len(rows) - 1 == expected
+    old = COLUMNS["klines"] + "\n" + ",".join(early[0]) + "\n"
+    pinned = {
+        "bytes_before_2025": len(old),
+        "sha256_rows_before_2025": hashlib.sha256(old.encode()).hexdigest(),
+    }
+    for gone, said in ((most, []), (most + 1, ["TOO_FEW"])):
+        left = rows[:101] + rows[101 + gone :]
+        path.write_bytes(signed(text_of("BTCUSDT", "klines", frame, left)))
+        faults, facts = nf.one_file(path, "BTCUSDT", "klines", frame, pinned)
+        assert [fault.split(":")[0] for fault in faults] == said
+        assert facts["missing_window"] == gone
+        where = bf.stamp(january + 100 * step)
+        assert facts["longest_gaps"] == [f"from {where}: {gone} candles"]
+
+
+# ---- against the exchange's archive ----------------------------------------------------------------
+
+
+def month_files(folder: Path, coin: str, times: Iterable[int]) -> None:
+    """SYNTHETIC month files in the form of the exchange's archive."""
+    folder.mkdir(exist_ok=True)
+    months: dict[str, list[int]] = defaultdict(list)
+    for at in times:
+        months[bf.stamp(at)[:7]].append(at)
+    for month, held in months.items():
+        name = f"{coin}-fundingRate-{month}"
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as made:
+            rows = "".join(f"{at + 7},8,0.0001\n" for at in held)  # 7 ms late
+            head = "calc_time,funding_interval_hours,last_funding_rate\n"
+            made.writestr(f"{name}.csv", head + rows)
+        path = folder / f"{name}.zip"
+        path.write_bytes(packed.getvalue())
+        (folder / f"{name}.zip.CHECKSUM").write_text(f"{sha(path)}  {name}.zip\n")
+
+
+REGULAR = range(bf.SCREEN_END, bf.ms("2025-08-01"), 8 * HOUR)
+
+
+def test_the_archive_must_have_the_very_same_times(tmp_path: Path) -> None:
+    ours = [at for at in sorted([*REGULAR, *EXTRA]) if at < STOP]
+    folder = tmp_path / "archive"
+
+    def against(times: Iterable[int]) -> tuple[int, int]:
+        month_files(folder, "ETHUSDT", sorted(times))
+        one = fa.compare(folder, "ETHUSDT", ours, bf.SCREEN_END, STOP)
+        assert len(one["files_sha256"]) == 7
+        assert "0.000" not in json.dumps(one)
+        return one["only_in_the_archive"], one["only_in_our_file"]
+
+    whole = [*REGULAR, *EXTRA]
+    assert against(whole) == (0, 0)
+    assert against([*whole, MARCH + 76 * HOUR]) == (1, 0)
+    assert against(whole[:-1]) == (0, 1)
+    # One second off is taken at the hour, more is another time (7 ms are added).
+    assert against([*whole[:-1], EXTRA[-1] - 1_007]) == (0, 0)
+    assert against([*whole[:-1], EXTRA[-1] - 1_008]) == (1, 1)
+    assert against([*whole[:-1], EXTRA[-1] + 993]) == (0, 0)
+    assert against([*whole[:-1], EXTRA[-1] + 994]) == (1, 1)
+    assert fa.months(bf.SCREEN_END, bf.UNSEEN_END)[::11] == [
+        "2025-01", "2025-12", "2026-11",
+    ]  # fmt: skip
+    assert len(fa.months(bf.SCREEN_END, bf.UNSEEN_END)) == 23
+
+
+def test_a_payment_at_the_border_of_two_months(tmp_path: Path) -> None:
+    """Midnight of 1 April, stamped before it: it stands in the file of March."""
+    folder, april = tmp_path / "archive", bf.ms("2025-04-01")
+    ours = [at for at in REGULAR if at < STOP]
+    others = [at for at in REGULAR if at != april]
+    for early, found in ((april - 1_007, (0, 0)), (april - 1_008, (1, 1))):
+        month_files(folder, "ETHUSDT", sorted([*others, early]))
+        one = fa.compare(folder, "ETHUSDT", ours, bf.SCREEN_END, STOP)
+        assert (one["only_in_the_archive"], one["only_in_our_file"]) == found
+    # In both files: the same payment twice, which a set would hide.
+    month_files(folder, "ETHUSDT", sorted([*REGULAR, april - 17]))
+    with pytest.raises(fa.NotUsable, match="2025-04.zip .* or twice"):
+        fa.compare(folder, "ETHUSDT", ours, bf.SCREEN_END, STOP)
+    # The window's own borders: nothing after it counts.
+    month_files(folder, "ETHUSDT", REGULAR)
+    assert fa.compare(folder, "ETHUSDT", ours, bf.SCREEN_END, STOP)["times"] == 549
+
+
+def test_an_archive_that_cannot_answer(tmp_path: Path) -> None:
+    folder, name = tmp_path / "archive", "ETHUSDT-fundingRate-2025-03.zip"
+    zipped, stated = folder / name, folder / f"{name}.CHECKSUM"
+
+    def fails(why: str) -> None:
+        with pytest.raises(fa.NotUsable, match=why):
+            fa.compare(folder, "ETHUSDT", REGULAR, bf.SCREEN_END, STOP)
+        month_files(folder, "ETHUSDT", REGULAR)
+
+    def refill(rows: str) -> None:
+        with zipfile.ZipFile(zipped, "w") as made:
+            made.writestr("x.csv", rows)
+        stated.write_text(f"{sha(zipped)}  {name}")
+
+    month_files(folder, "ETHUSDT", REGULAR)
+    zipped.unlink()
+    fails("2025-03.zip is missing")
+    stated.unlink()
+    fails("has no checksum")
+    stated.write_text(f"{sha(zipped)}  another.zip")
+    fails("has no checksum")
+    zipped.write_bytes(zipped.read_bytes() + b"x")
+    fails("does not match")
+    zipped.write_bytes(b"no zip")
+    stated.write_text(f"{sha(zipped)}  {name}")
+    fails("cannot be read")
+    for rows, why in (
+        ("when,x\n1,2\n", "cannot be read"),
+        ("calc_time,x\nabc,2\n", "cannot be read"),
+        ("calc_time,x\n", "payments of its month"),
+        (f"calc_time,x\n{bf.ms('2025-04-02')},2\n", "payments of its month"),
+        (f"calc_time,x\n{MARCH},2\n{MARCH + 3},2\n", "out of order or twice"),
+    ):
+        refill(rows)
+        fails(why)
+    # The older study kept the checksums in one list, after its own comparison.
+    kept = {}
+    for one in folder.glob("*.CHECKSUM"):
+        kept[one.name.removesuffix(".CHECKSUM")] = one.read_text().split()[0]
+        one.unlink()
+    (folder / fa.MANIFEST).write_text(json.dumps(kept))
+    found = fa.compare(folder, "ETHUSDT", REGULAR[:549], bf.SCREEN_END, STOP)
+    assert found["files_sha256"] == kept and found["only_in_the_archive"] == 0
+    (folder / fa.MANIFEST).write_text(json.dumps(kept | {name: "0" * 64}))
+    fails("does not match")
 
 
 def line_out(data: bytes, place: int, count: int = 1) -> bytes:
@@ -1196,7 +1514,7 @@ class Desk:
             given["--files-sha256"] = sha(given["--files"])
         if (self.out / n.FREEZE).is_file() and stage == "read":
             frozen = given["--freeze-sha256"] = sha(self.out / n.FREEZE)
-            self.yes.write_text(f"{n.READ_MARKER} --> {frozen}")
+            self.yes.write_text(f"{n.READ_MARKER} {frozen}")
             given["--approval-text"] = self.yes
         given |= {f"--{name.replace('_', '-')}": value for name, value in more.items()}
         flat_ = [str(x) for k, v in given.items() if v is not None for x in (k, v)]
@@ -1237,7 +1555,12 @@ def test_the_whole_command_on_synthetic_files(
     assert not desk.out.exists()
 
     code, said = desk.go("files")
-    assert code == 0 and "**Ready: yes.**" in said, said
+    assert code == 0 and "**Ready: yes. FUNDING_VERIFIED.**" in said, said
+    assert (
+        "FUNDING_VERIFIED means that all required payment times were present." in said
+    )
+    assert "Compared with the archive: none." in said
+    assert f"Not compared with the archive: {', '.join(nf.COINS)}." in said
     assert str(desk.data) not in said
     held = json.loads((desk.out / f"{nf.REPORT}.json").read_bytes())
     assert len(nf.file_hashes(held)) == 39 and held["approval"] == YES
@@ -1254,7 +1577,11 @@ def test_the_whole_command_on_synthetic_files(
         == (n.TEXTS["broad-signal-t1-new-years.md"][1])
     )
     assert frozen["changed_versions"] == [] and frozen["code_commit"] == "a" * 40
-    assert frozen["missing_in_window"] == dict.fromkeys(nf.file_hashes(held), 0)
+    counted = frozen["counts_in_window"]
+    assert set(counted) == set(nf.file_hashes(held))
+    assert {one["missing"] for one in counted.values()} == {0}
+    assert counted["BTCUSDT_klines_1h.csv"]["expected"] == 183 * 24
+    assert (frozen["funding"], frozen["funding_archive"]) == (nf.VERIFIED, {})
     assert frozen["order_minimums_read_on"] == "2026-12-27"
     assert frozen["last_entry"] == "2025-06-22 16:15"
 
@@ -1289,7 +1616,7 @@ def test_the_whole_command_on_synthetic_files(
 
 def yes_to(folder: Path, freeze_sha256: str) -> Path:
     path = folder / "another-yes.md"
-    path.write_text(f"{n.READ_MARKER} --> {freeze_sha256}")
+    path.write_text(f"{n.READ_MARKER} {freeze_sha256}")
     return path
 
 
@@ -1311,11 +1638,92 @@ def test_the_read_goes_through_once(desk: Desk, study: n.Study) -> None:
         assert sha(desk.out / name) == digest
         assert (desk.out / name).read_bytes() == study.tables[name]
     text = (desk.out / f"{n.REPORT}.md").read_text("utf-8")
+    assert "- FUNDING_VERIFIED means that all" in text
+    assert "- Compared with the archive: none." in text
     assert "Order minimums, read on 2026-12-27:" in text
     assert text.count("Not judged: largest fall") == 3
     assert str(desk.folder) not in text + said and str(desk.data) not in text + said
     for stage in ("files", "freeze", "read"):
         assert "READ_BEFORE" in desk.go(stage, approval=ISSUE + "2")[1]
+
+
+def test_a_coin_with_payments_in_between_needs_the_archive(
+    desk: Desk, tmp_path: Path
+) -> None:
+    """Without it, or with one payment more in it, the way stops before the freeze."""
+    path = desk.data / "um-futures" / "ETHUSDT_funding_8h.csv"
+    whole, archive = path.read_bytes(), tmp_path / "archive"
+    report = desk.out / f"{nf.REPORT}.json"
+    try:
+        path.write_bytes(with_extra(whole, EXTRA))
+        code, said = desk.go("files")
+        assert code == 2 and "**Ready: NO. FUNDING_COVERAGE_UNVERIFIED.**" in said
+        assert "- ETHUSDT: 2025-03-01 04:00 to 2025-03-03 20:00: 9 in between" in said
+        assert "FILES_NOT_READY" in desk.go("freeze")[1]
+        assert "is missing" in desk.go("files", funding_archive=archive)[1]
+        month_files(archive, "ETHUSDT", sorted([*REGULAR, *EXTRA, MARCH + 76 * HOUR]))
+        code, said = desk.go("files", funding_archive=archive)
+        assert code == 2 and "1 only there, 0 only in our file" in said
+        assert "(the first: 2025-03-04 04:00)" in said
+        month_files(archive, "ETHUSDT", sorted([*REGULAR, *EXTRA[1:]]))
+        code, said = desk.go("files", funding_archive=archive)
+        assert code == 2 and "0 only there, 1 only in our file" in said
+        month_files(archive, "ETHUSDT", sorted([*REGULAR, *EXTRA]))
+        code, said = desk.go("files", funding_archive=archive)
+        assert code == 0 and "**Ready: yes. FUNDING_MATCHES_THE_ARCHIVE.**" in said
+        assert str(archive) not in said and "0.0003" not in said
+        assert "Compared with the archive: ETHUSDT." in said
+        assert "Not compared with the archive: BTCUSDT, BNBUSDT, SOLUSDT" in said
+        assert desk.go("freeze")[0] == 0
+        frozen = json.loads((desk.out / n.FREEZE).read_bytes())
+        assert frozen["funding"] == nf.MATCHES
+        assert len(frozen["funding_archive"]["ETHUSDT"]["files_sha256"]) == 7
+        # A coin before it with payments in between that the archive lacks.
+        other = desk.data / "um-futures" / "BTCUSDT_funding_8h.csv"
+        kept = other.read_bytes()
+        try:
+            other.write_bytes(with_extra(kept, EXTRA))
+            said = desk.go("files", funding_archive=archive)[1]
+            assert "Ready: NO. FUNDING_COVERAGE_UNVERIFIED" in said
+            other.write_bytes(signed(b"".join(kept.splitlines(True)[:-9])))
+            said = desk.go("files", funding_archive=archive)[1]
+            assert "Ready: NO. FUNDING_REFUSED" in said
+        finally:
+            other.write_bytes(kept)
+        assert json.loads(report.read_bytes())["ready"] is False
+    finally:
+        path.write_bytes(whole)
+
+
+def test_the_word_tells_of_missing_candles(study: n.Study) -> None:
+    counts = {
+        "BTCUSDT_klines_15m.csv": {"missing": 4},
+        "ETHUSDT_klines_15m.csv": {"missing": 1_000},
+        "ETHUSDT_klines_1h.csv": {"missing": 2},
+        "ETHUSDT_funding_8h.csv": {"missing": 0},
+    }
+    entry = {"freeze_sha256": "", "runs": [{"began": "-", "approval": "-"}]}
+    said = "With 1,006 missing candles (1,004 of 15m and 2 of 1h), handled as readings"
+    for held, told in ((counts, True), ({}, False)):
+        facts = n.SYNTHETIC_FACTS | {"counts_in_window": held}
+        text = n.to_markdown(n.report_of(study, facts, entry), "")
+        assert (said in text) is told
+
+
+def test_a_funding_file_of_an_unknown_interval_is_not_taken(desk: Desk) -> None:
+    path = desk.data / "um-futures" / "ETHUSDT_funding_8h.csv"
+    other = path.with_name("ETHUSDT_funding_3h.csv")
+    path.rename(other)
+    try:
+        code, said = desk.go("files")
+        assert (
+            code == 2
+            and "ETHUSDT funding: 1 files, one of 1, 2, 4 or 8 hours needed" in said
+        )
+        assert "Ready: NO. FUNDING_REFUSED" in said
+        assert "means that all required" not in said
+    finally:
+        other.rename(path)
 
 
 def test_a_missing_list_is_told_by_the_command(
