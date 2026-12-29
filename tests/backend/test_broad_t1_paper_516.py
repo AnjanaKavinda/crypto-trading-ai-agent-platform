@@ -1252,8 +1252,8 @@ def test_the_end_of_a_coin_needs_its_record_and_settled_gaps(
 
 
 def binance(status: str, last: int, after: int = 200) -> httpx.MockTransport:
-    """SYNTHETIC: a coin with this status and candles before ``last``; what is later has
-    an empty answer, or a refusal."""
+    """SYNTHETIC: a coin with this status and candles before ``last``, or an exchange
+    that answers every question for it with this error."""
 
     def answer(request: httpx.Request) -> httpx.Response:
         path, asked = request.url.path, request.url.params
@@ -1264,7 +1264,7 @@ def binance(status: str, last: int, after: int = 200) -> httpx.MockTransport:
         if path.endswith("fundingInfo"):
             return httpx.Response(200, json=[])
         a, b = int(asked["startTime"]), int(asked["endTime"])
-        if a >= last and after != 200:
+        if after != 200:
             return httpx.Response(after, json={"code": -1122})
         if path.endswith("fundingRate"):
             due = range(a + -a % (8 * HOUR), min(b + 1, last), 8 * HOUR)
@@ -1285,8 +1285,9 @@ def binance(status: str, last: int, after: int = 200) -> httpx.MockTransport:
 
 @pytest.mark.parametrize("coin", ["DOGEUSDT", "ADAUSDT", "SOLUSDT"])
 @pytest.mark.parametrize("status", ["SETTLING", "CLOSE", "TRADING"])
+@pytest.mark.parametrize("held", [True, False])
 def test_a_coin_that_is_not_traded_any_more_can_still_be_asked_for(
-    coin: str, status: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    held: bool, coin: str, status: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(r, "WARM_UP", DAY)
     monkeypatch.setattr("time.sleep", lambda _: None)
@@ -1298,7 +1299,7 @@ def test_a_coin_that_is_not_traded_any_more_can_still_be_asked_for(
             transport=binance(status, ended, after), **given
         )
 
-    def gone(day: int, after: int = 200) -> int:
+    def gone(day: int, after: int = 200, ended: int = ended) -> int:
         return r.coin_gone(tmp_path, plan, coin, ended, yes, S + day * DAY, ask(after))
 
     store, run = d.Store(), d.Run(S + 2 * DAY)
@@ -1306,12 +1307,20 @@ def test_a_coin_that_is_not_traded_any_more_can_still_be_asked_for(
     d.ask(store, run, {k: x for k, x in wanted.items() if k[0] == coin}, ask(200))
     assert not run.failed
     d.save(tmp_path, store, run, "S")
-    with pytest.raises(ReadOnlyError, match="NOT_GONE"):
-        gone(4)
-    # If Binance refuses the question, there is no answer, and no end can be entered.
-    with pytest.raises(ReadOnlyError, match="NOT_ASKED"):
+    # A refusal says nothing: with rows still missing before the end none can be entered.
+    with pytest.raises(ReadOnlyError, match="OPEN_GAP"):
         gone(5, after=400)
-    assert gone(5) == ended
+    with pytest.raises(ReadOnlyError, match="NOT_GONE"):
+        gone(5, ended=ended - 2 * DAY)  # and it has later candles
+    with pytest.raises(ReadOnlyError, match="NOT_ASKED"):
+        gone(5, after=500)  # an outage is no refusal
+    if held:  # fetched in time: nothing is left to verify
+        store, run = d.read(tmp_path, "S"), d.Run(S + 5 * DAY)
+        d.ask(store, run, d.all_missing(store, plan.first, ended), ask(200))
+        d.save(tmp_path, store, run, "S")
+        with pytest.raises(ReadOnlyError, match="NOT_ASKED"):
+            gone(5, after=500)
+    assert gone(5, after=400 if held else 200) == ended
     store = d.read(tmp_path, "S")
     assert store.gone == {coin: ended}
     assert len(store.rows[coin, "15m"]) == (ended - S + DAY) // QUARTER

@@ -53,6 +53,7 @@ KINDS = (*CANDLES, FUNDING)
 GRID = {"15m": QUARTER, "1h": HOUR_MS, FUNDING: FUNDING_MS}
 AGAIN_AFTER = DAY_MS  # between the two fetches that make a gap provisional
 MOST_STEPS = 24
+REFUSED = "Binance refuses the question for this coin"
 Fetch = Callable[..., Mapping[str, str]]
 Place = tuple[str, str]  # coin, kind
 Range = tuple[int, int]
@@ -387,6 +388,11 @@ def ask(
         ) as exc:  # fmt: skip
             said = f": {exc}" if isinstance(exc, CandleDataError) else ""
             run.failed[coin] = f"{type(exc).__name__}{said}"
+            if (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code == 400
+            ):
+                run.failed[coin] = REFUSED
             continue
         for place, row in got:
             run.take(store, place, row)

@@ -104,7 +104,8 @@ READINGS = (
     " until the check has confirmed the stop.",
     "6. The program never decides that a coin is gone for good. A command enters it with"
     " the #516 comment that records it. It refuses if a later candle exists, or while a"
-    " gap up to the end time of the notice is open.",
+    " gap up to the end time of the notice is open. If the exchange refuses the question"
+    " for that coin, the end can be entered only if every row up to it is stored.",
     "7. No start record is made if EMA20, EMA50 or an ATR has no value for a coin. From S"
     " on, S and the trial stay; if they are still missing under the rows of the check:"
     " NOT_JUDGED.",

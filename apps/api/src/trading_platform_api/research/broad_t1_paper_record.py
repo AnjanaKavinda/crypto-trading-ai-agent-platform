@@ -645,7 +645,9 @@ def coin_gone(
     run = Run(now)
     wanted = data.all_missing(store, plan.first, until)
     data.ask(store, run, {k: v for k, v in wanted.items() if k[0] == coin}, fetch)
-    if run.failed:
+    # A refusal is no "not there". It does no harm if every row up to the end is held:
+    # then nothing is left to verify, and a missing one is found as an open gap below.
+    if run.failed.get(coin, data.REFUSED) != data.REFUSED:
         raise ReadOnlyError("NOT_ASKED: the exchange could not be asked")
     data.save(folder, store, run, plan.record)
     end = max(store.rows[coin, "15m"]) + QUARTER
