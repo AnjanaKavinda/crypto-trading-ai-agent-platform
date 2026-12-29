@@ -2964,6 +2964,7 @@ Step 5, layer 1, of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) (
 # The self-check on synthetic data alone. Opens no data file; can be repeated.
 .venv\Scripts\python -m trading_platform_api.research t1-new-years --stage self-check
 # 1. Are the files whole, and could the read begin and end? No price, signal or figure.
+#    It shows how many candles and funding steps are missing; the freeze record keeps that.
 .venv\Scripts\python -m trading_platform_api.research t1-new-years --stage files `
   --data <the if1-study data folder> --old-files <its broad-signal-files.json> `
   --approval <address of the owner's yes to this step>
@@ -2994,8 +2995,8 @@ gh api repos/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/comments/<num
   - `opened`: a read began, or broke off. Nothing was saved or shown. It is written after the files' hashes were compared and before the first row is worked through. A repeat is possible under the same freeze record only, with a new yes at a new address. Every start is kept in the mark and listed in the report. **After a start that broke off: stop, send the mark's text, and ask.**
   - `used`: written before the first list is saved. The read is used up for good, also if it then breaks off. Lists that are whole are kept, missing ones are named, nothing is repeated.
   - `read`: done, with the report's sha256.
-- **Refused before the read begins, so nothing is used up:** a missing or changed file, other rows before 2025 than in the two old reads, a formula or BTC label not known on the first day, no price for the end of the last possible trade, over 1% missing candles, a changed text, commit, ledger or freeze record, and any date after 2027-02-28 (Colombo).
-- **The last entry** is on 2026-11-20, 16:15 UTC. The entry time alone decides that; no later cross, stop or price lets a later signal in. Rows of December 2026 are never read.
+- **Refused before the read begins, so nothing is used up:** a missing or changed file, other rows before 2025 than in the two old reads, a formula or BTC label not known on the first day, no price for the end of the last possible trade, a file that does not match the hash in its own header, over 1% of the window's candles or of its 8-hour funding steps missing, a changed text, commit, ledger or freeze record, and any date after 2027-02-28 (Colombo).
+- **The last entry** is on 2026-11-20, 16:15 UTC. The entry time alone decides that; no later cross, stop or price lets a later signal in. Rows from 2026-12-01 on only pass through the hash of the file as bytes: none is read, used or shown.
 - **Between the freeze and the read the checkout and the ledger stay as they are;** another commit or a new ledger row needs a new freeze. The ledger row (study `t1-new-years-v1`, candidate `t1-4h`) is entered only after the read, and then refuses every other one.
 - **Output,** in `research-output/t1-new-years-v1`: the file check, the freeze record, `t1-new-years-result.md` and `.json`, and for each account every trade, signal and day (`.csv.gz`). How the text was read stands in the report (`broad_t1_new_years.READINGS`).
 

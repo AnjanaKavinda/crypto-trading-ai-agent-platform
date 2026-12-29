@@ -150,8 +150,15 @@ READINGS = (
     "A fault of the input that can be known beforehand stops the way at the file check:"
     " a file that is not whole, other rows before 2025 than in the two old reads, a"
     " formula or BTC label not known on the first day, no price for the end of the last"
-    " possible trade. A single missing candle inside the window is handled as the hand"
-    " view does, and over 1% of them is a fault.",
+    " possible trade. Other faults: a file that does not match the"
+    " hash in its own header, and over 1% of the window's candles, or of its 8-hour steps"
+    " of funding, missing.",
+    "Fewer missing candles than that are no fault. Without the candle at the entry there"
+    " is no trade, and the signal is listed as such. Without the candle at an exit the"
+    " exit is at the open of the next one that is there and inside his hours. A stop"
+    " cannot be reached in a missing candle; if the next one opens beyond the stop, it is"
+    " filled at that open. An open trade is booked at the last known price."
+    " A missing funding payment is neither paid nor received.",
     "Judged after 1.5x costs, on exact values. A coin's and an account's result is the"
     " sum of its trades. Zero is not above zero.",
     "Line 4: one score on the 699 daily results of both accounts added, as the hand view"
@@ -170,7 +177,8 @@ READINGS = (
     "BTC's label of a trade is that of the last complete day before its signal.",
     "The largest fall is shown in USDT and in percent of the highest value before it, for"
     " both accounts together on 2,000. The longest wait for a new high is in days, from"
-    " the day before the window. Neither is judged.",
+    " the day before the window. Neither is judged: line 7 is another thing, each account"
+    " against 75% of its own highest daily value.",
     "'Stops that lost more than 5 USDT' are counted twice: by the price alone, which"
     " means a fill beyond the stop, and after 1.5x costs, which nearly every stop is.",
     "The close relative's coins and dates: buys of BTC, ETH, BNB, SOL and XRP entered"
@@ -795,6 +803,7 @@ def facts_of(
         "file_check_sha256": files_sha256,
         "file_check_approval": check["approval"],
         "files_sha256": files.file_hashes(check),
+        "missing_in_window": files.missing_rows(check),
         "order_minimums_sha256": rules_sha256,
         "texts_sha256": {f"{n} ({at})": sha for n, (at, sha) in pinned.items()},
         "ledger_sha256": ledger_sha256,
@@ -858,7 +867,7 @@ def _scope(key: str, one: Mapping[str, Any]) -> Iterator[str]:
     )
     yield ""
     yield (
-        f"Largest fall {one['largest_fall_usdt']} USDT and"
+        f"Not judged: largest fall {one['largest_fall_usdt']} USDT and"
         f" {one['largest_fall_percent']}% (each the largest by itself), longest wait for"
         f" a new high {one['longest_wait_for_a_new_high_days']} days, longest losing run"
         f" {one['longest_losing_run']} trades. Without the five best trades"
@@ -981,7 +990,8 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         *(f"- `{name}`: `{sha}`" for name, sha in report["tables"].items()),
         f"- Freeze record: `{report['freeze_sha256']}`",
         f"- File check: `{frozen['file_check_sha256']}`",
-        f"- Order minimums: `{frozen['order_minimums_sha256']}`",
+        f"- Order minimums, read on {frozen['order_minimums_read_on']}:"
+        f" `{frozen['order_minimums_sha256']}`",
         f"- Report json: `{digest}`",
         f"- Code commit: `{frozen['code_commit']}`",
         f"- Counted trials before this read: {frozen['ledger_trials_before']}",
@@ -996,7 +1006,7 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
 SYNTHETIC_MINIMUMS = {coin: Minimums(D(5), D("0.0001"), D("0.0001")) for coin in COINS}
 SYNTHETIC_FACTS = {
     "known_before": (), "readings": (), "file_check_sha256": "",
-    "order_minimums_sha256": "", "code_commit": "", "ledger_trials_before": 0,
+    "order_minimums_sha256": "", "order_minimums_read_on": "", "code_commit": "", "ledger_trials_before": 0,
 }  # fmt: skip
 
 

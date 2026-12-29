@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import random
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
@@ -953,6 +954,14 @@ def text_of(coin: str, dataset: str, interval: str, rows: Iterable[list[str]]) -
     return (top + COLUMNS[dataset] + "\n" + body).encode()
 
 
+def signed(data: bytes) -> bytes:
+    """The file with the hash of its own text in its header, as the downloader does."""
+    top, rest = data.split(b"\n", 1)
+    top = top.rsplit(b" content_sha256=", 1)[0]
+    found = hashlib.sha256(top + b"\n" + rest).hexdigest()
+    return top + f" content_sha256={found}\n".encode() + rest
+
+
 def with_close(rows: list[list[str]], step: int) -> list[list[str]]:
     return [[*row[:6], str(int(row[0]) + step - 1)] for row in rows]
 
@@ -976,7 +985,7 @@ def folder(tmp_path_factory: pytest.TempPathFactory) -> Path:
             data = text_of(coin, dataset, interval, lines)
             name = f"{coin}_{dataset}_{interval}.csv"
             after = f"{STOP},not a price\n".encode() + b"\xff\xfe December 2026"
-            (base / "um-futures" / name).write_bytes(data + after)
+            (base / "um-futures" / name).write_bytes(signed(data + after))
             columns = (COLUMNS[dataset] + "\n").encode()
             early = columns + b"".join(
                 (",".join(r) + "\n").encode()
@@ -1037,7 +1046,7 @@ def test_the_file_check_names_every_fault(
     name = "LTCUSDT_klines_15m.csv"
     old = nf.old_facts(folder / "old.json")[name]
     path = tmp_path / name
-    path.write_bytes(change((folder / "um-futures" / name).read_bytes()))
+    path.write_bytes(signed(change((folder / "um-futures" / name).read_bytes())))
     faults, facts = nf.one_file(path, "LTCUSDT", "klines", "15m", old)
     assert [fault.split(":")[0] for fault in faults] == said
     assert nf.one_file(tmp_path / "x.csv", "LTCUSDT", "klines", "15m", old) == (
@@ -1045,6 +1054,8 @@ def test_the_file_check_names_every_fault(
         {},
     )
     if not said:
+        gone = facts["missing_candles_window"]
+        assert gone == (path.read_bytes().count(b"\n") < 55_683)
         assert facts["last"] == "2025-07-02 23:45"
         assert facts["first"] == "2023-12-01 00:00"
         assert "NOT_THE_OLD_ROWS" in " ".join(
@@ -1087,6 +1098,53 @@ def test_only_a_whole_file_check_of_this_window_is_taken(tmp_path: Path) -> None
     ):
         with pytest.raises(ReadOnlyError, match="WRONG_FILE_CHECK"):
             told(coins=whole["coins"] | {"BTCUSDT": {"files": files}})
+
+
+def test_a_file_that_is_not_the_text_its_header_states(
+    folder: Path, small_window: None, tmp_path: Path
+) -> None:
+    """A possible price of the window, a row after it, or no hash at all."""
+    name = "LTCUSDT_klines_15m.csv"
+    old = nf.old_facts(folder / "old.json")[name]
+    data, path = (folder / "um-futures" / name).read_bytes(), tmp_path / name
+    lines = data.splitlines(True)
+    cells = lines[52_000].split(b",")
+    assert int(cells[0]) >= bf.SCREEN_END and cells[4] != cells[2]
+    cells[4] = cells[2]  # the close is the candle's high
+    lines[52_000] = b",".join(cells)
+    for changed in (
+        b"".join(lines),
+        data.replace(b"December 2026", b"December 2027"),
+        re.sub(rb" content_sha256=\w+", b"", data, count=1),
+    ):
+        assert changed != data
+        path.write_bytes(changed)
+        faults, _ = nf.one_file(path, "LTCUSDT", "klines", "15m", old)
+        assert [fault.split(":")[0] for fault in faults] == ["CHANGED"]
+
+
+def test_missing_funding_is_a_fault(
+    folder: Path, small_window: None, tmp_path: Path
+) -> None:
+    """183 days of 3 steps: 5 of the 549 may be missing, 6 are over 1%."""
+    name = "ETHUSDT_funding_8h.csv"
+    old = nf.old_facts(folder / "old.json")[name]
+    data, path = (folder / "um-futures" / name).read_bytes(), tmp_path / name
+    start = str(bf.SCREEN_END).encode()
+    place = next(k for k, o in enumerate(data.splitlines()) if o.startswith(start))
+    for gone, said in ((0, []), (5, []), (6, ["TOO_FEW"]), (547, ["TOO_FEW"])):
+        path.write_bytes(signed(line_out(data, place, gone)))
+        faults, facts = nf.one_file(path, "ETHUSDT", "funding", "8h", old)
+        assert [fault.split(":")[0] for fault in faults] == said
+        assert facts["steps_without_funding_window"] == gone
+    # More rows in other steps do not make up for the missing ones.
+    lines = line_out(data, place, 6).splitlines(True)
+    at, rate = lines[place + 1].split(b",")
+    lines[place + 2 : place + 2] = [
+        str(int(at) + k * HOUR).encode() + b"," + rate for k in range(1, 8)
+    ]
+    path.write_bytes(signed(b"".join(lines)))
+    assert nf.one_file(path, "ETHUSDT", "funding", "8h", old)[0][0][:7] == "TOO_FEW"
 
 
 def line_out(data: bytes, place: int, count: int = 1) -> bytes:
@@ -1196,6 +1254,8 @@ def test_the_whole_command_on_synthetic_files(
         == (n.TEXTS["broad-signal-t1-new-years.md"][1])
     )
     assert frozen["changed_versions"] == [] and frozen["code_commit"] == "a" * 40
+    assert frozen["missing_in_window"] == dict.fromkeys(nf.file_hashes(held), 0)
+    assert frozen["order_minimums_read_on"] == "2026-12-27"
     assert frozen["last_entry"] == "2025-06-22 16:15"
 
     # Every refusal here leaves no mark: the read has not begun.
@@ -1251,6 +1311,8 @@ def test_the_read_goes_through_once(desk: Desk, study: n.Study) -> None:
         assert sha(desk.out / name) == digest
         assert (desk.out / name).read_bytes() == study.tables[name]
     text = (desk.out / f"{n.REPORT}.md").read_text("utf-8")
+    assert "Order minimums, read on 2026-12-27:" in text
+    assert text.count("Not judged: largest fall") == 3
     assert str(desk.folder) not in text + said and str(desk.data) not in text + said
     for stage in ("files", "freeze", "read"):
         assert "READ_BEFORE" in desk.go(stage, approval=ISSUE + "2")[1]

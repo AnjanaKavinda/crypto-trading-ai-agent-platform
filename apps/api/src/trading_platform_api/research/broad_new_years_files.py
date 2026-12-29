@@ -66,6 +66,7 @@ REPORT = "t1-new-years-files"
 # The file check that both old reads of T1 used: only its hashes of the rows before 2025
 # are taken from it.
 OLD_CHECK = "6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00"  # pragma: allowlist secret
+FUNDING_STEP = 8 * HOUR_MS
 Markets = dict[str, Market]
 
 
@@ -95,7 +96,8 @@ def one_file(
     path: Path, coin: str, dataset: str, interval: str, old: Mapping[str, Any] | None
 ) -> tuple[list[str], dict[str, Any]]:
     """What is wrong with a file's rows up to the window's end, and where they stand. Of
-    the first row after them only the time is looked at, and of the others nothing."""
+    the first row after them only the time is looked at. The rest only goes into the
+    hash that the file's own header states."""
     if not path.is_file():
         return ["MISSING"], {}
     candles = dataset == "klines"
@@ -105,6 +107,7 @@ def one_file(
     size = rows = early = early_bytes = bad = 0
     first = last = -1
     gaps: list[tuple[int, int]] = []
+    slots: set[int] = set()  # the 8-hour steps of the window with a funding row
     with path.open("rb") as handle:
         top, names = handle.readline(), handle.readline()
         try:
@@ -123,19 +126,25 @@ def one_file(
         ):
             return [*faults, "WRONG_COLUMNS"], {}
         before.update(names)
+        content = hashlib.sha256(top.rsplit(b" content_sha256=", 1)[0] + b"\n" + names)
         for line in handle:
+            content.update(line)
             try:
                 at = int(line.split(b",", 1)[0])
             except ValueError:
                 return [*faults, "BAD_ROWS: a row without a time"], {}
             if at >= UNSEEN_END:
+                while part := handle.read(1 << 20):
+                    content.update(part)
                 break
             if at <= last:
                 return [*faults, "OUT_OF_ORDER"], {}
             whole.update(line)
             size += len(line)
             rows += 1
-            if at < SCREEN_END:
+            if at >= SCREEN_END:
+                slots.add(at // FUNDING_STEP)
+            else:
                 before.update(line)
                 early += 1
                 early_bytes += len(line)
@@ -154,6 +163,8 @@ def one_file(
             first, last = (at if first < 0 else first), at
     if not early or rows == early:
         return [*faults, "EMPTY: no row before 2025, or none after it"], {}
+    if content.hexdigest() != meta.get("content_sha256"):
+        faults.append("CHANGED: its text does not match the hash in its header")
     if bad:
         faults.append(f"BAD_ROWS: {bad:,}")
     if candles and stamp(first)[:10] != FIRST_DAYS.get(coin, OTHERS_FROM):
@@ -162,6 +173,9 @@ def one_file(
         faults.append(f"TOO_SHORT: ends {stamp(last)}")
     if candles and rows - early < LEAST_SHARE * ((UNSEEN_END - SCREEN_END) // step):
         faults.append("TOO_FEW: over 1% of the window's candles are missing")
+    steps = (UNSEEN_END - SCREEN_END) // FUNDING_STEP
+    if not candles and len(slots) < LEAST_SHARE * steps:
+        faults.append("TOO_FEW: over 1% of the window's 8-hour steps have no funding")
     if (
         old is None
         or old.get("sha256_rows_before_2025") != before.hexdigest()
@@ -169,6 +183,7 @@ def one_file(
     ):
         faults.append("NOT_THE_OLD_ROWS: before 2025 it differs from the old reads")
     longest = sorted(gaps, key=lambda gap: (-gap[1], gap[0]))[:LISTED_GAPS]
+    empty = None if candles else steps - len(slots)
     return faults, {
         "first": stamp(first),
         "last": stamp(last),
@@ -178,6 +193,7 @@ def one_file(
         "missing_candles_window": sum(long // step - 1 for _, long in gaps)
         if candles
         else None,
+        "steps_without_funding_window": empty,
         "longest_gaps": [
             f"after {stamp(at)}: "
             + (f"{long // step - 1} candles" if candles else f"{long // HOUR_MS} hours")
@@ -244,14 +260,15 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         f" {report['window'][0]} to {report['window'][1]} (UTC, end not included).",
         "",
         f"**Ready: {'yes' if report['ready'] else 'NO'}.** Ready means: every file is"
-        " whole, the rows before 2025 are those of the two old reads, every formula and"
+        " whole and matches the hash in its own header, at least 99% of the window's candles"
+        " and funding steps are there, the rows before 2025 are those of the two old reads, every formula and"
         " both BTC labels are known on the first day of 2025, and every trade that may"
         " be opened has a price for its end inside the window.",
         "",
         *(f"- {problem}" for problem in problems),
         *([""] if problems else []),
         "| Coin | File | First | Last | Rows before 2025 | Window rows | Gaps in the"
-        " window | Missing candles there | sha256 of all these rows |",
+        " window | Missing there: candles, or 8-hour steps of funding | sha256 of all these rows |",
         "|---|---|---|---|---:|---:|---:|---:|---|",
     ]
     for coin, held in report["coins"].items():
@@ -261,11 +278,13 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
                 lines.append(start + "- | - | - | - | - | - | - |")
                 continue
             missing = file["missing_candles_window"]
+            if missing is None:
+                missing = file["steps_without_funding_window"]
             lines.append(
                 start + f"{file['first']} | {file['last']} |"
                 f" {file['rows_before_2025']:,} | {file['rows_window']:,} |"
                 f" {file['gaps_window']:,} |"
-                f" {'-' if missing is None else format(missing, ',')} |"
+                f" {missing:,} |"
                 f" `{file['sha256']}` |"
             )
     lines += [
@@ -312,6 +331,17 @@ def file_hashes(report: Mapping[str, Any]) -> dict[str, str]:
         file["name"]: file["sha256"]
         for held in report["coins"].values()
         for file in held["files"].values()
+    }
+
+
+def missing_rows(report: Mapping[str, Any]) -> dict[str, int]:
+    """File name -> its missing candles, or 8-hour steps without funding, in the window."""
+    return {
+        file["name"]: file["steps_without_funding_window"]
+        if kind == "funding"
+        else file["missing_candles_window"]
+        for held in report["coins"].values()
+        for kind, file in held["files"].items()
     }
 
 
