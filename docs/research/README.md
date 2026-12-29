@@ -3006,6 +3006,76 @@ gh api repos/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/comments/<num
 - **Between the freeze and the read the checkout and the ledger stay as they are;** another commit or a new ledger row needs a new freeze. The ledger row (study `t1-new-years-v1`, candidate `t1-4h`) is entered only after the read, and then refuses every other one.
 - **Output,** in `research-output/t1-new-years-v1`: the file check, the freeze record, `t1-new-years-result.md` and `.json`, and for each account every trade, signal and day (`.csv.gz`). How the text was read stands in the report (`broad_t1_new_years.READINGS`).
 
+## T1 with a 10-day against a 30-day limit on paper (`t1-paper`, Lane R)
+
+[`t1-10-against-30-paper-v1`](data/broad-signal-t1-paper.md), issue 3 ([approval of the text](data/broad-signal-t1-paper-approval.md), [approval to build](data/broad-signal-t1-paper-build-approval.md)), with [readings note 1](data/broad-signal-t1-paper-readings.md), issue 3 ([approval](data/broad-signal-t1-paper-readings-approval.md)). T1 on 4h, unchanged, on two separate paper accounts of 1,000 USDT with the seven design coins: one ends a trade after 10 days at the latest, the other after 30. New days only, for 24 months. One counted trial. It is simulated: no order path, no key, nothing passed, no advice. It changes nothing in the running paper record `hand-paper-record-v1`.
+
+**Approved so far: the text, the readings note, and the build on synthetic data.** The check on the old years, the freeze and the start each need the owner's own yes.
+
+```powershell
+# The self-check on synthetic data alone. Opens no data file; can be repeated.
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage self-check
+# The comment with the owner's yes to a step, saved whole. Every step below needs its own.
+gh api repos/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/comments/<number> > <yes.json>
+# Does it count as the closed old-years study did? Prints "same", or where not. No figure.
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage old-years `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00 `
+  --rules <the stored binance-usdm-rules.json> `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d `
+  --old-lists <the folder t1-ideas-old-years-v1 of the closed study> --yes <yes.json>
+# 1. The freeze record. Opens no candle. Post its sha256 on #516.
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage freeze `
+  --rules <as above> --rules-sha256 <as above> --yes <yes.json>
+# 2. The start record, before S. Post S, E and its sha256 on #516 before S.
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage start `
+  --freeze-sha256 <as posted> --warm-up <the running paper record's folder> --yes <yes.json>
+# 3. Every day, after the running record's own step. One line, and status.json.
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage day --start-sha256 <as posted>
+# 4. Once after 12 months, for information; and once when a daily run says DECIDED.
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage report --start-sha256 <as posted> --yes <yes.json>
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage judge --start-sha256 <as posted> --yes <yes.json>
+# Only if it happens: a coin that Binance took off for good, or the owner ends the record.
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage gone --coin <COIN> `
+  --ended "<YYYY-MM-DD HH:MM, UTC>" --start-sha256 <as posted> --yes <yes.json>
+.venv\Scripts\python -m trading_platform_api.research t1-paper --stage discontinue --start-sha256 <as posted> --yes <yes.json>
+```
+
+- **It says one of four words by itself:** `LONGER_BETTER`, `AHEAD_NOT_PROVEN`, `NOT_SHOWN` or `NOT_JUDGED`, by the seven lines and the fixed order in section 5 of the text.
+- **What a yes must look like:** the comment on #516 begins with `<!-- owner-answer:t1-10-against-30-paper-v1-<stage> -->`. It names: for `old-years` the sha256 of the old result, for `start` that of the freeze record, for `discontinue`, `report` and `judge` that of the start record, for `gone` the coin and the time as given to the command. **That the words are the owner's, and that each sha256 was posted in time, a person checks.** The program cannot.
+- **Its own checkout.** The record runs from a second checkout at the frozen commit, for the whole 24 months, and refuses any other commit. The main folder can be updated freely.
+- **S** is the first 00:00 UTC after the time of the comment with the yes to the start, and not before 2027-01-01. **E** is 24 calendar months later. If S has begun before `start` ran, a new yes is needed.
+- **The daily step** asks Binance for what is missing (about 28 requests a day, no key) and writes one new file. Nothing that is stored is ever changed. Both accounts are then replayed from S, so a missed day changes nothing: the next run fetches it. **Do not leave it off for four weeks or more:** what was not received by the date of a check cannot be used for it, and the word can become `NOT_JUDGED`.
+- **Checking days.** A safety stop is provisional until its checking day, 30 days after it; the last checking day is 30 days after the last day before E. Every run asks for every missing row by itself, and the daily line names both days as soon as they are known; a stop that a late candle reveals can leave less than a day. **If any candle or payment is missing at the exchange, the computer must run on that UTC date** (in Colombo 05:30 to 05:30 the next day) and the fetch must succeed: only an answer of that very date counts. If the line says that a fetch failed, run the step again before the date ends. Without that answer the word is `NOT_JUDGED` for good. If no row is missing, the stored rows are enough. The first run after the date writes `DECIDED`; from there on nothing is fetched.
+- **`gone`** asks Binance once more. It refuses if a later candle exists, or while a gap up to the given end time is open: two answers 24 hours apart settle it. If Binance no longer answers for the coin at all, it says `NOT_ASKED`: stop and ask.
+- **Open payments.** If a regular payment is missing, or a coin was paid in between, the daily step also asks Binance's public archive (`data.binance.vision`, `<COIN>-fundingRate-<YYYY-MM>.zip` and its `.CHECKSUM`) for that coin: once when the month is over, to show it, and again on a checking day, which alone counts. Only times are compared. Until then the line says that a stop is not excluded. Binance publishes a month on the first Monday of the next one, so for a deciding day in the first eight days of a month the file can be too late: then the word is `NOT_JUDGED`. The daily step reaches two hosts and no other: `fapi.binance.com` and `data.binance.vision`.
+
+### The record's folder and the status file (for the nightly backup and the daily check)
+
+The folder is `research-data/t1-10-against-30-paper`. It holds `freeze.json`, `start.json`, `runs/000000.json.gz`, `runs/000001.json.gz` and so on, `status.json` and `record.lock`. **`freeze.json`, `start.json` and all of `runs/` must be backed up:** the rows with their times of receipt cannot be made again. `status.json` is written anew by every run; `record.lock` need not be kept. Reports go to `research-output/t1-10-against-30-paper-v1`.
+
+`status.json` is one JSON object. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`; days are `YYYY-MM-DD`.
+
+| Field | Value |
+|---|---|
+| `record_id` | `t1-10-against-30-paper-v1` |
+| `label` | text: simulated, nothing passed, no advice |
+| `status` | `WAITING_FOR_START`; `RECORDING`; `BEHIND` (an open gap or a failed fetch holds it up); `STOPPED_PROVISIONAL` (a safety stop waits for its check); `ENDED` (E has passed, its check is still to come); `DECIDED` (`judge` can run); `DISCONTINUED` |
+| `ran_at`, `start`, `end` | time of this run, S and E |
+| `complete_to` | the day end up to which both accounts are reckoned, or null |
+| `fetch_failed` | list of coins whose fetch failed in this run |
+| `missing_rows` | number of rows missing up to `complete_to` |
+| `payments_not_verified` | list of `{"coin", "payments_missing", "archive"}`; `archive` is `the same times`, `other times` or `months without an answer`. Not empty: a stop is not excluded |
+| `changed_rows` | number of rows that Binance changed later; not used |
+| `coins_gone` | list of coins |
+| `open_trades` | `{"10 days": n, "30 days": n}`, or null |
+| `safety_stop` | null, or `{"day", "accounts", "checked_on"}` |
+| `checking_days` | list of UTC days on which the step must run if a row is missing |
+| `decided` | null, or `{"day", "by"}` |
+| `result_usdt` | only if the owner chose money figures before the freeze: `{"10 days": "0.00", "30 days": "0.00"}` |
+
+A `ran_at` older than about 26 hours means that the step did not run. How the text was read stands in every report (`broad_t1_paper.READINGS`).
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.
