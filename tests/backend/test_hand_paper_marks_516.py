@@ -268,6 +268,32 @@ def test_a_failed_write_leaves_no_part_of_a_line(
     assert (tmp_path / notes.MARKS).read_bytes() == before
 
 
+def test_a_disk_that_fills_up_in_the_middle_of_a_note_leaves_the_file_as_it_was(
+    tmp_path: Path,
+) -> None:
+    """A real write that stops part way: a size limit stands in for the full disk."""
+    resource = pytest.importorskip("resource")
+    one, other = (
+        note(f"t1-4h:{coin}:long:2026-12-29T08:00:00Z", at, True, True)
+        for coin, at in (
+            ("BTCUSDT", "2026-12-29T08:01:00Z"),
+            ("ETHUSDT", "2026-12-29T08:02:00Z"),
+        )
+    )
+    notes.save(tmp_path, one)
+    before = (tmp_path / notes.MARKS).read_bytes()
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (len(before) + 20, limits[1]))
+    try:
+        with pytest.raises(OSError):
+            notes.save(tmp_path, other)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    assert (tmp_path / notes.MARKS).read_bytes() == before
+    notes.save(tmp_path, other)
+    assert len(notes.read_marks(tmp_path)) == 2
+
+
 def test_what_each_check_showed_is_kept_and_never_stops_a_check(
     app: Desk, later
 ) -> None:

@@ -88,11 +88,12 @@ def _append(path: Path, line: Mapping[str, Any]) -> None:
     """One whole line, or none. The folder has to be there: without its mount the line
     would be lost with the container."""
     data = (json.dumps(line, sort_keys=True) + "\n").encode("utf-8")
-    with path.open("ab") as handle:
+    # No buffer: after a failed write a buffered file would write its rest once more.
+    with path.open("ab", buffering=0) as handle:
         size = handle.seek(0, os.SEEK_END)
         try:
-            handle.write(data)
-            handle.flush()
+            if handle.write(data) != len(data):
+                raise OSError("only a part of the line was written")
             os.fsync(handle.fileno())
         except OSError:
             handle.truncate(size)
