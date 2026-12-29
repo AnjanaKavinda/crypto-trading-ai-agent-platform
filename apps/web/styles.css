@@ -1682,7 +1682,8 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 #paper-record .pr-section-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding-bottom: 4px; }
 #paper-record .pr-section-body:empty { display: none; }
 #paper-record .pr-need { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-#paper-record .pr-group { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 20px 28px; align-items: center; }
+#paper-record .pr-group { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 20px 28px; align-items: start; }
+#paper-record .pr-group > * { min-width: 0; }
 #paper-record .pr-group .pr-stack { gap: 18px; }
 #paper-record .pr-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 16px; }
 #paper-record .pr-fact { display: flex; flex-direction: column; gap: 3px; }
@@ -1693,12 +1694,19 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 #paper-record .pr-big { font-size: 32px; line-height: 1.25; }
 #paper-record .pr-chart-title { margin-bottom: 6px; font-size: 13px; font-weight: 600; color: #cbd5e1; }
 #paper-record svg { display: block; width: 100%; height: auto; }
+#paper-record .pr-chart { height: 230px; overflow: hidden; }
+#paper-record .pr-chart svg { height: 230px; }
 #paper-record .pr-tip { opacity: 0; }
 #paper-record .pr-point:hover .pr-tip { opacity: 1; }
 #paper-record .pr-details-days { margin-top: 8px; }
 #paper-record .pr-details-days summary { font-size: 13px; }
 #paper-record details > .pr-scroll { margin-top: 10px; }
 #paper-record .pr-scroll { overflow-x: auto; border: 1px solid #1e293b; border-radius: 8px; }
+#paper-record .pr-days { box-sizing: border-box; max-height: 360px; overflow: auto; color-scheme: dark; scrollbar-width: thin; scrollbar-color: #475569 #0b1220; }
+#paper-record .pr-days thead th { position: sticky; top: 0; z-index: 1; background: #0b1220; }
+#paper-record .pr-days + .pr-note { margin-top: 6px; }
+/* One more digit in the number of days can wrap this line: room for two rows, so the page keeps its length. */
+@media (max-width: 480px) { #paper-record .pr-days + .pr-note { min-height: 3em; } }
 #paper-record table { width: 100%; border-collapse: separate; border-spacing: 0; }
 #paper-record th, #paper-record td { padding: 9px 10px; border: 0; border-bottom: 1px solid #1e293b; background: transparent; text-align: left; vertical-align: top; white-space: normal; font-size: 13px; font-weight: 400; line-height: 1.45; color: #cbd5e1; }
 #paper-record thead th { vertical-align: bottom; font-size: 12px; font-weight: 600; color: #94a3b8; }

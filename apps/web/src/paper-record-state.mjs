@@ -22,6 +22,7 @@ export const day = (at) => known(at, (d) => `${d.getUTCDate()} ${MONTHS[d.getUTC
 export const dayYear = (at) => known(at, (d) => `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`);
 export const longDate = (at) => known(at, (d) => `${d.getUTCDate()} ${LONG_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`);
 export const dayClock = (at) => (Number.isFinite(at) ? `${day(at)}, ${clock(at)}` : "time not known");
+export const dayYearClock = (at) => (Number.isFinite(at) ? `${dayYear(at)}, ${clock(at)}` : "time not known");
 const dayNumber = (at) => Math.floor((at + COLOMBO) / DAY);
 // "today", "yesterday", "tomorrow" or "12 Jan".
 export function dayWord(at, now) {
@@ -439,7 +440,8 @@ export function daysView(record) {
     source: String(one.source).startsWith("recorded") ? "Recorded by the daily run" : "Worked out later from the stored candles" }));
   const start = ms(record.freeze?.start);
   const points = days.length ? [{ at: start, value: record.main_result?.book_usdt }, ...days] : [];
-  return { days: [...days].reverse(), points };
+  // After one year the same day and month come again: the dates then show the year.
+  return { days: [...days].reverse(), points, years: days.length > 365 };
 }
 
 const each = (part) => (part.trades ? { count: `${part.trades} finished, `, value: signed(part.result_per_trade_1_5x_usdt), tail: " each" } : { count: "no finished trade yet" });

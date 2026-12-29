@@ -2,10 +2,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  cardsView, checkView, daysView, differenceCards, endingText, extraLines, figure, groupView, leftOutView, markCells, minus, openEnding, openNote,
+  cardsView, checkView, dayYearClock, daysView, differenceCards, endingText, extraLines, figure, groupView, leftOutView, markCells, minus, openEnding, openNote,
   openTrades, progressView, readDesk, sectionOpen, shortLines, signed, statusView, storedSections, summaryView,
 } from "../../apps/web/src/paper-record-state.mjs";
-import { ABOUT, BTC, desk, EXACT, note, NOW, signal, STATES, XRP } from "./paper-record-fixture.mjs";
+import { ABOUT, BTC, desk, EXACT, longDesk, note, NOW, signal, STATES, XRP } from "./paper-record-fixture.mjs";
 
 const card = (body, id, saved, now = NOW) => cardsView(body, now, saved).cards.find((one) => one.id === id);
 const nowOf = (state) => (state.now ? Date.parse(state.now) : NOW);
@@ -243,4 +243,13 @@ test("signals not taken: “today” is today's Colombo date; an older card is i
     assert.equal(linesOf(body, Date.parse(body.record.as_of)).left, says);
     assert.equal(leftOutView(body).rows.reduce((sum, row) => sum + row.count, 0), column);
   }
+});
+
+test("dates show the year only when the table has more than 365 days", () => {
+  for (const [count, years] of [[14, false], [365, false], [366, true]]) {
+    const view = daysView(longDesk(count).body.record);
+    assert.deepEqual([view.days.length, view.points.length, view.years], [count, count + 1, years]);
+  }
+  assert.equal(dayYearClock(Date.parse("2028-01-28T00:00:00Z")), "28 Jan 2028, 05:30");
+  assert.equal(dayYearClock(NaN), "time not known");
 });
