@@ -2954,6 +2954,51 @@ Step 5, layer 1, of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) (
 - **It refuses** every row from 2025 on, a changed text, file or list, and a second run into the same folder.
 - **Output,** in `research-output/t1-ideas-old-years-v1`: `t1-ideas-result.md` and `.json`; for each account every trade, signal and day (`.csv.gz`); the decisions of 2b at day 10; and the ranking at each moment and the 1,000 random totals. How the text was read stands in the report (`broad_t1_ideas_study.READINGS`).
 
+## Unchanged T1 on 2025 and 2026, once (`t1-new-years`, Lane R)
+
+[`t1-new-years-v1`](data/broad-signal-t1-new-years.md), issue 3 ([approval of the text](data/broad-signal-t1-new-years-approval.md), [approval to build](data/broad-signal-t1-new-years-build-approval.md)). T1 on 4h exactly as in its two reads on the old years, on 2025-01-01 to 2026-11-30, all 13 coins, in two accounts of 1,000 USDT: seven design coins and six check coins. No changed version rides along, because none came through the old years. One counted trial. Paper research only.
+
+**The approvals so far cover the text and the build. The file check, the freeze and the read each need the owner's own yes to that command.** The file check opens rows of 2025 and 2026 too, though it shows no price.
+
+```powershell
+# The self-check on synthetic data alone. Opens no data file; can be repeated.
+.venv\Scripts\python -m trading_platform_api.research t1-new-years --stage self-check
+# 1. Are the files whole, and could the read begin and end? No price, signal or figure.
+.venv\Scripts\python -m trading_platform_api.research t1-new-years --stage files `
+  --data <the if1-study data folder> --old-files <its broad-signal-files.json> `
+  --approval <address of the owner's yes to this step>
+# 2. The freeze record. Opens no candle. Post its sha256 on #516.
+.venv\Scripts\python -m trading_platform_api.research t1-new-years --stage freeze `
+  --files-sha256 <as step 1 printed> `
+  --rules <the stored binance-usdm-rules.json> `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d `
+  --approval <address of the owner's yes to this step>
+# 3. The text of the owner's yes to the read, saved as a file. It begins with
+#    <!-- owner-answer:t1-new-years-v1-read --> and holds the freeze record's sha256.
+gh api repos/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/comments/<number> --jq .body > <yes.md>
+# 4. The read, once.
+.venv\Scripts\python -m trading_platform_api.research t1-new-years --stage read `
+  --data <the same folder> --files-sha256 <as in step 2> --rules <as in step 2> `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d `
+  --freeze-sha256 <as posted> --approval <address of that yes> --approval-text <yes.md>
+```
+
+- **It says one of three words by itself:** `PASSED` (all eight lines hold), `ABOVE_ZERO_NOT_PROVEN` (lines 1, 2, 3 and 7 hold and another fails) or `NOT_SHOWN`. The lines stand in section 3 of the text.
+- **What the program checks of a yes:** the address is a comment on #516 and none of the three known ones (text, approval of the text, approval to build); for the read, the saved text begins with the marker and names this freeze record.
+- **What a person must check, because the program cannot,** before each step:
+  1. The comment at that address is the owner's own yes, in his words, to this very command, and the saved file is its text.
+  2. For the read, that the freeze record's sha256 was posted on #516 before it.
+  3. The checkout is the reviewed commit, and one operator works on one computer.
+  4. No earlier start exists anywhere: no `t1-4h-new-years.json` in `.broad-signal-sealed-reads` in the home folder of any computer that was used, no result in any output folder, and no result on #516. The mark is kept on one computer only; another computer does not know of it.
+- **The mark** `t1-4h-new-years.json` has three states. Never delete or edit it.
+  - `opened`: a read began, or broke off. Nothing was saved or shown. It is written after the files' hashes were compared and before the first row is worked through. A repeat is possible under the same freeze record only, with a new yes at a new address. Every start is kept in the mark and listed in the report. **After a start that broke off: stop, send the mark's text, and ask.**
+  - `used`: written before the first list is saved. The read is used up for good, also if it then breaks off. Lists that are whole are kept, missing ones are named, nothing is repeated.
+  - `read`: done, with the report's sha256.
+- **Refused before the read begins, so nothing is used up:** a missing or changed file, other rows before 2025 than in the two old reads, a formula or BTC label not known on the first day, no price for the end of the last possible trade, over 1% missing candles, a changed text, commit, ledger or freeze record, and any date after 2027-02-28 (Colombo).
+- **The last entry** is on 2026-11-20, 16:15 UTC. The entry time alone decides that; no later cross, stop or price lets a later signal in. Rows of December 2026 are never read.
+- **Between the freeze and the read the checkout and the ledger stay as they are;** another commit or a new ledger row needs a new freeze. The ledger row (study `t1-new-years-v1`, candidate `t1-4h`) is entered only after the read, and then refuses every other one.
+- **Output,** in `research-output/t1-new-years-v1`: the file check, the freeze record, `t1-new-years-result.md` and `.json`, and for each account every trade, signal and day (`.csv.gz`). How the text was read stands in the report (`broad_t1_new_years.READINGS`).
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.
