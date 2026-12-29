@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import random
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
@@ -31,6 +31,7 @@ from trading_platform_api.research.broad_hand import (
     HandTrade,
     Member,
     entry_time,
+    first_inside,
 )
 from trading_platform_api.research.broad_hand_study import YEARS, _fall
 from trading_platform_api.research.broad_library import Enter
@@ -38,6 +39,7 @@ from trading_platform_api.research.broad_t1_check import LONGEST, _WholeHold
 from trading_platform_api.research.broad_table import END_DAY, FIRST_DAY, score, series
 from trading_platform_api.research.broad_times import year
 from trading_platform_api.research.broad_trades import (
+    Tools,
     _by_price,
     _distance,
     _Leg,
@@ -45,6 +47,7 @@ from trading_platform_api.research.broad_trades import (
     last_close,
 )
 from trading_platform_api.research.futures_data import HOUR_MS
+from trading_platform_api.research.read_only_report import ReadOnlyError
 
 D = Decimal
 ZERO = D(0)
@@ -56,6 +59,10 @@ VERSIONS = tuple(name for names in IDEAS.values() for name in names)
 BEHIND = "closed at day 10, not ahead"
 THROUGH = "closed at day 10, open at or beyond entry"
 AT_ENTRY = "stop at the entry price"
+# What can be marked at a decision at day 10.
+DELAYED = "the checkpoint was delayed, as its candle is missing"
+SUBSTITUTED = "the last known price decided, as the deciding candle is missing"
+AT_NIGHT = "the decision fell outside his hours"
 
 
 # ---- how trades are closed: 2a and 2b --------------------------------------------------------
@@ -79,14 +86,17 @@ class CutView(_WholeHold):
 class MovedStopView(CutView):
     """2b. The checkpoint is the moment at which unchanged T1 closes the trade by time."""
 
-    def decided_without_its_candle(self, trade: HandTrade) -> bool:
-        """Whether the last known price decided at day 10, as the 15m candle that ended
-        15 minutes before the checkpoint is missing."""
-        return (trade.coin, trade.side, trade.now) in self._no_candle
-
     def __init__(self, *given: Any, **named: Any) -> None:
         super().__init__(*given, **named)
-        self._no_candle: set[tuple[str, int, int]] = set()
+        self._decided: dict[tuple[str, int, int], tuple[str, ...]] = {}
+
+    def at_day_10(
+        self, trades: Iterable[HandTrade]
+    ) -> dict[tuple[str, int, int], tuple[str, ...]]:
+        """Those of these trades that came to the decision, with what was not normal
+        about it. A trade can have more than one mark."""
+        keys = ((t.coin, t.side, t.now) for t in trades)
+        return {key: self._decided[key] for key in keys if key in self._decided}
 
     def _make(self, member: Member, now: int, enter: Enter) -> HandTrade | str:
         as_now = replace(member, column=replace(member.column, hours=LONGEST))
@@ -103,8 +113,15 @@ class MovedStopView(CutView):
             return replace(ten, due=due, why=why)
         leg = _Leg(self.tools, enter.coin, side, entry)
         # The 15m candle that ended 15 minutes before the checkpoint decides.
-        if not tape.held(tape.index(point - 2 * QUARTER)):
-            self._no_candle.add((enter.coin, side, now))
+        self._decided[enter.coin, side, now] = tuple(
+            name
+            for name, so in (
+                (DELAYED, point != entry + LONGEST * HOUR_MS),
+                (SUBSTITUTED, not tape.held(tape.index(point - 2 * QUARTER))),
+                (AT_NIGHT, not in_owner_hours(point - QUARTER)),
+            )
+            if so
+        )
         if side * (last_close(tape, point - QUARTER) - leg.price) <= 0:
             return replace(ten, why=BEHIND)
         if side * (tape.open[tape.index(point)] - leg.price) <= 0:
@@ -120,6 +137,26 @@ class MovedStopView(CutView):
             member.name, enter, now, entry, due, out, free, why, False,
             [leg], prices, away,
         )  # fmt: skip
+
+
+def check_time_exits(tools: Tools, member: Member) -> None:
+    """Every signal that the entry time admits must have a price for its time exit before
+    the end of the data, after 10 and after 30 days. If not, the input is at fault; a
+    later cross or stop does not make up for it."""
+    for now, enter in member.said.enters:
+        entry = entry_time(now, member.timeframe)
+        tape = tools.market.tape(enter.coin, "15m")
+        if not his_hours(member, now) or not tape.held(tape.index(entry)):
+            continue
+        for hours in (LONGEST, LONG_LIMIT):
+            due = at = entry + hours * HOUR_MS
+            while at < tools.end and not tape.held(tape.index(at)):
+                at = first_inside(at + QUARTER)
+            if due < tools.end <= at:
+                raise ReadOnlyError(
+                    f"INPUT_FAULT: {enter.coin}, signal of {stamp(now)}: no price for"
+                    f" its exit after {hours // 24} days. Nothing was judged"
+                )
 
 
 # ---- which coins: 3a -------------------------------------------------------------------------

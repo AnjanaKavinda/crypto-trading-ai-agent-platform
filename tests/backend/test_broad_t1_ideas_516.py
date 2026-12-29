@@ -10,7 +10,7 @@ import io
 import json
 import random
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
@@ -220,38 +220,85 @@ def test_a_missing_candle_at_the_checkpoint_moves_it_as_t1s_exit(
     (old,), (t,) = (account.replay(name).trades for name in (s.T1, "2b"))
     # T1 ends at 12:30, so the candle that ended at 12:15 decides: ahead.
     assert old.out == POINT + QUARTER and t.why == "time"
-    assert account.replays["2b"].without_its_candle == 0
+    (marks,) = account.replays["2b"].at_day_10.values()
+    assert marks == (ideas.DELAYED,)  # the deciding candle is there
+
+
+def without(market: bd.Market, coin: str, times: Iterable[int]) -> bd.Market:
+    """The market with these 15m candles missing."""
+    tape = market.tape(coin, "15m")
+    for at in times:
+        place = tape.index(at)
+        for column, value in ((tape.open, 0), (tape.high, 0), (tape.low, bd.NO_LOW)):
+            column[place] = value
+    return market
+
+
+NIGHT = POINT - POINT % DAY + DAY  # midnight after the checkpoint
 
 
 @pytest.mark.parametrize("before", [AHEAD, BEHIND])
-def test_a_missing_deciding_candle_is_counted(
-    before: int, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("missing", "decides", "out", "marks"),
+    [
+        ([POINT], WAITS, POINT + QUARTER, (ideas.DELAYED,)),
+        ([DECIDES], DECIDES - QUARTER, POINT, (ideas.SUBSTITUTED,)),
+        ([DECIDES, POINT], WAITS, POINT + QUARTER, (ideas.DELAYED,)),
+        (
+            [POINT, WAITS],
+            DECIDES,
+            POINT + QUARTER,
+            (ideas.DELAYED, ideas.SUBSTITUTED),
+        ),
+        # No open until his evening ends: 03:00 UTC, decided at 02:45, 08:15 Colombo.
+        (
+            range(POINT, NIGHT + HOUR, QUARTER),
+            NIGHT + 150 * 60_000,
+            NIGHT + 3 * HOUR,
+            (ideas.DELAYED, ideas.AT_NIGHT),
+        ),
+        (
+            range(POINT, NIGHT + 3 * HOUR, QUARTER),
+            WAITS,
+            NIGHT + 3 * HOUR,
+            (ideas.DELAYED, ideas.SUBSTITUTED, ideas.AT_NIGHT),
+        ),
+    ],
+)
+def test_a_delayed_checkpoint_and_a_missing_candle_are_two_things(
+    before: int,
+    missing: Iterable[int],
+    decides: int,
+    out: int,
+    marks: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The last known price decides, and nothing later. An own exit at the checkpoint
-    needs no decision and is not counted."""
+    """The close of ``decides`` is the last one known 15 minutes before the open, and
+    everything around it says the opposite."""
     path: dict[int, int | Bar] = {
-        DECIDES - QUARTER: PAID + before,
-        DECIDES: PAID - before,
-        POINT: PAID + 50,
+        POINT - 4 * QUARTER: PAID - before,
+        decides: PAID + before,
+        decides + QUARTER: PAID - before,
+        out: PAID + 50,
     }
-    for cross, count in ((False, 1), (True, 0)):
-        market = line_market({"BTCUSDT": path})
-        tape = market.tape("BTCUSDT", "15m")
-        gone = tape.index(DECIDES)
-        for column, value in ((tape.open, 0), (tape.high, 0), (tape.low, bd.NO_LOW)):
-            column[gone] = value
-        leaves = {("BTCUSDT", BUY): [POINT - QUARTER]} if cross else {}
+    market = without(line_market({"BTCUSDT": path}), "BTCUSDT", missing)
+    account = account_of(market, monkeypatch, [(NOON, signal())])
+    (old,), made = account.replay(s.T1).trades, account.replay("2b")
+    (t,) = made.trades
+    assert old.out == out and t.why == ("time" if before > 0 else s.BEHIND)
+    assert list(made.at_day_10.values()) == [marks]
+    shown = s.describe(made, account.replay(s.CUT), ())["at_day_10"]
+    assert shown == {"decisions at day 10": 1} | {
+        mark: int(mark in marks) for mark in s.MARKS
+    }
+    text = " ".join(s._version_lines("2b", s.describe(made, made, ())))
+    assert all(f"{mark}: {shown[mark]}" in text for mark in s.MARKS)
+    # An opposite cross at the checkpoint needs no decision and is not counted.
+    if ideas.AT_NIGHT not in marks:
+        leaves = {("BTCUSDT", BUY): [out - QUARTER]}
         account = account_of(market, monkeypatch, [(NOON, signal())], leaves)
-        made = account.replay("2b")
-        assert made.without_its_candle == count
-        assert made.with_(made).without_its_candle == 2 * count
-        if not cross:
-            (t,) = made.trades
-            assert t.why == ("time" if before > 0 else s.BEHIND)
-        shown = s.describe(made, account.replay(s.CUT), ())
-        assert shown["decided_by_the_last_known_price"] == count
-        lines = " ".join(s._version_lines("2b", shown))
-        assert f"was missing for {count} trades" in lines
+        assert account.replay("2b").trades[0].why == "own exit"
+        assert not account.replays["2b"].at_day_10
 
 
 # ---- the end of the window ---------------------------------------------------------------------
@@ -278,23 +325,111 @@ def test_the_cut_is_for_entries_only(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [t.now for t in account.replay(s.T1).trades] == [last, last + DAY, cross]
 
 
-def test_each_account_keeps_the_end_rule_of_its_earlier_run(
+@pytest.mark.parametrize(("key", "coin"), [(s.SEVEN, "BTCUSDT"), (s.SIX, "LTCUSDT")])
+def test_no_later_cross_makes_a_late_entry_count(
+    key: str, coin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The outside reviewer's two paths, equal up to the stop on 25 December. Only a cross
+    on 27 December tells them apart. The seven-coin run of before took the loss with it
+    and not without it; nothing that is judged takes it in either."""
+    now = bf.ms("2024-12-24") + 12 * HOUR
+    cross = bf.ms("2024-12-27") + 12 * HOUR
+    market = until_the_end(key)
+    tape = market.tape(coin, "15m")
+    tape.low[tape.index(now + DAY)] = 9_000 * 10**8  # through the stop at 9,500
+    monkeypatch.setattr(s, "REPLICAS", 20)
+    for leaves in ({}, {(coin, BUY): [cross]}):
+        account = account_of(
+            market, monkeypatch, [(now, signal(coin, away=500))], leaves, key
+        )
+        earlier = account.replay(s.FIRST)
+        if key == s.SEVEN and leaves:
+            (t,) = earlier.trades
+            assert (t.why, t.out, t.legs[0].price_out) == ("stop", now + DAY, 9_500)
+            shown = s.figures(earlier, list(market.coins))["entered_after_2024-12-21"]
+            assert shown["trades"] == 1
+        else:
+            assert earlier.refused == {bh.TOO_LATE: 1}
+        for name in (s.T1, s.CUT, *s.VERSIONS):
+            assert account.replay(name).refused == {bh.TOO_LATE: 1}, name
+        assert coin in account.moments[now].allowed
+        assert {one.trades for one in account.randoms()} == {0}
+        assert any(
+            coin in ideas.drawn(key, n, account.moments)[now] for n in range(1, 21)
+        )
+
+
+@pytest.mark.parametrize("key", [s.SEVEN, s.SIX])
+def test_the_last_entry_dates(key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    market = until_the_end(key)
+    coin = next(iter(market.coins))
+    ten, thirty = (s.T1, "1a", "3a"), (s.CUT, "2a", "2b")
+    for text, taken in (
+        ("2024-12-01", (*ten, *thirty)),
+        ("2024-12-02", ten),
+        ("2024-12-21", ten),
+        ("2024-12-22", ()),
+    ):
+        for hour in (4, 16):  # his first and his last signal of that day
+            now = bf.ms(text) + hour * HOUR
+            account = account_of(market, monkeypatch, [(now, signal(coin))], None, key)
+            ideas.check_time_exits(account.tools, account.unit)
+            for name in (*ten, *thirty):
+                assert len(account.replay(name).trades) == (name in taken), (text, name)
+
+
+def test_a_time_exit_without_a_price_is_an_input_fault(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After 21 December 2024 the seven-coin run still took a trade whose cross came in
-    time; the six-coin read skipped it. 1a and 3a do as their T1."""
-    late = bf.ms("2024-12-22") + 12 * HOUR
-    for key, coin, taken in ((s.SEVEN, "BTCUSDT", 1), (s.SIX, "LTCUSDT", 0)):
-        market = until_the_end(key)
-        leaves = {(coin, BUY): [late + DAY]}
-        account = account_of(market, monkeypatch, [(late, signal(coin))], leaves, key)
-        for name in (s.T1, "1a", "3a"):
-            made = account.replay(name)
-            assert len(made.trades) == taken, (key, name)
-            shown = s.figures(made, list(market.coins))["entered_after_2024-12-21"]
-            assert shown["trades"] == taken
-        for name in (s.CUT, "2a", "2b"):
-            assert not account.replay(name).trades
+    """Neither a stop nor a later cross rescues it."""
+    now = bf.ms("2024-12-21") + 12 * HOUR
+    due = now + QUARTER + 10 * DAY
+    for gone, fault in (
+        (range(due, bf.SCREEN_END, QUARTER), True),
+        (range(due, due + 4 * HOUR + 2 * QUARTER, QUARTER), False),  # 16:45 is there
+        # Prices only after his evening: there is no open for him.
+        (range(due, due + 5 * HOUR, QUARTER), True),
+    ):
+        market = without(until_the_end(s.SEVEN), "BTCUSDT", gone)
+        for leaves in ({}, {("BTCUSDT", BUY): [now + DAY]}):
+            account = account_of(market, monkeypatch, [(now, signal())], leaves)
+            if fault:
+                with pytest.raises(
+                    ReadOnlyError, match="INPUT_FAULT: BTCUSDT.*10 days"
+                ):
+                    ideas.check_time_exits(account.tools, account.unit)
+            else:
+                ideas.check_time_exits(account.tools, account.unit)
+    now = bf.ms("2024-12-01") + 12 * HOUR
+    gone = range(now + QUARTER + 30 * DAY, bf.SCREEN_END, QUARTER)
+    market = without(until_the_end(s.SEVEN), "BTCUSDT", gone)
+    account = account_of(market, monkeypatch, [(now, signal())])
+    with pytest.raises(ReadOnlyError, match="after 30 days"):
+        ideas.check_time_exits(account.tools, account.unit)
+    # A signal that is too late, or outside his hours, needs no price.
+    late = [(now + 25 * DAY, signal()), (now + 8 * HOUR, signal())]
+    account = account_of(market, monkeypatch, late)
+    ideas.check_time_exits(account.tools, account.unit)
+
+
+def test_an_input_fault_stops_the_run_before_anything_is_judged(
+    ran: Ran, markets: dict[str, bd.Market], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, folders, earlier = ran
+    seen: list[str] = []
+    real = s.Account.replay
+
+    def fault(tools: tr.Tools, member: bh.Member) -> None:
+        if "AVAXUSDT" in tools.market.coins:
+            raise ReadOnlyError("INPUT_FAULT: made up")
+
+    monkeypatch.setattr(s, "check_time_exits", fault)
+    monkeypatch.setattr(
+        s.Account, "replay", lambda self, name: seen.append(name) or real(self, name)
+    )
+    with pytest.raises(ReadOnlyError, match="INPUT_FAULT"):
+        s.run(markets, s.SYNTHETIC_MINIMUMS, folders, earlier)
+    assert seen == [s.FIRST, s.FIRST]
 
 
 def until_the_end(key: str) -> bd.Market:
@@ -375,6 +510,35 @@ def test_a_moved_stop_frees_no_room(monkeypatch: pytest.MonkeyPatch) -> None:
     # In unchanged T1 all four were closed at day 10, and there was room.
     assert len(account.replay(s.T1).trades) == 6
     assert account.replays[s.T1].for_an_old_one == 0
+
+
+@pytest.mark.parametrize("opposite", [250, 200])
+def test_the_count_of_the_2_percent_limit_looks_at_no_other_limit(
+    opposite: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The outside reviewer's case. Without the old buy the risk is 20, but with a sell of
+    250 the positions would be 1,050; with one of 200 they would be 1,000. The count is
+    one in both, and the words say what it leaves open."""
+    old, young = NOON, NOON + 11 * DAY
+    later = young + DAY
+    sizes = {"BTCUSDT": 100, "ETHUSDT": 200, "BNBUSDT": 200, "SOLUSDT": 200}
+    enters = [
+        (old if coin == "BTCUSDT" else young, signal(coin, away=5 * PAID // size))
+        for coin, size in sizes.items()
+    ]
+    enters += [(young, signal("DOGEUSDT", SELL, 5 * PAID // opposite))]
+    enters += [(later, signal("XRPUSDT", away=250))]
+    market = line_market({"BTCUSDT": {DECIDES: PAID + 100}}, days=60)
+    account = account_of(market, monkeypatch, enters)
+    made = account.replay("2b")
+    assert [round(t.size) for t in made.trades] == [100, 200, 200, 200, opposite]
+    assert made.refused == {bh.OVER_RISK: 1} and made.for_an_old_one == 1
+    # Taken away for real, the 100% limit refuses it in the first case alone.
+    account = account_of(market, monkeypatch, enters[1:])
+    assert account.replay("2b").refused == ({bh.OVER_BOOK: 1} if opposite > 200 else {})
+    text = " ".join(s._version_lines("2b", s.describe(made, made, ())))
+    assert "of these, 1 would clear that limit alone if the trades" in text
+    assert "Other limits may still have refused them." in text
 
 
 @pytest.mark.parametrize("side", [BUY, SELL])
@@ -756,7 +920,9 @@ class Again(second.Plain):
         self.name, self.whole = name, whole
 
     def one(self, member: bh.Member, now: int, e: bl.Enter) -> dict[str, Any] | str:
-        days = {"2a": 30, "2b": 30, s.CUT: 30}.get(self.name, 10 if self.whole else 0)
+        days = {"2a": 30, "2b": 30, s.CUT: 30, s.FIRST: 10 if self.whole else 0}.get(
+            self.name, 10
+        )
         entry = now + QUARTER
         if days and self.inside(now) and self.inside(entry):
             if entry + days * DAY >= self.end:
@@ -995,7 +1161,7 @@ def test_no_version_runs_before_both_checks_are_done(
         olds = earlier | {s.SIX: replace(earlier[s.SIX], **wrong)}  # type: ignore[arg-type]
         with pytest.raises(ReadOnlyError, match=named):
             s.run(markets, s.SYNTHETIC_MINIMUMS, folders, olds)
-    assert set(seen) == {s.T1}
+    assert set(seen) == {s.FIRST}
 
 
 def test_a_list_that_is_not_the_reports_is_refused(ran: Ran, tmp_path: Path) -> None:
@@ -1127,6 +1293,37 @@ def test_a_signal_outside_his_hours_keeps_that_reason_in_every_row(
         if not tr.in_owner_hours(at):
             said[one["row"]].add(one["what"])
     assert said == {name: {bh.SIGNAL_OUTSIDE} for name in s.ROWS}
+
+
+def test_both_t1_lines_are_shown_and_only_one_is_judged(written: Any, ran: Ran) -> None:
+    report, text, out = written
+    apart = report["first_check_beside_judged_t1"]
+    for key in (s.SEVEN, s.SIX, s.BOTH):
+        old, now = (report["figures"][key][name] for name in (s.FIRST, s.T1))
+        assert abs(old["trades"] - now["trades"]) <= apart[key]["trades"]
+    # The synthetic data ends early too: the seven coins have such a trade, the six not.
+    assert apart[s.SEVEN]["trades"] == apart[s.BOTH]["trades"] > 0
+    assert apart[s.SIX]["trades"] == 0
+    assert text.count("- **T1 as in the earlier run** beside the judged T1") == 3
+    accounts = ran[0].accounts
+    assert all(one.as_earlier is not one.judged for one in accounts.values())
+    for stage in ("stage_a", "stage_b"):
+        for name, one in report[stage].items():
+            if one != s.NOT_RUN:
+                key = s.SEVEN if stage == "stage_a" else s.SIX
+                base = report["figures"][key][s.base_of(name)]["total"]
+                assert D(one["lines"][0]["against"]) == pytest.approx(
+                    D(base), abs=D("0.001")
+                )
+    # The other way round nothing gets lost either.
+    first, judged = (accounts[s.SEVEN].replays[name] for name in (s.FIRST, s.T1))
+    turned = s.both_t1(judged, first)
+    assert turned["only_judged"] == apart[s.SEVEN]["only_as_in_the_earlier_run"]
+    assert turned["trades"] == turned["only_judged"]["trades"] > 0
+    assert turned["only_as_in_the_earlier_run"]["trades"] == 0
+    listed = csv_of(out / "t1-ideas-seven-day-10.csv")
+    shown = report["beside_t1"][s.SEVEN]["2b"]["at_day_10"]
+    assert len(listed) == shown["decisions at day 10"] > 5
 
 
 def hours_of(lines: list[dict[str, str]]) -> Decimal:

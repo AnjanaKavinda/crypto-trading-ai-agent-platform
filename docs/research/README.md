@@ -2941,11 +2941,13 @@ Step 5, layer 1, of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) (
   --run-approval <address of the owner's yes on #516>
 ```
 
-- **The first check comes before any version:** unchanged T1 is replayed on both groups and compared with the saved lists of its two earlier runs, every trade, signal, day and figure (+1,163.45 with 759 trades, +494.61 with 692). The two folders are only read, and their reports must have the posted sha256. One difference stops the run and names the field.
+- **The first check comes before any version:** T1 is replayed on both groups by the rules of its two earlier runs and compared with their saved lists, every trade, signal, day and figure (+1,163.45 with 759 trades, +494.61 with 692). The two folders are only read, and their reports must have the posted sha256. One difference stops the run and names the field.
+- **Two T1 lines are shown.** "T1 as in the earlier run" is for the first check alone: on the seven coins that run took a signal after 2024-12-21 only if an opposite cross followed in time, which uses the future. The "judged T1", every version and every random account settle by the entry time alone whether a signal is too late: 10 days (30 for 2a, 2b and the T1 beside them) must end before 2025. The report shows the trades in which the two T1 lines differ.
+- **`INPUT_FAULT`:** a signal admitted that way has no price for its time exit. The run stops before anything is judged.
 - **Stage A** on the seven design coins, lines A1 to A6; **stage B** on the six check coins, only for what came through. Rows not run say `NOT RUN`. No version is made by deleting trades: each is a full replay.
 - **The random accounts** are fixed in the code: seed 20261229, one stream for each account and replica, the drawing routine and a synthetic example with its draws (`broad_t1_ideas.GENERATOR`).
 - **It refuses** every row from 2025 on, a changed text, file or list, and a second run into the same folder.
-- **Output,** in `research-output/t1-ideas-old-years-v1`: `t1-ideas-result.md` and `.json`; for each account every trade, signal and day (`.csv.gz`); and the ranking at each moment and the 1,000 random totals. How the text was read stands in the report (`broad_t1_ideas_study.READINGS`).
+- **Output,** in `research-output/t1-ideas-old-years-v1`: `t1-ideas-result.md` and `.json`; for each account every trade, signal and day (`.csv.gz`); the decisions of 2b at day 10; and the ranking at each moment and the 1,000 random totals. How the text was read stands in the report (`broad_t1_ideas_study.READINGS`).
 
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 

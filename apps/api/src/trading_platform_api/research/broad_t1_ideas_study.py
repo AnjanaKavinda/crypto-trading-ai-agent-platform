@@ -1,8 +1,9 @@
 """`t1-ideas-old-years-v1`: the run of the four versions of T1 on 2020-07 to 2024-12.
 
 In this order: the self-check on synthetic data; the seven design coins and the six check
-coins are loaded; unchanged T1 is replayed on both and compared with the saved lists of
-its two earlier runs. If one field differs, the run stops there and shows no version.
+coins are loaded; T1 is replayed on both by the rules of its two earlier runs and compared
+with their saved lists. If one field differs, the run stops there and shows no version.
+Then the judged T1, which decides by the entry time alone whether a signal is too late.
 Then stage A on the seven coins, stage B on the six for what came through, and the
 report with its lists. No counted trial, nothing from 2025 on.
 
@@ -71,7 +72,9 @@ from trading_platform_api.research.broad_t1_check import (
 from trading_platform_api.research.broad_t1_ideas import (
     ACCOUNTS,
     AT_ENTRY,
+    AT_NIGHT,
     BEHIND,
+    DELAYED,
     EXAMPLE_MOMENTS,
     GENERATOR,
     LONG_LIMIT,
@@ -81,6 +84,7 @@ from trading_platform_api.research.broad_t1_ideas import (
     SEED,
     STAGE_A,
     STAGE_B,
+    SUBSTITUTED,
     THROUGH,
     VERSIONS,
     CutView,
@@ -88,6 +92,7 @@ from trading_platform_api.research.broad_t1_ideas import (
     Moment,
     MovedStopView,
     Result,
+    check_time_exits,
     drawn,
     example,
     go_on,
@@ -123,9 +128,12 @@ IDEAS_TEXTS = {
         "b0cf09e499b68c207d0ea08d2e5b4bf858233c20d30ea97d0fff609e0405b423",  # pragma: allowlist secret
     ),
 }
-T1, CUT = "unchanged T1", "unchanged T1, last entry 2024-12-01"
-ROWS = (T1, CUT, *VERSIONS)
+# By the rule of each earlier run, for the first check. Nothing that is judged uses it.
+FIRST = "T1 as in the earlier run"
+T1, CUT = "judged T1", "judged T1, last entry 2024-12-01"
+ROWS = (FIRST, T1, CUT, *VERSIONS)
 SAID = {
+    FIRST: "as its earlier run",
     T1: "as it is",
     CUT: "as it is, with the last entry date of 2a and 2b",
     "1a": "no new trades while BTC's market is wild",
@@ -142,6 +150,7 @@ NAMES = {
 }
 AFTER_THE_LIMIT = ms("2024-12-22")  # T1's 10 days end inside the data before it
 LATE_STEPS = 12
+MARKS = (DELAYED, SUBSTITUTED, AT_NIGHT)
 ENDS = {
     "stop": "stop",
     "own exit": "opposite cross",
@@ -152,25 +161,36 @@ ENDS = {
 }
 
 READINGS = (
-    "End of the window. In each account unchanged T1, 1a, 3a and the random accounts use"
-    " the end rule of that account's earlier run, so the T1 they are compared with is the"
-    " one of the first check. On the six coins a signal whose 10 days end after the data"
-    " is skipped; on the seven coins the earlier run still traded it if its opposite cross"
-    " came in time. How many trades that is stands in the report. 2a, 2b and the T1 beside"
-    " them enter nothing after 2024-12-01, in both accounts.",
-    "First check. Every column of the saved trade, signal and day lists and every figure"
-    " of the saved row is compared as written. Both older programs are used as they stand,"
-    " so no difference in the wording of a skipped signal is expected and none is allowed.",
-    "2b. The checkpoint is the open at which unchanged T1 closes the trade by time, also"
-    " when a missing candle moves it. If the 15m candle that decides is missing, the last"
-    " known price decides, as everywhere in the hand view. How often that was stands in the report.",
+    "End of the window. The first check repeats each earlier account with its own entry"
+    " rule, and its T1 stands apart. In everything that is judged, in both accounts, the"
+    " entry time alone settles whether a signal is too late: for unchanged T1, 1a, 3a and"
+    " every random account the entry plus 240 hours must be before 2025-01-01 00:00 UTC;"
+    " for 2a, 2b and the T1 beside them the entry plus 720 hours. That T1 still ends by"
+    " day 10. No later cross, stop or price makes a late entry count, and a later cross"
+    " still ends an open trade. Every comparison uses the judged T1.",
+    "Input fault. If a signal that the entry time admits has no price for its time exit"
+    " before the end of the data, the run stops before anything is judged.",
+    "First check. The rows of T1, which the two older programs name differently, are"
+    " matched first. Then every column of the saved trade, signal and day lists and every"
+    " figure of the saved row is compared as written. Both older programs are used as they"
+    " stand, so no difference in the wording of a skipped signal is expected and none is"
+    " allowed.",
+    "2b. The checkpoint is the open at which unchanged T1 closes the trade by time. If that"
+    " open is missing, it is the next one inside his hours. The decision uses only what is"
+    " known 15 minutes before it; if the deciding candle is missing, the last known price"
+    " decides. Delayed checkpoints, last known prices and decisions outside his hours are"
+    " counted apart. A decision outside his hours is an exception of the simulation, not"
+    " something he could do by hand. A gap in the data cannot show at what price a real"
+    " stop would have been filled.",
     "2b. A checkpoint open at or beyond the entry price is an exit at that open, handled"
-    " like the planned exit there: the place in the account is free at that open.",
+    " like the planned exit there: the place in the account is free at that open. A"
+    " stop hit inside a later candle frees it at the next open, as for any stop.",
     "1a and 3a leave out signals inside his hours only. A signal outside them gives no"
     " trade in any row and keeps that reason.",
-    "3a. The coins are ranked, and the random accounts draw, at every moment at which T1"
-    " gives a signal on a coin of the account, also outside his hours and after the last"
-    " entry date.",
+    "3a. The coins are ranked, and the random accounts draw, once at every moment at which"
+    " T1 gives a signal on a coin of the account, in order of time, also outside his hours"
+    " and after the last entry date. Such a moment places no trade, but its draw is taken"
+    " from the stream, so it can change later draws and line A6. The order is fixed.",
     "3a. A coin that lacks an early close because it is new, and a later one because a"
     " candle is missing, is reported as not listed long enough.",
     "Totals, coins and sides are sums of trades after 1.5x costs. Years, months, the"
@@ -183,8 +203,9 @@ READINGS = (
     " its 15m candle there.",
     "'Given up' of the ten best trades: their results in unchanged T1 less the results"
     " of the same trades in the version, where a trade not taken counts zero.",
-    "'Refused because an old trade was open': the 2% limit refused the trade, and it"
-    " would have fitted without the trades of that side already open for over 10 days.",
+    "Refusals of the 2% limit. Of the signals refused by the 2% limit of their side, the"
+    " number that would clear that limit alone if the trades of that side open for more"
+    " than ten days were taken away. Other limits may still have refused them.",
     "'Was the cross late?': the ATR at the signal is that of the 4h candles, half of T1's"
     " stop distance. A trade without one of the two closes is counted apart.",
     "The 'smaller T1' of both accounts together is the sum of each account's own, each"
@@ -233,10 +254,10 @@ class Replay:
     left: dict[Key, str] = field(default_factory=dict)  # by the version's own rule
     refused: Counter[str] = field(default_factory=Counter)
     signals: int = 0
-    # Refusals of the 2% limit only for a trade already open for over 10 days.
+    # Refusals of the 2% limit that clear it alone without trades open over 10 days.
     for_an_old_one: int = 0
-    # Trades of 2b for which the last known price decided at day 10.
-    without_its_candle: int = 0
+    # Of the trades of 2b: the decisions at day 10, and those that were not normal.
+    at_day_10: dict[Key, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def result(self) -> Result:
@@ -257,7 +278,7 @@ class Replay:
             self.refused + other.refused,
             self.signals + other.signals,
             self.for_an_old_one + other.for_an_old_one,
-            self.without_its_candle + other.without_its_candle,
+            self.at_day_10 | other.at_day_10,
         )
 
 
@@ -285,9 +306,11 @@ class Account(hs.Study):
     ) -> None:
         super().__init__(market, minimums, say)
         self.key, self.unit = key, the_unit(market)
-        # Each earlier run's own rule for the end of the data.
+        # Everything that is judged settles by the entry time alone whether a signal is
+        # too late. The first check has the rule of its earlier run, in a view apart.
+        self.judged = _WholeHold(self.tools, self.baseline)
         whole = _WholeHold if key == SIX else HandView
-        self.as_now: HandView = whole(self.tools, self.baseline)
+        self.as_earlier: HandView = whole(self.tools, self.baseline)
         self.found = Found()
         self.replays: dict[str, Replay] = {}
         self._moments: dict[int, Moment] | None = None
@@ -321,7 +344,9 @@ class Account(hs.Study):
         if name == "2b":
             member = replace(self.unit, name="T1 4h, moved stop", column=longer)
             return MovedStopView(self.tools, self.baseline), member
-        return self.as_now, self.unit
+        if name == FIRST:
+            return self.as_earlier, self.unit
+        return self.judged, self.unit
 
     def replay(self, name: str) -> Replay:
         """A full replay of the account, with its limits working as they would have."""
@@ -330,7 +355,7 @@ class Account(hs.Study):
         def rule(one: Member, now: int, enter: Enter) -> bool:
             return not his_hours(one, now) or self.reason(name, now, enter) is None
 
-        kind = "unchanged" if name in (T1, CUT) else "version"
+        kind = "version" if name in VERSIONS else "unchanged"
         self.hand(name, kind, SAID[name], [member], rule)
         found = self.found
         left = {}
@@ -346,16 +371,15 @@ class Account(hs.Study):
         made.refused = Counter(one.what for one in found.skipped)
         made.for_an_old_one = self._refused_by_old(member, found)
         if isinstance(self.view, MovedStopView):
-            made.without_its_candle = sum(
-                map(self.view.decided_without_its_candle, found.trades)
-            )
+            made.at_day_10 = self.view.at_day_10(found.trades)
         self.replays[name] = made
         self.say(f"{NAMES[self.key]}, {name}: {len(found.trades)} trades")
         return made
 
     def _refused_by_old(self, member: Member, found: Found) -> int:
-        """Refusals of the 2% limit that would not have come without the trades of that
-        side already open for over 10 days."""
+        """Of the signals refused by the 2% limit, those that would clear that limit alone
+        without the trades of that side open for over 10 days. The 100% limit is not
+        looked at."""
         count, taken, still = 0, iter(found.trades), list[HandTrade]()
         for one in found.outcomes:
             if one.what not in ("trade", OVER_RISK):
@@ -388,7 +412,7 @@ class Account(hs.Study):
             ) -> bool:
                 return enter.coin in may[now]
 
-            one = self.as_now.run([self.unit], rule)
+            one = self.judged.run([self.unit], rule)
             total = sum((t.net() for t in one.trades), ZERO)
             found.append(
                 RandomAccount(total, len(one.trades), position_hours(one.trades))
@@ -466,14 +490,14 @@ def differences(
 
 
 def first_check(account: Account, folder: Path, old: Earlier) -> dict[str, Any]:
-    """The replay of unchanged T1 against the saved lists, at their own precision.
+    """T1 by the rule of its earlier run against the saved lists, at their own precision.
     Raises, and names the fields, if anything differs."""
     where = NAMES[account.key]
     raw = (folder / old.report).read_bytes()
     if hashlib.sha256(raw).hexdigest() != old.sha256:
         raise ReadOnlyError(f"WRONG_LISTS: {old.report} is not the posted report")
     report = json.loads(raw)
-    row = next(one for one in account.rows if one.name == T1)
+    row = next(one for one in account.rows if one.name == FIRST)
     saved = [
         one
         for one in report["rows"]
@@ -503,7 +527,7 @@ def first_check(account: Account, folder: Path, old: Earlier) -> dict[str, Any]:
         data = (folder / file).read_bytes()
         if hashlib.sha256(data).hexdigest() != report["tables"][file]:
             raise ReadOnlyError(f"WRONG_LISTS: {file} is not the list of its report")
-        mine = list(_lines(ours[name].data(), T1, SAID[T1]))
+        mine = list(_lines(ours[name].data(), FIRST, SAID[FIRST]))
         theirs = list(_lines(data, old.row, hs.AS_IS))
         counts[name] = len(theirs)
         wrong += [
@@ -632,7 +656,10 @@ def describe(
     if mine.name in ("2a", "2b"):
         found["exits"] = {"version": exits(mine), "t1": exits(base)}
     if mine.name == "2b":
-        found["decided_by_the_last_known_price"] = mine.without_its_candle
+        marks = Counter(mark for marks in mine.at_day_10.values() for mark in marks)
+        found["at_day_10"] = {"decisions at day 10": len(mine.at_day_10)} | {
+            mark: marks[mark] for mark in MARKS
+        }
     return found
 
 
@@ -657,6 +684,17 @@ def smaller(apart: Sequence[tuple[Replay, Replay]]) -> dict[str, Any] | str:
     }
 
 
+def both_t1(earlier: Replay, judged: Replay) -> dict[str, Any]:
+    """The trades that only one of the two T1 lines has: together and apart."""
+    old, now = earlier.by_key(), judged.by_key()
+    only_old = [t for k, t in old.items() if k not in now]
+    only_now = [t for k, t in now.items() if k not in old]
+    return _part([*only_old, *only_now]) | {
+        "only_as_in_the_earlier_run": _part(only_old),
+        "only_judged": _part(only_now),
+    }
+
+
 def exits(one: Replay) -> dict[str, Any]:
     trades = one.trades
     hours = sum(t.out - t.entry for t in trades)
@@ -671,7 +709,9 @@ def exits(one: Replay) -> dict[str, Any]:
         else None,
         "funding": hs._show(sum((t.funding for t in trades), ZERO), 3),
         "refused_by_the_2_percent_limit": one.refused[OVER_RISK],
-        "of_these_only_for_a_trade_open_over_10_days": one.for_an_old_one,
+        "of_these_clear_that_limit_without_trades_open_over_10_days": (
+            one.for_an_old_one
+        ),
     }
 
 
@@ -785,7 +825,7 @@ def run(
     accounts, checked = {}, []
     for key in ACCOUNTS:  # both checks come before the first version
         account = accounts[key] = Account(key, markets[key], minimums, say)
-        account.replay(T1)
+        account.replay(FIRST)
         checked.append(first_check(account, folders[key], earlier[key]))
         say(f"first check on {NAMES[key]}: no difference")
     seven, six = accounts[SEVEN], accounts[SIX]
@@ -803,8 +843,13 @@ def run(
             found[name] = judge(name, mine.result, base.result, lines, totals)
         return found
 
-    seven.replay(CUT)
-    six.replay(CUT)
+    for account in (seven, six):  # both, before anything is judged
+        if not account.market.synthetic and account.tools.end != SCREEN_END:
+            raise ReadOnlyError("INPUT_FAULT: the candles do not reach the end of 2024")
+        check_time_exits(account.tools, account.unit)
+    for account in (seven, six):
+        account.replay(T1)
+        account.replay(CUT)
     a: dict[str, Judged] = stage(seven, VERSIONS, STAGE_A)
     chosen = choose(a)
     b: dict[str, Judged] = stage(six, [n for n in chosen.values() if n], STAGE_B)
@@ -850,7 +895,8 @@ def _shown(
         for key, one in accounts.items()
     }
     late[BOTH] = {end: late[SEVEN][end] + late[SIX][end] for end in late[SEVEN]}
-    found: dict[str, Any] = {"figures": {}, "beside_t1": {}, "beside_random": {}}
+    names = ("figures", "beside_t1", "beside_random", "first_check_beside_judged_t1")
+    found: dict[str, Any] = {name: {} for name in names}
     for key, rows in replays.items():
         found["figures"][key] = {
             name: figures(rows[name], coins[key]) if name in rows else missing[key]
@@ -869,6 +915,7 @@ def _shown(
             else missing[key]
             for name in VERSIONS
         }
+        found["first_check_beside_judged_t1"][key] = both_t1(rows[FIRST], rows[T1])
         found["beside_random"][key] = missing[key]
         if "3a" in rows:
             drawn_ = randoms.get(key) or [
@@ -896,6 +943,16 @@ def tables(study: Study) -> dict[str, bytes]:
             ("days", account.days),
         ):
             made[f"t1-ideas-{key}-{name}.csv.gz"] = lines.data()
+        if "2b" in account.replays:
+            made[f"t1-ideas-{key}-day-10.csv"] = hs._csv(
+                [
+                    {"coin": coin, "side": side, "signal_time": stamp(now)}
+                    | {mark: int(mark in marks) for mark in MARKS}
+                    for (coin, side, now), marks in account.replays[
+                        "2b"
+                    ].at_day_10.items()
+                ]
+            )
         if "3a" in account.replays:
             made[f"t1-ideas-{key}-ranking.csv"] = hs._csv(
                 [
@@ -1056,15 +1113,17 @@ def _account_lines(report: Mapping[str, Any], key: str) -> Iterator[str]:
             f" {chance['position_hours']}, random"
             f" {_spread(chance['random_position_hours'])}."
         )
-    entered = "entered_after_2024-12-21"
+    late = rows[FIRST]["entered_after_2024-12-21"]
+    apart = report["first_check_beside_judged_t1"][key]
     yield (
-        "- Entered after 2024-12-21: "
-        + "; ".join(
-            f"{name}: {one[entered]['trades']} trades, {one[entered]['usdt']} USDT"
-            for name, one in ran.items()
-            if name in (T1, "1a", "3a")
-        )
-        + "."
+        f"- **T1 as in the earlier run** beside the judged T1: {rows[FIRST]['total']} and"
+        f" {rows[T1]['total']} USDT. They differ in {apart['trades']} trades, {apart['usdt']}"
+        " USDT together. Only as in the earlier run:"
+        f" {apart['only_as_in_the_earlier_run']['trades']}, {apart['only_as_in_the_earlier_run']['usdt']} USDT;"
+        f" only judged: {apart['only_judged']['trades']},"
+        f" {apart['only_judged']['usdt']} USDT. Entered after 2024-12-21 in the"
+        f" earlier way: {late['trades']}, {late['usdt']} USDT. No version is compared with"
+        " the T1 as in the earlier run."
     )
     yield ""
 
@@ -1103,15 +1162,18 @@ def _version_lines(name: str, one: Mapping[str, Any]) -> Iterator[str]:
         yield (
             f"- **{name}**, {'its T1' if who == 't1' else 'the version'}: {ends}. Average"
             f" days held {hs._cell(end['average_days_held'])}, funding {end['funding']}. The"
-            f" 2% limit refused {end['refused_by_the_2_percent_limit']} trades,"
-            f" {end['of_these_only_for_a_trade_open_over_10_days']} of them only because a"
-            " trade was open for over 10 days."
+            f" 2% limit of their side refused {end['refused_by_the_2_percent_limit']}"
+            " signals; of these,"
+            f" {end['of_these_clear_that_limit_without_trades_open_over_10_days']} would"
+            " clear that limit alone if the trades of that side open for more than ten"
+            " days were taken away. Other limits may still have refused them."
         )
-    if "decided_by_the_last_known_price" in one:
+    if "at_day_10" in one:
+        counts = "; ".join(f"{what}: {n}" for what, n in one["at_day_10"].items())
         yield (
-            f"- **{name}**: the candle that decides at day 10 was missing for"
-            f" {one['decided_by_the_last_known_price']} trades; there the last known price"
-            " decided."
+            f"- **{name}**, {counts}. One trade can count in more than one way. A decision"
+            " outside his hours is an exception of the simulation, not something he could"
+            " do by hand."
         )
 
 
@@ -1129,6 +1191,9 @@ def to_markdown(report: Mapping[str, Any], digest: str) -> str:
         " No counted trial.",
         "",
         *(f"- **{name}:** {SAID[name]}" for name in VERSIONS),
+        "- **Unchanged T1** in the lines and tables below is the judged T1: the entry time"
+        " alone settles whether a signal is too late. For 2a and 2b its last entry is"
+        " 2024-12-01.",
         "",
         f"2b: {STOP_SENTENCE}",
         "",
