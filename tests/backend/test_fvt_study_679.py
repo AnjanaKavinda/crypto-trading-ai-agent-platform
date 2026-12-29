@@ -484,6 +484,9 @@ def ledger(
             "futures-orderflow-full-v1",
             "practice-signal-runners-v1",
             "broad-signal-study-v1",
+            "hand-paper-record-v1",
+            "all-weather-plan-v2",
+            "t1-check-coins-v1",
         )
     ]
     if drop_to is not None:

@@ -176,13 +176,13 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_sixty_seven_versions() -> None:
+def test_shipped_ledger_counts_seventy_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 70 and t.trial_count(rows) == 67
+    assert len(rows) == 73 and t.trial_count(rows) == 70
     assert (
         digest
         == (
-            "4994e16b481475ba11e7f79f6fbf8f980a31bdf7b57fcece0422562c36dd399f"  # pragma: allowlist secret
+            "3aae32d9d0005a9e4b549e4a5900498aed3dcbb461276520d5910a3d1f065353"  # pragma: allowlist secret
         )
     )
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
@@ -378,7 +378,7 @@ def test_shipped_ledger_counts_sixty_seven_versions() -> None:
     assert t.trial_count(rows[:68]) == 65
     # claude-note:broad-sealed-results on #516 (issuecomment-8139854538): the two
     # sealed reads of broad-signal-study-v1, each read once, NOT_SHOWN. N 65 -> 67.
-    reads = rows[68:]
+    reads = rows[68:70]
     assert [(r.seq, r.candidate, r.verdict) for r in reads] == [
         (69, "m6-4h-buys", "NOT_SHOWN"),
         (70, "book-l-4h", "NOT_SHOWN"),
@@ -398,14 +398,52 @@ def test_shipped_ledger_counts_sixty_seven_versions() -> None:
         ]
     )
     assert (
-        t.line_sha256(rows[-1].line())
+        t.line_sha256(rows[69].line())
         == (
             "0bac26022a2cc633ac5a3bd4b4ac6dff60b5422e28d02f81c211159979d79d5e"  # pragma: allowlist secret
         )
     )
-    assert t.require(t.LEDGER_PATH, 67)["ledger_n"] == 67
-    with pytest.raises(t.LedgerError, match="expects at least 68"):
-        t.require(t.LEDGER_PATH, 68)
+    assert t.trial_count(rows[:70]) == 67
+    # claude-note:hand-paper-record-v1-freeze on #516 (issuecomment-8148354851): the
+    # paper record of all-weather-plan-v2, counted when it starts ("68 when the
+    # record starts"). It holds no result and no verdict. N 67 -> 68.
+    paper = rows[70]
+    assert (paper.seq, paper.study_id, paper.candidate, paper.run_date) == (
+        71,
+        "hand-paper-record-v1",
+        "group",
+        "2026-12-29",
+    )
+    assert paper.counts_toward_n
+    assert (paper.verdict, paper.report_sha256) == (None, None)
+    assert (
+        t.line_sha256(paper.line())
+        == (
+            "c29a3171b4d1368b81bb939b0e434a5053b0a84ca162747f0969cb381cd21adb"  # pragma: allowlist secret
+        )
+    )
+    assert t.trial_count(rows[:71]) == 68
+    # one-time-six-coin-reads-results on #516 (issuecomment-8172553861): the two reads
+    # of the six check coins on old years, each read once. N 68 -> 70.
+    reads = rows[71:]
+    assert [(r.seq, r.study_id, r.candidate, r.verdict) for r in reads] == [
+        (72, "all-weather-plan-v2", "layer-1", "NOT_SHOWN"),
+        (73, "t1-check-coins-v1", "t1-4h", "PASSED"),
+    ]
+    assert all(r.counts_toward_n for r in reads)
+    assert {r.code_commit for r in reads} == {
+        "9c00ad31df58f05a00edbf31c021f6288cc157ad"  # pragma: allowlist secret
+    }
+    assert (
+        [r.report_sha256 for r in reads]
+        == [
+            "c4b1c9cafed0d4c374b1236df747b4e85469f16e3abd8bba0836fdc7ecf11ecb",  # pragma: allowlist secret
+            "dbb9127ab00a1e2fa89d403298d58416d853b20402b36428547d4ddfd29cd2b8",  # pragma: allowlist secret
+        ]
+    )
+    assert t.require(t.LEDGER_PATH, 70)["ledger_n"] == 70
+    with pytest.raises(t.LedgerError, match="expects at least 71"):
+        t.require(t.LEDGER_PATH, 71)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -416,7 +454,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 67  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 70  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]
