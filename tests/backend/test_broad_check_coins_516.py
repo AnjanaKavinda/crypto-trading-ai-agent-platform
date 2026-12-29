@@ -274,6 +274,14 @@ class Desk:
         return sha
 
 
+def ledger_before_the_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shipped ledger holds the rows of both reads (issuecomment-8172553861), and a
+    recorded read refuses another. Here: as it stood before them."""
+    rows, sha = trial_ledger.load()
+    before = rows[: [row.study_id for row in rows].index(bc.STUDY)]
+    monkeypatch.setattr(trial_ledger, "load", lambda: (before, sha))
+
+
 @pytest.fixture
 def desk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -283,6 +291,7 @@ def desk(
     monkeypatch.setattr(bc, "self_check", lambda: "self-check: left out in this test")
     monkeypatch.setattr(bc, "register", lambda: tmp_path / "home")
     monkeypatch.setattr(bf, "LATEST_START", bf.SCREEN_END)
+    ledger_before_the_reads(monkeypatch)
     return Desk(tmp_path / "data", capsys)
 
 
@@ -376,6 +385,9 @@ def test_the_ledger_refuses_it_too(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(bc, "register", lambda: tmp_path)
+    with pytest.raises(ReadOnlyError, match="in the trial ledger"):
+        bc.refuse_a_second()  # the shipped ledger, without any mark
+    ledger_before_the_reads(monkeypatch)
     bc.refuse_a_second()
     rows, sha = trial_ledger.load()
     row = replace(rows[-1], study_id=bc.STUDY, candidate=bc.KEY)

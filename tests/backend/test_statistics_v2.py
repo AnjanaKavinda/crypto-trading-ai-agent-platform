@@ -176,13 +176,13 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_sixty_eight_versions() -> None:
+def test_shipped_ledger_counts_seventy_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 71 and t.trial_count(rows) == 68
+    assert len(rows) == 73 and t.trial_count(rows) == 70
     assert (
         digest
         == (
-            "7ca631d423295fe39c10f8707ad47610da227881c4992c1afad140801c3a340a"  # pragma: allowlist secret
+            "3aae32d9d0005a9e4b549e4a5900498aed3dcbb461276520d5910a3d1f065353"  # pragma: allowlist secret
         )
     )
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
@@ -422,9 +422,28 @@ def test_shipped_ledger_counts_sixty_eight_versions() -> None:
             "c29a3171b4d1368b81bb939b0e434a5053b0a84ca162747f0969cb381cd21adb"  # pragma: allowlist secret
         )
     )
-    assert t.require(t.LEDGER_PATH, 68)["ledger_n"] == 68
-    with pytest.raises(t.LedgerError, match="expects at least 69"):
-        t.require(t.LEDGER_PATH, 69)
+    assert t.trial_count(rows[:71]) == 68
+    # one-time-six-coin-reads-results on #516 (issuecomment-8172553861): the two reads
+    # of the six check coins on old years, each read once. N 68 -> 70.
+    reads = rows[71:]
+    assert [(r.seq, r.study_id, r.candidate, r.verdict) for r in reads] == [
+        (72, "all-weather-plan-v2", "layer-1", "NOT_SHOWN"),
+        (73, "t1-check-coins-v1", "t1-4h", "PASSED"),
+    ]
+    assert all(r.counts_toward_n for r in reads)
+    assert {r.code_commit for r in reads} == {
+        "9c00ad31df58f05a00edbf31c021f6288cc157ad"  # pragma: allowlist secret
+    }
+    assert (
+        [r.report_sha256 for r in reads]
+        == [
+            "c4b1c9cafed0d4c374b1236df747b4e85469f16e3abd8bba0836fdc7ecf11ecb",  # pragma: allowlist secret
+            "dbb9127ab00a1e2fa89d403298d58416d853b20402b36428547d4ddfd29cd2b8",  # pragma: allowlist secret
+        ]
+    )
+    assert t.require(t.LEDGER_PATH, 70)["ledger_n"] == 70
+    with pytest.raises(t.LedgerError, match="expects at least 71"):
+        t.require(t.LEDGER_PATH, 71)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -435,7 +454,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 68  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 70  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]
