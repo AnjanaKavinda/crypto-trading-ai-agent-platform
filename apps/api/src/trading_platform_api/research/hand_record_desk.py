@@ -207,7 +207,8 @@ def join(
     old: Sequence[Sequence[str]], new: Sequence[Sequence[str]], step: int, what: str
 ) -> list[Sequence[str]]:
     """The record's stored candles, then the newer ones. Where both have a candle it
-    has to be the same one."""
+    has to be the same one. After the record's last candle none may be missing; a hole
+    in the record's own candles stays as it is, because the record counts."""
     if not old or not new:
         raise NotChecked(f"{what}: no candles.")
     last = int(old[-1][0])
@@ -220,7 +221,14 @@ def join(
             raise NotChecked(
                 f"{what}: the candle of {rec._iso_ms(int(row[0]))} is not the record's."
             )
-    return [*old, *(row for row in new if int(row[0]) > last)]
+    after = [row for row in new if int(row[0]) > last]
+    for place, row in enumerate(after, start=1):
+        expected = last + place * step
+        if int(row[0]) != expected:
+            raise NotChecked(
+                f"{what}: the candle of {rec._iso_ms(expected)} is missing."
+            )
+    return [*old, *after]
 
 
 def closed_by(rows: rec.CoinRows, cut: int) -> rec.CoinRows:

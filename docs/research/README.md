@@ -1748,7 +1748,7 @@ validate must run again.
   - **`record`:** the whole answer above, as it is. Beside it: a short `reason_code`; `finished_trades` and `open_trades` one by one with their stop prices; `safety_stop` in USDT.
   - **`today`:** the signals since the record's last day end. The API works them out by itself after each full hour from 03:00 to 16:00 UTC (08:30 to 21:30 Colombo) and 30 minutes later, with the record's own code, from the record's stored candles and the newer copies the chart refresh keeps (`TRADING_PLATFORM_FUTURES_REFRESH`). It makes no request of its own and writes nothing.
   - **Estimated or exact:** until the entry candle has closed (`exact_at`), a signal is `WAITING_FOR_ENTRY` and its estimates stand under `about` alone, as if the last price stood still; `likely_reason` says that the record would probably leave it out. `entry_price`, `stop_price`, `size_usdt` and `risk_usdt` are exact or null.
-  - **Never "no signals" without a check:** `status` is `CHECKED`, `CHECKING` (under 10 minutes after a close), `NOT_CHECKED` with the reason, `ENDED` or `OFF`. Each check is a process of its own with a time limit.
+  - **Never "no signals" without a check:** `status` is `CHECKED`, `CHECKING` (under 10 minutes after a close), `NOT_CHECKED` with the reason, `ENDED` or `OFF`. A 15m or 1h candle missing after the record's last stored one gives `NOT_CHECKED` with the coin and the time. Each check is a process of its own with a time limit.
   - **`differences`:** trades on which the last check and the record do not agree, with both versions. The record counts.
 - **Not done here:** the 24-month judgement, the record's ledger row (at the start) and the app panel (Lane U, after a design the owner has seen).
 

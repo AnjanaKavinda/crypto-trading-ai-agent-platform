@@ -39,6 +39,8 @@ SLEEP_SECONDS = 15.0
 TIME_LIMIT_SECONDS = 180.0
 RETRY = timedelta(minutes=1)
 LATE = timedelta(minutes=10)  # after a close, before "not checked" is said
+FIRST_RUNNING = "The first check since the start has not finished yet."
+NEWEST_RUNNING = "The newest check has not finished yet."
 Work = Callable[[datetime], Awaitable[dict[str, Any]]]
 
 
@@ -220,6 +222,8 @@ class HandSignalChecker:
             late = now - datetime.fromtimestamp(wanted / 1000, UTC) >= LATE
             status = "NOT_CHECKED" if late or self.checked is None else "CHECKING"
             reason = self.problem
+            if reason is None and status == "NOT_CHECKED":
+                reason = FIRST_RUNNING if self.checked is None else NEWEST_RUNNING
         elif self.last is not None and self.last["ended"]:
             status = "ENDED"
         last = self.last or {}

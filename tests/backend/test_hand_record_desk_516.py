@@ -430,6 +430,45 @@ def test_the_check_in_its_own_process_reads_the_files_and_writes_nothing(
     json.dumps(body)
 
 
+@pytest.mark.parametrize("name", ["quarters", "hours"])
+def test_a_hole_in_the_newer_candles_is_named_and_the_records_own_stays(
+    rows, name: str
+) -> None:
+    at = START_MS + 4 * DAY_MS + 8 * HOUR_MS
+    now = cut_rows(rows, at)
+    stored = cut_rows(rows, at - at % DAY_MS + 2 * HOUR_MS)
+    newer = {c: desk.Newer(o.quarters[-1500:], o.hours[-1500:]) for c, o in now.items()}
+
+    def without(one: Any, hole: int) -> Any:
+        kept = [row for row in getattr(one, name) if int(row[0]) != hole]
+        assert len(kept) == len(getattr(one, name)) - 1
+        return replace(one, **{name: kept})
+
+    hole = at - 3 * HOUR_MS
+    broken = newer | {"SOLUSDT": without(newer["SOLUSDT"], hole)}
+    step = "15m" if name == "quarters" else "1h"
+    said = f"SOLUSDT {step}: the candle of {rec._iso_ms(hole)} is missing"
+    with pytest.raises(desk.NotChecked, match=said):
+        desk.check(stored, broken, FROZEN, moment(at))
+    # The same hole in the record's own candles: the check goes on, like the record.
+    old = at - at % DAY_MS - 3 * HOUR_MS
+    stored["SOLUSDT"] = without(stored["SOLUSDT"], old)
+    desk.check(stored, newer, FROZEN, moment(at))
+
+
+def test_not_checked_after_a_start_says_why(stack) -> None:
+    root, copies = stack
+    checker = service.HandSignalChecker(root, copies, clock=lambda: NOW)
+    said = checker.answer(NOW)
+    assert said["status"] == "NOT_CHECKED" and said["signals"] is None
+    assert said["reason"] == "The first check since the start has not finished yet."
+    # Later on, a check that is late without a known problem has a reason too.
+    checker.checked = desk.wanted_cut(NOW)
+    late = checker.answer(NOW + timedelta(hours=1, minutes=10))
+    assert late["status"] == "NOT_CHECKED"
+    assert late["reason"] == "The newest check has not finished yet."
+
+
 def test_a_candle_that_is_not_in_is_waited_for_and_said(raw, stack) -> None:
     root, copies = stack
     calls: list[datetime] = []
