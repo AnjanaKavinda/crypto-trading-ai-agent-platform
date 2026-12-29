@@ -501,6 +501,7 @@ def desk(
         monkeypatch.setattr(module, "self_check", lambda: "left out in this test")
     monkeypatch.setattr(bc, "register", lambda: tmp_path / "home")
     monkeypatch.setattr(bf, "LATEST_START", bf.SCREEN_END)
+    layer_1.ledger_before_the_reads(monkeypatch)
     return Desk(tmp_path / "data", capsys)
 
 
@@ -595,8 +596,12 @@ def test_the_ledger_refuses_the_read_it_names(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(bc, "register", lambda: tmp_path)
-    rows, sha = trial_ledger.load()
     names = [(t1.STUDY, t1.KEY), (bc.STUDY, bc.KEY)]
+    for named in names:  # the shipped ledger holds both, without any mark
+        with pytest.raises(ReadOnlyError, match="in the trial ledger"):
+            bc.refuse_a_second(*named)
+    layer_1.ledger_before_the_reads(monkeypatch)
+    rows, sha = trial_ledger.load()
     for named, other in (names, names[::-1]):
         row = replace(rows[-1], study_id=named[0], candidate=named[1])
         with monkeypatch.context() as patch:
