@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { screenshotDir } from "./screenshots.mjs";
-import { BTC, desk, LABEL, note, NOW, signal, STATES, XRP } from "./paper-record-fixture.mjs";
+import { BTC, desk, LABEL, longDesk, note, NOW, signal, STATES, XRP } from "./paper-record-fixture.mjs";
 
 const { chromium } = createRequire(new URL("../../apps/web/package.json", import.meta.url))("playwright");
 const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
@@ -45,10 +45,10 @@ const GATEWAY = { status: 504, contentType: "text/html", headers: HEADERS, body:
 const KEY = "spot-research.paper-record-sections.v1";
 const ALL = ["need", "group", "rules", "open", "finished", "marks", "left", "extra", "judged"];
 const ALL_OPEN = JSON.stringify(Object.fromEntries(ALL.map((key) => [key, true])));
-async function openTab({ body = desk(), now = NOW, width = 1440, save = () => json(500, {}), stored = ALL_OPEN } = {}) {
+async function openTab({ body = desk(), now = NOW, width = 1440, save = () => json(500, {}), stored = ALL_OPEN, hold = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
-  const api = { desk: body, save, reads: 0, posts: [], hold: null, errors: [] };
+  const api = { desk: body, save, reads: 0, posts: [], hold, errors: [] };
   page.on("pageerror", (error) => api.errors.push(String(error)));
   await page.clock.install({ time: now });
   if (stored !== null) await page.addInitScript(([key, text]) => { if (localStorage.getItem(key) === null) localStorage.setItem(key, text); }, [KEY, stored]);
@@ -475,4 +475,153 @@ test("hide and show with the keyboard and for a screen reader; beside the title 
     await shot(page, "narrow-first-visit");
     assert.deepEqual(api.errors, []);
   } finally { await page.close(); }
+});
+
+// ---------- the chart and the day table ----------
+const summary = (page) => part(page, "group").locator("summary");
+const daysBox = (page) => part(page, "group").locator(".pr-days");
+const daysLine = (page) => part(page, "group").locator(".pr-days + .pr-note");
+const chartNow = (page) => part(page, "group").locator(".pr-chart").evaluate((box) => {
+  const svg = box.querySelector("svg");
+  if (!svg) return null;
+  const labels = [...svg.querySelectorAll(":scope > text")];
+  const rect = svg.getBoundingClientRect();
+  return { view: svg.getAttribute("viewBox"), wide: Math.floor(box.clientWidth), scale: svg.getScreenCTM().a, high: rect.height, sizes: [...new Set(labels.map((one) => one.getAttribute("font-size")))],
+    dates: labels.filter((one) => one.getAttribute("y") === "222").map((one) => ({ text: one.textContent, left: one.getBoundingClientRect().left - rect.left, right: one.getBoundingClientRect().right - rect.left })).sort((a, b) => a.left - b.left) };
+});
+
+test("14 and 395 days, wide and narrow: the page is just as long, letters keep their size, dates do not touch", async () => {
+  for (const width of [1440, 390]) {
+    const heights = [];
+    for (const count of [14, 395]) {
+      const { now, body } = longDesk(count);
+      const { page, api } = await openTab({ body, now, width, stored: null });
+      const why = `${count} days at ${width}`;
+      try {
+        await page.waitForFunction(() => document.querySelector(".pr-chart svg"));
+        const drawn = await chartNow(page);
+        assert.equal(drawn.view, `0 0 ${drawn.wide} 230`, why);
+        assert.ok(Math.abs(drawn.scale - 1) < 0.001 && drawn.high === 230, `${why}: one unit is one pixel`);
+        assert.deepEqual(drawn.sizes, ["12"]);
+        assert.deepEqual(drawn.dates.map((one) => one.text), count === 14 ? ["29 Dec", "5 Jan", "12 Jan"] : ["29 Dec 2026", "14 Jul 2027", "28 Jan 2028"], why);
+        assert.ok(drawn.dates[0].right + 4 < drawn.dates[1].left && drawn.dates[1].right + 4 < drawn.dates[2].left, `${why}: the dates do not touch`);
+        await shot(page, `days-${count}-${width}-closed`);
+        const tops = () => part(page, "group").locator(".pr-group > div").evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top + scrollY)));
+        const before = await tops();
+        await summary(page).click();
+        await daysLine(page).waitFor();
+        assert.deepEqual(await tops(), before, `${why}: nothing slides down`);
+        if (width === 1440) assert.equal(before[0], before[1], "both parts start at the top");
+        assert.ok(await daysBox(page).evaluate((node) => node.offsetHeight) <= 360, why);
+        assert.equal(await daysBox(page).locator("tbody tr").count(), count);
+        assert.equal(await daysLine(page).innerText(), `${count} days, newest first. Scroll inside the table for older days.`);
+        assert.equal(await daysBox(page).locator("tbody th").first().innerText(), count === 14 ? "12 Jan, 05:30" : "28 Jan 2028, 05:30");
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${why}: no sideways scroll`);
+        heights.push(await part(page, "group").evaluate((node) => node.offsetHeight));
+        await shot(page, `days-${count}-${width}-open`);
+        assert.deepEqual(api.errors, [], why);
+      } finally { await page.close(); }
+    }
+    assert.equal(heights[0], heights[1], `${width}: just as long`);
+  }
+});
+
+test("the day table by keyboard: Tab, arrows, pages, End to the oldest day, Home; the headings stay in view", async () => {
+  const { now, body } = longDesk(395);
+  const { page } = await openTab({ body, now, stored: null });
+  try {
+    await page.waitForFunction(() => document.querySelector(".pr-chart svg"));
+    await summary(page).focus();
+    await page.keyboard.press("Enter");
+    await daysLine(page).waitFor();
+    await page.keyboard.press("Tab");
+    const at = () => daysBox(page).evaluate((node) => ({ focus: node === document.activeElement, top: node.scrollTop, end: node.scrollHeight - node.clientHeight, outline: getComputedStyle(node).outline, name: node.getAttribute("aria-label"), role: node.getAttribute("role"), bar: getComputedStyle(node).scrollbarColor + " " + getComputedStyle(node).scrollbarWidth }));
+    const start = await at();
+    assert.deepEqual([start.focus, start.name, start.role], [true, "All days, newest first. Can be scrolled.", "region"]);
+    assert.match(start.outline, /rgb\(255, 220, 114\) solid 3px/);
+    assert.equal(start.bar, "rgb(71, 85, 105) rgb(11, 18, 32) thin");
+    // The scrolling is the browser's own, so the test waits for where it ends.
+    const press = async (key, want) => { const { top } = await at(); await page.keyboard.press(key); await page.waitForFunction(([was, way]) => { const node = document.querySelector(".pr-days"); const end = node.scrollHeight - node.clientHeight; return { down: node.scrollTop > was, up: node.scrollTop < was, end: node.scrollTop >= end - 1, home: node.scrollTop === 0 }[way]; }, [top, want]); await page.waitForTimeout(250); };
+    await press("ArrowDown", "down");
+    await press("PageDown", "down");
+    await press("PageUp", "up");
+    await press("End", "end");
+    const seen = await daysBox(page).evaluate((node) => { const box = node.getBoundingClientRect(); const inside = (one) => { const r = one.getBoundingClientRect(); return r.top >= box.top - 1 && r.bottom <= box.bottom + 1; }; const last = node.querySelector("tbody tr:last-child"); return { last: inside(last), text: last.cells[0].textContent, head: inside(node.querySelector("thead th")), back: getComputedStyle(node.querySelector("thead th")).backgroundColor }; });
+    assert.deepEqual(seen, { last: true, text: "30 Dec 2026, 05:30", head: true, back: "rgb(11, 18, 32)" });
+    await press("ArrowUp", "up");
+    await press("Home", "home");
+  } finally { await page.close(); }
+});
+
+test("the day table: no line when all days fit; the reading once a minute keeps both scroll places and the focus", async () => {
+  const few = longDesk(5);
+  const { page: small } = await openTab({ ...few, stored: null });
+  try {
+    await small.waitForFunction(() => document.querySelector(".pr-chart svg"));
+    await summary(small).click();
+    await daysBox(small).waitFor();
+    await small.waitForTimeout(200);
+    assert.equal(await daysLine(small).isHidden(), true);
+    assert.equal(await daysBox(small).evaluate((node) => node.scrollHeight <= node.clientHeight), true);
+  } finally { await small.close(); }
+  const { now, body } = longDesk(40);
+  const { page, api } = await openTab({ body, now, width: 390, stored: null });
+  try {
+    await page.waitForFunction(() => document.querySelector(".pr-chart svg"));
+    await summary(page).click();
+    await daysLine(page).waitFor();
+    await daysBox(page).evaluate((node) => { node.focus(); node.scrollTop = 500; node.scrollLeft = 60; });
+    const old = await page.evaluate(() => { document.querySelector(".pr-days").old = true; document.querySelector(".pr-chart svg").old = true; return scrollY; });
+    // Only one value in the middle of the chart is new.
+    await readAgain(page, api, longDesk(40, (b) => { b.record.days[20].group_value_usdt = "1011.11"; }).body);
+    const after = await daysBox(page).evaluate((node) => ({ same: node.old === true, top: node.scrollTop, left: node.scrollLeft, focus: node === document.activeElement, chart: document.querySelector(".pr-chart svg").old === true, page: scrollY }));
+    assert.deepEqual(after, { same: false, top: 500, left: 60, focus: true, chart: false, page: old });
+    assert.match(await part(page, "group").innerHTML(), /1,011\.11/);
+    assert.equal(await daysLine(page).isVisible(), true);
+  } finally { await page.close(); }
+});
+
+test("the chart is drawn again when its width changes and when section or tab is shown, never while hidden", async () => {
+  const { now, body } = longDesk(395);
+  const { page, api } = await openTab({ body, now, stored: null });
+  const fits = async (why) => { await page.waitForFunction(() => { const box = document.querySelector(".pr-chart"); return box?.clientWidth && box.querySelector("svg")?.getAttribute("viewBox") === `0 0 ${Math.floor(box.clientWidth)} 230`; }, null, { timeout: 5_000 }).catch(() => assert.fail(why)); return (await chartNow(page)).wide; };
+  try {
+    const wide = await fits("first");
+    await page.setViewportSize({ width: 390, height: 844 });
+    const narrow = await fits("made narrower");
+    assert.ok(narrow < 390 && narrow < wide);
+    // The small box stays inside the chart, at both ends.
+    for (const place of [0, 200, 395]) {
+      const inside = await part(page, "group").locator(".pr-point").nth(place).evaluate((node) => { const chart = node.ownerSVGElement.getBoundingClientRect(); const tip = node.querySelector(".pr-tip"); const parts = [...tip.querySelectorAll("rect, text")].map((one) => one.getBoundingClientRect()); const [frame, ...texts] = parts; return parts.every((r) => r.left >= chart.left && r.right <= chart.right && r.top >= chart.top && r.bottom <= chart.bottom) && texts.every((r) => r.right <= frame.right); });
+      assert.equal(inside, true, `point ${place}`);
+    }
+    assert.match(await part(page, "group").locator(".pr-point").last().textContent(), /28 Jan 2028, 05:30/);
+    await toggle(page, "group").click();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await toggle(page, "group").click();
+    assert.ok(await fits("section shown again") > narrow);
+    await page.getByRole("tab", { name: "Today" }).click();
+    await page.evaluate(() => { document.querySelector(".pr-chart svg").old = true; });
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await page.waitForTimeout(200);
+    assert.equal(await page.evaluate(() => document.querySelector(".pr-chart svg").old), true, "not drawn while hidden");
+    await page.getByRole("tab", { name: "Paper record" }).click();
+    await fits("tab shown again");
+    assert.deepEqual(api.errors, []);
+  } finally { await page.close(); }
+  // The tab is left while its first read runs: nothing is drawn until it is shown.
+  let release;
+  const held = new Promise((resolve_) => { release = resolve_; });
+  const later = await openTab({ body, now, stored: null, hold: held });
+  try {
+    await ready(later.page, "reading");
+    await later.page.getByRole("tab", { name: "Today" }).click();
+    release();
+    await ready(later.page, "report");
+    assert.equal(await chartNow(later.page), null);
+    await later.page.getByRole("tab", { name: "Paper record" }).click();
+    await later.page.waitForFunction(() => document.querySelector(".pr-chart svg"));
+    assert.equal((await chartNow(later.page)).scale, 1);
+    assert.deepEqual(later.api.errors, []);
+  } finally { release(); await later.page.close(); }
 });

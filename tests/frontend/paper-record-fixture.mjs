@@ -105,3 +105,24 @@ export const STATES = {
   "prices-missing": { change: (b) => { b.record.faults.missing_prices = { SOLUSDT: { missing_15m_candles: 3, first: ["2027-01-06T04:00:00Z", "2027-01-06T04:15:00Z", "2027-01-06T04:30:00Z"] } }; }, title: "Recording. A few prices were missing.", says: [/For SOL, 3 price candles were missing on 6 Jan\. The last known price was used, as the plan says\./] },
   recording: { change: () => {}, title: "Recording. Too early to judge.", says: [/Figures up to 12 Jan, 05:30 Colombo/] },
 };
+
+// SYNTHETIC: a record of `count` days with an invented wave of values. The page's own clock is `now`.
+export function longDesk(count, change = () => {}) {
+  const start = Date.parse("2026-12-29T00:00:00Z");
+  const iso = (at) => new Date(at).toISOString().replace(".000", "");
+  const now = start + count * 864e5 + 8 * 36e5;
+  return { now, body: desk((b) => {
+    b.record.days = Array.from({ length: count }, (_, place) => ({ date: iso(start + place * 864e5).slice(0, 10), close_at: iso(start + (place + 1) * 864e5), group_value_usdt: (1000 + 18 * Math.sin(place / 23) + 4 * Math.cos(place / 3)).toFixed(2), source: "recorded by the daily run" }));
+    // The totals fit these values.
+    const values = [1000, ...b.record.days.map((one) => Number(one.group_value_usdt))];
+    const top = Math.max(...values);
+    b.record.main_result.group.result_after_costs_1_5x_usdt = (values.at(-1) - 1000).toFixed(2);
+    b.record.main_result.group.largest_fall_usdt = Math.max(...values.map((value, place) => Math.max(...values.slice(0, place + 1)) - value)).toFixed(2);
+    b.safety_stop = { highest_value_usdt: top.toFixed(2), stop_value_usdt: (top * 0.75).toFixed(2) };
+    Object.assign(b.open_trades[2], { mark: note(true, true, "2027-01-11T11:20:00Z"), can_mark: false });
+    b.record.computed_through = iso(start + count * 864e5);
+    b.record.as_of = iso(now);
+    b.today.signals = [];
+    change(b);
+  }) };
+}

@@ -6,7 +6,7 @@
 // Each section can be hidden; the choice stays in this browser only.
 import { API_ORIGIN } from "./runtime-config.mjs";
 import {
-  cardsView, checkView, coinName, clock, day, dayClock, daysView, differenceCards, endingText, extraLines, figure,
+  cardsView, checkView, coinName, clock, day, dayClock, daysView, dayYear, dayYearClock, differenceCards, endingText, extraLines, figure,
   groupView, isDecimal, LABEL, leftOutView, longDate, markCells, ms, openEnding, openNote, openTrades, progressView,
   readDesk, RESULT_LATER, rule, RULES, sectionOpen, SECTIONS_KEY,
   shortLines, sideName, signed, statusView, storedSections, summaryView, unreachable,
@@ -198,7 +198,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   const sideTag = (side) => h("span", { class: `pr-tag pr-${side === "long" ? "buy" : "sell"}`, text: sideName(side) });
   const empty = (text) => h("p", { class: "pr-empty", text });
   // columns: [title, width]; rows: cells, the first is the row's own heading.
-  const table = (width, columns, rows) => h("div", { class: "pr-scroll", tabindex: "0", role: "region", "aria-label": "Table, can be scrolled sideways" },
+  const table = (width, columns, rows, box = {}) => h("div", { class: "pr-scroll", tabindex: "0", role: "region", "aria-label": "Table, can be scrolled sideways", ...box },
     h("table", { style: `min-width:${width}px` },
       h("thead", {}, h("tr", {}, columns.map(([title, share]) => h("th", { scope: "col", style: `width:${share}%`, text: title })))),
       h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((cell, place) => h(place ? "td" : "th", place ? {} : { scope: "row" }, ...[cell].flat())))))));
@@ -269,8 +269,10 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   }
 
   // The account at each day close. The scale is for the drawing only; the texts are the API's.
-  function chart(points) {
-    const [left, right, top, bottom] = [52, 746, 16, 200];
+  // One unit is one pixel, so the letters have the same size on every screen.
+  function chart({ points, years }, width) {
+    const [left, right, top, bottom] = [52, width - 14, 16, 200];
+    const [date, dateClock] = years ? [dayYear, dayYearClock] : [day, dayClock];
     const values = points.map((one) => Number(one.value));
     const spread = Math.max(...values) - Math.min(...values) || 1;
     const step = [0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200].find((one) => spread / one <= 4) ?? 500;
@@ -279,12 +281,12 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const x = (place) => left + ((right - left) * place) / (points.length - 1);
     const y = (value) => bottom - ((bottom - top) * (value - low)) / (high - low);
     const book = Number(points[0].value);
-    const node = svg("svg", { viewBox: "0 0 760 230", role: "img", "aria-label": `Value of the paper account at each day close, from ${figure(points[0].value)} to ${figure(points.at(-1).value)} USDT in ${points.length - 1} ${points.length === 2 ? "day" : "days"}` });
+    const node = svg("svg", { viewBox: `0 0 ${width} 230`, role: "img", "aria-label": `Value of the paper account at each day close, from ${figure(points[0].value)} to ${figure(points.at(-1).value)} USDT in ${points.length - 1} ${points.length === 2 ? "day" : "days"}` });
     for (let value = low; value <= high + step / 1000; value += step) {
       node.append(svg("line", { x1: left, x2: right, y1: y(value), y2: y(value), stroke: value === book ? "#64748b" : "#1e293b" }),
         svg("text", { x: 44, y: y(value) + 4, "text-anchor": "end", "font-size": 12, fill: "#94a3b8" }, value.toLocaleString("en-US")));
     }
-    const label = (place, anchor) => svg("text", { x: x(place), y: 222, "text-anchor": anchor, "font-size": 12, fill: "#94a3b8" }, day(points[place].at));
+    const label = (place, anchor) => svg("text", { x: x(place), y: 222, "text-anchor": anchor, "font-size": 12, fill: "#94a3b8" }, date(points[place].at));
     node.append(label(0, "start"), label(points.length - 1, "end"));
     if (points.length > 4) node.append(label(Math.floor((points.length - 1) / 2), "middle"));
     node.append(svg("polyline", { points: points.map((one, place) => `${x(place).toFixed(1)},${y(Number(one.value)).toFixed(1)}`).join(" "), fill: "none", stroke: "#3b82f6", "stroke-width": 2, "stroke-linejoin": "round" }),
@@ -297,11 +299,26 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
       node.append(svg("g", { class: "pr-point" }, svg("rect", { x: px - wide / 2, y: top, width: wide, height: bottom - top, fill: "transparent" }),
         svg("g", { class: "pr-tip", "pointer-events": "none" }, svg("line", { x1: px, x2: px, y1: top, y2: bottom, stroke: "#475569" }), svg("circle", { cx: px, cy: py, r: 4, fill: "#3b82f6" }),
           svg("rect", { x: box, y: above, width: 144, height: 36, rx: 5, fill: "#0f172a", stroke: "#334155" }),
-          svg("text", { x: box + 8, y: above + 15, "font-size": 11.5, fill: "#94a3b8" }, dayClock(one.at)),
+          svg("text", { x: box + 8, y: above + 15, "font-size": 11.5, fill: "#94a3b8" }, dateClock(one.at)),
           svg("text", { x: box + 8, y: above + 30, "font-size": 12.5, "font-weight": 700, fill: "#f8fafc" }, `${figure(one.value)} USDT`))));
     });
     return node;
   }
+
+  // Drawn when it is on the page, as wide as its place; a hidden place is 0 wide.
+  function drawChart() {
+    const box = root.querySelector(".pr-chart");
+    const width = Math.floor(box?.clientWidth ?? 0);
+    if (!width || box.drawn === width) return;
+    box.drawn = width;
+    box.replaceChildren(chart(box.view, width));
+  }
+  // The line under the day table, only while some days are outside its box.
+  function sayMoreDays() {
+    const box = root.querySelector(".pr-days");
+    if (box?.clientHeight) box.nextElementSibling.hidden = box.scrollHeight <= box.clientHeight;
+  }
+  const sizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => { drawChart(); sayMoreDays(); }) : null;
 
   const daysTable = (...children) => {
     const node = h("details", { open: daysOpen, class: "pr-details-days" }, h("summary", { "data-focus": "days", text: "Show the days as a table" }), ...children);
@@ -313,15 +330,19 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const view = groupView(desk);
     const title = "The group’s result so far";
     if (!view) return section("group", { title }, empty("No result yet"));
-    const { days, points } = daysView(desk.record);
+    const { days, points, years } = daysView(desk.record);
+    const chartBox = points.length > 1 && h("div", { class: "pr-chart" });
+    if (chartBox) chartBox.view = { points, years };
     const fact = (name, value, note) => h("div", { class: "pr-fact" }, h("span", { class: "pr-fact-name", text: name }), h("span", { class: "pr-mono pr-fact-value", text: value }), h("span", { class: "pr-note", text: note }));
     return section("group", { title }, h("div", { class: "pr-group" },
       h("div", { class: "pr-stack" },
         h("div", { class: "pr-fact" }, h("span", { class: "pr-fact-name", text: "Result after costs (1.5 times the normal costs)" }), h("span", { class: `pr-mono pr-big pr-${view.result.tone}`, text: view.result.text }), h("span", { class: "pr-note", text: view.account })),
         h("div", { class: "pr-facts" }, fact("Largest fall so far", view.fall, "From the highest day close"), fact("Trades", view.trades, view.gained), fact("Safety stop", view.stop, view.stopNote))),
-      h("div", {}, h("div", { class: "pr-chart-title", text: "Account value at each day close, USDT" }), points.length > 1 ? chart(points) : empty("No result yet"),
+      h("div", {}, h("div", { class: "pr-chart-title", text: "Account value at each day close, USDT" }), chartBox || empty("No result yet"),
         days.length > 0 && daysTable(table(420, [["Day closed (Colombo)", 40], ["Value, USDT", 30], ["How the day was recorded", 30]],
-          days.map((one) => [dayClock(one.at), mono(figure(one.value)), one.source]))))));
+          days.map((one) => [(years ? dayYearClock : dayClock)(one.at), mono(figure(one.value)), one.source]),
+          { class: "pr-scroll pr-days", "aria-label": "All days, newest first. Can be scrolled.", "data-focus": "days-table" }),
+        h("div", { class: "pr-note", text: `${days.length} days, newest first. Scroll inside the table for older days.` })))));
   }
 
   function rulesSection() {
@@ -414,14 +435,21 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
       places.set(name, holder);
       root.append(holder);
     }
-    const html = node?.outerHTML ?? "";
+    const view = node?.querySelector(".pr-chart")?.view; // drawn later, so not in the text
+    const html = (node?.outerHTML ?? "") + (view ? JSON.stringify(view) : "");
     if (holder.said === html) return;
     const focus = holder.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
-    const scrolled = [...holder.querySelectorAll(".pr-scroll")].map((one) => one.scrollLeft);
+    const scrolled = [...holder.querySelectorAll(".pr-scroll")].map((one) => [one.scrollLeft, one.scrollTop]);
     holder.said = html;
     holder.replaceChildren(...(node ? [node] : []));
     holder.hidden = !node;
-    [...holder.querySelectorAll(".pr-scroll")].forEach((one, index) => { one.scrollLeft = scrolled[index] ?? 0; });
+    [...holder.querySelectorAll(".pr-scroll")].forEach((one, index) => { [one.scrollLeft, one.scrollTop] = scrolled[index] ?? [0, 0]; });
+    if (view) {
+      drawChart();
+      sayMoreDays();
+      const box = holder.querySelector(".pr-days");
+      if (box) sizes?.observe(box); // opened, or its rows wrap differently
+    }
     if (!focus) return;
     const same = [...holder.querySelectorAll("[data-focus]")].find((one) => one.dataset.focus === focus);
     // The button went away because a note is needed: stay at its section.
@@ -455,5 +483,6 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   document.addEventListener("visibilitychange", readIfDue);
   document.addEventListener("desk:tab", readIfDue);
   render();
-  return { first: read(), read, stop: () => clearInterval(timer) };
+  sizes?.observe(places.get("title")); // the width of the page, and 0 while the tab is hidden
+  return { first: read(), read, stop: () => { clearInterval(timer); sizes?.disconnect(); } };
 }
