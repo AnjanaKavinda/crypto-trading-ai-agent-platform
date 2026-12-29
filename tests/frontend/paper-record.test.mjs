@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   cardsView, checkView, daysView, differenceCards, endingText, extraLines, figure, groupView, leftOutView, markCells, minus, openEnding, openNote,
-  openTrades, progressView, readDesk, signed, statusView, summaryView,
+  openTrades, progressView, readDesk, sectionOpen, shortLines, signed, statusView, storedSections, summaryView,
 } from "../../apps/web/src/paper-record-state.mjs";
 import { ABOUT, BTC, desk, EXACT, note, NOW, signal, STATES, XRP } from "./paper-record-fixture.mjs";
 
@@ -171,4 +171,55 @@ test("group, days and extra lines come from the API's fields; a missing value is
   assert.equal(lines.length, 8);
   assert.deepEqual([lines[5].result.count, lines[5].without.value.text, lines[7].result.value.text], ["no finished trade yet", "−5.49", "−0.31%"]);
   assert.match(openNote(desk(), openTrades(desk())), /If the new XRP signal becomes a trade[\s\S]*whose result is hidden/);
+});
+
+const NIGHT = "the signal is outside his hours";
+const LEFT = { reason: "over 2% at risk on this side" };
+
+test("short lines: the words of the rules, with the numbers from the data", () => {
+  assert.deepEqual(shortLines(desk()), {
+    need: "No note is missing",
+    group: "Result, largest fall, safety stop and the account chart",
+    rules: "New trend, Back to the average, Strong trend",
+    open: "Prices, end and result so far of each open trade",
+    finished: "Prices, end and result of each finished trade",
+    marks: "5 of 6 finished trades have your mark",
+    left: "39 signals so far",
+    extra: "8 extra lines",
+    judged: "Once, on 29 December 2028",
+  });
+  // Today's card is said by itself and not counted twice; a night signal has no card.
+  assert.equal(shortLines(desk((b) => { b.today.signals = [signal("NOT_TAKEN", LEFT)]; })).left, "39 signals so far, and 1 today");
+  assert.equal(shortLines(desk((b) => { b.today.signals = [signal("NOT_TAKEN", { reason: NIGHT })]; })).left, "40 signals so far");
+  assert.equal(shortLines(desk((b) => { b.record.main_result.group.skipped = { [NIGHT]: 1 }; })).left, "1 signal so far");
+  assert.equal(shortLines(desk((b) => { b.marks.summary.all.count = 2; })).marks, "1 of 2 finished trades has your mark");
+});
+
+test("short lines: no line when its number is not known, never a 0 in its place", () => {
+  const first = shortLines(desk(STATES["first-day"].change));
+  assert.deepEqual([first.marks, first.left, first.extra], [null, null, null]);
+  assert.equal(first.judged, "Once, on 29 December 2028");
+  assert.equal(shortLines(desk(STATES["no-trade"].change)).marks, null, "no finished trade yet");
+  for (const change of [(b) => { b.marks.summary = null; }, (b) => { b.marks.status = "UNREADABLE"; }, (b) => { delete b.marks.summary.no_mark; }]) assert.equal(shortLines(desk(change)).marks, null);
+  assert.equal(shortLines(desk((b) => { b.record.review.judgement = null; })).judged, null);
+  for (const status of ["CHECKING", "NOT_CHECKED", "OFF"]) assert.equal(shortLines(desk((b) => { b.today.status = status; })).need, null, status);
+});
+
+test("short lines never hold a result, a price or how a trade ended, in any state", () => {
+  for (const [kind, state] of Object.entries(STATES)) {
+    const body = desk(state.change);
+    const said = Object.values(shortLines(body)).filter(Boolean).join(" | ");
+    assert.doesNotMatch(said, /[-−+]\d|\d[.,]\d|USDT|%|gained|lost|hit|Time was up/, kind);
+    // Other results and prices, the same lines.
+    const other = desk((b) => { state.change(b); for (const one of [...(b.open_trades ?? []), ...(b.finished_trades?.trades ?? [])]) Object.assign(one, { last_price: "1", exit_price: "2", exit_reason: "stop", open_result_after_entry_cost_usdt: "3", result_after_costs_1_5x_usdt: "4" }); });
+    assert.deepEqual(shortLines(other), shortLines(body), kind);
+  }
+});
+
+test("stored choices: only true and false for known sections; anything else is the first visit", () => {
+  assert.deepEqual(storedSections('{"rules":true,"group":false}'), { rules: true, group: false });
+  for (const text of [null, "", "{", "[]", "null", "3", '"open"', '{"rules":"yes","other":true}']) assert.deepEqual(storedSections(text), {}, String(text));
+  const keys = ["need", "group", "rules", "open", "finished", "marks", "left", "extra", "judged"];
+  assert.deepEqual(keys.filter((key) => sectionOpen(key, {})), ["need", "group", "open"]);
+  assert.equal(sectionOpen("group", { group: false }), false);
 });
