@@ -172,6 +172,33 @@ def test_a_wrong_folder_is_never_a_quiet_success(place, monkeypatch, tmp_path: P
     assert len(list(root.rglob("*.zip"))) == 1
 
 
+def test_an_empty_record_folder_is_named_but_empty_notes_and_marks_are_not(place):
+    folders, _ = place
+    for name in ("vt-ema-paper-record", "fear-greed-own-record", MARKS):
+        for path in folders[name].iterdir():
+            path.unlink()
+    folders["hand-paper-marks"].mkdir()
+    assert made(place)[1].warnings == [
+        "vt-ema-paper-record: no record file is in the folder",
+        "fear-greed-own-record: no record file is in the folder",
+    ]
+
+
+def test_a_damaged_last_file_does_not_hide_what_is_missing(place):
+    made(place)
+    newest, _ = made(place, NOW + timedelta(days=1))
+    newest.write_bytes(newest.read_bytes()[:-1])
+    (place[0][MARKS] / "read.json").unlink()
+    gone = f"{MARKS}/read.json: was saved before and is not there now"
+    damaged = f"{newest.name}: this record file cannot be opened"
+    assert made(place, NOW + timedelta(days=2))[1].warnings == [damaged, gone]
+    assert made(place, NOW + timedelta(days=3))[1].warnings == [gone]
+    for path in place[1].rglob("*.zip"):
+        path.write_bytes(b"synthetic damage")
+    said = made(place, NOW + timedelta(days=4))[1].warnings
+    assert len(said) == 5 and "nothing to compare with" in said[-1]
+
+
 def test_links_secrets_and_unfinished_files_stay_out(place, tmp_path: Path):
     folder = place[0]["hand-paper-record"]
     for name in (".env", "backup.env", "server.key", "freeze.json.part"):

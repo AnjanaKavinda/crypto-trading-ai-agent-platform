@@ -146,6 +146,8 @@ def read_records(
         except OSError as exc:
             found.warnings.append(f"{name}: not readable ({type(exc).__name__})")
             continue
+        if not paths and name not in optional:
+            found.warnings.append(f"{name}: no record file is in the folder")
         for path in paths:
             key = f"{name}/{path.relative_to(folder).as_posix()}"
             try:
@@ -270,15 +272,22 @@ def read_backup(
     return unpack(encryption.decrypt(key_of(name or path.name), path.read_bytes()))
 
 
-def last_backup(root: Path, encryption: ClientSideEncryption) -> Backup | None:
+def last_backup(
+    root: Path, encryption: ClientSideEncryption
+) -> tuple[Backup | None, list[str]]:
+    """The newest record file that opens, and the names of newer ones that do not."""
     paths = [
         path
         for path in root.glob("record-files/*/*/*/records-*.zip")
         if _NAME.fullmatch(path.name)
     ]
-    if not paths:
-        return None
-    return read_backup(max(paths, key=lambda path: path.name), encryption)
+    damaged: list[str] = []
+    for path in sorted(paths, key=lambda path: path.name, reverse=True):
+        try:
+            return read_backup(path, encryption), damaged
+        except (RecordFilesError, ArchiveStorageError, OSError):
+            damaged.append(path.name)
+    return None, damaged
 
 
 def make(
@@ -294,14 +303,13 @@ def make(
     """Read, pack, encrypt, store whole or not at all, and read it back."""
     found = read_records(folders, optional, sleep)
     expected: list[str] = []
-    try:
-        old = last_backup(root, encryption)
-    except (RecordFilesError, ArchiveStorageError, OSError):
-        found.warnings.append("the last record file could not be opened to compare")
-    else:
-        if old is not None and not accept_missing:
-            expected = old.manifest["expected"]
-            found.warnings += compare_with_last(found, old)
+    old, damaged = last_backup(root, encryption)
+    found.warnings += [f"{name}: this record file cannot be opened" for name in damaged]
+    if damaged and old is None:
+        found.warnings.append("no older record file opens: nothing to compare with")
+    if old is not None and not accept_missing:
+        expected = old.manifest["expected"]
+        found.warnings += compare_with_last(found, old)
     data = pack(found, expected, now)
     key = key_of(f"records-{now.astimezone(UTC):%Y%m%dT%H%M%SZ}.zip")
     store = EncryptedObjectStore(LocalFilesystemObjectStore(root), encryption)

@@ -216,7 +216,9 @@ the one-time marks are found by the program.
 | 2 | Nothing was made | `status=FAILED exit=2` |
 
 - **Warnings:** a record's folder is not there (the notes and the marks may be absent
-  until they first exist), a file saved before is gone, a `.jsonl` log lost older lines,
+  until they first exist), the folder of a paper record or of the Fear & Greed record is
+  empty, a file saved before is gone, a `.jsonl` log lost older lines, an earlier record
+  file cannot be opened (the newest one that opens is then used to compare),
   a file could not be read or was still being written after five tries, or a link or a
   file that may hold a secret was left out.
 - **A missing file is named every night.** If it is meant to be gone, run `make` once by
