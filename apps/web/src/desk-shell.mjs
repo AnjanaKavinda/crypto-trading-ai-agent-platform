@@ -51,6 +51,10 @@ async function mountTab(id, desk, initialTab, search) {
       // #672: scoreboard, settled outcomes and decisions vs signals (read only).
       bootstrapLearning({ document, symbols: () => desk.symbolsResponse() }),
     ]);
+  } else if (id === "paper-record") {
+    // #516: reads by itself once a minute while this tab is open and visible.
+    const { mountPaperRecord } = await import("./paper-record.mjs");
+    await mountPaperRecord({ document }).first;
   }
 }
 

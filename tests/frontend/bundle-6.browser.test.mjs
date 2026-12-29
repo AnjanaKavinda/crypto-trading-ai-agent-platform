@@ -244,7 +244,7 @@ const researchApi = ({ verdicts = true, signals = true } = {}) => (url, json) =>
 test("R4 + R1: 'Research results' in the main nav; study verdicts newest first, FAIL/INCONCLUSIVE plain, filters, copyable sha", async () => {
   const { page, requests } = await openDesk({ hash: "#research-results", research: researchApi() });
   try {
-    assert.deepEqual(await page.locator("#desk-tabs [role=tab]").allTextContents(), ["Today", "Charts", "Strategy lab", "Research results", "My results"]);
+    assert.deepEqual(await page.locator("#desk-tabs [role=tab]").allTextContents(), ["Today", "Charts", "Strategy lab", "Research results", "My results", "Paper record"]);
     assert.equal(await page.locator("#tab-research-results").getAttribute("aria-selected"), "true");
     const rows = page.locator("#research-verdicts tbody tr");
     await rows.first().waitFor();
