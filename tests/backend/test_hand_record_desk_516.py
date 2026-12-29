@@ -487,6 +487,23 @@ def test_a_candle_that_is_not_in_is_waited_for_and_said(raw, stack) -> None:
     assert asyncio.run(checker.step()) is True and calls == [later]
 
 
+def test_candles_still_being_fetched_after_a_start_are_said(stack) -> None:
+    root, copies = stack
+    path = copies / "um-futures" / "BTCUSDT_klines_15m.csv"
+    held = path.read_bytes()
+    path.unlink()
+    checker = service.HandSignalChecker(root, copies, clock=lambda: NOW)
+    assert asyncio.run(checker.step()) is False
+    said = checker.answer(NOW)
+    assert said["status"] == "NOT_CHECKED" and said["signals"] is None
+    assert said["reason"].startswith("BTCUSDT: the 15m candles are not there yet.")
+    path.write_text("damaged", encoding="utf-8")  # there, but not readable
+    assert asyncio.run(checker.step()) is False
+    assert checker.problem == "BTCUSDT: no 15m candles can be read."
+    path.write_bytes(held)  # no waiting for the next hour
+    assert asyncio.run(checker.step()) is True
+
+
 @pytest.mark.parametrize("case", ["fails", "hangs", "breaks"])
 def test_a_failed_or_slow_check_keeps_the_last_one_and_blocks_nothing(
     stack, case: str

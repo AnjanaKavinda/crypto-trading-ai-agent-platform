@@ -64,6 +64,12 @@ def newest_missing(root: Path, refreshed: Path, wanted: int) -> str | None:
             path = futures_api._path(folder, coin, "klines", interval)
             try:
                 last = futures_api.last_time(path)
+            except FileNotFoundError:
+                # A new container starts without the chart refresh's own copies.
+                return (
+                    f"{coin}: the {interval} candles are not there yet. After a start "
+                    "of the API they are fetched again, which can take some minutes."
+                )
             except futures_problems():
                 return f"{coin}: no {interval} candles can be read."
             if last + step < wanted - wanted % step:
