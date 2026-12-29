@@ -247,6 +247,25 @@ Run the dependency-free frontend checks from this directory:
 npm test
 ```
 
+## Paper record (#516)
+
+The Paper record tab shows `hand-paper-record-v1` as the owner approved it
+(`owner-answer:paper-record-screen-design`): the state of the record, the signals
+that need the owner's mark, the group result, the three rules, open and finished
+trades, and the lines for information only. The label "Lead — followed on paper,
+nothing passed" is always on screen. The screen never makes a judgement.
+
+- **Reads:** `GET /api/research/hand-paper-record/desk`, once a minute while the tab
+  is open and visible, never two at once. No value is shown as "No value", never as 0.
+- **Hidden until marked:** the last price and result of every open trade without a
+  note. They are not put in the page at all.
+- **One write:** `POST /api/research/hand-paper-record/marks`, only from "Save my
+  note". A note is final, never an order, and never changes the record. After a 504 or
+  no answer the screen reads the desk again (up to about 3 minutes) before it says
+  whether the note was saved.
+- **Code:** `src/paper-record-state.mjs` (words and figures, no DOM) and
+  `src/paper-record.mjs` (page, reading, saving).
+
 ## Local refresh diagnostics
 
 An explicit refresh gets a UUID correlation ID in the browser. The local Nginx

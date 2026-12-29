@@ -1612,3 +1612,92 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .chart-overlay .event-marker-binance .event-tick { stroke: #60a5fa; }
 .chart-container .chart-overlay .label-yielded { opacity: 0; pointer-events: auto; }
 .chart-container .chart-overlay .label-yielded:hover { opacity: 1; }
+
+/* #516 Paper record (owner-answer:paper-record-screen-design): its own tab, all rules under #paper-record. Shown in Spot and in Futures mode. */
+body[data-tab="paper-record"] { background: #070b12; }
+body[data-market="futures"] #panel-paper-record > #paper-record { display: flex !important; }
+#panel-paper-record { grid-template-columns: minmax(0, 1fr); }
+#paper-record { width: 100%; max-width: 1400px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; color: #e2e8f0; font-size: 14px; line-height: 1.5; }
+#paper-record .pr-place { min-width: 0; }
+#paper-record .pr-place[hidden] { display: none; }
+#paper-record h2 { margin: 0; font-size: 22px; color: #f8fafc; }
+#paper-record h3 { margin: 0; font-size: 16px; color: #f8fafc; }
+#paper-record a { color: #22d3ee; }
+#paper-record .pr-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#paper-record .pr-label { display: inline-flex; align-items: center; min-height: 26px; padding: 3px 10px; border: 1px solid #78500c; border-radius: 13px; background: #1a1305; color: #fbbf24; font-size: 12px; font-weight: 600; }
+#paper-record .pr-intro { margin-top: 16px; max-width: 900px; color: #94a3b8; }
+#paper-record .pr-panel { min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: #0b1220; border: 1px solid #1e293b; border-radius: 10px; }
+#paper-record .pr-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+#paper-record .pr-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+#paper-record .pr-note { font-size: 13px; line-height: 1.5; color: #94a3b8; overflow-wrap: anywhere; }
+#paper-record .pr-text { color: #cbd5e1; line-height: 1.55; overflow-wrap: anywhere; }
+#paper-record .pr-text b { color: #f8fafc; }
+#paper-record .pr-empty { margin: 0; color: #cbd5e1; }
+#paper-record .pr-quiet { color: #94a3b8; }
+#paper-record .pr-amber { color: #fbbf24; font-size: 13px; line-height: 1.5; }
+#paper-record .pr-mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+#paper-record .pr-up { color: #4ade80; font-weight: 700; }
+#paper-record .pr-down { color: #f87171; font-weight: 700; }
+#paper-record .pr-flat { color: #f8fafc; font-weight: 700; }
+#paper-record .pr-panel.pr-info { border-color: #1e3a8a; }
+#paper-record .pr-panel.pr-warn { border-color: #78500c; }
+#paper-record .pr-panel.pr-stop { border-color: #7f1d1d; }
+#paper-record .pr-panel.pr-plain { border-color: #334155; }
+#paper-record .pr-top-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 28px; color: #cbd5e1; }
+#paper-record .pr-top-line strong { font-size: 19px; color: #f8fafc; }
+#paper-record .pr-bar { position: relative; height: 8px; border-radius: 4px; background: #1e293b; }
+#paper-record .pr-bar-done { min-width: 8px; height: 8px; border-radius: 4px; background: #3b82f6; }
+#paper-record .pr-bar-mark { position: absolute; top: -3px; width: 2px; height: 14px; background: #94a3b8; }
+#paper-record .pr-bar-text { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 9px; font-size: 13px; line-height: 1.45; color: #cbd5e1; }
+#paper-record .pr-bar-text > :nth-child(2) { text-align: center; }
+#paper-record .pr-bar-text > :nth-child(3) { text-align: right; }
+#paper-record .pr-message { gap: 8px; color: #cbd5e1; }
+#paper-record .pr-message strong { font-size: 17px; color: #f8fafc; }
+#paper-record .pr-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); gap: 16px; }
+#paper-record .pr-card { background: #0d1626; border-color: #2b4a7d; }
+#paper-record .pr-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#paper-record .pr-card-top strong { font-size: 17px; color: #f8fafc; }
+#paper-record .pr-card-rule { flex: 1 1 auto; font-size: 13px; color: #cbd5e1; }
+#paper-record .pr-tag { display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11.5px; font-weight: 600; background: #1e293b; color: #cbd5e1; }
+#paper-record .pr-buy { background: #22c55e; color: #04130a; }
+#paper-record .pr-sell { background: #ef4444; color: #140303; }
+#paper-record .pr-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 10px; font-size: 12.5px; color: #94a3b8; }
+#paper-record .pr-figures b { font-size: 14px; color: #f8fafc; overflow-wrap: anywhere; }
+#paper-record .pr-questions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 14px; }
+#paper-record .pr-question { display: flex; flex-direction: column; gap: 6px; }
+#paper-record .pr-question b { color: #f8fafc; }
+#paper-record .pr-question .pr-note { font-size: 12.5px; }
+#paper-record .pr-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+#paper-record .pr-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 12px; border: 1px solid #334155; border-radius: 6px; background: #0f172a; color: #e2e8f0; font-size: 13px; font-weight: 600; }
+#paper-record .pr-btn:disabled { opacity: .5; }
+#paper-record .pr-btn.pr-on { background: #2563eb; border-color: #3b82f6; color: #fff; }
+#paper-record .pr-btn.pr-on:disabled { opacity: 1; }
+#paper-record .pr-save { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+#paper-record .pr-save .pr-note { flex: 1 1 220px; }
+#paper-record .pr-group { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 20px 28px; align-items: center; }
+#paper-record .pr-group .pr-stack { gap: 18px; }
+#paper-record .pr-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 16px; }
+#paper-record .pr-fact { display: flex; flex-direction: column; gap: 3px; }
+#paper-record .pr-fact .pr-note { font-size: 12.5px; }
+#paper-record .pr-fact-name { font-size: 12.5px; font-weight: 600; color: #94a3b8; }
+#paper-record .pr-fact-value { font-size: 17px; font-weight: 700; color: #f8fafc; }
+#paper-record .pr-fact:first-child > .pr-fact-value { font-size: 22px; }
+#paper-record .pr-big { font-size: 32px; line-height: 1.25; }
+#paper-record .pr-chart-title { margin-bottom: 6px; font-size: 13px; font-weight: 600; color: #cbd5e1; }
+#paper-record svg { display: block; width: 100%; height: auto; }
+#paper-record .pr-tip { opacity: 0; }
+#paper-record .pr-point:hover .pr-tip { opacity: 1; }
+#paper-record summary { font-size: 14px; }
+#paper-record .pr-details-days { margin-top: 8px; }
+#paper-record .pr-details-days summary { font-size: 13px; }
+#paper-record details > .pr-scroll { margin-top: 10px; }
+#paper-record .pr-scroll { overflow-x: auto; border: 1px solid #1e293b; border-radius: 8px; }
+#paper-record table { width: 100%; border-collapse: separate; border-spacing: 0; }
+#paper-record th, #paper-record td { padding: 9px 10px; border: 0; border-bottom: 1px solid #1e293b; background: transparent; text-align: left; vertical-align: top; white-space: normal; font-size: 13px; font-weight: 400; line-height: 1.45; color: #cbd5e1; }
+#paper-record thead th { vertical-align: bottom; font-size: 12px; font-weight: 600; color: #94a3b8; }
+#paper-record tbody th { font-weight: 600; color: #f8fafc; }
+#paper-record tbody tr:last-child > * { border-bottom: 0; }
+#paper-record .pr-sub { display: block; font-size: 12px; font-weight: 400; color: #94a3b8; }
+#paper-record .pr-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; align-items: start; }
+#paper-record .pr-left-out { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid #334155; border-radius: 8px; }
+#paper-record .pr-judged { display: flex; flex-direction: column; gap: 8px; max-width: 980px; line-height: 1.55; color: #cbd5e1; }

@@ -27,7 +27,7 @@ const memoryStorage = () => {
 };
 
 test("UR1: one page with the four approved tabs; old pages redirect to their tab", async () => {
-  assert.deepEqual(DESK_TABS.map((tab) => tab.label), ["Today", "Charts", "Strategy lab", "Research results", "My results"]);
+  assert.deepEqual(DESK_TABS.map((tab) => tab.label), ["Today", "Charts", "Strategy lab", "Research results", "My results", "Paper record"]);
   const html = await readFile(new URL("../../apps/web/index.html", import.meta.url), "utf8");
   for (const tab of DESK_TABS) {
     assert.match(html, new RegExp(`id="tab-${tab.id}"[^>]*role|role="tab" id="tab-${tab.id}"`));
@@ -59,10 +59,10 @@ test("hash routing accepts only known tabs and keyboard navigation wraps", () =>
   assert.equal(tabFromHash("#charts"), "charts");
   assert.equal(tabFromHash("#javascript:alert(1)"), "today");
   assert.equal(tabFromHash(""), "today");
-  assert.equal(adjacentTab("today", "ArrowLeft"), "my-results");
-  assert.equal(adjacentTab("my-results", "ArrowRight"), "today");
+  assert.equal(adjacentTab("today", "ArrowLeft"), "paper-record");
+  assert.equal(adjacentTab("paper-record", "ArrowRight"), "today");
   assert.equal(adjacentTab("charts", "Home"), "today");
-  assert.equal(adjacentTab("charts", "End"), "my-results");
+  assert.equal(adjacentTab("charts", "End"), "paper-record");
 });
 
 test("UR3: selected coin and timeframe persist; a valid deep link wins; junk is ignored", () => {

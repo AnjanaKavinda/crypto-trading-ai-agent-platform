@@ -7,6 +7,8 @@ export const DESK_TABS = Object.freeze([
   // #631 R4: research evidence (study verdicts, forward tracking, research signals).
   Object.freeze({ id: "research-results", label: "Research results" }),
   Object.freeze({ id: "my-results", label: "My results" }),
+  // #516: the paper record hand-paper-record-v1 and the owner's notes on its signals.
+  Object.freeze({ id: "paper-record", label: "Paper record" }),
 ]);
 
 export const DEFAULT_TAB = "today";
