@@ -272,6 +272,7 @@ def run_daily_check(
     vt_margin_tiers: Path | None = None,
     hand_record_data: Path | None = None,
     backup: Callable[[], CheckResult] | None = None,
+    record_files: Callable[[], CheckResult] | None = None,
 ) -> list[CheckResult]:
     transport = _waits_its_turn(transport, sleep)
     base = base_url.rstrip("/")
@@ -374,6 +375,8 @@ def run_daily_check(
     if backup is not None:
         # #516: is the nightly database backup there, recent and not too big?
         results.append(backup())
+    if record_files is not None:
+        results.append(record_files())  # its own line, folder and log
     results.extend(signal_engine_checks(base, origin, transport))
     results.append(signal_outcome_check(base, origin, transport))
     return results
@@ -1024,7 +1027,8 @@ def write_report(
 BACKUP_MAX_AGE = timedelta(hours=24)
 # The backup program refuses a file above 1 GiB; warn well before that.
 BACKUP_WARN_BYTES = 800 * 10**6
-_BACKUP_NAME = re.compile(r"daily-(\d{8}T\d{6})Z\.zip")
+RECORDS_WARN_BYTES = 100 * 10**6
+_BACKUP_STAMP = r"-(\d{8}T\d{6})Z\.zip"
 _BACKUP_FIELD = re.compile(r"(?<!\S)(status|exit|drive)=([\w-]+)", re.IGNORECASE)
 
 
@@ -1038,7 +1042,8 @@ def _backup_log(log: Path) -> tuple[str | None, str | None]:
 
     One line per attempt, ``status=OK exit=0`` when good. Other fields are not
     read, and SKIP lines are no attempt. ``drive=`` counts only from the last
-    good backup on, so an older copy never stands in for a missing one."""
+    good backup on, so an older copy never stands in for a missing one.
+    ``status=WARNING`` is a record file that was made, but needs a look."""
     raw = log.read_bytes()
     # Windows PowerShell can mix UTF-16 and UTF-8 lines in one file. The fields are
     # ASCII, so without zero bytes and byte-order marks all of it reads as UTF-8.
@@ -1052,9 +1057,11 @@ def _backup_log(log: Path) -> tuple[str | None, str | None]:
         if not status.startswith("SKIP"):
             code = fields.get("exit", "0")
             attempt = None
-            if status == "OK" and code == "0":
+            if status == "WARNING" or (status == "OK" and code == "0"):
                 drive = None
-            else:
+            if status == "WARNING":
+                attempt = "the last attempt made a file with warnings: see its output"
+            elif status != "OK" or code != "0":
                 if not re.fullmatch(r"-?\d{1,10}", code):
                     code = "unknown"
                 attempt = (
@@ -1078,6 +1085,52 @@ def backup_check(folder: Path | None, log: Path | None, now: datetime) -> CheckR
         return CheckResult(
             name, False, "not checked: --backup-dir and --backup-log go together"
         )
+    return _backup_line(
+        name,
+        folder,
+        "daily/*/*/*/",
+        "daily",
+        log,
+        now,
+        BACKUP_WARN_BYTES,
+        "above 1 GiB none is made",
+    )
+
+
+def record_files_check(
+    folder: Path | None, log: Path | None, now: datetime
+) -> CheckResult:
+    """The same line for the nightly file of the small records, which has a folder
+    and a log of its own: neither backup can stand in for, or blame, the other."""
+    name = "record files backup"
+    if log is None:
+        return CheckResult(name, True, "NOT CHECKED: --records-log is not set")
+    if folder is None:
+        return CheckResult(
+            name, False, "not checked: --records-log needs --backup-dir too"
+        )
+    return _backup_line(
+        name,
+        folder,
+        "record-files/*/*/*/",
+        "records",
+        log,
+        now,
+        RECORDS_WARN_BYTES,
+        "far more than the records need",
+    )
+
+
+def _backup_line(
+    name: str,
+    folder: Path,
+    days: str,
+    prefix: str,
+    log: Path,
+    now: datetime,
+    warn_bytes: int,
+    why: str,
+) -> CheckResult:
     problems: list[str] = []
     parts: list[str] = []
     try:
@@ -1086,8 +1139,8 @@ def backup_check(folder: Path | None, log: Path | None, now: datetime) -> CheckR
         else:
             found = [
                 (match[1], path)
-                for path in folder.glob("daily/*/*/*/daily-*.zip")
-                if (match := _BACKUP_NAME.fullmatch(path.name))
+                for path in folder.glob(f"{days}{prefix}-*.zip")
+                if (match := re.fullmatch(prefix + _BACKUP_STAMP, path.name))
             ]
             if not found:
                 problems.append("no backup file found")
@@ -1106,10 +1159,9 @@ def backup_check(folder: Path | None, log: Path | None, now: datetime) -> CheckR
                     problems.append("the last backup is dated in the future")
                 if size == 0:
                     problems.append("the last backup is empty")
-                if size > BACKUP_WARN_BYTES:
+                if size > warn_bytes:
                     problems.append(
-                        f"the last backup is above {BACKUP_WARN_BYTES // 10**6} MB "
-                        "(above 1 GiB none is made)"
+                        f"the last backup is above {warn_bytes // 10**6} MB ({why})"
                     )
     except (OSError, ValueError) as exc:
         # An OSError's own text names the folder.

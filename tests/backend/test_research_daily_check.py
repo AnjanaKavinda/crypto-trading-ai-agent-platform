@@ -321,6 +321,8 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
     # The backup line is always there, and says so when nothing was looked at.
     unset = passed.pop("backup")()
     assert unset.ready and unset.detail.startswith("NOT CHECKED")
+    unset = passed.pop("record_files")()
+    assert unset.ready and unset.detail.startswith("NOT CHECKED")
     assert passed == {
         "xau_data": Path("research-data/xau-forward"),
         "xau_margin_tiers": Path("docs/research/data/xau-margin-tiers.json"),
@@ -637,3 +639,37 @@ def test_missing_backup_folder_log_or_option_is_a_problem(tmp_path: Path):
     assert str(tmp_path) not in result.detail
     assert not daily_check.backup_check(tmp_path, None, BACKUP_NOW).ready
     assert not daily_check.backup_check(None, log, BACKUP_NOW).ready
+
+
+def test_the_two_backups_never_speak_for_each_other(tmp_path: Path):
+    root, database, records = (tmp_path / n for n in ("root", "a.log", "b.log"))
+    _synthetic_backup(root, "20261227T173000")
+    database.write_text(GOOD_LOG)
+    records.write_text("status=FAILED exit=2")
+
+    def lines():
+        return (
+            daily_check.backup_check(root, database, BACKUP_NOW),
+            daily_check.record_files_check(root, records, BACKUP_NOW),
+        )
+
+    one, two = lines()
+    assert one.name == "database backup" and one.ready
+    assert two.name == "record files backup" and not two.ready
+    assert "no backup file found" in two.detail and "last attempt failed" in two.detail
+    # And the other way round.
+    day = root / "record-files" / "2026" / "12" / "27"
+    day.mkdir(parents=True)
+    (day / "records-20261227T173500Z.zip").write_bytes(b"synthetic")
+    (root / "daily" / "2026" / "12" / "27" / "daily-20261227T173000Z.zip").unlink()
+    database.write_text("status=FAILED exit=1")
+    records.write_text(GOOD_LOG + " drive=OK")
+    one, two = lines()
+    assert not one.ready and "no backup file found" in one.detail
+    assert two.ready and two.detail.endswith("Google Drive copy OK")
+    # A file made with warnings is named, and its Drive copy still counts.
+    records.write_text(GOOD_LOG + " drive=OK\nstatus=WARNING exit=3 drive=FAILED")
+    two = lines()[1]
+    assert "made a file with warnings" in two.detail
+    assert "Google Drive copy failed" in two.detail
+    assert not daily_check.record_files_check(None, records, BACKUP_NOW).ready

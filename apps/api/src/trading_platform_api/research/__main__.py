@@ -410,6 +410,13 @@ def _parser() -> argparse.ArgumentParser:
         help="Log of the nightly backup, one line per attempt with status= and exit=.",
     )
     check.add_argument(
+        "--records-log",
+        default=None,
+        type=Path,
+        help="The own log of the nightly record files backup (record-files/ in "
+        "--backup-dir), in the same form.",
+    )
+    check.add_argument(
         "--recorder-dest",
         default=None,
         type=Path,
@@ -1131,6 +1138,9 @@ def main(argv: list[str] | None = None) -> int:
             ),
             backup=lambda: daily_check.backup_check(
                 args.backup_dir, args.backup_log, datetime.now(UTC)
+            ),
+            record_files=lambda: daily_check.record_files_check(
+                args.backup_dir, args.records_log, datetime.now(UTC)
             ),
         )
         path = daily_check.write_report(
