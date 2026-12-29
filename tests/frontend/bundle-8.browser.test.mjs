@@ -205,7 +205,8 @@ test("K3: by default the price axis fits the visible trades and book with a marg
     await page.keyboard.down("Control");
     await page.mouse.wheel(0, 400);
     await page.keyboard.up("Control");
-    await until(page, (selector) => document.querySelector(selector).dataset.auto === "false", BM);
+    // Auto changes at once, the price range only when the panel is drawn again: wait for the range.
+    await until(page, ([selector, span]) => document.querySelector(selector).dataset.auto === "false" && Number(document.querySelector(selector).dataset.priceSpan) > span + 1e-6, [BM, first.top - first.bottom]);
     assert.equal(await page.locator('[data-control="bookmap-auto"]').getAttribute("aria-pressed"), "false");
     assert.ok((await fit()).top - (await fit()).bottom > first.top - first.bottom, "Ctrl+wheel widened the price range");
     await page.locator('[data-control="bookmap-reset"]').click();
@@ -232,7 +233,11 @@ test("Bubbles (SYNTHETIC trades): area follows volume at every slider setting, M
     await page.locator('[data-control="bookmap-pan-left"]').click();
     if (!(await page.locator('[data-control="bookmap-bubble-min"]').isVisible())) await page.locator('[data-control="bookmap-display"]').click();
     const settled = () => until(page, (selector) => { const d = document.querySelector(selector).dataset; return Math.abs(Number(d.bubbleReference) - 40) < 0.5; }, BM);
+    // Count once the pan is drawn. The reference is 40 before the choice too, so only a lower count shows that the panel was drawn again.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const all = Number(await data(page, "bubbles"));
     await page.locator('[data-control="bookmap-bubble-min"]').selectOption("1000"); // the four large prints are 1,000 USDT and more
+    await until(page, ([selector, count]) => Number(document.querySelector(selector).dataset.bubbles) < count, [BM, all]);
     await settled();
     const hidden = Number(await data(page, "bubbles"));
     assert.ok(hidden >= 2 && hidden <= 4, `only the large prints show: ${hidden}`);

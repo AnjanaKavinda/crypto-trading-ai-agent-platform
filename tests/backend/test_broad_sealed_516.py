@@ -507,7 +507,7 @@ def held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     # The ledger as it stood before the two reads: the shipped one holds their rows
     # (issuecomment-8139854538), and a recorded read refuses another.
     rows, _ = trial_ledger.load()
-    before = [row for row in rows if row.study_id != bf.STUDY]
+    before = rows[: [row.study_id for row in rows].index(bf.STUDY)]
     path = tmp_path / "ledger-before-the-reads.jsonl"
     path.write_text(trial_ledger.render(before), encoding="ascii")
     shipped_load = trial_ledger.load

@@ -176,13 +176,13 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_sixty_seven_versions() -> None:
+def test_shipped_ledger_counts_sixty_eight_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 70 and t.trial_count(rows) == 67
+    assert len(rows) == 71 and t.trial_count(rows) == 68
     assert (
         digest
         == (
-            "4994e16b481475ba11e7f79f6fbf8f980a31bdf7b57fcece0422562c36dd399f"  # pragma: allowlist secret
+            "7ca631d423295fe39c10f8707ad47610da227881c4992c1afad140801c3a340a"  # pragma: allowlist secret
         )
     )
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
@@ -378,7 +378,7 @@ def test_shipped_ledger_counts_sixty_seven_versions() -> None:
     assert t.trial_count(rows[:68]) == 65
     # claude-note:broad-sealed-results on #516 (issuecomment-8139854538): the two
     # sealed reads of broad-signal-study-v1, each read once, NOT_SHOWN. N 65 -> 67.
-    reads = rows[68:]
+    reads = rows[68:70]
     assert [(r.seq, r.candidate, r.verdict) for r in reads] == [
         (69, "m6-4h-buys", "NOT_SHOWN"),
         (70, "book-l-4h", "NOT_SHOWN"),
@@ -398,14 +398,33 @@ def test_shipped_ledger_counts_sixty_seven_versions() -> None:
         ]
     )
     assert (
-        t.line_sha256(rows[-1].line())
+        t.line_sha256(rows[69].line())
         == (
             "0bac26022a2cc633ac5a3bd4b4ac6dff60b5422e28d02f81c211159979d79d5e"  # pragma: allowlist secret
         )
     )
-    assert t.require(t.LEDGER_PATH, 67)["ledger_n"] == 67
-    with pytest.raises(t.LedgerError, match="expects at least 68"):
-        t.require(t.LEDGER_PATH, 68)
+    assert t.trial_count(rows[:70]) == 67
+    # claude-note:hand-paper-record-v1-freeze on #516 (issuecomment-8148354851): the
+    # paper record of all-weather-plan-v2, counted when it starts ("68 when the
+    # record starts"). It holds no result and no verdict. N 67 -> 68.
+    paper = rows[70]
+    assert (paper.seq, paper.study_id, paper.candidate, paper.run_date) == (
+        71,
+        "hand-paper-record-v1",
+        "group",
+        "2026-12-29",
+    )
+    assert paper.counts_toward_n
+    assert (paper.verdict, paper.report_sha256) == (None, None)
+    assert (
+        t.line_sha256(paper.line())
+        == (
+            "c29a3171b4d1368b81bb939b0e434a5053b0a84ca162747f0969cb381cd21adb"  # pragma: allowlist secret
+        )
+    )
+    assert t.require(t.LEDGER_PATH, 68)["ledger_n"] == 68
+    with pytest.raises(t.LedgerError, match="expects at least 69"):
+        t.require(t.LEDGER_PATH, 69)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -416,7 +435,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 67  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 68  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]

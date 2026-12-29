@@ -46,6 +46,7 @@ from trading_platform_api.research import (
     hand_paper_record,
     l2_pilot0,
     l2_pilot1,
+    l2_read,
     l2_trade_check,
     orderflow0,
     orderflow0_diagnostics,
@@ -396,6 +397,19 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     check.add_argument(
+        "--backup-dir",
+        default=None,
+        type=Path,
+        help="Backup root of the nightly database backup (daily/YYYY/MM/DD/ inside); "
+        "only names and sizes are read. Needs --backup-log.",
+    )
+    check.add_argument(
+        "--backup-log",
+        default=None,
+        type=Path,
+        help="Log of the nightly backup, one line per attempt with status= and exit=.",
+    )
+    check.add_argument(
         "--recorder-dest",
         default=None,
         type=Path,
@@ -666,6 +680,7 @@ def _parser() -> argparse.ArgumentParser:
     execution_costs.add_command(commands)
     l2_pilot0.add_command(commands)
     l2_pilot1.add_command(commands)
+    l2_read.add_command(commands)
     l2_trade_check.add_command(commands)
     broad_files.add_command(commands)
     broad_study.add_command(commands)
@@ -1008,6 +1023,8 @@ def main(argv: list[str] | None = None) -> int:
         return l2_pilot0.run_command(args)
     if args.command == "l2-pilot-stage1":
         return l2_pilot1.run_command(args)
+    if args.command == "l2-pilot-read":
+        return l2_read.run_command(args)
     if args.command == "l2-pilot-trade-check":
         return l2_trade_check.run_command(args)
     if args.command == "broad-files":
@@ -1111,6 +1128,9 @@ def main(argv: list[str] | None = None) -> int:
                 else lambda: daily_check.recorder_archive_check(
                     raw_archive, SshTransport(pull_config)
                 )
+            ),
+            backup=lambda: daily_check.backup_check(
+                args.backup_dir, args.backup_log, datetime.now(UTC)
             ),
         )
         path = daily_check.write_report(
