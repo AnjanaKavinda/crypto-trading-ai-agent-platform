@@ -1,0 +1,282 @@
+"""The owner's own notes on the paper record's signals (#516,
+``owner-answer:paper-record-screen-notes-and-about-figures``).
+
+Two files in one folder of their own, apart from the record, only ever added to:
+
+- ``marks.jsonl``: one line a note (did he see the signal in time, would he take it),
+  with the server's time and what the screen showed then. One note a signal, fixed.
+- ``checks.jsonl``: what each good signal check showed, so that a later difference from
+  the record can be looked up: every new or changed signal, and those no longer shown.
+
+A note never changes the record and is not an order. A note counts only when it was
+saved before its trade ended. A stop's time is the start of the 15m candle that reached
+it, so a note saved inside that candle does not count either.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from trading_platform_api.research import hand_paper_record as rec
+from trading_platform_api.research.report import StudyError
+
+FOLDER_ENV = "TRADING_PLATFORM_HAND_PAPER_MARKS_DIR"
+MARKS, CHECKS = "marks.jsonl", "checks.jsonl"
+FIGURES = ("entry_price", "stop_price", "size_usdt", "risk_usdt", "about")
+RESULT = "result_after_costs_1_5x_usdt"
+_LOCK = threading.Lock()  # one writer at a time
+
+
+class MarksUnreadable(Exception):
+    """The file does not read back cleanly. It is never added to or guessed at."""
+
+
+class AlreadyMarked(Exception):
+    def __init__(self, mark: dict[str, Any]) -> None:
+        super().__init__("already marked")
+        self.mark = mark
+
+
+def folder() -> Path | None:
+    raw = os.environ.get(FOLDER_ENV, "").strip()
+    return Path(raw) if raw else None
+
+
+# ---- the files ---------------------------------------------------------------------------
+
+
+def _checked(line: Any) -> dict[str, Any]:
+    if not isinstance(line, dict) or not isinstance(line["signal_id"], str):
+        raise ValueError("no signal")
+    if not all(isinstance(line[name], bool) for name in ("seen_in_time", "would_take")):
+        raise ValueError("no answer")
+    rec._parse(line["marked_at"])
+    _signal_at(line)
+    if not isinstance(line["state"], str):
+        raise ValueError("no state")
+    return line
+
+
+def _signal_at(mark: Mapping[str, Any]) -> int:
+    return rec._parse(mark["signal_id"].split(":", 3)[3])
+
+
+def read_marks(place: Path) -> dict[str, dict[str, Any]]:
+    """Every note by its signal. A missing file: none yet."""
+    path = place / MARKS
+    try:
+        data = path.read_bytes() if path.exists() else b""
+        if data and not data.endswith(b"\n"):
+            raise ValueError("the last line is not whole")
+        lines = [_checked(json.loads(one)) for one in data.decode("utf-8").splitlines()]
+    except (OSError, ValueError, LookupError, TypeError, StudyError) as exc:
+        raise MarksUnreadable(type(exc).__name__) from exc
+    found = {line["signal_id"]: line for line in lines}
+    if len(found) != len(lines):
+        raise MarksUnreadable("two notes on one signal")
+    return found
+
+
+def _append(path: Path, line: Mapping[str, Any]) -> None:
+    """One whole line, or none. The folder has to be there: without its mount the line
+    would be lost with the container."""
+    data = (json.dumps(line, sort_keys=True) + "\n").encode("utf-8")
+    with path.open("ab") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        try:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except OSError:
+            handle.truncate(size)
+            raise
+
+
+def save(place: Path, mark: dict[str, Any]) -> None:
+    with _LOCK:
+        held = read_marks(place).get(mark["signal_id"])
+        if held is not None:
+            raise AlreadyMarked(held)
+        _append(place / MARKS, mark)
+
+
+def keep_check(place: Path, line: Mapping[str, Any]) -> None:
+    with _LOCK:
+        _append(place / CHECKS, line)
+
+
+def shown_line(
+    before: Mapping[str, Any], found: Mapping[str, Any], checked_at: str
+) -> dict[str, Any]:
+    """What this check showed that the one ``before`` (by signal) did not."""
+    now = {one["signal_id"]: one for one in found.get("signals") or []}
+    return {
+        "checked_at": checked_at,
+        "candles_to": found.get("candles_to"),
+        "signals_shown": len(now),
+        "new_or_changed": [one for name, one in now.items() if before.get(name) != one],
+        "no_longer_shown": sorted(before.keys() - now.keys()),
+    }
+
+
+# ---- may this signal be marked now? ------------------------------------------------------
+
+REFUSED = {
+    "RECORD_ENDED": "The paper record has ended. No new notes.",
+    "TRADE_ENDED": "Not saved. This trade has already finished.",
+    "SIGNAL_NOT_TAKEN": "Not saved. The record did not take this signal.",
+    "UNKNOWN_SIGNAL": "Not saved. The record has no such signal.",
+}
+
+
+def find(found: Mapping[str, Any], name: str) -> tuple[str | None, dict[str, Any]]:
+    """Why a note is refused after the check ``found`` (or None), and the signal."""
+    if found["ended"]:
+        return "RECORD_ENDED", {}
+    for one in found["signals"]:
+        if one["signal_id"] == name:
+            refused = {"ENDED": "TRADE_ENDED", "NOT_TAKEN": "SIGNAL_NOT_TAKEN"}
+            return refused.get(one["state"]), one
+    for one in found["trades"]:  # from before the record's last day end
+        if one["signal_id"] == name:
+            still = name in found["open"]
+            return None if still else "TRADE_ENDED", one | {"state": "ENTERED"}
+    return "UNKNOWN_SIGNAL", {}
+
+
+def mark_line(
+    one: Mapping[str, Any],
+    *,
+    seen_in_time: bool,
+    would_take: bool,
+    marked_at: str,
+    candles_to: str,
+) -> dict[str, Any]:
+    return {
+        "signal_id": one["signal_id"],
+        "seen_in_time": seen_in_time,
+        "would_take": would_take,
+        "marked_at": marked_at,
+        "candles_to": candles_to,
+        "state": one["state"],
+        "shown": {name: one.get(name) for name in FIGURES},
+    }
+
+
+# ---- the notes beside the trades ---------------------------------------------------------
+
+
+def shown(
+    mark: Mapping[str, Any] | None,
+    exit_at: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any] | None:
+    """A note as the screen gets it. ``counts``: saved before its trade ended."""
+    if mark is None:
+        return None
+    if exit_at is not None and rec._parse(exit_at) <= rec._parse(mark["marked_at"]):
+        reason = "ended_before_saved"
+    answers = {n: mark[n] for n in ("seen_in_time", "would_take", "marked_at")}
+    return answers | {"counts": reason is None, "reason": reason}
+
+
+def _group(mark: Mapping[str, Any] | None) -> str:
+    if mark is None or not mark["counts"]:
+        return "no_mark"
+    if not mark["seen_in_time"]:
+        return "missed"
+    return "seen_would_take" if mark["would_take"] else "seen_would_not_take"
+
+
+def summary(finished: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The finished trades by the owner's note, as sums of the results shown."""
+    groups: dict[str, list[Decimal]] = {
+        name: []
+        for name in ("seen_would_take", "seen_would_not_take", "missed", "no_mark")
+    }
+    for one in finished:
+        groups[_group(one["mark"])].append(Decimal(one[RESULT]))
+    groups["all"] = [value for values in groups.values() for value in values]
+    return {
+        name: {"count": len(values), RESULT: rec._usdt(sum(values, Decimal(0)))}
+        for name, values in groups.items()
+    }
+
+
+def beside(
+    answer: Mapping[str, Any], last: Mapping[str, Any] | None, place: Path | None
+) -> dict[str, Any]:
+    """The screen's answer with the notes: ``mark`` and ``can_mark`` on each trade and
+    signal, and ``marks``. Notes that cannot be read are never shown as "no mark"."""
+    status, notes = "ON", {}
+    if place is None or not place.is_dir():
+        status = "OFF"
+    else:
+        try:
+            notes = read_marks(place)
+        except MarksUnreadable:
+            status = "UNREADABLE"
+    today, held = answer["today"], answer["finished_trades"]
+    ends = {one["signal_id"]: one["exit_at"] for one in today["exits"] or []}
+    waits = status != "ON" or today["status"] not in ("CHECKED", "CHECKING")
+
+    def row(
+        one: Mapping[str, Any], exit_at: str | None, why: str | None = None
+    ) -> dict[str, Any]:
+        name = one["signal_id"]
+        free = not waits and exit_at is None and name not in notes
+        return dict(one) | {
+            "mark": shown(notes.get(name), exit_at, why),
+            "can_mark": free and last is not None and find(last, name)[0] is None,
+        }
+
+    finished = [row(t, t["exit_at"]) for t in (held or {"trades": []})["trades"]]
+    still = [row(t, ends.get(t["signal_id"])) for t in answer["open_trades"] or []]
+    signals = [
+        row(
+            one,
+            ends.get(one["signal_id"]),
+            "not_taken" if one["state"] == "NOT_TAKEN" else None,
+        )
+        for one in today["signals"] or []
+    ]
+    known = {one["signal_id"] for one in (*finished, *still, *signals)}
+    through = answer["record"]["computed_through"]
+    return dict(answer) | {
+        "finished_trades": None if held is None else held | {"trades": finished},
+        "open_trades": None if answer["open_trades"] is None else still,
+        "today": today | {"signals": None if today["signals"] is None else signals},
+        "marks": {
+            "status": status,
+            "saved": len(notes) if status == "ON" else None,
+            "summary": summary(finished)
+            if status == "ON" and held is not None
+            else None,
+            "without_trade": [
+                {"signal_id": name}
+                | (shown(mark, None, _why_none(mark, held is not None, through)) or {})
+                for name, mark in notes.items()
+                if name not in known
+            ]
+            if status == "ON"
+            else None,
+        },
+    }
+
+
+def _why_none(mark: Mapping[str, Any], readable: bool, through: str | None) -> str:
+    """Why a note stands on no trade. The record alone counts."""
+    if not readable or through is None or _signal_at(mark) >= rec._parse(through):
+        return "not_known_yet"
+    return "not_taken" if mark["state"] == "WAITING_FOR_ENTRY" else "not_in_record"
+
+
+def iso(moment: datetime) -> str:
+    return rec._iso_ms(rec._ms(moment) // 1000 * 1000)

@@ -292,13 +292,18 @@ def check(
         "since": rec._iso_ms(since),
         "candles_to": rec._iso_ms(cut),
         "trades": [_row(keys[t.member], t) for t in trades],
+        "open": [
+            signal_id(keys[t.member], t.coin, t.side, t.now)
+            for t in trades
+            if t.is_open
+        ],
     }
     days = rec.hand_series(trades, STRESS, frozen.start, rec._floor_day(cut))
     if rec.stop_day(rec._shares(days)) is not None or any(
         frozen.start < rec._ms(datetime.fromisoformat(f"{day}T00:00:00+00:00")) <= cut
         for day, _ in rec.DISCONTINUED
     ):
-        return found | {"ended": True, "signals": [], "exits": []}
+        return found | {"ended": True, "open": [], "signals": [], "exits": []}
     made = {(t.member, t.now, t.coin, t.side): t for t in trades}
     signals = []
     for said in run.group.outcomes:

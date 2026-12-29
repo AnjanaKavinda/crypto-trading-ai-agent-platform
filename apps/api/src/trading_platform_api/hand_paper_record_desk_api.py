@@ -1,4 +1,4 @@
-"""Read-only answer for the paper record screen (#516).
+"""The paper record screen: its answer, and saving the owner's notes (#516).
 
 ``GET /api/research/hand-paper-record/desk``: under ``record`` the whole answer of
 ``GET /api/research/hand-paper-record``, unchanged; beside it a ``reason_code``, the
@@ -6,18 +6,28 @@ record's finished and open trades one by one, the safety stop in USDT, and ``tod
 signals since the record's last day end (``hand_signal_check``). ``differences`` names
 every trade on which the last check and the record do not agree; the record counts.
 
-Nothing is fetched, written or decided here. No order path, no size advice.
+``mark`` on a trade or signal is the owner's own note (``hand_paper_marks``), and
+``marks`` the finished trades by note.
+
+``POST /api/research/hand-paper-record/marks`` saves one note: ``signal_id``,
+``seen_in_time``, ``would_take``. The server sets the time and first checks that the
+trade has not ended. A second note, an unknown signal and an ended trade are refused.
+
+The record is never changed. No order path, no size advice.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
+from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api import hand_paper_record_api as own
 from trading_platform_api.hand_signal_check import OFF
 from trading_platform_api.research import hand_paper_record as record
@@ -25,6 +35,15 @@ from trading_platform_api.research import hand_record_desk as desk
 
 # The last additions, for one state of the files and one day covered.
 _CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_HEADERS = {"Cache-Control": "no-store"}
+_LONGEST = 1024  # bytes of a note's request
+
+
+class MarkRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    signal_id: str = Field(strict=True, min_length=1, max_length=100)
+    seen_in_time: StrictBool
+    would_take: StrictBool
 
 
 def _additions(body: dict[str, Any]) -> dict[str, Any]:
@@ -59,7 +78,7 @@ def desk_answer(now: datetime, checker: Any, off: str | None) -> dict[str, Any]:
         *(more["open_trades"] or []),
         *(more["finished_trades"] or {"trades": []})["trades"],
     ]
-    return {
+    answer = {
         "label": record.LABEL,
         "record": body,
         "reason_code": code,
@@ -70,6 +89,98 @@ def desk_answer(now: datetime, checker: Any, off: str | None) -> dict[str, Any]:
         if compared and last is not None
         else None,
     }
+    return notes.beside(answer, last, notes.folder())
+
+
+def _said(status: int, code: str, detail: str, **more: Any) -> JSONResponse:
+    content = {"label": record.LABEL, "code": code, "detail": detail, **more}
+    return JSONResponse(content, status_code=status, headers=_HEADERS)
+
+
+def _outside(request: Request) -> JSONResponse | None:
+    settings = request.app.state.settings
+    if settings.mode.value == "research" and (
+        settings.environment.value in {"dev", "test"}
+    ):
+        return None
+    return _said(
+        403,
+        "HAND_PAPER_RECORD_LOCAL_RESEARCH_REQUIRED",
+        "The paper record is served in local research mode only.",
+    )
+
+
+async def _note(request: Request) -> MarkRequest | JSONResponse:
+    """The request's note, from the app's own page only."""
+    allowed = request.app.state.allowed_origin
+    if allowed is None or request.headers.get("origin") != allowed:
+        return _said(403, "ORIGIN_REQUIRED", "Notes are saved from the app only.")
+    kind = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if kind != "application/json":
+        return _said(415, "JSON_REQUIRED", "A note is sent as JSON.")
+    body = bytearray()
+    async for part in request.stream():
+        body.extend(part)
+        if len(body) > _LONGEST:
+            return _said(413, "NOTE_TOO_LARGE", "The request is too large.")
+    try:
+        return MarkRequest.model_validate(json.loads(bytes(body)))
+    except (ValidationError, ValueError):
+        return _said(422, "NOTE_INVALID", "Both questions need a yes or a no.")
+
+
+def _already(mark: dict[str, Any]) -> JSONResponse:
+    return _said(
+        409,
+        "ALREADY_MARKED",
+        "This signal has a note. It cannot be changed.",
+        signal_id=mark["signal_id"],
+        mark=notes.shown(mark),
+    )
+
+
+async def save_note(note: MarkRequest, checker: Any) -> JSONResponse:
+    place = notes.folder()
+    if checker is None or place is None or not place.is_dir():
+        return _said(503, "NOTES_OFF", "Not saved. Saving notes is not set up here.")
+    try:
+        held = (await asyncio.to_thread(notes.read_marks, place)).get(note.signal_id)
+        if held is not None:
+            return _already(held)
+        found, problem = await checker.fresh()
+        if found is None:
+            return _said(
+                503,
+                "NOT_CHECKED",
+                "Not saved. It is not known now whether this trade is still open.",
+                reason=problem,
+            )
+        refused, one = notes.find(found, note.signal_id)
+        if refused is not None:
+            status = 404 if refused == "UNKNOWN_SIGNAL" else 409
+            return _said(status, refused, notes.REFUSED[refused])
+        mark = notes.mark_line(
+            one,
+            seen_in_time=note.seen_in_time,
+            would_take=note.would_take,
+            marked_at=notes.iso(checker.clock()),
+            candles_to=found["candles_to"],
+        )
+        await asyncio.to_thread(notes.save, place, mark)
+    except notes.AlreadyMarked as exc:
+        return _already(exc.mark)
+    except notes.MarksUnreadable:
+        return _said(
+            503, "NOTES_UNREADABLE", "Not saved. The file with the notes is damaged."
+        )
+    except OSError:
+        return _said(503, "NOT_SAVED", "Not saved. The note could not be written.")
+    content = {
+        "label": record.LABEL,
+        "signal_id": note.signal_id,
+        "mark": notes.shown(mark),
+    }
+    return JSONResponse(content, status_code=201, headers=_HEADERS)
 
 
 def create_hand_paper_record_desk_router() -> APIRouter:
@@ -78,19 +189,9 @@ def create_hand_paper_record_desk_router() -> APIRouter:
     @router.get("/hand-paper-record/desk")
     async def read(request: Request) -> JSONResponse:
         state = request.app.state
-        headers = {"Cache-Control": "no-store"}
-        if state.settings.mode.value != "research" or (
-            state.settings.environment.value not in {"dev", "test"}
-        ):
-            return JSONResponse(
-                {
-                    "label": record.LABEL,
-                    "code": "HAND_PAPER_RECORD_LOCAL_RESEARCH_REQUIRED",
-                    "detail": "The paper record is served in local research mode only.",
-                },
-                status_code=403,
-                headers=headers,
-            )
+        outside = _outside(request)
+        if outside is not None:
+            return outside
         # In a thread: the other answers do not wait while the trades are worked out.
         content = await asyncio.to_thread(
             desk_answer,
@@ -98,6 +199,16 @@ def create_hand_paper_record_desk_router() -> APIRouter:
             state.hand_signal_checker,
             state.hand_signal_check_disabled_reason,
         )
-        return JSONResponse(content, headers=headers)
+        return JSONResponse(content, headers=_HEADERS)
+
+    @router.post("/hand-paper-record/marks")
+    async def mark(request: Request) -> JSONResponse:
+        outside = _outside(request)
+        if outside is not None:
+            return outside
+        note = await _note(request)
+        if isinstance(note, JSONResponse):
+            return note
+        return await save_note(note, request.app.state.hand_signal_checker)
 
     return router
