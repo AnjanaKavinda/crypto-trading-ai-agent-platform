@@ -10,8 +10,11 @@ candle of the entry has closed, this works the signals out with the record's own
 - **Apart from everything else.** Each check is a short process of its own with a time
   limit. If it fails or hangs, the last good check stays with its own time, the answer
   says "not checked" and why, and no other answer and no record run waits for it.
-- **It writes nothing.** The last check is kept in memory and is worked out again after
-  a restart. The record alone counts; the screen names any difference.
+- **It writes nothing of the record's.** The last check is kept in memory and is worked
+  out again after a restart. What each check showed is added to ``checks.jsonl`` beside
+  the owner's notes (``hand_paper_marks``), when that folder is there. The record alone
+  counts; the screen names any difference.
+- **Before a note is saved** (``fresh``) it checks again if a newer candle has closed.
 
 Not an order, not an alert, no size advice.
 """
@@ -29,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from trading_platform_api import futures_api
+from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import hand_record_desk as desk
 from trading_platform_api.research.broad_data import QUARTER
@@ -60,6 +64,12 @@ def newest_missing(root: Path, refreshed: Path, wanted: int) -> str | None:
             path = futures_api._path(folder, coin, "klines", interval)
             try:
                 last = futures_api.last_time(path)
+            except FileNotFoundError:
+                # A new container starts without the chart refresh's own copies.
+                return (
+                    f"{coin}: the {interval} candles are not there yet. After a start "
+                    "of the API they are fetched again, which can take some minutes."
+                )
             except futures_problems():
                 return f"{coin}: no {interval} candles can be read."
             if last + step < wanted - wanted % step:
@@ -128,11 +138,15 @@ class HandSignalChecker:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         work: Work | None = None,
         time_limit: float = TIME_LIMIT_SECONDS,
+        marks: Path | None = None,
     ) -> None:
         self.root, self.refreshed = root, refreshed
         self.clock, self.sleep = clock, sleep
         self.work = work or self._process
         self.time_limit = time_limit
+        self.marks = marks
+        self.lock = asyncio.Lock()  # one check at a time
+        self.before: dict[str, Any] = {}  # the signals of the last kept line
         self.last: dict[str, Any] | None = None
         self.checked_at: datetime | None = None
         self.checked: int | None = None  # the moment the last good check was for
@@ -169,40 +183,77 @@ class HandSignalChecker:
 
     async def step(self) -> bool:
         """Check if something is due. True: there is a new good check."""
+        async with self.lock:
+            return await self._step()
+
+    async def _step(self) -> bool:
         now = self.clock()
         wanted = desk.wanted_cut(now)
         if self.checked is not None and self.checked >= wanted:
             return False
         if self.retry_at is not None and now < self.retry_at:
             return False
-        folder = self.root / rec.FOLDER
-        if not (folder / rec.FREEZE_FILE).is_file():
-            self.problem = "The record has no freeze record."
-            return False
-        if not (folder / "um-futures").is_dir():
-            self.problem = "The record's own candles are not in yet."
-            return False
-        missing = await asyncio.to_thread(
-            newest_missing, self.root, self.refreshed, wanted
-        )
+        missing = await self._missing(wanted)
         if missing is not None:
             self.problem = missing
             return False
-        try:
-            found = await asyncio.wait_for(self.work(now), self.time_limit)
-        except TimeoutError:
-            self.problem = "The check took too long and was stopped."
-        except (CheckFailed, OSError, ValueError) as exc:
-            self.problem = (
-                str(exc) if isinstance(exc, CheckFailed) else type(exc).__name__
-            )
-        else:
-            self.last, self.checked_at, self.checked = found, self.clock(), wanted
-            self.problem = self.retry_at = None
+        self.problem = await self._run(now)
+        if self.problem is None:
             return True
         LOGGER.warning("hand_signal_check_failed %s", self.problem)
         self.retry_at = now + RETRY
         return False
+
+    async def _missing(self, wanted: int) -> str | None:
+        folder = self.root / rec.FOLDER
+        if not (folder / rec.FREEZE_FILE).is_file():
+            return "The record has no freeze record."
+        if not (folder / "um-futures").is_dir():
+            return "The record's own candles are not in yet."
+        return await asyncio.to_thread(
+            newest_missing, self.root, self.refreshed, wanted
+        )
+
+    async def _run(self, now: datetime) -> str | None:
+        """One check. None: it is the new last one. Otherwise what went wrong."""
+        try:
+            found = await asyncio.wait_for(self.work(now), self.time_limit)
+        except TimeoutError:
+            return "The check took too long and was stopped."
+        except (CheckFailed, OSError, ValueError) as exc:
+            return str(exc) if isinstance(exc, CheckFailed) else type(exc).__name__
+        self.last, self.checked_at = found, self.clock()
+        self.checked = desk.wanted_cut(now)
+        self.problem = self.retry_at = None
+        await asyncio.to_thread(self._keep, found, _iso(self.checked_at))
+        return None
+
+    def _keep(self, found: dict[str, Any], checked_at: str) -> None:
+        """What this check showed, for later. A failure here never stops a check."""
+        if self.marks is None or not self.marks.is_dir():
+            return
+        try:
+            notes.keep_check(
+                self.marks, notes.shown_line(self.before, found, checked_at)
+            )
+        except OSError as exc:
+            LOGGER.warning("hand_signal_check_not_kept %s", type(exc).__name__)
+        else:
+            self.before = {s["signal_id"]: s for s in found.get("signals") or []}
+
+    async def fresh(self) -> tuple[dict[str, Any] | None, str | None]:
+        """The last check if no newer candle has closed since, or a new one now; or why
+        it is not known which trades are still open. A candle may be ``LATE``."""
+        async with self.lock:
+            now = self.clock()
+            newest = rec._ms(now) // QUARTER * QUARTER
+            if self.last is None or rec._parse(self.last["candles_to"]) < newest:
+                problem = await self._missing(
+                    rec._ms(now - LATE) // QUARTER * QUARTER
+                ) or await self._run(now)
+                if problem is not None:
+                    return None, problem
+            return self.last, None
 
     async def run_forever(self) -> None:
         while True:
@@ -266,7 +317,9 @@ def attach_hand_signal_check(app: Any) -> None:
     root = os.environ.get(futures_api.ROOT_ENV)
     refreshed = futures_api.refresh_root()
     if app.state.futures_refresher is not None and root and refreshed is not None:
-        app.state.hand_signal_checker = HandSignalChecker(Path(root), refreshed)
+        app.state.hand_signal_checker = HandSignalChecker(
+            Path(root), refreshed, marks=notes.folder()
+        )
 
 
 if __name__ == "__main__":

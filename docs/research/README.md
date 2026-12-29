@@ -1756,6 +1756,11 @@ validate must run again.
   - **Estimated or exact:** until the entry candle has closed (`exact_at`), a signal is `WAITING_FOR_ENTRY` and its estimates stand under `about` alone, as if the last price stood still; `likely_reason` says that the record would probably leave it out. `entry_price`, `stop_price`, `size_usdt` and `risk_usdt` are exact or null.
   - **Never "no signals" without a check:** `status` is `CHECKED`, `CHECKING` (under 10 minutes after a close), `NOT_CHECKED` with the reason, `ENDED` or `OFF`. A 15m or 1h candle missing after the record's last stored one gives `NOT_CHECKED` with the coin and the time. Each check is a process of its own with a time limit.
   - **`differences`:** trades on which the last check and the record do not agree, with both versions. The record counts.
+- **The owner's notes** (`owner-answer:paper-record-screen-notes-and-about-figures`, issuecomment-8149991224). Code: `hand_paper_marks.py`. `POST /api/research/hand-paper-record/marks` with `signal_id`, `seen_in_time`, `would_take`; the server sets the time. A note is never an order and never changes the record.
+  - **Files:** `marks.jsonl` (one line a note) and `checks.jsonl` (what each check showed) in `research-data/hand-paper-marks`, only ever added to. Not in the database; the nightly record files backup takes the folder along (`--hand-paper-marks`).
+  - **Before it saves**, the API checks again if a newer 15m candle has closed. Refused, with nothing stored: `ALREADY_MARKED`, `TRADE_ENDED`, `SIGNAL_NOT_TAKEN`, `RECORD_ENDED`, `UNKNOWN_SIGNAL`, and `NOT_CHECKED` when the prices are too old to know.
+  - **`mark`** on each trade and signal, with `counts`. A note counts only if it was saved before the trade ended. A stop's time is the start of its 15m candle, so a note saved inside that candle is kept but reads `ended_before_saved`, and the trade counts under "No mark".
+  - **`marks.summary`:** the finished trades by note (seen and would take, seen and would not take, missed, no mark, all). **`marks.without_trade`:** notes on signals that are no trade in the record, with the reason.
 - **Not done here:** the 24-month judgement, the record's ledger row (at the start) and the app panel (Lane U, after a design the owner has seen).
 
 ## Order-flow Track A, part 1: the aggregate-trades reducer (`futures-orderflow-a-v1`)
