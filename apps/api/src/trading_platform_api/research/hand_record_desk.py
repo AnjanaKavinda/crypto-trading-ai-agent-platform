@@ -1,0 +1,414 @@
+"""What the paper record screen needs beside ``hand-paper-record-v1`` (#516).
+
+A read-only view in two parts. Neither changes the record, its rules, its files or its
+answer, and nothing here is an order:
+
+- ``additions``: the record's own trades one by one, stop prices, the safety stop and a
+  short reason code, for the days the record already covers;
+- ``check``: the signals since then, from the record's stored candles and newer closed
+  ones, by the record's own code (``hand_replay``) with the frozen holds and minimums.
+
+The record alone counts. ``differences`` names every trade on which a check and the
+record do not agree.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from trading_platform_api.research import hand_paper_record as rec
+from trading_platform_api.research.broad_data import DAY_MS, QUARTER
+from trading_platform_api.research.broad_hand import (
+    TRADED,
+    HandTrade,
+    first_inside,
+)
+from trading_platform_api.research.broad_trades import (
+    ENTRY_DELAY,
+    STRESS,
+    in_owner_hours,
+)
+from trading_platform_api.research.futures_data import HOUR_MS
+from trading_platform_api.research.report import StudyError
+
+D = Decimal
+PRICE = D("0.00000001")
+FIRST_CHECK, LAST_CHECK = 3 * HOUR_MS, 16 * HOUR_MS + 2 * QUARTER  # 08:30, 22:00
+LAST_SIGNAL = 16 * HOUR_MS  # 21:30 Colombo: a later signal's entry is outside
+
+
+class NotChecked(StudyError):
+    """The signals cannot be worked out now. Never shown as "no signals"."""
+
+
+def signal_id(member_key: str, coin: str, side: int, signal_at: int) -> str:
+    """The same for the check and the record, whenever it is worked out."""
+    return f"{member_key}:{coin}:{_side(side)}:{rec._iso_ms(signal_at)}"
+
+
+def _side(side: int) -> str:
+    return "long" if side > 0 else "short"
+
+
+def _price(value: Decimal) -> str:
+    return format(value.quantize(PRICE).normalize(), "f")
+
+
+def stop_price(trade: HandTrade) -> Decimal:
+    """``risk`` is what the stop-out costs on ``size``: the way from entry to stop."""
+    return trade.legs[0].price_in * (1 - trade.side * trade.risk / trade.size)
+
+
+def _row(key: str, trade: HandTrade) -> dict[str, Any]:
+    return {
+        "signal_id": signal_id(key, trade.coin, trade.side, trade.now),
+        "member_key": key,
+        "coin": trade.coin,
+        "side": _side(trade.side),
+        "signal_at": rec._iso_ms(trade.now),
+        "entry_at": rec._iso_ms(trade.entry),
+        "entry_price": _price(trade.legs[0].price_in),
+        "stop_price": _price(stop_price(trade)),
+        "size_usdt": rec._usdt(trade.size),
+        "risk_usdt": rec._usdt(trade.risk),
+    }
+
+
+def _exit(trade: HandTrade) -> dict[str, Any]:
+    return {
+        "exit_at": rec._iso_ms(trade.out),
+        "exit_price": _price(trade.legs[0].price_out),
+        "exit_reason": trade.why,
+    }
+
+
+def _latest_exit(trade: HandTrade) -> str:
+    """When its time is up, at a moment inside his hours."""
+    return rec._iso_ms(first_inside(trade.due))
+
+
+# ---- the days the record covers ----------------------------------------------------------
+
+
+def reason_code(body: Mapping[str, Any], *, files_there: bool) -> str | None:
+    """A short code beside ``status_reason``; None when the record is up to date."""
+    status, reason = body["status"], body["status_reason"]
+    if status == "NOT_FROZEN":
+        missing = reason == "No freeze record yet."
+        return "NO_FREEZE_RECORD" if missing else "FILES_UNREADABLE"
+    if status == "WAITING_FOR_FIRST_DAY":
+        return "FIRST_DAY_RUNNING"
+    if status == "STOPPED":
+        fell = body["stop"]["reason"] == "STOPPED_75_PERCENT"
+        return "STOPPED_75_PERCENT" if fell else "DISCONTINUED"
+    if status == "DATA_MISSING":
+        if body["computed_through"] is not None:
+            return "NEWER_DAY_NOT_IN"
+        first = not files_there or reason.startswith("No input covers the first day")
+        return "FIRST_DAY_NOT_IN" if first else "FILES_UNREADABLE"
+    return None
+
+
+def additions(
+    rows: Mapping[str, rec.CoinRows] | None,
+    frozen: rec.Frozen | None,
+    body: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The record's trades one by one, for exactly the days of its answer ``body``."""
+    if rows is None or frozen is None or body["computed_through"] is None:
+        return {"finished_trades": None, "open_trades": None, "safety_stop": None}
+    end = rec._parse(body["computed_through"])
+    run = rec.hand_replay(rows, frozen, end)
+    keys = {member.name: key for key, member in run.members.items()}
+    trades = run.group.trades
+    stop = body["stop"]
+    if stop is not None:
+        fell = stop["reason"] == "STOPPED_75_PERCENT"
+        why = "group stop" if fell else "discontinued"
+        trades = [
+            rec.hand_close_at(run, rows, t, end, why) if t.is_open else t
+            for t in trades
+        ]
+    finished = [t for t in trades if not t.is_open]
+    positions = {
+        (one["member"], one["coin"], one["side"], one["signal_at"]): one
+        for one in body["main_result"]["group"]["present_positions"]
+    }
+    still = []
+    for trade in trades:
+        if trade.is_open:
+            row = _row(keys[trade.member], trade)
+            place = (trade.member, trade.coin, row["side"], row["signal_at"])
+            still.append(
+                positions[place]
+                | {name: row[name] for name in ("signal_id", "member_key")}
+                | {
+                    "stop_price": row["stop_price"],
+                    "latest_exit_at": _latest_exit(trade),
+                }
+            )
+    series = rec.hand_series(trades, STRESS, frozen.start, end)
+    highest = max([rec.BOOK, *(value for _, value in series)])
+    newest = sorted(finished, key=lambda t: (t.out, t.entry), reverse=True)
+    return {
+        "finished_trades": {
+            "count": len(finished),
+            "gained": sum(t.net() > 0 for t in finished),
+            "trades": [
+                _row(keys[t.member], t)
+                | _exit(t)
+                | {"result_after_costs_1_5x_usdt": rec._usdt(t.net())}
+                for t in newest
+            ],
+        },
+        "open_trades": still,
+        "safety_stop": {
+            "highest_value_usdt": rec._usdt(highest),
+            "stop_value_usdt": rec._usdt(rec.STOP_LEVEL * highest),
+        },
+    }
+
+
+# ---- the signals since then ----------------------------------------------------------------
+
+
+def _checks(day: int) -> range:
+    return range(day + FIRST_CHECK, day + LAST_CHECK + 1, 2 * QUARTER)
+
+
+def wanted_cut(now: datetime) -> int:
+    """The last moment up to ``now`` at which there is something to work out: each full
+    hour a signal can come at (08:30 to 21:30 Colombo), and 30 minutes later, when the
+    candle of its entry has closed."""
+    at = rec._ms(now)
+    today = rec._floor_day(at)
+    return max(
+        cut for day in (today - DAY_MS, today) for cut in _checks(day) if cut <= at
+    )
+
+
+def next_signal(now: datetime) -> int:
+    """The next full hour at which a signal can come that he could take."""
+    at = rec._ms(now)
+    today = rec._floor_day(at)
+    return min(
+        moment
+        for day in (today, today + DAY_MS)
+        for moment in range(day + FIRST_CHECK, day + LAST_SIGNAL + 1, HOUR_MS)
+        if moment > at
+    )
+
+
+def join(
+    old: Sequence[Sequence[str]], new: Sequence[Sequence[str]], step: int, what: str
+) -> list[Sequence[str]]:
+    """The record's stored candles, then the newer ones. Where both have a candle it
+    has to be the same one. After the record's last candle none may be missing; a hole
+    in the record's own candles stays as it is, because the record counts."""
+    if not old or not new:
+        raise NotChecked(f"{what}: no candles.")
+    last = int(old[-1][0])
+    if int(new[0][0]) > last + step:
+        raise NotChecked(f"{what}: candles are missing after {rec._iso_ms(last)}.")
+    known = {int(row[0]): row for row in old}
+    for row in new:
+        held = known.get(int(row[0]))
+        if held is not None and [D(x) for x in held[1:6]] != [D(x) for x in row[1:6]]:
+            raise NotChecked(
+                f"{what}: the candle of {rec._iso_ms(int(row[0]))} is not the record's."
+            )
+    after = [row for row in new if int(row[0]) > last]
+    for place, row in enumerate(after, start=1):
+        expected = last + place * step
+        if int(row[0]) != expected:
+            raise NotChecked(
+                f"{what}: the candle of {rec._iso_ms(expected)} is missing."
+            )
+    return [*old, *after]
+
+
+def closed_by(rows: rec.CoinRows, cut: int) -> rec.CoinRows:
+    """Only what was complete at ``cut``."""
+    return replace(
+        rows,
+        quarters=[r for r in rows.quarters if int(r[0]) + QUARTER <= cut],
+        hours=[r for r in rows.hours if int(r[0]) + HOUR_MS <= cut],
+        funding=[one for one in rows.funding if one[0] <= cut],
+    )
+
+
+@dataclass(frozen=True)
+class Newer:
+    """One coin's newer closed candles, from the API's own copies."""
+
+    quarters: Sequence[Sequence[str]]
+    hours: Sequence[Sequence[str]]
+    funding: Sequence[tuple[int, Decimal]] = ()
+
+
+def _joined(coin: str, old: rec.CoinRows, new: Newer) -> rec.CoinRows:
+    last = old.funding[-1][0] if old.funding else 0
+    return replace(
+        old,
+        quarters=join(old.quarters, new.quarters, QUARTER, f"{coin} 15m"),
+        hours=join(old.hours, new.hours, HOUR_MS, f"{coin} 1h"),
+        funding=[*old.funding, *(one for one in new.funding if one[0] > last)],
+    )
+
+
+def check(
+    stored: Mapping[str, rec.CoinRows],
+    newer: Mapping[str, Newer],
+    frozen: rec.Frozen,
+    now: datetime,
+) -> dict[str, Any]:
+    """Every signal since the record's last day end, up to the last closed 15m candle."""
+    since = max(frozen.start, min(rec.covered_end(one) for one in stored.values()))
+    rows = {coin: _joined(coin, stored[coin], newer[coin]) for coin in rec.COINS}
+    moment = rec._ms(now)
+    cut = min(
+        [moment - moment % QUARTER]
+        + [int(one.quarters[-1][0]) + QUARTER for one in rows.values()]
+    )
+    wanted = wanted_cut(now)
+    for coin, one in rows.items():
+        hours_to = int(one.hours[-1][0]) + HOUR_MS
+        if (
+            int(one.quarters[-1][0]) + QUARTER < wanted
+            or hours_to < cut - cut % HOUR_MS
+        ):
+            raise NotChecked(f"{coin}: the newest candle is not in yet.")
+    if cut <= frozen.start:
+        raise NotChecked("The record has not started yet.")
+    rows = {coin: closed_by(one, cut) for coin, one in rows.items()}
+    run = rec.hand_replay(rows, frozen, cut)
+    keys = {member.name: key for key, member in run.members.items()}
+    trades = run.group.trades
+    found = {
+        "since": rec._iso_ms(since),
+        "candles_to": rec._iso_ms(cut),
+        "trades": [_row(keys[t.member], t) for t in trades],
+    }
+    days = rec.hand_series(trades, STRESS, frozen.start, rec._floor_day(cut))
+    if rec.stop_day(rec._shares(days)) is not None or any(
+        frozen.start < rec._ms(datetime.fromisoformat(f"{day}T00:00:00+00:00")) <= cut
+        for day, _ in rec.DISCONTINUED
+    ):
+        return found | {"ended": True, "signals": [], "exits": []}
+    made = {(t.member, t.now, t.coin, t.side): t for t in trades}
+    signals = []
+    for said in run.group.outcomes:
+        if said.now < since:
+            continue
+        key, enter = keys[said.member], said.enter
+        trade = made.get((said.member, said.now, enter.coin, enter.side))
+        base = _signal(key, enter.coin, enter.side, said.now)
+        if said.what == TRADED and trade is not None:
+            state = "ENTERED" if trade.is_open else "ENDED"
+            base |= _row(key, trade) | {"state": state}
+        else:
+            base |= {"state": "NOT_TAKEN", "reason": said.what}
+        signals.append(base)
+    signals += _waiting(rows, frozen, cut)
+    return found | {
+        "ended": False,
+        "signals": signals,
+        "exits": [
+            {"signal_id": signal_id(keys[t.member], t.coin, t.side, t.now)} | _exit(t)
+            for t in trades
+            if not t.is_open and t.out >= since
+        ],
+    }
+
+
+_EXACT = ("entry_price", "stop_price", "size_usdt", "risk_usdt")
+
+
+def _signal(key: str, coin: str, side: int, now: int) -> dict[str, Any]:
+    """``entry_price`` and the figures with it are exact or None. Estimates stand under
+    ``about`` alone, so that the two cannot be mixed up."""
+    return {
+        "signal_id": signal_id(key, coin, side, now),
+        "member_key": key,
+        "coin": coin,
+        "side": _side(side),
+        "signal_at": rec._iso_ms(now),
+        "entry_at": rec._iso_ms(now + ENTRY_DELAY),
+        **dict.fromkeys(_EXACT),
+        "about": None,
+        "exact_at": rec._iso_ms(now + ENTRY_DELAY + QUARTER),
+        "reason": None,
+        "likely_reason": None,
+    }
+
+
+def _flat(rows: rec.CoinRows, cut: int, end: int) -> rec.CoinRows:
+    """With the last known price standing still from ``cut`` to ``end``. Only for the
+    "about" figures: these candles are never stored, shown or used for anything else."""
+    price = rows.quarters[-1][4]
+    still = [
+        (str(at), price, price, price, price, "0") for at in range(cut, end, QUARTER)
+    ]
+    return replace(rows, quarters=[*rows.quarters, *still])
+
+
+def _waiting(
+    rows: Mapping[str, rec.CoinRows], frozen: rec.Frozen, cut: int
+) -> list[dict[str, Any]]:
+    """Signals whose entry candle has not closed. Whether the record takes one, and at
+    what price, is only known then. Until then "about": the record's own code as if the
+    price stood still until the entry."""
+    now = cut - cut % HOUR_MS
+    entry = now + ENTRY_DELAY
+    if entry < cut or not (in_owner_hours(now) and in_owner_hours(entry)):
+        return []
+    end = entry + QUARTER
+    run = rec.hand_replay(
+        {coin: _flat(one, cut, end) for coin, one in rows.items()}, frozen, end
+    )
+    keys = {member.name: key for key, member in run.members.items()}
+    made = {(t.member, t.coin, t.side): t for t in run.group.trades if t.now == now}
+    found = []
+    for said in run.group.outcomes:
+        if said.now != now:
+            continue
+        key, enter = keys[said.member], said.enter
+        one = _signal(key, enter.coin, enter.side, now) | {"state": "WAITING_FOR_ENTRY"}
+        trade = made.get((said.member, enter.coin, enter.side))
+        if trade is None:
+            one["likely_reason"] = said.what
+        else:
+            row = _row(key, trade)
+            one["about"] = {name: row[name] for name in _EXACT}
+        found.append(one)
+    return found
+
+
+# ---- the check beside the record -----------------------------------------------------------
+
+
+def differences(
+    checked: Mapping[str, Any], own: Iterable[Mapping[str, Any]], through: str
+) -> list[dict[str, Any]]:
+    """Trades on which a check and the record do not agree, for the time both cover.
+    The record is the one that counts."""
+    until = min(rec._parse(checked["candles_to"]), rec._parse(through))
+
+    def by_id(rows: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+        return {
+            row["signal_id"]: {"entry_at": row["entry_at"]}
+            | {name: format(D(row[name]).normalize(), "f") for name in _EXACT}
+            for row in rows
+            if rec._parse(row["entry_at"]) < until
+        }
+
+    ours, theirs = by_id(checked["trades"]), by_id(own)
+    return [
+        {"signal_id": name, "check": ours.get(name), "record": theirs.get(name)}
+        for name in sorted(ours.keys() | theirs.keys())
+        if ours.get(name) != theirs.get(name)
+    ]

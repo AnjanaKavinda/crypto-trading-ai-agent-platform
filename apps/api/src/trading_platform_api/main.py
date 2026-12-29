@@ -34,6 +34,10 @@ from trading_platform_api.futures_refresh import attach_futures_refresh
 from trading_platform_api.gold_api import create_gold_router
 from trading_platform_api.gold_freshness import gold_freshness
 from trading_platform_api.hand_paper_record_api import create_hand_paper_record_router
+from trading_platform_api.hand_paper_record_desk_api import (
+    create_hand_paper_record_desk_router,
+)
+from trading_platform_api.hand_signal_check import attach_hand_signal_check
 from trading_platform_api.health import create_router as create_health_router
 from trading_platform_api.journal_api import JournalService, create_journal_router
 from trading_platform_api.lineage.archive_storage import LocalFilesystemObjectStore
@@ -265,6 +269,7 @@ def create_app(
                 getattr(started.state, "futures_refresher", None),
                 getattr(started.state, "desk_warmer", None),
                 getattr(started.state, "fear_greed_recorder", None),
+                getattr(started.state, "hand_signal_checker", None),
             )
             if service is not None
         ]
@@ -330,6 +335,7 @@ def create_app(
     attach_futures_refresh(app)
     attach_desk_warmer(app)
     attach_fear_greed_record(app)
+    attach_hand_signal_check(app)
     app.state.signal_scheduler = None
     if os.environ.get(ENABLE_ENV) != "enabled":
         app.state.signal_scheduler_disabled_reason = "SCHEDULER_NOT_ENABLED"
@@ -416,6 +422,7 @@ def create_app(
     app.include_router(create_practice_signals_router())
     app.include_router(create_vt_paper_record_router())
     app.include_router(create_hand_paper_record_router())
+    app.include_router(create_hand_paper_record_desk_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
