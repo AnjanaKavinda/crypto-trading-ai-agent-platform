@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
+from typing import Any
 
 from trading_platform_api.research.broad_data import DAY_MS, QUARTER, STEP, Market
 from trading_platform_api.research.broad_files import stamp
@@ -78,6 +79,15 @@ class CutView(_WholeHold):
 class MovedStopView(CutView):
     """2b. The checkpoint is the moment at which unchanged T1 closes the trade by time."""
 
+    def decided_without_its_candle(self, trade: HandTrade) -> bool:
+        """Whether the last known price decided at day 10, as the 15m candle that ended
+        15 minutes before the checkpoint is missing."""
+        return (trade.coin, trade.side, trade.now) in self._no_candle
+
+    def __init__(self, *given: Any, **named: Any) -> None:
+        super().__init__(*given, **named)
+        self._no_candle: set[tuple[str, int, int]] = set()
+
     def _make(self, member: Member, now: int, enter: Enter) -> HandTrade | str:
         as_now = replace(member, column=replace(member.column, hours=LONGEST))
         ten = super()._make(as_now, now, enter)
@@ -93,6 +103,8 @@ class MovedStopView(CutView):
             return replace(ten, due=due, why=why)
         leg = _Leg(self.tools, enter.coin, side, entry)
         # The 15m candle that ended 15 minutes before the checkpoint decides.
+        if not tape.held(tape.index(point - 2 * QUARTER)):
+            self._no_candle.add((enter.coin, side, now))
         if side * (last_close(tape, point - QUARTER) - leg.price) <= 0:
             return replace(ten, why=BEHIND)
         if side * (tape.open[tape.index(point)] - leg.price) <= 0:

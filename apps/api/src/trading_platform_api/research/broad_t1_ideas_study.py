@@ -163,7 +163,7 @@ READINGS = (
     " so no difference in the wording of a skipped signal is expected and none is allowed.",
     "2b. The checkpoint is the open at which unchanged T1 closes the trade by time, also"
     " when a missing candle moves it. If the 15m candle that decides is missing, the last"
-    " known price decides, as everywhere in the hand view.",
+    " known price decides, as everywhere in the hand view. How often that was stands in the report.",
     "2b. A checkpoint open at or beyond the entry price is an exit at that open, handled"
     " like the planned exit there: the place in the account is free at that open.",
     "1a and 3a leave out signals inside his hours only. A signal outside them gives no"
@@ -187,8 +187,8 @@ READINGS = (
     " would have fitted without the trades of that side already open for over 10 days.",
     "'Was the cross late?': the ATR at the signal is that of the 4h candles, half of T1's"
     " stop distance. A trade without one of the two closes is counted apart.",
-    "The 'smaller T1' of both accounts together uses one ratio, from the added"
-    " position-hours.",
+    "The 'smaller T1' of both accounts together is the sum of each account's own, each"
+    " with its own ratio.",
 )
 KNOWN = (
     "All 13 coins, 2020-07 to 2024-12, are seen for T1: +1,163.45 on the seven design"
@@ -235,6 +235,8 @@ class Replay:
     signals: int = 0
     # Refusals of the 2% limit only for a trade already open for over 10 days.
     for_an_old_one: int = 0
+    # Trades of 2b for which the last known price decided at day 10.
+    without_its_candle: int = 0
 
     @property
     def result(self) -> Result:
@@ -255,6 +257,7 @@ class Replay:
             self.refused + other.refused,
             self.signals + other.signals,
             self.for_an_old_one + other.for_an_old_one,
+            self.without_its_candle + other.without_its_candle,
         )
 
 
@@ -342,6 +345,10 @@ class Account(hs.Study):
         )
         made.refused = Counter(one.what for one in found.skipped)
         made.for_an_old_one = self._refused_by_old(member, found)
+        if isinstance(self.view, MovedStopView):
+            made.without_its_candle = sum(
+                map(self.view.decided_without_its_candle, found.trades)
+            )
         self.replays[name] = made
         self.say(f"{NAMES[self.key]}, {name}: {len(found.trades)} trades")
         return made
@@ -582,8 +589,11 @@ def split(mine: Replay, base: Replay) -> tuple[Decimal, Decimal, Decimal]:
     return changed, only, -lost
 
 
-def describe(mine: Replay, base: Replay) -> dict[str, Any]:
-    """The version beside its T1. For information; none of it is judged."""
+def describe(
+    mine: Replay, base: Replay, apart: Sequence[tuple[Replay, Replay]]
+) -> dict[str, Any]:
+    """The version beside its T1. For information; none of it is judged. ``apart``: the
+    same two for each account by itself."""
     here, there = mine.by_key(), base.by_key()
     changed, only, lost = split(mine, base)
     best = sorted(base.trades, key=HandTrade.net, reverse=True)[:10]
@@ -618,22 +628,30 @@ def describe(mine: Replay, base: Replay) -> dict[str, Any]:
         },
     }
     if mine.name == "1a":
-        found["smaller_t1"] = smaller(mine, base)
+        found["smaller_t1"] = smaller(apart)
     if mine.name in ("2a", "2b"):
         found["exits"] = {"version": exits(mine), "t1": exits(base)}
+    if mine.name == "2b":
+        found["decided_by_the_last_known_price"] = mine.without_its_candle
     return found
 
 
-def smaller(mine: Replay, base: Replay) -> dict[str, Any] | str:
-    """A calculation, not an account that could be traded."""
-    whole = base.position_hours()
-    if not whole:
-        return "not calculable: unchanged T1 has no position-hours"
-    ratio = mine.position_hours() / whole
-    days = {day: value * ratio for day, value in base.days.items()}
+def smaller(apart: Sequence[tuple[Replay, Replay]]) -> dict[str, Any] | str:
+    """A calculation, not an account that could be traded. Each account has its own
+    ratio; both together are the sum of the two smaller accounts."""
+    ratios, total = [], ZERO
+    days: dict[int, Decimal] = {}
+    for mine, base in apart:
+        whole = base.position_hours()
+        if not whole:
+            return "not calculable: unchanged T1 has no position-hours"
+        ratio = mine.position_hours() / whole
+        ratios.append(str(hs._show(ratio, 4)))
+        total += base.result.total * ratio
+        days = _added(days, {day: value * ratio for day, value in base.days.items()})
     return {
-        "ratio": hs._show(ratio, 4),
-        "total": hs._show(base.result.total * ratio, 3),
+        "ratio": " and ".join(ratios),
+        "total": hs._show(total, 3),
         "largest_fall": hs._show(hs._fall(days), 3),
         "score": hs._show(score(series(days, FIRST_DAY, END_DAY)), 4),
     }
@@ -839,7 +857,14 @@ def _shown(
             for name in ROWS
         }
         found["beside_t1"][key] = {
-            name: describe(rows[name], rows[base_of(name)])
+            name: describe(
+                rows[name],
+                rows[base_of(name)],
+                [
+                    (one[name], one[base_of(name)])
+                    for one in ((seven, six) if key == BOTH else (rows,))
+                ],
+            )
             if name in rows
             else missing[key]
             for name in VERSIONS
@@ -1081,6 +1106,12 @@ def _version_lines(name: str, one: Mapping[str, Any]) -> Iterator[str]:
             f" 2% limit refused {end['refused_by_the_2_percent_limit']} trades,"
             f" {end['of_these_only_for_a_trade_open_over_10_days']} of them only because a"
             " trade was open for over 10 days."
+        )
+    if "decided_by_the_last_known_price" in one:
+        yield (
+            f"- **{name}**: the candle that decides at day 10 was missing for"
+            f" {one['decided_by_the_last_known_price']} trades; there the last known price"
+            " decided."
         )
 
 

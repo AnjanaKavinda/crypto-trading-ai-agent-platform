@@ -220,6 +220,38 @@ def test_a_missing_candle_at_the_checkpoint_moves_it_as_t1s_exit(
     (old,), (t,) = (account.replay(name).trades for name in (s.T1, "2b"))
     # T1 ends at 12:30, so the candle that ended at 12:15 decides: ahead.
     assert old.out == POINT + QUARTER and t.why == "time"
+    assert account.replays["2b"].without_its_candle == 0
+
+
+@pytest.mark.parametrize("before", [AHEAD, BEHIND])
+def test_a_missing_deciding_candle_is_counted(
+    before: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last known price decides, and nothing later. An own exit at the checkpoint
+    needs no decision and is not counted."""
+    path: dict[int, int | Bar] = {
+        DECIDES - QUARTER: PAID + before,
+        DECIDES: PAID - before,
+        POINT: PAID + 50,
+    }
+    for cross, count in ((False, 1), (True, 0)):
+        market = line_market({"BTCUSDT": path})
+        tape = market.tape("BTCUSDT", "15m")
+        gone = tape.index(DECIDES)
+        for column, value in ((tape.open, 0), (tape.high, 0), (tape.low, bd.NO_LOW)):
+            column[gone] = value
+        leaves = {("BTCUSDT", BUY): [POINT - QUARTER]} if cross else {}
+        account = account_of(market, monkeypatch, [(NOON, signal())], leaves)
+        made = account.replay("2b")
+        assert made.without_its_candle == count
+        assert made.with_(made).without_its_candle == 2 * count
+        if not cross:
+            (t,) = made.trades
+            assert t.why == ("time" if before > 0 else s.BEHIND)
+        shown = s.describe(made, account.replay(s.CUT), ())
+        assert shown["decided_by_the_last_known_price"] == count
+        lines = " ".join(s._version_lines("2b", shown))
+        assert f"was missing for {count} trades" in lines
 
 
 # ---- the end of the window ---------------------------------------------------------------------
@@ -1122,7 +1154,30 @@ def test_the_smaller_t1_and_the_exits(written: Any, ran: Ran) -> None:
     # The score does not change when every day is made smaller by one ratio.
     assert shown["score"] == report["figures"][s.SEVEN][s.T1]["score"]
     empty = s.Replay(s.T1, [], {})
-    assert "not calculable" in str(s.smaller(empty, empty))
+    assert "not calculable" in str(s.smaller([(empty, empty)]))
+    # Both together: the sum of the two smaller accounts, each with its own ratio.
+    six = csv_of(out / "t1-ideas-six-trades.csv.gz")
+    own = {
+        s.SEVEN: ratio,
+        s.SIX: hours_of([o for o in six if o["row"] == "1a"])
+        / hours_of([o for o in six if o["row"] == s.T1]),
+    }
+    assert abs(own[s.SEVEN] - own[s.SIX]) > D("0.001")
+    both = report["beside_t1"][s.BOTH]["1a"]["smaller_t1"]
+    assert both["ratio"] == " and ".join(f"{one:.4f}" for one in own.values())
+    value = peak = fall = whole = D(0)
+    days: dict[str, Decimal] = defaultdict(Decimal)
+    for key, one in own.items():
+        whole += one * D(report["figures"][key][s.T1]["total"])
+        for o in csv_of(out / f"t1-ideas-{key}-days.csv.gz"):
+            if (o["row"], o["costs"]) == (s.T1, "1.5x"):
+                days[o["day"]] += one * D(o["usdt"])
+    for when in sorted(days):
+        value += days[when]
+        peak = max(peak, value)
+        fall = max(fall, peak - value)
+    assert D(both["total"]) == pytest.approx(whole, abs=D("0.002"))
+    assert D(both["largest_fall"]) == pytest.approx(fall, abs=D("0.001"))
     for name in ("2a", "2b"):
         exits = report["beside_t1"][s.SEVEN][name]["exits"]
         for who, row in (("version", name), ("t1", s.CUT)):
