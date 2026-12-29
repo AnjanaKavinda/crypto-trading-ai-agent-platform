@@ -175,9 +175,10 @@ test("group, days and extra lines come from the API's fields; a missing value is
 
 const NIGHT = "the signal is outside his hours";
 const LEFT = { reason: "over 2% at risk on this side" };
+const linesOf = (body, now = NOW, saved = new Map()) => shortLines(body, now, saved);
 
 test("short lines: the words of the rules, with the numbers from the data", () => {
-  assert.deepEqual(shortLines(desk()), {
+  assert.deepEqual(linesOf(desk()), {
     need: "No note is missing",
     group: "Result, largest fall, safety stop and the account chart",
     rules: "New trend, Back to the average, Strong trend",
@@ -189,30 +190,30 @@ test("short lines: the words of the rules, with the numbers from the data", () =
     judged: "Once, on 29 December 2028",
   });
   // Today's card is said by itself and not counted twice; a night signal has no card.
-  assert.equal(shortLines(desk((b) => { b.today.signals = [signal("NOT_TAKEN", LEFT)]; })).left, "39 signals so far, and 1 today");
-  assert.equal(shortLines(desk((b) => { b.today.signals = [signal("NOT_TAKEN", { reason: NIGHT })]; })).left, "40 signals so far");
-  assert.equal(shortLines(desk((b) => { b.record.main_result.group.skipped = { [NIGHT]: 1 }; })).left, "1 signal so far");
-  assert.equal(shortLines(desk((b) => { b.marks.summary.all.count = 2; })).marks, "1 of 2 finished trades has your mark");
+  assert.equal(linesOf(desk((b) => { b.today.signals = [signal("NOT_TAKEN", LEFT)]; })).left, "39 signals so far, and 1 today");
+  assert.equal(linesOf(desk((b) => { b.today.signals = [signal("NOT_TAKEN", { reason: NIGHT })]; })).left, "40 signals so far");
+  assert.equal(linesOf(desk((b) => { b.record.main_result.group.skipped = { [NIGHT]: 1 }; })).left, "1 signal so far");
+  assert.equal(linesOf(desk((b) => { b.marks.summary.all.count = 2; })).marks, "1 of 2 finished trades has your mark");
 });
 
 test("short lines: no line when its number is not known, never a 0 in its place", () => {
-  const first = shortLines(desk(STATES["first-day"].change));
+  const first = linesOf(desk(STATES["first-day"].change));
   assert.deepEqual([first.marks, first.left, first.extra], [null, null, null]);
   assert.equal(first.judged, "Once, on 29 December 2028");
-  assert.equal(shortLines(desk(STATES["no-trade"].change)).marks, null, "no finished trade yet");
-  for (const change of [(b) => { b.marks.summary = null; }, (b) => { b.marks.status = "UNREADABLE"; }, (b) => { delete b.marks.summary.no_mark; }]) assert.equal(shortLines(desk(change)).marks, null);
-  assert.equal(shortLines(desk((b) => { b.record.review.judgement = null; })).judged, null);
-  for (const status of ["CHECKING", "NOT_CHECKED", "OFF"]) assert.equal(shortLines(desk((b) => { b.today.status = status; })).need, null, status);
+  assert.equal(linesOf(desk(STATES["no-trade"].change)).marks, null, "no finished trade yet");
+  for (const change of [(b) => { b.marks.summary = null; }, (b) => { b.marks.status = "UNREADABLE"; }, (b) => { delete b.marks.summary.no_mark; }]) assert.equal(linesOf(desk(change)).marks, null);
+  assert.equal(linesOf(desk((b) => { b.record.review.judgement = null; })).judged, null);
+  for (const status of ["CHECKING", "NOT_CHECKED", "OFF"]) assert.equal(linesOf(desk((b) => { b.today.status = status; })).need, null, status);
 });
 
 test("short lines never hold a result, a price or how a trade ended, in any state", () => {
   for (const [kind, state] of Object.entries(STATES)) {
     const body = desk(state.change);
-    const said = Object.values(shortLines(body)).filter(Boolean).join(" | ");
+    const said = Object.values(linesOf(body)).filter(Boolean).join(" | ");
     assert.doesNotMatch(said, /[-−+]\d|\d[.,]\d|USDT|%|gained|lost|hit|Time was up/, kind);
     // Other results and prices, the same lines.
     const other = desk((b) => { state.change(b); for (const one of [...(b.open_trades ?? []), ...(b.finished_trades?.trades ?? [])]) Object.assign(one, { last_price: "1", exit_price: "2", exit_reason: "stop", open_result_after_entry_cost_usdt: "3", result_after_costs_1_5x_usdt: "4" }); });
-    assert.deepEqual(shortLines(other), shortLines(body), kind);
+    assert.deepEqual(linesOf(other), linesOf(body), kind);
   }
 });
 
@@ -222,4 +223,24 @@ test("stored choices: only true and false for known sections; anything else is t
   const keys = ["need", "group", "rules", "open", "finished", "marks", "left", "extra", "judged"];
   assert.deepEqual(keys.filter((key) => sectionOpen(key, {})), ["need", "group", "open"]);
   assert.equal(sectionOpen("group", { group: false }), false);
+});
+
+test("short line of the marks: not beside a trade that ended without a note", () => {
+  const ended = (mark) => desk((b) => { b.today.signals = []; b.today.exits = [{ signal_id: BTC, exit_at: "2027-01-12T08:00:00Z", exit_price: "44069", exit_reason: "stop" }]; Object.assign(b.open_trades[2], { mark, can_mark: false }); });
+  assert.equal(card(ended(null), BTC).kind, "too-late");
+  assert.equal(linesOf(ended(null)).need, null);
+  assert.equal(linesOf(ended(note(true, true, "2027-01-11T11:20:00Z"))).need, "No note is missing");
+});
+
+test("signals not taken: “today” is today's Colombo date; an older card is in the first number", () => {
+  // 00:30 in Colombo on 13 Jan: the record's day has not closed, so a card of 12 Jan is still shown.
+  const left = (at) => ({ ...signal("NOT_TAKEN", LEFT), signal_id: `t1-4h:XRPUSDT:long:${at}`, signal_at: at });
+  const at = (...signals) => desk((b) => { b.record.as_of = "2027-01-12T19:00:00Z"; b.today.signals = signals.map(left); });
+  for (const [body, says, column] of [
+    [at("2027-01-12T08:00:00Z"), "40 signals so far", 40],
+    [at("2027-01-12T08:00:00Z", "2027-01-12T18:30:00Z"), "40 signals so far, and 1 today", 41], // 18:30 UTC is 00:00 in Colombo
+  ]) {
+    assert.equal(linesOf(body, Date.parse(body.record.as_of)).left, says);
+    assert.equal(leftOutView(body).rows.reduce((sum, row) => sum + row.count, 0), column);
+  }
 });

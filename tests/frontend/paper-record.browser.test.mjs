@@ -403,6 +403,9 @@ test("“Your mark is needed” cannot be hidden while the owner must see it, an
     await readAgain(page, api, quiet((b) => { b.today.status = "CHECKING"; }));
     assert.equal(await lineOf(page, "need").count(), 0, "no line while a check is running");
     assert.equal(await toggle(page, "need").getAttribute("aria-expanded"), "false");
+    await readAgain(page, api, quiet((b) => { b.open_trades[2].mark = null; b.today.exits = [{ signal_id: BTC, exit_at: "2027-01-12T08:00:00Z", exit_price: "44069", exit_reason: "stop" }]; }));
+    assert.equal(await lineOf(page, "need").count(), 0, "no line when a trade ended without a note");
+    assert.equal(await toggle(page, "need").getAttribute("aria-expanded"), "false", "it may stay hidden");
     await readAgain(page, api, desk((b) => { b.today.signals = []; }));
     assert.equal(await toggle(page, "need").count(), 0);
     assert.equal(await cardOf(page, BTC).isVisible(), true);

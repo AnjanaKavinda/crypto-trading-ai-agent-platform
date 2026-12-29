@@ -400,6 +400,7 @@ export function leftOutView(desk) {
   for (const [reason, count] of counts) if (!REASONS.has(reason) && count > 0) rows.push({ text: reasonText(reason), count });
   const cards = today.filter((row) => !OUTSIDE.includes(row.reason)).map((row) => ({
     id: row.signal_id, coin: coinName(row.coin), side: row.side, sideName: sideName(row.side), rule: rule(row.member_key).name,
+    today: dayWord(ms(row.signal_at), ms(desk.record.as_of)) === "today",
     at: `${capital(dayWord(ms(row.signal_at), ms(desk.record.as_of)))}, ${clock(ms(row.signal_at))}`,
     title: "The record did not take this signal.",
     text: `Reason: ${inside(reasonText(row.reason))}. There is no paper trade, so there is no result.${row.mark ? ` Your note is kept, but has no result. ${ANSWERS(row.mark)}` : ""}`,
@@ -504,17 +505,17 @@ export const sectionOpen = (key, choices) => choices[key] ?? FIRST_VISIT[key];
 const many = (count, one, more) => (count === 1 ? one : more);
 // What a hidden section says beside its title. Never a result, a price, a gain, a
 // loss or how a trade ended. null (no line at all) when its number is not known.
-export function shortLines(desk) {
+export function shortLines(desk, now, saved) {
   const { all, no_mark: none } = desk.marks.summary ?? {};
   const marked = all?.count - none?.count;
   const left = leftOutView(desk);
-  const today = left.cards.length;
+  const today = left.cards.filter((card) => card.today).length; // of today's Colombo date, as the card says
   const before = left.rows.reduce((sum, row) => sum + row.count, 0) - today; // today's cards are in the column too
   const extra = extraLines(desk.record)?.length;
   const judged = ms(desk.record.review?.judgement && `${desk.record.review.judgement}T00:00:00Z`);
   return {
-    // "No note is missing" only after a real check, not while one is running.
-    need: desk.today.status === "CHECKED" ? "No note is missing" : null,
+    // "No note is missing" only after a real check, and not beside a trade that ended without a note.
+    need: desk.today.status === "CHECKED" && !cardsView(desk, now, saved).cards.some((card) => card.kind === "too-late") ? "No note is missing" : null,
     group: "Result, largest fall, safety stop and the account chart",
     rules: "New trend, Back to the average, Strong trend",
     open: "Prices, end and result so far of each open trade",

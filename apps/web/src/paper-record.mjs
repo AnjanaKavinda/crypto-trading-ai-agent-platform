@@ -437,7 +437,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     place("top", top ? topPanel(top) : h("p", { class: "pr-empty", role: "status", text: "Reading the paper record…" }));
     root.dataset.state = top?.kind ?? "reading";
     const answered = Boolean(top) && !failed;
-    lines = answered ? shortLines(desk) : {};
+    lines = answered ? shortLines(desk, at, saved) : {};
     place("marks", answered && desk.record.freeze ? marksSection(at) : null);
     const figures = answered && top.figures;
     place("group", figures ? groupSection() : null);
