@@ -108,6 +108,6 @@ test("while a trade waits for its entry its chart is there; a missing stop and a
 test("prices: the coin's smallest step, the full value in the tooltip; a practice price gets no added zeros", () => {
   assert.deepEqual([["BTCUSDT", "45620.123456"], ["ETHUSDT", "2300"], ["XRPUSDT", "2.43612"], ["DOGEUSDT", "0.3119149"]].map(([coin, value]) => price(coin, value).text), ["45,620.1", "2,300.00", "2.4361", "0.31191"]);
   assert.equal(price("BTCUSDT", "45620.123456").title, "45620.123456");
-  assert.deepEqual([practicePrice("BTCUSDT", "45620.123"), practicePrice("BTCUSDT", "45620"), practicePrice("ETHUSDT", "2300.100"), practicePrice("ETHUSDT", null)], ["45620.1", "45620", "2300.1", null]);
+  assert.deepEqual([practicePrice("BTCUSDT", "45620.123"), practicePrice("BTCUSDT", "45620"), practicePrice("ETHUSDT", "2300.100"), practicePrice("BTCUSDT", "106.0"), practicePrice("ETHUSDT", null)], ["45620.1", "45620", "2300.10", "106.0", null]);
   assert.deepEqual(spread([10, 12, 60], 13), [10, 23, 60]);
 });

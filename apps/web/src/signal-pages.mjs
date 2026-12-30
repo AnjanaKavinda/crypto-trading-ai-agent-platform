@@ -31,12 +31,11 @@ export function price(coin, value, sign = "") {
   const places = PRICE_DECIMALS[coin];
   return { text: sign + figure(places === undefined ? value : fixed(exact(value), places)), title: value };
 }
-// A practice signal's own text: never longer than the step, no zeros added.
+// A practice signal's own text, as sent; only one longer than the step is shortened to it.
 export function practicePrice(coin, value) {
   const places = PRICE_DECIMALS[coin];
   if (!isDecimal(value) || places === undefined || !value.includes(".")) return value;
-  const short = value.split(".")[1].length > places ? fixed(exact(value), places) : value;
-  return short.includes(".") ? short.replace(/\.?0+$/, "") : short;
+  return value.split(".")[1].length > places ? fixed(exact(value), places) : value;
 }
 
 // ---------- what the API sends about the rule itself: the key "page" on each row ----------
