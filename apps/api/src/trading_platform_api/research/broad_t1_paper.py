@@ -94,8 +94,8 @@ READINGS = (
     " apart. The record goes on and says so. Every run asks for it again. The two answers"
     " never stand in for that of the checking day.",
     "2. The first valid row received stands, and rows that are held are not fetched again"
-    " one by one; the lists of reading 18 return them as part of a whole list, and a"
-    " different value is listed, never used.",
+    " one by one; a held payment can come back with the lists of reading 18 or beside a"
+    " missing candle that is asked for; a different value is listed, never used.",
     "3. The check is on the UTC date of the day plus 30 days. A late run asks the question"
     " of that date with the rows and the answers of that date.",
     "4. A safety stop closes at the first published 15m open after the stop day, at any"
