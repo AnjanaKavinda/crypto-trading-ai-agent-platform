@@ -889,7 +889,8 @@ def _text(report: Mapping[str, Any], digest: str) -> Iterator[str]:
         yield f"**Word: `{report['word']}`**\n"
         yield (
             f"Deciding day {report['deciding_day']} ({report['decided_by']}), checked"
-            f" with the rows and answers of {report['checking_day']} UTC.\n"
+            f" with the rows received by the end of {report['checking_day']} UTC and the"
+            " answers of that date.\n"
         )
         for fault in report["data_not_good_enough"]:
             yield f"- Data not good enough: {fault}"
@@ -897,15 +898,16 @@ def _text(report: Mapping[str, Any], digest: str) -> Iterator[str]:
             if one["asked_on_the_checking_day"]:
                 continue
             yield (
-                f"- {one['coin']}: the exchange's list of payments was not asked again on"
-                f" the checking day; last whole list: {one['last_whole_list'] or 'none'}"
+                f"- {one['coin']}: no complete list of the exchange's payments could be"
+                " shown from the answers received on the checking day; last complete list:"
+                f" {one['last_whole_list'] or 'none'}"
                 + (
                     ""
                     if one["asked_after_the_deciding_day"]
                     else ". NONE CAME AFTER THE DECIDING DAY: a payment in between that"
                     " was published late may be missing here"
                 )
-                + ". The word stands on the stored rows (part A4)"
+                + ". By itself this changes no word (part A4)"
             )
         for key, when in report["first_stop"].items():
             yield f"- First safety stop: {key}, on {when}. The lines are not judged"

@@ -2229,7 +2229,7 @@ def test_the_judgement_after_a_stop(
     text = r.to_markdown(report, "x")
     assert "First safety stop" in text and report["word"] in text
     assert all(one["asked_on_the_checking_day"] for one in report["payment_lists"])
-    assert "list of payments was not asked again" not in text
+    assert "no complete list" not in text
     # A list that was not asked on that day changes no word; the report names the coin.
     for since, after in ((report["checking_day"], True), (r.stamp(whole.end), False)):
         store = d.read(tmp_path, "S")
@@ -2245,7 +2245,8 @@ def test_the_judgement_after_a_stop(
         )
         assert one["coin"] == BTC and one["asked_after_the_deciding_day"] is after
         text = r.to_markdown(other, "x")
-        assert "BTCUSDT: the exchange's list of payments was not asked again" in text
+        assert "BTCUSDT: no complete list of the exchange's payments could be" in text
+        assert "was not asked" not in text and "changes no word (part A4)" in text
         assert ("NONE CAME AFTER THE DECIDING DAY" in text) is not after
     # No price before E closes the open trades: no word either.
     store = d.read(tmp_path, "S")

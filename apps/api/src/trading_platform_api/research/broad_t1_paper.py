@@ -80,7 +80,7 @@ GONE = "the coin was taken off the exchange"
 SAFETY = "safety stop"
 
 # What the text leaves open. Part A and points 1 to 10 are readings note 1, third issue
-# (issuecomment-8194856068), approved in issuecomment-8196536046. Points 11 to 17 are the
+# (issuecomment-8194856068), approved in issuecomment-8196536046. Points 11 to 18 are the
 # builder's; the owner sees them before any freeze. All stand here.
 READINGS = (
     "A. For each date T, in order and once, after T has ended: with the rows received by"
