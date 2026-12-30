@@ -560,6 +560,7 @@ MUST_RUN = (
     "if any exchange gap lies between S and the day that is checked, the computer must"
     " run on this UTC date:"
 )
+ALSO = "The same holds for a gap in the warm-up or a payment in between."  # reading 19
 
 
 def checking_days(plan: Plan, state: State | None) -> list[str]:
@@ -658,7 +659,8 @@ def line_of(status: Mapping[str, Any]) -> str:
             f" checked with the rows of {stop['checked_on']}"
         )
     if status["status"] not in ("DECIDED", "DISCONTINUED"):
-        parts.append(f"{MUST_RUN} {' and '.join(status['checking_days'])}")
+        days = " and ".join(status["checking_days"])
+        parts.append(f"{MUST_RUN} {days}. {ALSO.removesuffix('.')}")
     if last := status["decided"]:
         parts.append(f"deciding day {last['day']}; the judgement can be made")
     if "result_usdt" in status:
@@ -920,7 +922,7 @@ def _text(report: Mapping[str, Any], digest: str) -> Iterator[str]:
         yield f"**{report['report']}.** {report['days_in_the_record']} days.\n"
         for key, when in report["stopped"].items():
             yield f"- Safety stop, provisional: {key}, on {when}"
-        yield f"\nChecking days: {MUST_RUN} {' and '.join(report['checking_days'])}."
+        yield f"\nChecking days: {MUST_RUN} {' and '.join(report['checking_days'])}. {ALSO}"
     yield "\nUSDT after 1.5x costs and funding, on two separate accounts of 1,000.\n"
     yield f"| | {TEN} | {THIRTY} |\n|---|---:|---:|"
     a, b = (side["accounts"][key] for key in (TEN, THIRTY))

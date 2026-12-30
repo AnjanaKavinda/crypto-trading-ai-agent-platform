@@ -1616,7 +1616,11 @@ def test_the_status_file(
     }  # fmt: skip
     assert "USDT" not in r.line_of(status) and "result" not in r.line_of(status)
     assert status["checking_days"] == ["2027-03-31"]
-    assert "the computer must run on this UTC date: 2027-03-31" in r.line_of(status)
+    assert (
+        "if any exchange gap lies between S and the day that is checked, the computer"
+        " must run on this UTC date: 2027-03-31. The same holds for a gap in the warm-up"
+        " or a payment in between" in r.line_of(status)
+    )
     assert (status["status"], status["complete_to"]) == (
         "RECORDING", "2027-01-03T00:00:00Z",
     )  # fmt: skip

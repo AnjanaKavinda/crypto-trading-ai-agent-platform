@@ -80,7 +80,7 @@ GONE = "the coin was taken off the exchange"
 SAFETY = "safety stop"
 
 # What the text leaves open. Part A and points 1 to 10 are readings note 1, third issue
-# (issuecomment-8194856068), approved in issuecomment-8196536046. Points 11 to 18 are the
+# (issuecomment-8194856068), approved in issuecomment-8196536046. Points 11 to 19 are the
 # builder's; the owner sees them before any freeze. All stand here.
 READINGS = (
     "A. For each date T, in order and once, after T has ended: with the rows received by"
@@ -93,8 +93,9 @@ READINGS = (
     "1. A row is provisional after two successful answers 'not there' at least 24 hours"
     " apart. The record goes on and says so. Every run asks for it again. The two answers"
     " never stand in for that of the checking day.",
-    "2. The first valid row received stands, and rows that are held are not fetched again,"
-    " except with the lists of reading 18. A later change by the exchange is listed with both values.",
+    "2. The first valid row received stands, and rows that are held are not fetched again"
+    " one by one; the lists of reading 18 return them as part of a whole list, and a"
+    " different value is listed, never used.",
     "3. The check is on the UTC date of the day plus 30 days. A late run asks the question"
     " of that date with the rows and the answers of that date.",
     "4. A safety stop closes at the first published 15m open after the stop day, at any"
@@ -140,6 +141,10 @@ READINGS = (
     " payment found so is a late row under part A. A list that could not be asked on the"
     " checking day changes no word (part A4); the report names the coin and its last whole"
     " list.",
+    "19. Part A3's 'from S to T minus 30' includes the warm-up rows that the replay needs:"
+    " a missing one needs its answer of the checking day like any other gap. So the notice"
+    " of the checking days has a second sentence after the approved one: 'The same holds"
+    " for a gap in the warm-up or a payment in between.'",
 )
 
 
