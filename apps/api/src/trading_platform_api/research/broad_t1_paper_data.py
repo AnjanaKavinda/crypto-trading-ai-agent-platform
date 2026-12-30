@@ -1,9 +1,9 @@
 """`t1-10-against-30-paper-v1`: the stored rows of the seven coins, and what is missing.
 
-Each run of the daily step writes one file, ``runs/000001.json.gz`` and so on, whole or
-not at all: what it asked the exchange for, the new rows, and what it saw. No file is
-ever changed. Each names the sha256 of the one before. The record's rows are all of them
-read in order; the row stored first stands (reading 2).
+Each round of questions of the daily step writes one file, ``runs/000001.json.gz`` and
+so on, whole or not at all: what it asked the exchange for, the new rows, and what it
+saw. No file is ever changed. Each names the sha256 of the one before. The record's rows
+are all of them read in order; the row stored first stands (reading 2).
 
 - **Missing** is every place of the 15m, 1h and 8-hour funding grid without a row, from
   the warm-up to now. Every run asks for it again. It is **provisional** after two
