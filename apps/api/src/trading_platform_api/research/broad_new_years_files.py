@@ -61,7 +61,14 @@ STUDY = "t1-new-years-v1"
 SEVEN, SIX = "seven", "six"
 ACCOUNTS = {SEVEN: DESIGN_COINS, SIX: CHECK_COINS}
 COINS = (*DESIGN_COINS, *CHECK_COINS)
-FIRST_DAYS = {"DOTUSDT": "2020-08-22", "AVAXUSDT": "2020-09-23"}
+# The first days of the files as the owner's data approval of 2026-12-27 lists them
+# (broad-signal-study-v1-data-approval.md, from the old file check).
+FIRST_DAYS = {
+    "DOGEUSDT": "2020-07-10",
+    "DOTUSDT": "2020-08-22",
+    "AVAXUSDT": "2020-09-23",
+    "SOLUSDT": "2020-10-01",
+}
 OTHERS_FROM = "2020-06-01"
 REPORT = "t1-new-years-files"
 # The file check that both old reads of T1 used: only its hashes of the rows before 2025
