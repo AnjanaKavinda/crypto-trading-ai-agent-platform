@@ -1385,6 +1385,41 @@ def test_each_coin_starts_on_its_own_day_and_no_other(
         assert found == ([] if moved in (0, 9 * HOUR) else wrong)
 
 
+@pytest.mark.parametrize("kind", ["15m", "1h", "funding"])
+@pytest.mark.parametrize("coin", nf.COINS)
+def test_a_file_without_its_first_rows_is_not_the_old_one(
+    coin: str, kind: str, tmp_path: Path
+) -> None:
+    """SYNTHETIC: it begins on the right day, one or two rows late."""
+    begins = {"DOGEUSDT": "2020-07-10T09:00", "DOTUSDT": "2020-08-22T07:00"}
+    begins |= {"AVAXUSDT": "2020-09-23T07:00", "SOLUSDT": "2020-10-01"}
+    first, step = bf.ms(begins.get(coin, "2020-06-01")), 8 * HOUR
+    dataset, interval = "funding", "8h"
+    if kind != "funding":
+        dataset, interval, step = "klines", kind, nf.interval_ms(kind)
+    first += -first % step
+    window = range(bf.SCREEN_END, bf.UNSEEN_END, step)
+    times = [first + k * step for k in range(4)]
+    times += window if kind == "funding" else (window[0], window[-1])
+    rows = [
+        [str(at), "0.0001"]
+        if kind == "funding"
+        else [str(at), "5", "5", "5", "5", "1", str(at + step - 1)]
+        for at in times
+    ]
+    old = COLUMNS[dataset] + "\n" + "".join(",".join(r) + "\n" for r in rows[:4])
+    pinned = {
+        "bytes_before_2025": len(old),
+        "sha256_rows_before_2025": hashlib.sha256(old.encode()).hexdigest(),
+    }
+    path = tmp_path / f"{coin}_{dataset}_{interval}.csv"
+    for gone in (0, 1, 2):
+        path.write_bytes(signed(text_of(coin, dataset, interval, rows[gone:])))
+        faults, _ = nf.one_file(path, coin, dataset, interval, pinned)
+        found = [one.split(":")[0] for one in faults if not one.startswith("TOO_FEW")]
+        assert found == (["NOT_THE_OLD_ROWS"] if gone else [])
+
+
 # ---- against the exchange's archive ----------------------------------------------------------------
 
 
