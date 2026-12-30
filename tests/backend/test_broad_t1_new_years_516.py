@@ -1350,6 +1350,76 @@ def test_the_one_percent_of_the_whole_window(
         assert facts["longest_gaps"] == [f"from {where}: {gone} candles"]
 
 
+def test_the_first_days_are_those_of_the_data_approval() -> None:
+    root = Path(__file__).parents[2] / "docs/research/data"
+    text = (root / "broad-signal-study-v1-data-approval.md").read_text("utf-8")
+    line = next(one for one in text.splitlines() if one.startswith("- Later starts: "))
+    late, others = line.removeprefix("- Later starts: ").rstrip(".").split("; ")
+    assert nf.FIRST_DAYS == dict(one.split(" ") for one in late.split(", "))
+    assert others == f"the others {nf.OTHERS_FROM}"
+
+
+@pytest.mark.parametrize("frame", ["15m", "1h"])
+@pytest.mark.parametrize("coin", nf.COINS)
+def test_each_coin_starts_on_its_own_day_and_no_other(
+    coin: str, frame: str, tmp_path: Path
+) -> None:
+    """SYNTHETIC: a few candles at the coin's real first day, a day before and after."""
+    step = nf.interval_ms(frame)
+    real = {"DOGEUSDT": "2020-07-10", "SOLUSDT": "2020-10-01"}
+    real |= {"DOTUSDT": "2020-08-22", "AVAXUSDT": "2020-09-23"}
+    day = bf.ms(real.get(coin, "2020-06-01"))
+    path = tmp_path / f"{coin}_klines_{frame}.csv"
+    for moved in (-DAY, -step, 0, 9 * HOUR, DAY):
+        times = (day + moved, bf.SCREEN_END, bf.UNSEEN_END - step)
+        rows = [[str(at), "5", "5", "5", "5", "1", str(at + step - 1)] for at in times]
+        old = f"{COLUMNS['klines']}\n{','.join(rows[0])}\n".encode()
+        pinned = {
+            "bytes_before_2025": len(old),
+            "sha256_rows_before_2025": hashlib.sha256(old).hexdigest(),
+        }
+        path.write_bytes(signed(text_of(coin, "klines", frame, rows)))
+        faults, _ = nf.one_file(path, coin, "klines", frame, pinned)
+        wrong = [f"WRONG_START: {bf.stamp(day + moved)}"]
+        found = [fault for fault in faults if not fault.startswith("TOO_FEW")]
+        assert found == ([] if moved in (0, 9 * HOUR) else wrong)
+
+
+@pytest.mark.parametrize("kind", ["15m", "1h", "funding"])
+@pytest.mark.parametrize("coin", nf.COINS)
+def test_a_file_without_its_first_rows_is_not_the_old_one(
+    coin: str, kind: str, tmp_path: Path
+) -> None:
+    """SYNTHETIC: it begins on the right day, one or two rows late."""
+    begins = {"DOGEUSDT": "2020-07-10T09:00", "DOTUSDT": "2020-08-22T07:00"}
+    begins |= {"AVAXUSDT": "2020-09-23T07:00", "SOLUSDT": "2020-10-01"}
+    first, step = bf.ms(begins.get(coin, "2020-06-01")), 8 * HOUR
+    dataset, interval = "funding", "8h"
+    if kind != "funding":
+        dataset, interval, step = "klines", kind, nf.interval_ms(kind)
+    first += -first % step
+    window = range(bf.SCREEN_END, bf.UNSEEN_END, step)
+    times = [first + k * step for k in range(4)]
+    times += window if kind == "funding" else (window[0], window[-1])
+    rows = [
+        [str(at), "0.0001"]
+        if kind == "funding"
+        else [str(at), "5", "5", "5", "5", "1", str(at + step - 1)]
+        for at in times
+    ]
+    old = COLUMNS[dataset] + "\n" + "".join(",".join(r) + "\n" for r in rows[:4])
+    pinned = {
+        "bytes_before_2025": len(old),
+        "sha256_rows_before_2025": hashlib.sha256(old.encode()).hexdigest(),
+    }
+    path = tmp_path / f"{coin}_{dataset}_{interval}.csv"
+    for gone in (0, 1, 2):
+        path.write_bytes(signed(text_of(coin, dataset, interval, rows[gone:])))
+        faults, _ = nf.one_file(path, coin, dataset, interval, pinned)
+        found = [one.split(":")[0] for one in faults if not one.startswith("TOO_FEW")]
+        assert found == (["NOT_THE_OLD_ROWS"] if gone else [])
+
+
 # ---- against the exchange's archive ----------------------------------------------------------------
 
 
