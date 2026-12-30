@@ -1451,7 +1451,7 @@ def test_a_list_that_could_not_be_asked_on_the_checking_day(
     now = S + T * DAY + 2 * HOUR
     status = r.day(story.folder, story.plan, now, story.fetch, files=story.files)
     assert status["payment_list_failed"] == sorted(fails)
-    assert "payments could not be asked again for" in r.line_of(status)
+    assert "no complete new list of payments could be had for" in r.line_of(status)
     assert status["fetch_failed"] == [] and status["status"] == "STOPPED_PROVISIONAL"
     store = d.read(story.folder, "S")
     assert store.received[BTC, "15m"][S + (T - 1) * DAY] == now
@@ -1616,11 +1616,15 @@ def test_the_status_file(
     }  # fmt: skip
     assert "USDT" not in r.line_of(status) and "result" not in r.line_of(status)
     assert status["checking_days"] == ["2027-03-31"]
-    assert (
-        "if any exchange gap lies between S and the day that is checked, the computer"
-        " must run on this UTC date: 2027-03-31. The same holds for a gap in the warm-up"
-        " or a payment in between" in r.line_of(status)
+    last = (
+        "2027-03-31: On this UTC date the computer must run, if any exchange gap lies"
+        " between S and the last day before E. The same holds for a gap in the warm-up or"
+        " a payment between the regular times"
     )
+    assert last in r.line_of(status) and "stop day" not in r.line_of(status)
+    note = Path("docs/research/data/broad-signal-t1-paper-readings.md")
+    assert f'It says: "{r.NOTICE}"' in note.read_text(encoding="utf-8")
+    assert all(any(x in one for one in p.READINGS) for x in (r.ALSO, r.LAST_NOTICE))
     assert (status["status"], status["complete_to"]) == (
         "RECORDING", "2027-01-03T00:00:00Z",
     )  # fmt: skip
@@ -1635,6 +1639,7 @@ def test_the_status_file(
         "day": "2027-01-10", "accounts": [p.THIRTY], "checked_on": "2027-02-09",
     }  # fmt: skip
     assert status["checking_days"] == ["2027-02-09", "2027-03-31"]
+    assert f"2027-02-09: {r.NOTICE} {r.ALSO} {last}" in r.line_of(status)
     with pytest.raises(ReadOnlyError, match="CLOCK"):
         r.day(tmp_path, story.plan, S + 11 * DAY, story.fetch)
 
@@ -2250,8 +2255,8 @@ def test_the_judgement_after_a_stop(
         assert one["coin"] == BTC and one["asked_after_the_deciding_day"] is after
         text = r.to_markdown(other, "x")
         assert "BTCUSDT: no complete list of the exchange's payments could be" in text
-        assert "was not asked" not in text and "changes no word (part A4)" in text
-        assert ("NONE CAME AFTER THE DECIDING DAY" in text) is not after
+        assert "was not asked" not in text and "changes no word (part A4), but" in text
+        assert ("NONE CAN BE SHOWN AFTER THE DECIDING DAY" in text) is not after
     # No price before E closes the open trades: no word either.
     store = d.read(tmp_path, "S")
     for coin in p.COINS:

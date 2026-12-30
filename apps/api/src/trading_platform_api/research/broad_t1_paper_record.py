@@ -178,7 +178,8 @@ def freeze_facts(
             "warm_up": "copied once from the running paper record's folder",
         },
         "missing_steps_allowed": data.MOST_STEPS,
-        "check": "the UTC date of a day plus 30 days, with its own rows and answers",
+        "check": "the UTC date of a day plus 30 days, with the rows received by its end"
+        " and its own answers",
         "order_minimums": {
             coin: [
                 str(getattr(minimums[coin], name))
@@ -556,11 +557,24 @@ def day(
     )
 
 
-MUST_RUN = (
-    "if any exchange gap lies between S and the day that is checked, the computer must"
-    " run on this UTC date:"
+# Part A4, word for word, and what reading 19 adds.
+NOTICE = (
+    "On this UTC date the computer must run, if any exchange gap lies between S and the"
+    " stop day."
 )
-ALSO = "The same holds for a gap in the warm-up or a payment in between."  # reading 19
+LAST_NOTICE = (
+    "On this UTC date the computer must run, if any exchange gap lies between S and the"
+    " last day before E."
+)
+ALSO = "The same holds for a gap in the warm-up or a payment between the regular times."
+
+
+def notices(days: Sequence[str], stopped: bool) -> str:
+    """For ``checking_days``: with a stop, the first is that of the stop."""
+    return " ".join(
+        f"{day}: {NOTICE if stopped and n == 0 else LAST_NOTICE} {ALSO}"
+        for n, day in enumerate(days)
+    )
 
 
 def checking_days(plan: Plan, state: State | None) -> list[str]:
@@ -640,7 +654,7 @@ def line_of(status: Mapping[str, Any]) -> str:
             parts.append(f"{name.replace('_', ' ')} {status[name]}")
     if status["payments_not_verified"]:
         parts.append(
-            "payments not verified, so a stop is not excluded: "
+            "payments not settled before the check, so a stop is not excluded: "
             + ", ".join(
                 f"{one['coin']} (archive: {one['archive']})"
                 for one in status["payments_not_verified"]
@@ -650,17 +664,17 @@ def line_of(status: Mapping[str, Any]) -> str:
         parts.append(f"no answer for {name}: {why}")
     if status["payment_list_failed"]:
         parts.append(
-            "the whole list of payments could not be asked again for "
+            "no complete new list of payments could be had for "
             + ", ".join(status["payment_list_failed"])
         )
     if stop := status["safety_stop"]:
         parts.append(
             f"safety stop of {' and '.join(stop['accounts'])} on {stop['day']}, to be"
-            f" checked with the rows of {stop['checked_on']}"
+            f" checked with the rows received by the end of {stop['checked_on']}"
         )
     if status["status"] not in ("DECIDED", "DISCONTINUED"):
-        days = " and ".join(status["checking_days"])
-        parts.append(f"{MUST_RUN} {days}. {ALSO.removesuffix('.')}")
+        said = notices(status["checking_days"], status["safety_stop"] is not None)
+        parts.append(said.removesuffix("."))
     if last := status["decided"]:
         parts.append(f"deciding day {last['day']}; the judgement can be made")
     if "result_usdt" in status:
@@ -901,15 +915,15 @@ def _text(report: Mapping[str, Any], digest: str) -> Iterator[str]:
                 continue
             yield (
                 f"- {one['coin']}: no complete list of the exchange's payments could be"
-                " shown from the answers received on the checking day; last complete list:"
+                " shown from the answers received on the checking day; last one that can be shown:"
                 f" {one['last_whole_list'] or 'none'}"
                 + (
                     ""
                     if one["asked_after_the_deciding_day"]
-                    else ". NONE CAME AFTER THE DECIDING DAY: a payment in between that"
-                    " was published late may be missing here"
+                    else ". NONE CAN BE SHOWN AFTER THE DECIDING DAY"
                 )
-                + ". By itself this changes no word (part A4)"
+                + ". By itself this changes no word (part A4), but a payment between the"
+                " regular times that was published late may be missing here"
             )
         for key, when in report["first_stop"].items():
             yield f"- First safety stop: {key}, on {when}. The lines are not judged"
@@ -921,8 +935,9 @@ def _text(report: Mapping[str, Any], digest: str) -> Iterator[str]:
     else:
         yield f"**{report['report']}.** {report['days_in_the_record']} days.\n"
         for key, when in report["stopped"].items():
-            yield f"- Safety stop, provisional: {key}, on {when}"
-        yield f"\nChecking days: {MUST_RUN} {' and '.join(report['checking_days'])}. {ALSO}"
+            yield f"- Safety stop by the rows stored so far: {key}, on {when}"
+        said = notices(report["checking_days"], bool(report["stopped"]))
+        yield f"\nChecking days, until the record is decided. {said}"
     yield "\nUSDT after 1.5x costs and funding, on two separate accounts of 1,000.\n"
     yield f"| | {TEN} | {THIRTY} |\n|---|---:|---:|"
     a, b = (side["accounts"][key] for key in (TEN, THIRTY))
@@ -932,10 +947,13 @@ def _text(report: Mapping[str, Any], digest: str) -> Iterator[str]:
     for name in ("years", "coins", "buys", "sells", "exits", "signals_without_a_trade"):
         for title, x, y in _cells(name, a[name], b[name]):
             yield f"| {title} | {x} | {y} |"
-    yield f"\nLead of the 30-day account: {side['lead']}. Shown, never judged:\n"
+    yield (
+        f"\nLead of the 30-day account: {side['lead']}. Its largest improvements and"
+        " parts are shown, never judged:\n"
+    )
     for one in side["five_largest_improvements"]:
         yield f"- {one['coin']} {one['side']}, {one['signal_time']}: {one['usdt']}"
-    yield f"- Lead without these five: {side['lead_without_them']}"
+    yield f"- Lead without these improvements: {side['lead_without_them']}"
     for name, value in side["lead_in_parts"].items():
         yield f"- Part of the lead, {name}: {value}"
     yield f"- Score with 30-day blocks: {side['score_with_30_day_blocks']}"
@@ -949,6 +967,7 @@ def _text(report: Mapping[str, Any], digest: str) -> Iterator[str]:
         )
         yield f"| {one['coin']} | {one['side']} | {one['signal_time']} | {x} | {y} |"
     yield "\n## Missing data\n"
+    yield "Rows by coin: those up to the valued day that were still missing when this report was made.\n"
     if "missing_steps_with_a_trade" in report:
         steps = report["missing_steps_with_a_trade"]
         yield (

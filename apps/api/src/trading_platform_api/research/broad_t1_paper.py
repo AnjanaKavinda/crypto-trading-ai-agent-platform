@@ -83,68 +83,83 @@ SAFETY = "safety stop"
 # (issuecomment-8194856068), approved in issuecomment-8196536046. Points 11 to 19 are the
 # builder's; the owner sees them before any freeze. All stand here.
 READINGS = (
-    "A. For each date T, in order and once, after T has ended: with the rows received by"
-    " the end of T, on which day is the first safety stop up to T minus 30? None: nothing"
-    " is due on T. Exactly T minus 30: that is the deciding day for good. Earlier:"
-    " NOT_JUDGED for good. For T = the last day before E plus 30 the last day before E is"
-    " the deciding day. On a checking day every row still missing up to the deciding day,"
-    " warm-up included, needs a successful answer of the date T itself that it is not"
-    " there. Without it: NOT_JUDGED for good. An answer of any other date says nothing.",
-    "1. A row is provisional after two successful answers 'not there' at least 24 hours"
-    " apart. The record goes on and says so. Every run asks for it again. The two answers"
-    " never stand in for that of the checking day.",
-    "2. The first valid row received stands, and rows that are held are not fetched again"
-    " one by one; a held payment can come back with the lists of reading 18 or beside a"
-    " missing candle that is asked for; a different value is listed, never used.",
-    "3. The check is on the UTC date of the day plus 30 days. A late run asks the question"
-    " of that date with the rows and the answers of that date.",
-    "4. A safety stop closes at the first published 15m open after the stop day, at any"
-    " hour, only before E, booked apart from the day-end values. Without such a price:"
-    " NOT_JUDGED. Only an account that hit the stop is closed.",
-    "5. After a stop neither account is followed on in the reports. One that did not hit"
-    " it is valued at the end of the stop day, its open trades at their last price. No"
-    " later price of it is needed. The fetch goes on"
-    " until the check has confirmed the stop.",
-    "6. The program never decides that a coin is gone for good. A command enters it with"
-    " the #516 comment that records it. It refuses if a later candle exists, or while a"
-    " gap up to the end time of the notice is open. If the exchange refuses the question"
-    " for that coin, the end can be entered only if every row up to it is stored.",
-    "7. No start record is made if EMA20, EMA50 or an ATR has no value for a coin. From S"
-    " on, S and the trial stay; if they are still missing under the rows of the check:"
-    " NOT_JUDGED.",
-    "8. Both accounts are looked at on the same day end. The order of two stops can be told"
-    " with the data of the check; the case that cannot be told is that of part A.",
-    "9. Each 15m step counts once towards the 24 if either account holds a trade in a coin"
-    " whose candle is missing: from the entry up to, not including, the exit, and not after"
-    " the deciding day.",
+    "A. For each date T, in order and once, after T has ended: with the rows received"
+    " by the end of T, on which day is the first safety stop up to T minus 30? None:"
+    " nothing is due on T. Exactly T minus 30: that is the deciding day for good."
+    " Earlier: NOT_JUDGED for good. For T = the last day before E plus 30 the last day"
+    " before E is the deciding day. On a checking day every row still missing up to"
+    " the deciding day, warm-up included, needs a successful answer of the date T"
+    " itself that it is not there. Without it: NOT_JUDGED for good. An answer of any"
+    " other date says nothing.",
+    "1. A row is provisional after two successful answers 'not there' at least 24"
+    " hours apart. The record goes on and lists it. Every daily step asks for it again"
+    " until the record is decided. The two answers never stand in for that of the"
+    " checking day.",
+    "2. The first valid row received stands. If one request for a coin fails, nothing"
+    " of that coin counts from that round of questions (part A1). Rows that are held"
+    " are not fetched again one by one; a held row can come back beside a missing one"
+    " that is asked for, and a held payment with the lists of reading 18; a different"
+    " value is listed, never used.",
+    "3. The check is on the UTC date of the day plus 30 days. A late run asks the"
+    " question of that date with the rows received by the end of that date and with"
+    " that date's own answers.",
+    "4. A safety stop closes at the first published 15m open after the stop day that"
+    " was received by the end of the checking day, at any hour, only before E, booked"
+    " apart from the day-end values. An open trade without such a price: NOT_JUDGED."
+    " Only an account that hit the stop is closed.",
+    "5. After a stop neither account is followed on in the reports. One that did not"
+    " hit it is valued at the end of the stop day, its open trades at their last"
+    " price. No later price of it is needed. The fetch goes on until a check has"
+    " decided the record.",
+    "6. The program never decides that a coin is gone for good. A command enters it"
+    " with the #516 comment that records it. It refuses if a later candle exists, or"
+    " while a gap up to the end time of the notice is open. If the exchange refuses"
+    " the question for that coin, the end can be entered only if no gap up to it is"
+    " open.",
+    "7. No start record is made if EMA20, EMA50 or an ATR has no value for a coin."
+    " From S on, S and the trial stay; if they are still missing under the rows of the"
+    " check: NOT_JUDGED.",
+    "8. Both accounts are looked at on the same day end. The order of two stops can"
+    " be told with the data of the check; the case that cannot be told is that of part"
+    " A.",
+    "9. Each 15m step counts once towards the 24 if either account holds a trade in a"
+    " coin whose candle is missing: from the entry up to, not including, the exit, and"
+    " not after the deciding day.",
     "10. Years and months as booked day by day; sides and coins as sums of trades."
-    " 'Reached day 10': ended at the limit in the 10-day account, or still open 240 hours"
-    " after its entry in the 30-day account.",
-    "11. S is the first 00:00 UTC after the time of the #516 comment with the yes to the"
-    " start, and not before 2027-01-01.",
-    "12. The record runs from a checkout of its own at the frozen commit and refuses any"
-    " other.",
-    "13. The daily line shows no money figure (one switch, set before the freeze).",
+    " 'Reached day 10': ended at the limit in the 10-day account, or still open 240"
+    " hours after its entry in the 30-day account.",
+    "11. S is the first 00:00 UTC after the time of the #516 comment with the yes to"
+    " the start, and not before 2027-01-01.",
+    "12. The record runs from a checkout of its own at the frozen commit and refuses"
+    " any other.",
+    "13. The daily line shows a money figure only if the owner chose so before the"
+    " freeze; the freeze record says which.",
     "14. The warm-up rows are copied once from the running paper record's folder. All"
-    " later rows are fetched by this record itself.",
+    " later rows, and those that the copy lacks, are fetched by this record itself.",
     "15. No account is kept between two days: every calculation is a replay from S.",
-    "16. A coin's end that is entered after the date of a check does not count for that"
-    " check: its missing candles are a gap there.",
-    "17. A missing payment is checked with the archive's file of its month (and of the"
-    " month before, for 00:00 on the first); payments in between with the files of all"
-    " months. The daily step asks for them itself, on the checking day once more, and only"
-    " those answers count. A month that is not published by then: NOT_JUDGED. Until then"
-    " the replay goes on without the payment and says that a stop is not excluded.",
-    "18. A payment in between that the exchange publishes late leaves no hole that can be"
-    " seen. So the exchange's whole list of payments is asked again for every coin: every"
-    " four weeks, daily while a stop waits for its check, and on the checking day. A"
-    " payment found so is a late row under part A. A list that could not be asked on the"
-    " checking day changes no word (part A4); the report names the coin and its last whole"
-    " list.",
-    "19. Part A3's 'from S to T minus 30' includes the warm-up rows that the replay needs:"
-    " a missing one needs its answer of the checking day like any other gap. So the notice"
-    " of the checking days has a second sentence after the approved one: 'The same holds"
-    " for a gap in the warm-up or a payment in between.'",
+    "16. A coin's end that is entered after the date of a check does not count for"
+    " that check: its missing candles are a gap there.",
+    "17. A missing payment is checked with the archive's file of its month (and of"
+    " the month before, for 00:00 on the first); payments between the regular times"
+    " with the files of all months. The daily step asks for them itself, on the"
+    " checking day once more, and only those answers count. A month that is not"
+    " published by then: NOT_JUDGED. Until then the replay goes on with the payments"
+    " that are stored and says that a stop is not excluded.",
+    "18. A payment between the regular times that the exchange publishes late leaves"
+    " no hole that can be seen. So the daily step asks for the exchange's whole list"
+    " of payments again for every coin: every four weeks, on every day it runs while a"
+    " stop waits for its check, and on the checking day. A payment found so is a late"
+    " row under part A. A list that could not be asked on the checking day changes no"
+    " word by itself (part A4), but a payment that was published late can then be"
+    " missing. The report names the coin and its last complete list, if one can be"
+    " shown.",
+    "19. Part A3's 'from S to T minus 30' includes the warm-up rows that the replay"
+    " needs: a missing one needs its answer of the checking day like any other gap. So"
+    " a second sentence follows the approved notice of part A4: 'The same holds for a"
+    " gap in the warm-up or a payment between the regular times.' The last date, while"
+    " no stop is shown, has a notice of its own: 'On this UTC date the computer must"
+    " run, if any exchange gap lies between S and the last day before E.', with the"
+    " same second sentence.",
 )
 
 
