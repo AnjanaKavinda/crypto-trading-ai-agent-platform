@@ -367,7 +367,7 @@ test("practice signals live updates (U2): local times, next checks with countdow
     await page.waitForSelector(".ps-list [data-state=stale]");
     assert.equal(await page.locator(".ps-card").count() > 0, true);
     assert.equal(await page.locator(".ps-strength").count(), 1);
-    assert.match(await page.locator(".ps-list [data-state=stale]").textContent(), /^Not up to date: the last re-read failed/);
+    assert.match(await page.locator(".ps-list [data-state=stale]").textContent(), /^Practice signals: not up to date\. The last re-read failed/);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
@@ -391,7 +391,8 @@ test("signal navigation (owner, 2026-12-19): back to the watching list (button, 
       await page.click(`.ps-card[data-signal-id="${S1}"]`);
       await page.waitForSelector("[data-control=practice-back]");
       const y = await page.evaluate(() => scrollY);
-      if (how === "button") await page.click("[data-control=practice-back]");
+      // (clicked in the page: under the sticky header the test tool would scroll by itself first)
+      if (how === "button") await page.locator("[data-control=practice-back]").evaluate((node) => node.click());
       if (how === "card") await page.click(`.ps-card[data-signal-id="${S1}"]`);
       if (how === "esc") { await page.locator("[data-control=practice-back]").focus(); await page.keyboard.press("Escape"); }
       await page.waitForSelector(".ps-detail.is-wide .ps-watching-table");

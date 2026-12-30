@@ -10,6 +10,9 @@ export const PRACTICE_KEY = "spot-research.practice-signals.v1";
 export const PRACTICE_SETUPS = Object.freeze(["S1", "S2", "S3", "S4"]);
 export const PRACTICE_TIMEFRAMES = Object.freeze(["15m", "1h", "4h", "1d"]);
 export const PRACTICE_STATUSES = Object.freeze(["ACTIVE", "TRIGGERED", "CANCELLED", "CLOSED"]);
+// The panel's buttons, and its choice of list or strategy (#516 owner-answer:practice-signals-lists-panel).
+const SHOWS = Object.freeze(["ACTIVE", "CLOSED", "WIN", "LOSS", "ALL"]);
+const LIST_CHOICES = Object.freeze(["practice", ...PRACTICE_SETUPS, "paper", "T1", "R2", "T3", "VT"]);
 export const CHOICES = Object.freeze([["FOLLOW", "Follow"], ["PAPER_ONLY", "Paper only"], ["SKIP", "Skip"]]);
 export const PART_NAMES = Object.freeze({ level: "Level", order_flow: "Order flow", trend: "Trend (4h / 1D)", costs: "Costs", event_risk: "Event risk" });
 const DECIMAL = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
@@ -35,7 +38,7 @@ export const DEFAULT_PRACTICE = Object.freeze({
   levels: true,
   leverage: "1",
   maintenance: "",
-  filter: Object.freeze({ coin: "", timeframe: "", minStars: 0, show: "ACTIVE" }),
+  filter: Object.freeze({ coin: "", timeframe: "", minStars: 0, show: "ACTIVE", list: "" }),
 });
 
 export function loadPractice(storage) {
@@ -64,7 +67,8 @@ export function loadPractice(storage) {
       coin: typeof f.coin === "string" && COIN.test(f.coin) ? f.coin : "",
       timeframe: PRACTICE_TIMEFRAMES.includes(f.timeframe) ? f.timeframe : "",
       minStars: stars(f.minStars, 0),
-      show: ["ACTIVE", "CLOSED", "ALL"].includes(f.show) ? f.show : "ACTIVE",
+      show: SHOWS.includes(f.show) ? f.show : "ACTIVE",
+      list: LIST_CHOICES.includes(f.list) ? f.list : "",
     },
   };
 }
