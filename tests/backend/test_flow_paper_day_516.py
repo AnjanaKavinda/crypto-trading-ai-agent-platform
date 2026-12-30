@@ -15,7 +15,9 @@ import pytest
 from flow_paper_made_up import (
     END,
     LEAD,
+    MID,
     START,
+    market,
     raw,
 )
 from flow_paper_world import COMMIT, HOUR, World, made_up_world, public_day
@@ -25,6 +27,7 @@ from trading_platform_api.research.flow_paper_events import (
     COINS,
     DAY,
     MINUTE,
+    Candle4h,
     Gap,
     Trade,
 )
@@ -538,6 +541,34 @@ def test_order_rules_are_taken_when_they_were_asked_and_no_earlier(
 def test_a_candle_with_a_lost_minute_is_the_exchanges_own(world: World) -> None:
     engine = days.carried_from(world.run / "check" / "2027-02-11").engines["ETHUSDT"]
     assert engine.rules.candles.missing(START + 2 * DAY - 4 * HOUR) == []
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_candle_that_ends_at_the_minute_is_there_for_its_decision(lost: bool) -> None:
+    m = market()
+    public = days.Public(
+        {coin: [] for coin in COINS},
+        {coin: [] for coin in COINS},
+        {coin: {} for coin in COINS},
+        [],
+    )
+    given = Candle4h(START, D(90011), D(89989), D(90001))
+    public.candles["BTCUSDT"][START] = given
+    one = days.Follower(m.engine, public, START)
+    m.give = one.take  # type: ignore[method-assign]
+    m.calm(239)
+    if lost:
+        m.trade(1, MID)
+        one.take(Gap("trades", m.now + 1000, m.now + 2000, "TRADE_NUMBER_JUMP"))
+        m.number += 3
+    m.trade(9, MID)
+    m.fresh(m.now + 59_900)
+    assert m.engine.rules.candles.trend(m.now) == 1
+    m.end()
+    candles = m.engine.rules.candles
+    assert m.now == START + 4 * HOUR and candles.trend(m.now) == 1
+    assert candles.last[-1].public == lost
+    assert candles.last[-1].close == (given.close if lost else MID)
 
 
 def test_prices_for_the_accounts_are_strictly_before(world: World) -> None:

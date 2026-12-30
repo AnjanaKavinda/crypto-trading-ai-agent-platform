@@ -187,7 +187,7 @@ def book_before(run: Path, source: days.Source, coin: str, trade: Trade) -> View
     needed = days._still_needed(carried, day, earlier)
     for conn, msg in source.messages([*needed, *today]):
         for event in feed.message(conn, msg):
-            at = event.since if isinstance(event, Gap) else getattr(event, "at", 0)
+            at = getattr(event, "at", 0)
             if at >= trade.at:
                 return engine.book.before(trade.at)
             if isinstance(event, Change):

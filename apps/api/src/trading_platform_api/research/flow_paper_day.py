@@ -349,7 +349,7 @@ class Follower:
 
     def take(self, event: Event) -> None:
         engine = self.engine
-        at = event.since if isinstance(event, Gap) else getattr(event, "at", 0)
+        at = getattr(event, "at", 0)
         self.second = self.second or _next_second(at)
         self._seconds(at)
         while self.rules and self.rules[0][0] <= at:
@@ -363,8 +363,10 @@ class Follower:
             self.times.append(event.at)
             self.prices.append(int(event.price * SCALE))
         elif isinstance(event, Clock):
-            candles = engine.rules.candles
-            for start in candles.missing(event.at - 1):
+            wanted = engine.rules.candles.missing(event.at - 1)
+            if event.at % FOUR_HOURS == 0 and engine.clock is not None:
+                wanted.append(event.at - FOUR_HOURS)  # used only if ours is not whole
+            for start in wanted:
                 if start in self.public.candles[engine.coin]:
                     engine.take(self.public.candles[engine.coin][start])
         self.facts += engine.take(event)
