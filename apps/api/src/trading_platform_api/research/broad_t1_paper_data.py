@@ -205,6 +205,7 @@ class Run:
     events: list[dict[str, Any]] = field(default_factory=list)
     archive: list[dict[str, Any]] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
+    new: dict[tuple[Place, int], str] = field(default_factory=dict)  # as in ``rows``
 
     def tick(self, clock: Clock | None) -> int:
         """The time now. It never goes back within a run."""
@@ -213,10 +214,12 @@ class Run:
         return self.at
 
     def take(self, store: Store, place: Place, row: str, received: int) -> None:
-        """A row of the exchange. One that is held already changes nothing."""
+        """A row of the exchange. One that is held already, or came earlier in this run,
+        changes nothing."""
         at = int(row.split(",", 1)[0])
-        before = store.rows[place].get(at)
+        before = store.rows[place].get(at, self.new.get((place, at)))
         if before is None:
+            self.new[place, at] = row
             self.rows.setdefault(place, []).append((received, row))
         elif [D(x) for x in before.split(",")] != [D(x) for x in row.split(",")]:
             self.changed.append(
@@ -226,6 +229,7 @@ class Run:
                     "time": stamp(at),
                     "stored": before,
                     "now": row,
+                    "received_ms": received,
                 }
             )
 
@@ -378,20 +382,25 @@ class _Client(httpx.Client):
     def _note(
         self, url: str, asked: Mapping[str, Any], response: httpx.Response, at: int
     ) -> None:
-        """A page speaks for the time up to its last row; only an empty one for all that
-        was asked. The fetch goes on asking until one of the two reaches the end."""
+        """A page that is not full speaks for all that was asked, a full one up to its
+        last row. The fetch asks again behind the last row in both cases. If more rows
+        come then, the page before was a part only, and speaks up to its last row too."""
         if response.status_code != 200:
             return  # the fetch refuses it
         rows, first, until = response.json(), asked["startTime"], asked["endTime"] + 1
+        full = len(rows) >= asked["limit"]
         if url.endswith("/fundingRate"):
             kind, times = FUNDING, [int(row["fundingTime"]) for row in rows]
-            if times:
+            if full:
                 until = max(times) + 1
             times = [int(snap_row([str(time), "0"])[0][0]) for time in times]
         else:
             kind, times = asked["interval"], [int(row[0]) for row in rows]
-            if times:
+            if full:
                 until = max(times) + GRID[kind]
+        if times and self.pages and self.pages[-1].kind == kind:
+            before = self.pages[-1]
+            self.pages[-1] = replace(before, until=min(before.until, first))
         self.pages.append(Page(kind, first, until, at, frozenset(times)))
 
 
@@ -438,7 +447,8 @@ def ask(
     for coin in COINS:
         got: list[tuple[Place, str, int]] = []
         asked: dict[Place, list[Answer]] = {}
-        # The two calls that the daily check makes too; funding comes with the 1h one.
+        # The two calls that the daily check makes too. Payments come with both, and
+        # both answers are kept: the first valid row of the two stands.
         with_funding = ranges(
             sorted(
                 {*wanted.get((coin, "1h"), ())}
@@ -447,7 +457,7 @@ def ask(
             HOUR_MS,
         )
         calls = [
-            ("15m", one, ("15m",))
+            ("15m", one, ("15m", FUNDING))
             for one in ranges(sorted(wanted.get((coin, "15m"), ())), QUARTER)
         ] + [("1h", one, ("1h", FUNDING)) for one in with_funding]
         try:

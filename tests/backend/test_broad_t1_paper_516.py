@@ -1568,7 +1568,7 @@ def test_every_page_of_an_answer_has_its_own_time(
         assert run.failed and not run.rows and not run.asked
         return
     early, late = S + 13 * DAY - 1, S + 13 * DAY
-    assert run.asked == {(BTC, "15m"): [(early, S, border), (late, border, end)]}
+    assert run.asked[BTC, "15m"] == [(early, S, border), (late, border, end)]
     got = {int(row.split(",")[0]): when for when, row in run.rows[BTC, "15m"]}
     assert got == {
         t: early if t < border else late
@@ -1580,6 +1580,192 @@ def test_every_page_of_an_answer_has_its_own_time(
     d.ask(store, run, {(BTC, d.FUNDING): hours}, fetch)
     paid = [int(row.split(",")[0]) for _, row in run.rows[BTC, d.FUNDING]]
     assert not run.failed and paid == [S, S + 4 * HOUR, S + 8 * HOUR]
+
+
+class Payments:
+    """SYNTHETIC: Binance through the project's own fetch, for one coin. The two calls
+    are answered at the times ``at_`` ("15m", "1h") and show the payments ``paid``."""
+
+    def __init__(
+        self,
+        at_: Mapping[str, int],
+        paid: Mapping[str, Mapping[int, str]],
+        fails: str = "",
+    ) -> None:
+        self.at_, self.paid, self.fails = at_, paid, fails
+        self.now, self.call = 0, ""
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        asked = request.url.params
+        a, b = int(asked["startTime"]), int(asked["endTime"])
+        if not request.url.path.endswith("fundingRate"):
+            self.call, step = asked["interval"], d.GRID[asked["interval"]]
+            self.now = max(self.now, self.at_[self.call])
+            rows: list[Any] = [
+                [t, "10", "11", "9", "10", "5", t + step - 1]
+                for t in range(a, b + 1, step)
+            ]
+            return httpx.Response(200, json=rows)
+        if self.call == self.fails:
+            return httpx.Response(500, json={})
+        paid = self.paid[self.call]
+        return httpx.Response(
+            200,
+            json=[
+                {"symbol": asked["symbol"], "fundingTime": t, "fundingRate": rate}
+                for t, rate in paid.items()
+                if a <= t <= b
+            ],
+        )
+
+    def ask(self, folder: Path, store: d.Store) -> d.Run:
+        """A 15m candle and a payment of the same hour are missing."""
+        store.rows[BTC, "1h"][DUE] = f"{DUE},10,11,9,10,5"
+
+        def fetch(**given: Any) -> Mapping[str, str]:
+            return d.fetch_rows(transport=httpx.MockTransport(self.answer), **given)
+
+        run = d.Run(self.at_["15m"] - 1)
+        wanted = {(BTC, "15m"): [DUE], (BTC, d.FUNDING): [DUE]}
+        d.ask(store, run, wanted, fetch, lambda: self.now)
+        run.tick(lambda: self.now)
+        d.save(folder, store, run, "S")
+        return run
+
+
+DUE = S + DAY + 8 * HOUR
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "held", "answered"),
+    [
+        # What each call shows, the rate that stands for T, and whether T has an answer.
+        ({DUE: "0.1"}, {DUE: "0.1"}, "0.1", True),
+        ({DUE: "0.1"}, {DUE: "0.10"}, "0.1", True),
+        ({DUE: "0.1"}, {DUE: "0.2"}, "0.1", True),  # the first stands, both are listed
+        ({DUE: "0.1"}, {}, "0.1", True),
+        ({}, {DUE: "0.1"}, None, True),  # "not there" on T, and it came after T
+        ({}, {}, None, True),
+    ],
+)
+def test_both_answers_about_a_payment_count(
+    first: dict[int, str],
+    second: dict[int, str],
+    held: str | None,
+    answered: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The 15m call brings it a millisecond before T ends, the 1h call one after."""
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    over = CHECK + DAY
+    for at_, dated in (
+        ({"15m": over - 1, "1h": over + 1}, CHECK),
+        ({"15m": CHECK - 1, "1h": CHECK + 1}, CHECK - DAY),  # into T
+    ):
+        folder, store = tmp_path / str(dated), even()
+        for kind in ("15m", d.FUNDING):
+            del store.rows[BTC, kind][DUE], store.received[BTC, kind][DUE]
+        run = Payments(at_, {"15m": first, "1h": second}).ask(folder, store)
+        assert not run.failed
+        begin = DUE - DUE % HOUR
+        assert run.asked[BTC, d.FUNDING][0] == (at_["15m"], begin, begin + QUARTER)
+        assert {a for a, _, _ in run.asked[BTC, d.FUNDING]} == set(at_.values())
+        for one in (store, d.read(folder, "S")):
+            told = one.rows[BTC, d.FUNDING].get(DUE)
+            rate = next(iter({**second, **first}.values()), None)
+            assert told == (None if rate is None else f"{DUE},{rate}")
+            if rate is not None:
+                came = at_["15m"] if first else at_["1h"]
+                assert one.received[BTC, d.FUNDING][DUE] == came
+            assert len(one.changed) == (second == {DUE: "0.2"})
+            assert all(x["received_ms"] == at_["1h"] for x in one.changed)
+        then = d.rows_as_of(store, S, S + 3 * DAY, dated)
+        row = then.store.rows[BTC, d.FUNDING].get(DUE)
+        assert row == (None if held is None else f"{DUE},{held}")
+        assert (then.unanswered == []) is answered
+
+
+def test_an_answer_of_both_calls_for_the_judgement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A payment that both show, received on T by the first call: the same as from one
+    that asked on T alone. An extra one that the first alone shows is kept too."""
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    over, extra = CHECK + DAY, DUE - 4 * HOUR
+    found = []
+    for name, later in (("both", over + 1), ("alone", over - 1)):
+        store = even()
+        for kind in ("15m", d.FUNDING):
+            del store.rows[BTC, kind][DUE], store.received[BTC, kind][DUE]
+        paid = {DUE: "0.1"}
+        at_ = {"15m": over - 1, "1h": later}
+        Payments(at_, {"15m": paid, "1h": paid}).ask(tmp_path / name, store)
+        then = d.rows_as_of(store, S, S + 3 * DAY, CHECK)
+        faults = r.payments.unresolved(then.store, S, S + 3 * DAY, CHECK)
+        found.append((then.store.rows, d.unanswered(then), faults))
+    assert found[0] == found[1] and found[0][1:] == ([], [])
+    # An extra payment beside a 15m candle, with no call for the hour.
+    store = even()
+    del store.rows[BTC, "15m"][extra], store.received[BTC, "15m"][extra]
+    one = Payments({"15m": over - 1}, {"15m": {extra + 5: "0.3"}})
+    run = d.Run(over - 2)
+
+    def fetch(**given: Any) -> Mapping[str, str]:
+        return d.fetch_rows(transport=httpx.MockTransport(one.answer), **given)
+
+    d.ask(store, run, {(BTC, "15m"): [extra]}, fetch, lambda: one.now)
+    d.save(tmp_path / "extra", store, run, "S")
+    then = d.rows_as_of(store, S, S + 3 * DAY, CHECK)
+    assert then.store.rows[BTC, d.FUNDING][extra] == f"{extra},0.3"
+    assert r.payments.unresolved(then.store, S, S + 3 * DAY, CHECK)
+
+
+@pytest.mark.parametrize("fails", ["15m", "1h"])
+def test_a_failed_question_leaves_nothing_of_the_coin(
+    fails: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    store, paid = even(), {DUE: "0.1"}
+    for kind in ("15m", d.FUNDING):
+        del store.rows[BTC, kind][DUE], store.received[BTC, kind][DUE]
+    at_ = {"15m": CHECK + 1, "1h": CHECK + 2}
+    run = Payments(at_, {"15m": paid, "1h": paid}, fails).ask(tmp_path, store)
+    assert run.failed == {BTC: "HTTPStatusError"}
+    assert (run.rows, run.asked, run.changed) == ({}, {}, [])
+    assert len(d.rows_as_of(store, S, S + 3 * DAY, CHECK).unanswered) == 2
+
+
+@pytest.mark.parametrize("more", [False, True])
+def test_a_page_that_is_not_full_speaks_for_all_that_was_asked(
+    more: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fetch asks once more behind the last row, here after midnight. If that brings
+    another row, the first page was a part of the answer and said nothing of it."""
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    end, over, now = S + 4 * QUARTER, CHECK + DAY, [CHECK + DAY - 1]
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked = request.url.params
+        if request.url.path.endswith("fundingRate"):
+            return httpx.Response(200, json=[])
+        a = int(asked["startTime"])
+        times = [S, S + QUARTER] if a == S else [S + 3 * QUARTER] if more else []
+        if a > S:
+            now[0] = over
+        rows = [[t, "10", "11", "9", "10", "5", t + QUARTER - 1] for t in times]
+        return httpx.Response(200, json=rows)
+
+    def fetch(**given: Any) -> Mapping[str, str]:
+        return d.fetch_rows(transport=httpx.MockTransport(answer), **given)
+
+    run = d.Run(now[0])
+    wanted = {(BTC, "15m"): range(S, end, QUARTER)}
+    d.ask(d.Store(), run, wanted, fetch, lambda: now[0])
+    assert not run.failed and run.asked[BTC, "15m"] == [
+        (over - 1, S, S + 2 * QUARTER if more else end),
+        (over, S + 2 * QUARTER, end),
+    ]
 
 
 def test_a_part_of_an_answer_is_none() -> None:
