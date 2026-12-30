@@ -191,6 +191,7 @@ def ledger_with_if1(folder: Path, versions: int = 6) -> Path:
             "hand-paper-record-v1",
             "all-weather-plan-v2",
             "t1-check-coins-v1",
+            "t1-new-years-v1",
         )
     ]
     tests = [(r, i) for r in ("I1", "I2", "I3") for i in ("15m", "1h")][:versions]

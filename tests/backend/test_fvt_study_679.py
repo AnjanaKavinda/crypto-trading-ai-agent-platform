@@ -487,6 +487,7 @@ def ledger(
             "hand-paper-record-v1",
             "all-weather-plan-v2",
             "t1-check-coins-v1",
+            "t1-new-years-v1",
         )
     ]
     if drop_to is not None:

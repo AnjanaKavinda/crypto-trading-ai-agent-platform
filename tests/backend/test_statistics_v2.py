@@ -176,13 +176,13 @@ def test_every_verdict_branch() -> None:
 # ------------------------------------------------------------------- ledger
 
 
-def test_shipped_ledger_counts_seventy_versions() -> None:
+def test_shipped_ledger_counts_seventy_one_versions() -> None:
     rows, digest = t.load()
-    assert len(rows) == 73 and t.trial_count(rows) == 70
+    assert len(rows) == 74 and t.trial_count(rows) == 71
     assert (
         digest
         == (
-            "3aae32d9d0005a9e4b549e4a5900498aed3dcbb461276520d5910a3d1f065353"  # pragma: allowlist secret
+            "66931f0f541fe5cb6ced838fb65e38d7c65624043253054da34477341a14ca03"  # pragma: allowlist secret
         )
     )
     no_count = {row.candidate for row in rows if not row.counts_toward_n}
@@ -425,7 +425,7 @@ def test_shipped_ledger_counts_seventy_versions() -> None:
     assert t.trial_count(rows[:71]) == 68
     # one-time-six-coin-reads-results on #516 (issuecomment-8172553861): the two reads
     # of the six check coins on old years, each read once. N 68 -> 70.
-    reads = rows[71:]
+    reads = rows[71:73]
     assert [(r.seq, r.study_id, r.candidate, r.verdict) for r in reads] == [
         (72, "all-weather-plan-v2", "layer-1", "NOT_SHOWN"),
         (73, "t1-check-coins-v1", "t1-4h", "PASSED"),
@@ -441,9 +441,29 @@ def test_shipped_ledger_counts_seventy_versions() -> None:
             "dbb9127ab00a1e2fa89d403298d58416d853b20402b36428547d4ddfd29cd2b8",  # pragma: allowlist secret
         ]
     )
-    assert t.require(t.LEDGER_PATH, 70)["ledger_n"] == 70
-    with pytest.raises(t.LedgerError, match="expects at least 71"):
-        t.require(t.LEDGER_PATH, 71)
+    assert t.trial_count(rows[:73]) == 70
+    # t1-new-years-v1-result on #516 (issuecomment-8219308594): unchanged T1 read once
+    # on 2025-01 to 2026-11. Its own strategy_id: T1 is counted again, as the plan says
+    # (issuecomment-8174084196, section 6). N 70 -> 71.
+    (new_years,) = rows[73:]
+    assert (new_years.seq, new_years.study_id, new_years.candidate) == (
+        74,
+        "t1-new-years-v1",
+        "t1-4h",
+    )
+    assert new_years.verdict == "NOT_SHOWN" and new_years.counts_toward_n
+    assert new_years.version_key != rows[72].version_key
+    assert (
+        new_years.code_commit
+        == "3398c5407460c9d3aff854535efd3e8f8c20f709"  # pragma: allowlist secret
+    )
+    assert (
+        new_years.report_sha256
+        == "0f013b083e879cf3afb799202b88cc76a32ee7f986505a39e89068df9f58f973"  # pragma: allowlist secret
+    )
+    assert t.require(t.LEDGER_PATH, 71)["ledger_n"] == 71
+    with pytest.raises(t.LedgerError, match="expects at least 72"):
+        t.require(t.LEDGER_PATH, 72)
 
 
 def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
@@ -454,7 +474,7 @@ def test_ledger_chain_and_canonical_form_fail_closed(tmp_path: Path) -> None:
         rows,
         **{k: v for k, v in asdict(rows[0]).items() if k not in ("seq", "prev_sha256")},
     )
-    assert t.trial_count([*rows, duplicate]) == 70  # a row, not a count
+    assert t.trial_count([*rows, duplicate]) == 71  # a row, not a count
     edited = json.loads(lines[1])
     edited["verdict"] = "PASS_TO_FORWARD"
     broken_chain = [lines[0], t.TrialRow(**edited).line(), *lines[2:]]
