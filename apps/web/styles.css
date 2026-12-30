@@ -1716,3 +1716,28 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 #paper-record .pr-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; align-items: start; }
 #paper-record .pr-left-out { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid #334155; border-radius: 8px; }
 #paper-record .pr-judged { display: flex; flex-direction: column; gap: 8px; max-width: 980px; line-height: 1.55; color: #cbd5e1; }
+/* #516 owner-answer:practice-signals-lists-panel: three lists in the Practice signals panel. */
+.ps-name-practice { color: #f59e0b; }
+.ps-name-paper { color: #2dd4bf; }
+.ps-name-vt { color: #a78bfa; }
+.ps-card-setup { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem; }
+.ps-list-tag { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border: 1px solid; border-radius: 4px; white-space: nowrap; }
+.ps-star-note { flex-basis: 100%; margin: 0; }
+.ps-filters select[data-filter="list"] { max-width: 100%; }
+.ps-count, .ps-list > p[data-control] { margin: 0; }
+.ps-result-win { color: #22c55e; }
+.ps-result-loss { color: #ef4444; }
+.ps-list .ps-cards { max-height: 900px; overflow-y: auto; padding-right: 6px; color-scheme: dark; scrollbar-width: thin; scrollbar-color: #475569 #0b1220; }
+.ps-list .ps-cards > * { flex: none; box-sizing: border-box; }
+.ps-list .ps-cards:focus-visible { outline: 2px solid #facc15; outline-offset: -2px; }
+.ps-list-note { display: flex; flex-direction: column; gap: .15rem; padding: .4rem .6rem; border: 1px solid var(--border-strong); border-radius: .45rem; overflow-wrap: anywhere; }
+.ps-list-note-warn { border-color: #78500c; }
+.ps-list-note span { color: #cbd5e1; }
+.ps-no-trade { display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; }
+.ps-no-trade b { color: var(--text); }
+.ps-show-left { min-height: 26px; padding: 0 .6rem; font-size: 12px; }
+.ps-paper-line, .ps-paper-label { margin: 0; }
+.ps-paper-note { display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; padding: .6rem .7rem; border: 1px solid #2b4a7d; border-radius: .45rem; background: #0d1626; line-height: 1.5; }
+.ps-paper-note p { margin: 0; }
+@media (max-width: 900px) { .ps-list .ps-cards { max-height: 560px; } }
+@container (max-width: 700px) { .ps-paper-line ~ .ps-plan { grid-template-columns: minmax(0, 1fr); } }

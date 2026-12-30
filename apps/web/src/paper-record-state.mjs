@@ -96,7 +96,7 @@ function whyText(row, now) {
 }
 
 // The API's reasons for a signal that is no trade, in the board's words and order.
-const OUTSIDE = ["the signal is outside his hours", "the entry is outside his hours"];
+export const OUTSIDE = ["the signal is outside his hours", "the entry is outside his hours"];
 const REASONS = new Map([
   [OUTSIDE[0], "The signal came outside 08:30 to 22:30"],
   [OUTSIDE[1], "The entry fell outside 08:30 to 22:30"],
@@ -117,7 +117,7 @@ const ENDINGS = { stop: "Stop was hit", time: "Time was up", "own exit": "The tr
   "group stop": "Safety stop", discontinued: "Ended by your decision" };
 export const endingText = (reason) => ENDINGS[reason] ?? String(reason ?? "Reason not given");
 // A stop is known to its 15-minute candle only.
-const between = (at) => `between ${clock(at)} and ${clock(at + QUARTER)}`;
+export const between = (at) => `between ${clock(at)} and ${clock(at + QUARTER)}`;
 
 // The first daily update (07:40 Colombo) after the day of `at` (a UTC day) has closed.
 function updateAfter(at) {
@@ -276,7 +276,7 @@ export function openEnding(row, now) {
 }
 
 // ---------- the cards ----------
-const ANSWERS = (mark) => `Seen in time: ${mark.seen_in_time ? "yes" : "no"}. Would take: ${mark.would_take ? "yes" : "no"}.`;
+export const ANSWERS = (mark) => `Seen in time: ${mark.seen_in_time ? "yes" : "no"}. Would take: ${mark.would_take ? "yes" : "no"}.`;
 
 function lateText(mark, exit) {
   const saved = clock(ms(mark.marked_at));

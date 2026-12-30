@@ -295,7 +295,7 @@ test("practice page: the honest line with the targets-study link; the v2 card li
     await page.waitForSelector(`.ps-card[data-signal-id="${V2}"]`);
     const line = await page.locator('[data-control="practice-honest-line"]');
     assert.equal(await line.count(), 1);
-    assert.equal((await line.textContent()).trim(), "In past data (2025–2026, 3,631 entered trades), these signals lost about 0.07R a trade after costs. The targets study result");
+    assert.equal((await line.textContent()).trim(), "Practice signals only: In past data (2025–2026, 3,631 entered trades), these signals lost about 0.07R a trade after costs. The targets study result");
     assert.equal(await line.locator("a").getAttribute("href"), "https://github.com/AnjanaKavinda/crypto-trading-ai-agent-platform/issues/516#issuecomment-7977530954");
     const v2 = "Experimental: lost money on average in past data. Target rule chosen for comfort. Not shown to earn more than v1.";
     assert.equal(await page.textContent(`.ps-card[data-signal-id="${V2}"] [data-control="practice-v2-line"]`), v2);
