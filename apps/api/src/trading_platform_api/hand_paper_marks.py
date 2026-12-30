@@ -211,11 +211,72 @@ def summary(finished: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+AFTER = "AFTER_YOUR_NOTE"
+
+
+def hidden(
+    answer: Mapping[str, Any], last: Mapping[str, Any] | None, notes: Mapping[str, Any]
+) -> dict[str, str]:
+    """The oldest trade of each coin whose result the owner may not see yet: open after
+    its entry, and no note saved."""
+    today = answer["today"]
+    ended = {one["signal_id"] for one in today["exits"] or []}
+    names = {one["signal_id"] for one in answer["open_trades"] or []}
+    names |= {
+        one["signal_id"] for one in today["signals"] or [] if one["state"] == "ENTERED"
+    }
+    names |= set((last or {}).get("open") or [])
+    found: dict[str, str] = {}
+    for name in sorted(names - ended - notes.keys(), key=_time_of):
+        found.setdefault(name.split(":", 2)[1], name)
+    return found
+
+
+def _time_of(name: str) -> int:
+    return rec._parse(name.split(":", 3)[3])
+
+
+def pages(
+    answer: Mapping[str, Any], last: Mapping[str, Any] | None, notes: Mapping[str, Any]
+) -> dict[str, Any]:
+    """``answer`` with ``page`` on each trade and signal. A signal that was not taken (or
+    will not be) and came after a hidden trade's signal in its coin gets none of its
+    values: its price would show how that trade is doing."""
+    known = {**((last or {}).get("pages") or {}), **(answer.get("pages") or {})}
+    waits = hidden(answer, last, notes)
+
+    def row(one: Mapping[str, Any], state: str) -> dict[str, Any]:
+        name = one["signal_id"]
+        page, mark = known.get(name), waits.get(name.split(":", 2)[1])
+        not_taken = state == "NOT_TAKEN" or (
+            state == "WAITING_FOR_ENTRY" and one["about"] is None
+        )
+        if not_taken and mark is not None and _time_of(name) > _time_of(mark):
+            page = {"status": AFTER, "signal_id_to_mark": mark}
+        return dict(one) | {"page": page}
+
+    def rows(
+        some: Sequence[Mapping[str, Any]] | None, state: str | None = None
+    ) -> list[dict[str, Any]] | None:
+        return (
+            None if some is None else [row(one, state or one["state"]) for one in some]
+        )
+
+    held, today = answer["finished_trades"], answer["today"]
+    return {name: value for name, value in answer.items() if name != "pages"} | {
+        "finished_trades": held and held | {"trades": rows(held["trades"], "ENDED")},
+        "open_trades": rows(answer["open_trades"], "ENTERED"),
+        "signals_not_taken": rows(answer.get("signals_not_taken"), "NOT_TAKEN"),
+        "today": today | {"signals": rows(today["signals"])},
+    }
+
+
 def beside(
     answer: Mapping[str, Any], last: Mapping[str, Any] | None, place: Path | None
 ) -> dict[str, Any]:
     """The screen's answer with the notes: ``mark`` and ``can_mark`` on each trade and
-    signal, and ``marks``. Notes that cannot be read are never shown as "no mark"."""
+    signal, and ``marks``. Notes that cannot be read are never shown as "no mark".
+    ``page``: see ``pages``."""
     status, notes = "ON", {}
     if place is None or not place.is_dir():
         status = "OFF"
@@ -224,6 +285,7 @@ def beside(
             notes = read_marks(place)
         except MarksUnreadable:
             status = "UNREADABLE"
+    answer = pages(answer, last, notes)
     today, held = answer["today"], answer["finished_trades"]
     ends = {one["signal_id"]: one["exit_at"] for one in today["exits"] or []}
     waits = status != "ON" or today["status"] not in ("CHECKED", "CHECKING")

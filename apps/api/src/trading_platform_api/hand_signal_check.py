@@ -36,6 +36,7 @@ from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import hand_record_desk as desk
 from trading_platform_api.research.broad_data import QUARTER
+from trading_platform_api.research.event_calendar import calendar_or_none
 from trading_platform_api.research.futures_data import HOUR_MS
 
 LOGGER = logging.getLogger(__name__)
@@ -103,7 +104,7 @@ def work_out(root: Path, refreshed: Path, now: datetime) -> dict[str, Any]:
             parts["1h"],
             [(int(row[0]), rec.D(row[1])) for row in funding],
         )
-    return desk.check(stored, newer, frozen, now)
+    return desk.check(stored, newer, frozen, now, calendar_or_none())
 
 
 def main() -> int:
