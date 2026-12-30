@@ -13,6 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -856,6 +857,7 @@ class Story:
         self.folder, self.whole, self.lost, self.down = folder, whole, True, False
         self.also: set[tuple[str, int]] = set()  # further candles that are missing
         self.files = Archive({})
+        self.no_list: set[str] = set()  # coins whose list of payments cannot be asked
         self.mover: tuple[d.Place, int] = ((BTC, "15m"), LOST)
 
     def state(self, plan: r.Plan, store: d.Store, end: int) -> p.State:
@@ -868,6 +870,8 @@ class Story:
 
     def fetch(self, **given: Any) -> Mapping[str, str]:
         if self.down:
+            raise OSError("no network")
+        if given["interval"] == d.LIST_BY and given["symbol"] in self.no_list:
             raise OSError("no network")
         gone = self.also | ({(BTC, LOST)} if self.lost else set())
         kept = {(c, at): self.whole.quarters[c].pop(at) for c, at in gone}
@@ -1348,6 +1352,229 @@ def test_a_late_payment_in_between_enters_no_earlier_decision(
     assert r.answer(story.plan, last["limit_ms"], stop) == last["how"]
 
 
+@pytest.fixture
+def late(
+    tmp_path: Path, two_months: r.Exchange, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """SYNTHETIC: a payment in between with every candle beside it stored long ago, so
+    nothing here shows that it is missing. ``publish`` lets the exchange show it."""
+
+    def make(without: int | None, with_: int | None) -> tuple[Story, Any]:
+        whole = copy.copy(two_months)
+        story = Story(tmp_path, whole, monkeypatch, without, with_)
+        story.lost, story.mover = False, ((BTC, d.FUNDING), EXTRA)
+
+        def publish() -> None:
+            paid = two_months.funding[BTC] | {EXTRA: (str(EXTRA), "0.0001")}
+            whole.funding = dict(two_months.funding) | {BTC: paid}
+
+        return story, publish
+
+    return make
+
+
+def came(story: Story) -> int | None:
+    """The day on which the payment was received."""
+    at_ = d.read(story.folder, "S").received[BTC, d.FUNDING].get(EXTRA)
+    return None if at_ is None else (at_ - S) // DAY
+
+
+def test_a_late_payment_shows_after_four_weeks_at_the_latest(late: Any) -> None:
+    story, publish = late(None, None)
+    story.run(3)
+    publish()
+    story.run(4, 30)
+    assert came(story) is None  # asked on day 3, and not again before day 31
+    assert story.payments == []
+    story.run(31)
+    assert came(story) == 31
+    assert [one["coin"] for one in story.payments] == [BTC]
+    store = d.read(story.folder, "S")
+    asked = {when for when, a, b in store.asked["ETHUSDT", d.FUNDING] if b - a > DAY}
+    assert {(when - S) // DAY for when in asked} >= {3, 31}
+
+
+def test_every_day_is_on_a_list_before_its_own_check(late: Any) -> None:
+    """Every day of the record, by a run a day: a list came after it and before the date
+    of its check, without any stop."""
+    story, _ = late(None, None)
+    story.run(*range(1, 60))
+    store = d.read(story.folder, "S")
+    for day in range(29):
+        over, check = S + (day + 1) * DAY, S + (day + T - STOP_DAY) * DAY
+        for coin in p.COINS:
+            last = d.last_list(store, coin, S - DAY, over, check)
+            assert last is not None and over <= last < check
+
+
+@pytest.mark.parametrize(
+    ("without", "with_", "on", "decided"),
+    [
+        (STOP_DAY, None, T, None),  # it takes the stop away, on the checking day
+        (STOP_DAY, None, T + 1, (STOP_DAY, r.STOP)),  # a day later: not used
+        (STOP_DAY, STOP_DAY - 3, T, (STOP_DAY, r.EARLIER)),
+        (STOP_DAY, STOP_DAY - 3, T + 1, (STOP_DAY, r.STOP)),
+        (STOP_DAY, STOP_DAY + 2, T, (STOP_DAY + 2, r.STOP)),
+        (STOP_DAY, STOP_DAY - 3, 20, (STOP_DAY - 3, r.STOP)),  # asked every day now
+    ],
+)
+def test_a_payment_that_only_the_whole_list_shows(
+    without: int,
+    with_: int | None,
+    on: int,
+    decided: tuple[int, str] | None,
+    late: Any,
+) -> None:
+    story, publish = late(without, with_)
+    story.run(10, 12)
+    for day in range(13, T + 2):
+        if day == on:
+            publish()
+        story.run(day)
+    if decided is not None and decided[0] > STOP_DAY:
+        assert story.decided is None
+        story.run(T + 2, T + 3)
+    assert story.decided == decided
+    assert came(story) == (None if on == T + 1 and came(story) is None else on)
+
+
+@pytest.mark.parametrize("fails", [{BTC}, set(p.COINS)])
+def test_a_list_that_could_not_be_asked_on_the_checking_day(
+    fails: set[str], late: Any
+) -> None:
+    """The stored rows are enough (part A4), and the status says so. The other answers
+    of that day stand."""
+    story, publish = late(STOP_DAY, None)
+    story.run(10, 12, 20)
+    publish()
+    story.no_list = fails
+    now = S + T * DAY + 2 * HOUR
+    status = r.day(story.folder, story.plan, now, story.fetch, files=story.files)
+    assert status["payment_list_failed"] == sorted(fails)
+    assert "payments could not be asked again for" in r.line_of(status)
+    assert status["fetch_failed"] == [] and status["status"] == "STOPPED_PROVISIONAL"
+    store = d.read(story.folder, "S")
+    assert store.received[BTC, "15m"][S + (T - 1) * DAY] == now
+    limit = S + (STOP_DAY + 1) * DAY
+    last = {c: d.last_list(store, c, S - DAY, limit, now + 1) for c in p.COINS}
+    assert last[BTC] == S + 20 * DAY + int(2.2 * HOUR)
+    assert {c for c in p.COINS if last[c] == now} == set(p.COINS) - fails
+    story.run(T + 1)
+    assert story.decided == (STOP_DAY, r.STOP)
+
+
+@pytest.mark.parametrize(
+    ("midnight", "seconds", "with_", "times", "decided"),
+    [
+        (T, -1, None, 1, None),  # before T begins: the stop is gone, T checks nothing
+        (T, -1, STOP_DAY, 2, (STOP_DAY, r.STOP)),  # it stays: asked again on T
+        (T + 1, -1, None, 1, None),  # the last second of T
+        (T + 1, 1, None, 1, (STOP_DAY, r.STOP)),  # the first second after T
+    ],
+)
+def test_a_list_counts_by_the_time_at_which_it_was_received(
+    midnight: int,
+    seconds: int,
+    with_: int | None,
+    times: int,
+    decided: tuple[int, str] | None,
+    late: Any,
+) -> None:
+    story, publish = late(STOP_DAY, with_)
+    story.run(10, 12)
+    publish()
+    border = S + midnight * DAY
+    now, lists = [border - 60_000], []
+
+    def fetch(**given: Any) -> Mapping[str, str]:
+        if given["interval"] == d.LIST_BY:
+            now[0] = max(now[0], border + seconds * 1_000)
+            if given["symbol"] != BTC:
+                now[0] = border + 2_000
+            lists.append((given["symbol"], now[0]))
+        return story.fetch(**given)
+
+    r.day(story.folder, story.plan, now[0], fetch, lambda: now[0], story.files)
+    assert came(story) == midnight + (0 if seconds > 0 else -1)
+    assert len([c for c, _ in lists if c == BTC]) == times
+    story.run(T + 1, hour=3)
+    assert story.decided == decided
+
+
+def test_the_whole_list_through_the_real_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SYNTHETIC: Binance with 880 days of payments and one in between. How many
+    requests, and nothing but payments is kept."""
+    waited: list[float] = []
+    monkeypatch.setattr("time.sleep", waited.append)
+    first, until = S - p.WARM_UP, S + 730 * DAY
+    paid = sorted({*range(first, until, 8 * HOUR), EXTRA})
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        given = request.url.params
+        a, b, most = (int(given[k]) for k in ("startTime", "endTime", "limit"))
+        asked.append(request.url.path)
+        assert request.url.host == "fapi.binance.com" and most == 1000
+        if request.url.path.endswith("klines"):
+            days = range(a, b + 1, DAY)[:most]
+            return httpx.Response(
+                200, json=[[t, "10", "11", "9", "10", "5", t + DAY - 1] for t in days]
+            )
+        rows = [t for t in paid if a <= t <= b][:most]
+        return httpx.Response(
+            200,
+            json=[
+                {"symbol": given["symbol"], "fundingTime": t + 3, "fundingRate": "0.1"}
+                for t in rows
+            ],
+        )
+
+    def fetch(**given: Any) -> Mapping[str, str]:
+        return d.fetch_rows(transport=httpx.MockTransport(answer), **given)
+
+    store, run, now = d.Store(), d.Run(until), [until]
+
+    def clock() -> int:
+        now[0] += 1_000
+        return now[0]
+
+    store.rows[BTC, d.FUNDING] = {t: f"{t},0.1" for t in paid if t != EXTRA}
+    d.ask_lists(store, run, p.COINS, first, until, fetch, clock)
+    assert not run.failed and not run.changed
+    # At the very end of the record, the most there ever are.
+    assert len(asked) == 7 * 5 and len([x for x in asked if "funding" in x]) == 7 * 4
+    assert len(waited) >= 7 * 2
+    assert set(run.rows) == {(coin, d.FUNDING) for coin in p.COINS} == set(run.asked)
+    assert [row for _, row in run.rows[BTC, d.FUNDING]] == [f"{EXTRA},0.1"]
+    pages = run.asked[BTC, d.FUNDING]
+    assert pages[0][1] == first and pages[-1][2] == until
+    assert all(one[2] >= two[1] for one, two in pairwise(pages))  # no hole
+    assert len({at_ for at_, _, _ in pages}) == len(pages)
+    d.save(tmp_path, store, run, "S")
+    assert d.last_list(store, BTC, first, until, now[0] + 1) == pages[0][0]
+    # The third page is not full and speaks to the end; without it the list is not whole.
+    assert d.last_list(store, BTC, first, until, pages[-2][0]) is None
+
+
+def test_which_answers_make_a_whole_list() -> None:
+    store = d.Store()
+    mine = store.asked[BTC, d.FUNDING]
+    mine += [(1, S, S + DAY), (1, S + DAY, S + 3 * DAY), (5, S + DAY, S + 2 * DAY)]
+
+    def last(until: int, before: int = 9) -> int | None:
+        return d.last_list(store, BTC, S, S + until * DAY, before)
+
+    assert (last(3), last(4), last(3, before=1)) == (1, None, None)
+    mine += [(6, S, S + DAY), (7, S + 2 * DAY, S + 3 * DAY)]
+    assert last(3) == 1  # the second day was asked about at 5, before 6
+    mine += [(8, S + DAY, S + 2 * DAY)]
+    assert last(3) == 6
+    store.gone[BTC] = S + DAY  # nothing is due after its end
+    assert last(9) == 6
+
+
 def test_a_run_file_with_an_answer_outside_its_run_is_refused(tmp_path: Path) -> None:
     store = d.Store()
     d.save(tmp_path, store, d.Run(S), "S")
@@ -1384,7 +1611,7 @@ def test_the_status_file(
     assert set(status) == {
         "record_id", "label", "status", "ran_at", "start", "end", "complete_to",
         "fetch_failed", "missing_rows", "payments_not_verified", "archive_refused",
-        "changed_rows", "coins_gone", "open_trades",
+        "payment_list_failed", "changed_rows", "coins_gone", "open_trades",
         "safety_stop", "checking_days", "decided",
     }  # fmt: skip
     assert "USDT" not in r.line_of(status) and "result" not in r.line_of(status)
@@ -2001,6 +2228,25 @@ def test_the_judgement_after_a_stop(
     }
     text = r.to_markdown(report, "x")
     assert "First safety stop" in text and report["word"] in text
+    assert all(one["asked_on_the_checking_day"] for one in report["payment_lists"])
+    assert "list of payments was not asked again" not in text
+    # A list that was not asked on that day changes no word; the report names the coin.
+    for since, after in ((report["checking_day"], True), (r.stamp(whole.end), False)):
+        store = d.read(tmp_path, "S")
+        store.asked[BTC, d.FUNDING] = [
+            one
+            for one in store.asked[BTC, d.FUNDING]
+            if r.stamp(one[0])[:10] < since[:10]
+        ]
+        other, _ = r.judge(plan, store)
+        assert (other["word"], other["data_not_good_enough"]) == (report["word"], [])
+        (one,) = (
+            x for x in other["payment_lists"] if not x["asked_on_the_checking_day"]
+        )
+        assert one["coin"] == BTC and one["asked_after_the_deciding_day"] is after
+        text = r.to_markdown(other, "x")
+        assert "BTCUSDT: the exchange's list of payments was not asked again" in text
+        assert ("NONE CAME AFTER THE DECIDING DAY" in text) is not after
     # No price before E closes the open trades: no word either.
     store = d.read(tmp_path, "S")
     for coin in p.COINS:

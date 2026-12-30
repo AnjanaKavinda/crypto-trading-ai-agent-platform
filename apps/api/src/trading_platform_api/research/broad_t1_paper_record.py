@@ -170,6 +170,9 @@ def freeze_facts(
             "candles": "Binance USD-M perpetuals, /fapi/v1/klines, 15m and 1h",
             "funding": "Binance /fapi/v1/fundingRate; where payments are missing or in"
             " between, the times of data.binance.vision's monthly fundingRate files",
+            "whole_list_of_payments": "asked again after"
+            f" {data.LIST_AGAIN // DAY_MS} days, daily while a stop waits for its check,"
+            " and on every checking day",
             "checks": "each row by futures_data.RowValidator; a missing row is listed,"
             " anything else that is wrong refuses the fetch of that coin",
             "warm_up": "copied once from the running paper record's folder",
@@ -444,6 +447,26 @@ def due_today(
     return None if answer(plan, limit, stop) is None else limit
 
 
+def lists_due(
+    plan: Plan, store: Store, now: int, state: State | None, check: int | None
+) -> list[str]:
+    """The coins whose whole list of payments is asked for again today: on a checking
+    day, while a stop waits for its check, and otherwise every four weeks."""
+    today = now - now % DAY_MS
+    since, until = today + DAY_MS - data.LIST_AGAIN, 0
+    if check is not None:
+        since, until = today, check
+    elif state is not None and state.stops and today < check_of(state.end):
+        since, until = today, state.end
+    until = until or min(since, plan.end)
+    return [
+        coin
+        for coin in COINS
+        if (at := data.last_list(store, coin, plan.first, until, now + 1)) is None
+        or at < since
+    ]
+
+
 def day(
     folder: Path,
     plan: Plan,
@@ -470,8 +493,28 @@ def day(
     run.tick(clock)
     data.save(folder, store, run, plan.record)
     end, state = _valued(plan, store, until - until % DAY_MS)
-    today = run.at - run.at % DAY_MS
     check = due_today(plan, store, run.at, end, state)
+    # A run of its own: if it fails, the answers above still count. What it finds can
+    # move a stop, and it can go on over midnight: then it is looked at once more.
+    lists = Run(run.at)
+    tried: set[tuple[int, str]] = set()
+    while coins := [
+        coin
+        for coin in lists_due(plan, store, lists.at, state, check)
+        if (lists.at - lists.at % DAY_MS, coin) not in tried
+    ]:
+        tried |= {(lists.at - lists.at % DAY_MS, coin) for coin in coins}
+        lists = Run(lists.at)
+        data.ask_lists(
+            store, lists, coins, plan.first, until - until % DAY_MS, fetch, clock
+        )
+        lists.tick(clock)
+        data.save(folder, store, lists, plan.record)
+        if lists.rows:
+            end, state = _valued(plan, store, until - until % DAY_MS)
+        check = due_today(plan, store, lists.at, end, state)
+    run.at = lists.at
+    today = run.at - run.at % DAY_MS
     refused: Mapping[str, str] = {}
     if wanted := payments.wanted(store, plan.first, until, run.at, check):
         run_2 = Run(run.at)
@@ -509,6 +552,7 @@ def day(
         run.failed,
         open_payments,
         refused,
+        lists.failed,
     )
 
 
@@ -535,6 +579,7 @@ def _status(
     failed: Mapping[str, str],
     open_payments: Sequence[Mapping[str, Any]] = (),
     refused: Mapping[str, str] | None = None,
+    no_list: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The file that the daily check may read. Its fields are listed in the README."""
     gaps = data.gaps_shown(store, plan.first, end) if end is not None else []
@@ -550,6 +595,7 @@ def _status(
         "missing_rows": sum(one["rows"] for one in gaps),
         "payments_not_verified": list(open_payments),
         "archive_refused": dict(refused or {}),
+        "payment_list_failed": sorted(no_list or {}),
         "changed_rows": len(store.changed),
         "coins_gone": sorted(store.gone),
         "open_trades": None if state is None else state.open_trades,
@@ -601,6 +647,11 @@ def line_of(status: Mapping[str, Any]) -> str:
         )
     for name, why in status["archive_refused"].items():
         parts.append(f"no answer for {name}: {why}")
+    if status["payment_list_failed"]:
+        parts.append(
+            "the whole list of payments could not be asked again for "
+            + ", ".join(status["payment_list_failed"])
+        )
     if stop := status["safety_stop"]:
         parts.append(
             f"safety stop of {' and '.join(stop['accounts'])} on {stop['day']}, to be"
@@ -772,6 +823,10 @@ def judge(plan: Plan, store: Store) -> tuple[dict[str, Any], State]:
     ):
         faults.append("a trade has no price for its exit before E")
     lines = [] if state.stops else paper.lines_of(state)
+    lists = {
+        coin: data.last_list(store, coin, plan.first, last.limit, last.date + DAY_MS)
+        for coin in COINS
+    }
     return _common(plan, store, state) | {
         "word": paper.word_of(not faults, state.stops, lines),
         "data_not_good_enough": faults,
@@ -805,6 +860,15 @@ def judge(plan: Plan, store: Store) -> tuple[dict[str, Any], State]:
             for one in store.archive
             if last.date <= one["at_ms"] < last.date + DAY_MS
         ],
+        "payment_lists": [
+            {
+                "coin": coin,
+                "last_whole_list": None if at is None else stamp(at),
+                "asked_on_the_checking_day": at is not None and at >= last.date,
+                "asked_after_the_deciding_day": at is not None and at >= last.limit,
+            }
+            for coin, at in lists.items()
+        ],
         "tables": _hashes(tables(state)),
     }, state
 
@@ -829,6 +893,20 @@ def _text(report: Mapping[str, Any], digest: str) -> Iterator[str]:
         )
         for fault in report["data_not_good_enough"]:
             yield f"- Data not good enough: {fault}"
+        for one in report["payment_lists"]:
+            if one["asked_on_the_checking_day"]:
+                continue
+            yield (
+                f"- {one['coin']}: the exchange's list of payments was not asked again on"
+                f" the checking day; last whole list: {one['last_whole_list'] or 'none'}"
+                + (
+                    ""
+                    if one["asked_after_the_deciding_day"]
+                    else ". NONE CAME AFTER THE DECIDING DAY: a payment in between that"
+                    " was published late may be missing here"
+                )
+                + ". The word stands on the stored rows (part A4)"
+            )
         for key, when in report["first_stop"].items():
             yield f"- First safety stop: {key}, on {when}. The lines are not judged"
         if report["lines"]:
@@ -979,8 +1057,8 @@ class Exchange:
         coin, frame = given["symbol"], given["interval"]
         a, b = (int(given[k].timestamp() * 1000) for k in ("start", "now"))
         self.asked.append((coin, frame, a, b))
-        step, at = data.GRID[frame], given["clock"]()
-        held = (self.quarters if frame == "15m" else self.hours)[coin]
+        step, at = data.GRID.get(frame, DAY_MS), given["clock"]()
+        held = {"15m": self.quarters, "1h": self.hours}.get(frame, {}).get(coin, {})
         there = [time for time in range(a, b, step) if time in held]
         lines = [",".join((*held[t][:6], str(t + step - 1))) for t in there]
         payments = self.funding[coin]

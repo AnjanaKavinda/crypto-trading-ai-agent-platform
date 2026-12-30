@@ -134,6 +134,12 @@ READINGS = (
     " months. The daily step asks for them itself, on the checking day once more, and only"
     " those answers count. A month that is not published by then: NOT_JUDGED. Until then"
     " the replay goes on without the payment and says that a stop is not excluded.",
+    "18. A payment in between that the exchange publishes late leaves no hole that can be"
+    " seen. So the exchange's whole list of payments is asked again for every coin: every"
+    " four weeks, daily while a stop waits for its check, and on the checking day. A"
+    " payment found so is a late row under part A. A list that could not be asked on the"
+    " checking day changes no word (part A4); the report names the coin and its last whole"
+    " list.",
 )
 
 

@@ -13,6 +13,9 @@ read in order; the row stored first stands (reading 2).
 - **The rows as of a date** are those received by its end. A row that was missing then is
   a **verified** gap only if a successful answer of that very date says it is not there
   (part A of the note). Payments: see ``broad_t1_paper_archive``.
+- **A payment between the regular times** leaves no hole that can be seen here. So the
+  exchange's whole list of payments, from the warm-up on, is asked for again: at least
+  every four weeks, daily while a stop waits for its check, and on every checking day.
 - The fetch is the project's own, ``fetch_futures_data``, in the form that lists what is
   missing in place of refusing it. Every row is then checked here as the daily check
   does it.
@@ -56,6 +59,10 @@ KINDS = (*CANDLES, FUNDING)
 GRID = {"15m": QUARTER, "1h": HOUR_MS, FUNDING: FUNDING_MS}
 AGAIN_AFTER = DAY_MS  # between the two fetches that make a gap provisional
 MOST_STEPS = 24
+# The whole list is asked again after four weeks: then every day is on a list that was
+# received after it and before its own check, 30 days later.
+LIST_AGAIN = 28 * DAY_MS
+LIST_BY = "1d"  # the candles that the fetch brings with it: the fewest pages
 REFUSED = "Binance refuses the question for this coin"
 Fetch = Callable[..., Mapping[str, str]]
 Clock = Callable[[], int]
@@ -394,6 +401,8 @@ class _Client(httpx.Client):
             if full:
                 until = max(times) + 1
             times = [int(snap_row([str(time), "0"])[0][0]) for time in times]
+        elif asked["interval"] not in GRID:
+            return  # candles that only come with the list of payments
         else:
             kind, times = asked["interval"], [int(row[0]) for row in rows]
             if full:
@@ -435,6 +444,9 @@ def _answers(pages: Iterable[Page], a: int, b: int) -> list[Answer]:
     return found
 
 
+Call = tuple[str, Range, tuple[str, ...]]  # interval, from and to, the kinds to keep
+
+
 def ask(
     store: Store,
     run: Run,
@@ -444,9 +456,8 @@ def ask(
 ) -> None:
     """Ask the exchange for these times. A coin whose fetch fails is left as it was: that
     is a delay, never a gap at the exchange."""
+    calls: dict[str, list[Call]] = {}
     for coin in COINS:
-        got: list[tuple[Place, str, int]] = []
-        asked: dict[Place, list[Answer]] = {}
         # The two calls that the daily check makes too. Payments come with both, and
         # both answers are kept: the first valid row of the two stands.
         with_funding = ranges(
@@ -456,12 +467,46 @@ def ask(
             ),
             HOUR_MS,
         )
-        calls = [
-            ("15m", one, ("15m", FUNDING))
-            for one in ranges(sorted(wanted.get((coin, "15m"), ())), QUARTER)
-        ] + [("1h", one, ("1h", FUNDING)) for one in with_funding]
+        calls[coin] = [
+            *(
+                ("15m", one, ("15m", FUNDING))
+                for one in ranges(sorted(wanted.get((coin, "15m"), ())), QUARTER)
+            ),
+            *(("1h", one, ("1h", FUNDING)) for one in with_funding),
+        ]
+    _ask(store, run, calls, fetch, clock)
+
+
+def ask_lists(
+    store: Store,
+    run: Run,
+    coins: Iterable[str],
+    first: int,
+    until: int,
+    fetch: Fetch,
+    clock: Clock | None = None,
+) -> None:
+    """The exchange's whole list of payments again, for these coins. One that is not held
+    is a late row like any other."""
+    calls: dict[str, list[Call]] = {
+        coin: [(LIST_BY, (first, until), (FUNDING,))] for coin in coins
+    }
+    _ask(store, run, calls, fetch, clock)
+
+
+def _ask(
+    store: Store,
+    run: Run,
+    calls: Mapping[str, Sequence[Call]],
+    fetch: Fetch,
+    clock: Clock | None,
+) -> None:
+    """Everything about one coin, or nothing of it (part A1)."""
+    for coin, of_coin in calls.items():
+        got: list[tuple[Place, str, int]] = []
+        asked: dict[Place, list[Answer]] = {}
         try:
-            for interval, (a, b), kinds in calls:
+            for interval, (a, b), kinds in of_coin:
                 pages: list[Page] = []
                 documents = fetch(
                     symbol=coin,
@@ -498,6 +543,30 @@ def ask(
             run.take(store, place, row, at)
         for place, answers in asked.items():
             run.asked.setdefault(place, []).extend(answers)
+
+
+def _whole(answers: Iterable[Answer], first: int, until: int) -> bool:
+    """Do these answers together leave out nothing?"""
+    for _, a, b in sorted(answers, key=lambda one: one[1]):
+        if a > first:
+            break
+        first = max(first, b)
+    return first >= until
+
+
+def last_list(
+    store: Store, coin: str, first: int, until: int, before: int
+) -> int | None:
+    """The last time from which on the exchange was asked about every payment from
+    ``first`` to ``until``, by the answers received before ``before``."""
+    until = min(until, store.gone.get(coin, until))
+    later: list[Answer] = []
+    for one in sorted(store.asked[coin, FUNDING], reverse=True):
+        if one[0] < before:
+            later.append(one)
+            if one[1] <= first and _whole(later, first, until):
+                return one[0]
+    return None
 
 
 def warm_up(
