@@ -27,6 +27,7 @@ from trading_platform_api.research.broad_files import ms, stamp
 from trading_platform_api.research.broad_t1_paper import COINS
 from trading_platform_api.research.broad_t1_paper_data import (
     FUNDING,
+    Clock,
     Run,
     Store,
     grid,
@@ -95,9 +96,9 @@ def wanted(store: Store, first: int, end: int, now: int, check: int | None) -> W
     return list(found)
 
 
-def ask(run: Run, wanted: Wanted, files: Files) -> None:
+def ask(run: Run, wanted: Wanted, files: Files, clock: Clock | None = None) -> None:
     """One file and its checksum for each. Without a whole, right file there is no
-    answer."""
+    answer. Each has its own time: when the second of the two was received."""
     for coin, month in wanted:
         name = f"{coin}-fundingRate-{month}.zip"
         try:
@@ -105,6 +106,7 @@ def ask(run: Run, wanted: Wanted, files: Files) -> None:
                 for one in (name, f"{name}.CHECKSUM"):
                     if (raw := files(f"{FOLDER}/{coin}/{one}")) is None:
                         raise archive.NotUsable(f"{one} is not published")
+                    at = run.tick(clock)
                     (Path(folder) / one).write_bytes(raw)
                 _, digest, times = archive._month(Path(folder), coin, month)
                 if any(b <= a for a, b in pairwise(times)):
@@ -120,7 +122,13 @@ def ask(run: Run, wanted: Wanted, files: Files) -> None:
             )
             return
         run.archive.append(
-            {"coin": coin, "month": month, "file_sha256": digest, "times": times}
+            {
+                "coin": coin,
+                "month": month,
+                "file_sha256": digest,
+                "times": times,
+                "at_ms": at,
+            }
         )
 
 

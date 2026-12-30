@@ -8,6 +8,8 @@ read in order; the row stored first stands (reading 2).
 - **Missing** is every place of the 15m, 1h and 8-hour funding grid without a row, from
   the warm-up to now. Every run asks for it again. It is **provisional** after two
   successful answers "not there", at least 24 hours apart (reading 1).
+- **Every page of an answer has its own time of receipt**, and so have its rows and its
+  "not there". A run can go on over midnight; its end stands for none of its answers.
 - **The rows as of a date** are those received by its end. A row that was missing then is
   a **verified** gap only if a successful answer of that very date says it is not there
   (part A of the note). Payments: see ``broad_t1_paper_archive``.
@@ -41,6 +43,7 @@ from trading_platform_api.research.futures_data import (
     RowValidator,
     document_lines,
     fetch_futures_data,
+    snap_row,
 )
 from trading_platform_api.research.long_run import write_whole
 from trading_platform_api.research.read_only_report import ReadOnlyError
@@ -55,8 +58,22 @@ AGAIN_AFTER = DAY_MS  # between the two fetches that make a gap provisional
 MOST_STEPS = 24
 REFUSED = "Binance refuses the question for this coin"
 Fetch = Callable[..., Mapping[str, str]]
+Clock = Callable[[], int]
 Place = tuple[str, str]  # coin, kind
 Range = tuple[int, int]
+Answer = tuple[int, int, int]  # received at, from, to
+
+
+@dataclass(frozen=True)
+class Page:
+    """One answer of the exchange: it says of every time from ``first`` to before
+    ``until`` whether there is a row."""
+
+    kind: str
+    first: int
+    until: int
+    at: int  # when it was received
+    times: frozenset[int]  # of its rows
 
 
 # ---- the files of the runs ---------------------------------------------------------------------
@@ -69,9 +86,9 @@ class Store:
     rows: dict[Place, dict[int, str]] = field(
         default_factory=lambda: {(c, k): {} for c in COINS for k in KINDS}
     )
-    asked: dict[Place, list[tuple[int, int, int]]] = field(
+    asked: dict[Place, list[Answer]] = field(
         default_factory=lambda: {(c, k): [] for c in COINS for k in KINDS}
-    )  # when, from, to: successful answers alone
+    )  # successful answers alone
     received: dict[Place, dict[int, int]] = field(
         default_factory=lambda: {(c, k): {} for c in COINS for k in KINDS}
     )
@@ -79,7 +96,9 @@ class Store:
     gone: dict[str, int] = field(default_factory=dict)
     events: list[dict[str, Any]] = field(default_factory=list)
     archive: list[dict[str, Any]] = field(default_factory=list)
-    ran: list[int] = field(default_factory=list)  # when, every run
+    # Every time at which a row or a coin's end came in: between two of them the rows as
+    # of a date are the same.
+    moments: set[int] = field(default_factory=set)
     count: int = 0
     last_sha256: str = ""
     last_ran_at: int = 0
@@ -90,25 +109,33 @@ class Store:
             raise ReadOnlyError(
                 "RUNS_OUT_OF_ORDER: a run is earlier than the one before"
             )
+        for when in {
+            *(when for rows in run["rows"].values() for when, _ in rows),
+            *(one[0] for answers in run["asked"].values() for one in answers),
+            *(one["at_ms"] for one in run["archive"]),
+        }:
+            if not self.last_ran_at <= when <= at:
+                raise ReadOnlyError("RUNS_OUT_OF_ORDER: an answer outside its run")
         for name, rows in run["rows"].items():
             coin, kind = name.split(" ")
             held = self.rows[coin, kind]
-            for row in rows:
+            for when, row in rows:
                 time = int(row.split(",", 1)[0])
                 if time not in held:
                     held[time] = row
-                    self.received[coin, kind][time] = at
-        for name, ranges in run["asked"].items():
+                    self.received[coin, kind][time] = when
+                    self.moments.add(when)
+        for name, answers in run["asked"].items():
             coin, kind = name.split(" ")
-            self.asked[coin, kind] += [(at, a, b) for a, b in ranges]
+            self.asked[coin, kind] += [(when, a, b) for when, a, b in answers]
         self.changed += run["changed"]
         for event in run["events"]:
             self.events.append({**event, "run": run["number"], "at_ms": at})
             if event["what"] == "gone":
                 self.gone[event["coin"]] = int(event["end_ms"])
-        self.archive += [{**one, "at_ms": at} for one in run["archive"]]
+                self.moments.add(at)
+        self.archive += run["archive"]
         self.last_ran_at = at
-        self.ran.append(at)
 
     def as_of(self, moment: int) -> Store:
         """With what was received before ``moment`` alone. The answers of all runs."""
@@ -169,22 +196,28 @@ def read(folder: Path, record: str) -> Store:
 
 @dataclass
 class Run:
-    """What one run adds."""
+    """What one run adds. ``at``: the time it has reached, in the end that of its file."""
 
     at: int
-    rows: dict[Place, list[str]] = field(default_factory=dict)
-    asked: dict[Place, list[Range]] = field(default_factory=dict)
+    rows: dict[Place, list[tuple[int, str]]] = field(default_factory=dict)
+    asked: dict[Place, list[Answer]] = field(default_factory=dict)
     changed: list[dict[str, Any]] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
     archive: list[dict[str, Any]] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
 
-    def take(self, store: Store, place: Place, row: str, source: str = "") -> None:
+    def tick(self, clock: Clock | None) -> int:
+        """The time now. It never goes back within a run."""
+        if clock is not None:
+            self.at = max(self.at, clock())
+        return self.at
+
+    def take(self, store: Store, place: Place, row: str, received: int) -> None:
         """A row of the exchange. One that is held already changes nothing."""
         at = int(row.split(",", 1)[0])
         before = store.rows[place].get(at)
         if before is None:
-            self.rows.setdefault(place, []).append(row)
+            self.rows.setdefault(place, []).append((received, row))
         elif [D(x) for x in before.split(",")] != [D(x) for x in row.split(",")]:
             self.changed.append(
                 {
@@ -310,11 +343,18 @@ class _Client(httpx.Client):
     """Binance, without the question whether a coin is still traded. The project's fetch
     asks it first for some coins and refuses any other status, so the last candles of a
     coin that has ended could never be asked for. The seven coins of this record are
-    fixed, and their end is entered by hand. Candles and payments are asked as ever."""
+    fixed, and their end is entered by hand. Candles and payments are asked as ever, and
+    each page is noted with the time at which it was received."""
 
-    def __init__(self, coin: str, transport: httpx.BaseTransport | None) -> None:
+    def __init__(
+        self,
+        coin: str,
+        transport: httpx.BaseTransport | None,
+        clock: Clock,
+        pages: list[Page],
+    ) -> None:
         super().__init__(timeout=20.0, transport=transport)
-        self.coin = coin
+        self.coin, self.clock, self.pages = coin, clock, pages
 
     def get(self, url: Any, **more: Any) -> httpx.Response:
         known: Any
@@ -330,15 +370,41 @@ class _Client(httpx.Client):
         elif str(url).endswith("/fundingInfo"):
             known = []  # the interval is not used: every payment time is looked at here
         else:
-            return super().get(url, **more)
+            response = super().get(url, **more)
+            self._note(str(url), more["params"], response, self.clock())
+            return response
         return httpx.Response(200, json=known, request=httpx.Request("GET", url))
+
+    def _note(
+        self, url: str, asked: Mapping[str, Any], response: httpx.Response, at: int
+    ) -> None:
+        """A page speaks for the time up to its last row; only an empty one for all that
+        was asked. The fetch goes on asking until one of the two reaches the end."""
+        if response.status_code != 200:
+            return  # the fetch refuses it
+        rows, first, until = response.json(), asked["startTime"], asked["endTime"] + 1
+        if url.endswith("/fundingRate"):
+            kind, times = FUNDING, [int(row["fundingTime"]) for row in rows]
+            if times:
+                until = max(times) + 1
+            times = [int(snap_row([str(time), "0"])[0][0]) for time in times]
+        else:
+            kind, times = asked["interval"], [int(row[0]) for row in rows]
+            if times:
+                until = max(times) + GRID[kind]
+        self.pages.append(Page(kind, first, until, at, frozenset(times)))
 
 
 def fetch_rows(
-    *, transport: httpx.BaseTransport | None = None, **given: Any
+    *,
+    clock: Clock,
+    pages: list[Page],
+    transport: httpx.BaseTransport | None = None,
+    **given: Any,
 ) -> Mapping[str, str]:
-    """The project's own fetch, for a coin of this record whether it is traded or not."""
-    with _Client(given["symbol"], transport) as client:
+    """The project's own fetch, for a coin of this record whether it is traded or not.
+    ``pages`` takes every answer with its time."""
+    with _Client(given["symbol"], transport, clock, pages) as client:
         return fetch_futures_data(client=client, **given)
 
 
@@ -346,14 +412,32 @@ def _body(document: str) -> list[list[str]]:
     return [line.split(",") for line in document_lines(document, skip=2) if line]
 
 
+def _answers(pages: Iterable[Page], a: int, b: int) -> list[Answer]:
+    """What the pages of one question say, if they leave out nothing of it."""
+    found: list[Answer] = []
+    until = a
+    for page in pages:
+        if page.first > until:
+            break
+        until = max(until, page.until)
+        found.append((page.at, page.first, min(page.until, b)))
+    if until < b:
+        raise CandleDataError("the answer covers a part of the question only")
+    return found
+
+
 def ask(
-    store: Store, run: Run, wanted: Mapping[Place, Sequence[int]], fetch: Fetch
+    store: Store,
+    run: Run,
+    wanted: Mapping[Place, Sequence[int]],
+    fetch: Fetch,
+    clock: Clock | None = None,
 ) -> None:
     """Ask the exchange for these times. A coin whose fetch fails is left as it was: that
     is a delay, never a gap at the exchange."""
     for coin in COINS:
-        got: list[tuple[Place, str]] = []
-        asked: dict[Place, list[Range]] = {}
+        got: list[tuple[Place, str, int]] = []
+        asked: dict[Place, list[Answer]] = {}
         # The two calls that the daily check makes too; funding comes with the 1h one.
         with_funding = ranges(
             sorted(
@@ -368,6 +452,7 @@ def ask(
         ] + [("1h", one, ("1h", FUNDING)) for one in with_funding]
         try:
             for interval, (a, b), kinds in calls:
+                pages: list[Page] = []
                 documents = fetch(
                     symbol=coin,
                     start=datetime.fromtimestamp(a / 1000, UTC),
@@ -376,12 +461,17 @@ def ask(
                     perp_only=True,
                     no_premium=True,
                     scan=[],
+                    clock=lambda: run.tick(clock),
+                    pages=pages,
                 )
                 for kind in kinds:
                     name = FUNDING if kind == FUNDING else "klines"
+                    mine = [page for page in pages if page.kind == kind]
+                    asked.setdefault((coin, kind), []).extend(_answers(mine, a, b))
+                    when = {time: page.at for page in mine for time in page.times}
                     for row in _checked(coin, kind, _body(documents[name]), a, b):
-                        got.append(((coin, kind), row))
-                    asked.setdefault((coin, kind), []).append((a, b))
+                        at = when[int(row.split(",", 1)[0])]
+                        got.append(((coin, kind), row, at))
         except (
             httpx.HTTPError, OSError, ValueError, TypeError, KeyError,
             IndexError, ArithmeticError, CandleDataError,
@@ -394,10 +484,10 @@ def ask(
             ):
                 run.failed[coin] = REFUSED
             continue
-        for place, row in got:
-            run.take(store, place, row)
-        for place, spans in asked.items():
-            run.asked.setdefault(place, []).extend(spans)
+        for place, row, at in got:
+            run.take(store, place, row, at)
+        for place, answers in asked.items():
+            run.asked.setdefault(place, []).extend(answers)
 
 
 def warm_up(
@@ -409,10 +499,10 @@ def warm_up(
         for kind, part in (("15m", one.quarters), ("1h", one.hours)):
             for row in part:
                 if first <= int(row[0]) < end:
-                    run.take(store, (coin, kind), ",".join(row[:6]))
+                    run.take(store, (coin, kind), ",".join(row[:6]), run.at)
         for at, rate in one.funding:
             if first <= at < end:
-                run.take(store, (coin, FUNDING), f"{at},{rate}")
+                run.take(store, (coin, FUNDING), f"{at},{rate}", run.at)
 
 
 # ---- are the data good enough? ---------------------------------------------------------------------------
@@ -439,7 +529,7 @@ class AsOf:
 
     store: Store
     unanswered: list[tuple[Place, int]]  # missing, without a "not there" of that date
-    same: bool  # as everything that is stored now
+    same: bool  # no row of these days and no coin's end came in later
 
 
 def rows_as_of(
@@ -447,10 +537,16 @@ def rows_as_of(
 ) -> AsOf:
     """Part A2. ``date``: 00:00 UTC of the date. ``then``: its rows, if they are known.
     An answer of any other date, earlier or later, says nothing about this one."""
-    then = then or store.as_of(date + DAY_MS)
-    unanswered, same = [], then.gone == store.gone
+    over = date + DAY_MS
+    then = then or store.as_of(over)
+    # Every row, also a payment at a time at which none is due.
+    same = then.gone == store.gone and not any(
+        when >= over and at < limit
+        for received in store.received.values()
+        for at, when in received.items()
+    )
+    unanswered = []
     for place, times in all_missing(then, first, limit).items():
-        same = same and not any(at in store.rows[place] for at in times)
         asked = [
             (a, b) for when, a, b in store.asked[place] if date <= when < date + DAY_MS
         ]

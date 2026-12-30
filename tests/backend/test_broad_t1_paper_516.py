@@ -856,9 +856,10 @@ class Story:
         self.folder, self.whole, self.lost, self.down = folder, whole, True, False
         self.also: set[tuple[str, int]] = set()  # further candles that are missing
         self.files = Archive({})
+        self.mover: tuple[d.Place, int] = ((BTC, "15m"), LOST)
 
     def state(self, plan: r.Plan, store: d.Store, end: int) -> p.State:
-        day = self.days[LOST in store.rows[BTC, "15m"]]
+        day = self.days[self.mover[1] in store.rows[self.mover[0]]]
         books = {key: p.Book([]) for key in p.HOURS}
         stop = None if day is None else S + (day + 1) * DAY
         if stop is None or stop > end:
@@ -1176,13 +1177,188 @@ def test_a_checking_day_that_no_run_had_named(
     assert r.due_today(story.plan, store, S + 29 * DAY, S, None) is None
 
 
-def test_rows_are_stamped_when_the_answers_are_in(
+class Midnight:
+    """A run that goes on over 00:00 UTC: the coins ``before`` are answered at 23:59:59,
+    all others at 00:00:01, and the run ends a minute later."""
+
+    def __init__(self, story: Story, midnight: int, *before: str) -> None:
+        self.story, self.midnight, self.before = story, midnight, before
+        self.now = midnight - 10_000
+
+    def fetch(self, **given: Any) -> Mapping[str, str]:
+        after = given["symbol"] not in self.before
+        self.now = self.midnight + (1_000 if after else -1_000)
+        return self.story.fetch(**given)
+
+    def run(self) -> dict[str, Any]:
+        found = r.day(
+            self.story.folder, self.story.plan, self.now, self.fetch,
+            lambda: self.now, self.story.files,
+        )  # fmt: skip
+        self.now = self.midnight + 60_000
+        return found
+
+
+@pytest.mark.parametrize(
+    ("midnight", "unanswered"),
+    [(T, 1), (T + 1, 0)],  # answered on the day before T; on T itself
+)
+def test_an_answer_counts_for_the_date_on_which_it_was_received(
+    midnight: int,
+    unanswered: int,
+    tmp_path: Path,
+    two_months: r.Exchange,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The outside reviewer's table: Bitcoin just before midnight, the others after."""
+    found = []
+    for name in ("one", "two"):
+        story = Story(tmp_path / name, two_months, monkeypatch, STOP_DAY, None)
+        story.run(10, 12)
+        at_ = S + midnight * DAY
+        if name == "one":
+            Midnight(story, at_, BTC).run()
+        else:  # the same answers at the same times, from two runs
+            rest = story.fetch
+
+            def only(coins: set[str], rest: Any = rest) -> d.Fetch:
+                def fetch(**given: Any) -> Mapping[str, str]:
+                    if given["symbol"] not in coins:
+                        raise OSError("not asked")
+                    return dict(rest(**given))
+
+                return fetch
+
+            others = set(p.COINS) - {BTC}
+            r.day(story.folder, story.plan, at_ - 1_000, only({BTC}))
+            r.day(story.folder, story.plan, at_ + 1_000, only(others))
+        store = d.read(story.folder, "S")
+        when = {a for a, x, y in store.asked[BTC, "15m"] if x <= LOST < y}
+        assert max(when) == at_ - 1_000
+        assert set(store.received["ETHUSDT", "15m"].values()) >= {at_ + 1_000}
+        story.run(T + 1, hour=3)
+        found.append((story.decided, story.unanswered))
+    assert found == [((STOP_DAY, r.STOP), unanswered)] * 2
+
+
+@pytest.mark.parametrize("midnight", [T, T + 1, T + 2])
+def test_a_row_counts_from_the_moment_it_was_received(
+    midnight: int, tmp_path: Path, two_months: r.Exchange, monkeypatch: Any
+) -> None:
+    """The candle that takes the stop away, one second before midnight."""
+    story = Story(tmp_path, two_months, monkeypatch, STOP_DAY, None)
+    story.run(10, 12)
+    if midnight == T + 2:
+        story.run(T)
+    story.lost = False
+    if midnight == T + 2:  # one second into T + 1: too late for T
+        Midnight(story, S + (T + 1) * DAY).run()
+        assert story.decided == (STOP_DAY, r.STOP) and story.unanswered == 0
+    else:
+        Midnight(story, S + midnight * DAY, BTC).run()
+        story.run(T + 1, hour=3)
+        assert story.decided is None
+
+
+def test_each_file_of_the_archive_has_its_own_time(
     tmp_path: Path, two_months: r.Exchange, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    story = Story(tmp_path, two_months, monkeypatch, None, None)
-    now = S + 2 * DAY - 60_000
-    r.day(tmp_path, story.plan, now, story.fetch, lambda: now + 120_000)
-    assert d.read(tmp_path, "S").ran == [now + 120_000]
+    """Bitcoin's on the date; Ether's sum only after it; Solana's after it."""
+    coins = (BTC, "ETHUSDT", "SOLUSDT")
+    whole = copy.copy(two_months)
+    whole.funding = dict(two_months.funding) | {
+        c: {at: x for at, x in two_months.funding[c].items() if at != PAID}
+        for c in coins
+    }
+    story = Story(tmp_path, whole, monkeypatch, STOP_DAY, STOP_DAY)
+    story.lost = False
+    story.run(10, 12)
+    january = [S + k * 8 * HOUR for k in range(93) if S + k * 8 * HOUR != PAID]
+    story.files.times = {(c, "2027-01"): january for c in coins}
+    over = S + (T + 1) * DAY
+    now = [over - 60_000]
+
+    def files(address: str) -> bytes | None:
+        if address.endswith("ETHUSDT-fundingRate-2027-01.zip.CHECKSUM"):
+            now[0] = over
+        return story.files(address)
+
+    status = r.day(tmp_path, story.plan, now[0], story.fetch, lambda: now[0], files)
+    assert status["status"] == "DECIDED"
+    store = d.read(tmp_path, "S")
+    assert {one["coin"]: one["at_ms"] for one in store.archive} == {
+        BTC: over - 60_000, "ETHUSDT": over, "SOLUSDT": over
+    }  # fmt: skip
+    last = r.decision(store)
+    assert last is not None and last.date == S + T * DAY
+    faults = r.payments.unresolved(store, S - DAY, last.limit, last.date)
+    assert [x.split(" ")[0] for x in faults] == ["ETHUSDT", "SOLUSDT"]
+
+
+EXTRA = S + 2 * DAY + 4 * HOUR  # a time at which no payment is due
+
+
+@pytest.mark.parametrize(
+    ("without", "with_", "decided"),
+    [
+        (STOP_DAY, None, (STOP_DAY, r.STOP)),  # it would take the stop away
+        (None, STOP_DAY, (STOP_DAY + 1, r.EARLIER)),  # it would make one
+        (STOP_DAY, STOP_DAY - 3, (STOP_DAY, r.STOP)),  # it would move it
+    ],
+)
+def test_a_late_payment_in_between_enters_no_earlier_decision(
+    without: int | None,
+    with_: int | None,
+    decided: tuple[int, str],
+    tmp_path: Path,
+    two_months: r.Exchange,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It comes in after T, when the missing hourly candle beside it is asked for."""
+    whole = copy.copy(two_months)
+    whole.hours = dict(two_months.hours) | {
+        BTC: {at: x for at, x in two_months.hours[BTC].items() if at != EXTRA}
+    }
+    story = Story(tmp_path, whole, monkeypatch, without, with_)
+    story.lost, story.mover = False, ((BTC, d.FUNDING), EXTRA)
+    story.run(10, 12, T)
+    paid = two_months.funding[BTC] | {EXTRA: (str(EXTRA), "0.0001")}
+    whole.funding = dict(two_months.funding) | {BTC: paid}
+    story.run(T + 1)
+    store = d.read(tmp_path, "S")
+    assert store.received[BTC, d.FUNDING][EXTRA] >= S + (T + 1) * DAY
+    limit, date = S + (STOP_DAY + 1) * DAY, S + T * DAY
+    then = d.rows_as_of(store, S - DAY, limit, date)
+    assert not then.same and EXTRA not in then.store.rows[BTC, d.FUNDING]
+    if without is None:
+        assert story.decided is None
+        story.run(T + 2)
+    assert story.decided == decided
+    # Once more from the whole log, and as the judgement asks it.
+    store = d.read(tmp_path, "S")
+    saved = [e for e in store.events if e["what"] in ("asked", "decided")]
+    store.events = []
+    again = r.questions(story.plan, store, store.last_ran_at, S, None)
+    assert again == [
+        {k: v for k, v in e.items() if k not in ("run", "at_ms")} for e in saved
+    ]
+    last = saved[-1]
+    then = d.rows_as_of(store, S - DAY, last["limit_ms"], last["date_ms"])
+    stop = r.first_stop(story.plan, then.store, last["limit_ms"])
+    assert r.answer(story.plan, last["limit_ms"], stop) == last["how"]
+
+
+def test_a_run_file_with_an_answer_outside_its_run_is_refused(tmp_path: Path) -> None:
+    store = d.Store()
+    d.save(tmp_path, store, d.Run(S), "S")
+    row = f"{S - DAY},1,1,1,1,1"
+    for when in (S - 1, S + 3):
+        run = d.Run(S + 2, rows={(BTC, "15m"): [(when, row)]})
+        with pytest.raises(ReadOnlyError, match="RUNS_OUT_OF_ORDER"):
+            d.save(tmp_path / str(when), d.read(tmp_path, "S"), run, "S")
+        run = d.Run(S + 2, asked={(BTC, "15m"): [(when, S - DAY, S)]})
+        with pytest.raises(ReadOnlyError, match="RUNS_OUT_OF_ORDER"):
+            d.save(tmp_path / f"{when}b", d.read(tmp_path, "S"), run, "S")
 
 
 def test_a_day_that_is_still_open_is_not_asked(
@@ -1353,6 +1529,94 @@ def test_a_coin_that_is_not_traded_any_more_can_still_be_asked_for(
     assert len(store.rows[coin, "15m"]) == (ended - S + DAY) // QUARTER
 
 
+@pytest.mark.parametrize("fails", [None, "error", "short"])
+def test_every_page_of_an_answer_has_its_own_time(
+    fails: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SYNTHETIC: 1,152 candles come in two pages, with midnight between them."""
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    end, now = S + 12 * DAY, [S + 13 * DAY - 1]
+    lost, border = {S + 5 * QUARTER, S + 1_100 * QUARTER}, S + 1_001 * QUARTER
+    extra = S + 4 * HOUR + 5  # a payment five thousandths after the hour
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked = request.url.params
+        a, b = int(asked["startTime"]), int(asked["endTime"])
+        if request.url.path.endswith("fundingRate"):
+            due = [t for t in (S, extra, S + 8 * HOUR) if a <= t <= b]
+            return httpx.Response(
+                200,
+                json=[
+                    {"symbol": BTC, "fundingTime": t, "fundingRate": "0"} for t in due
+                ],
+            )
+        step = d.GRID[asked["interval"]]
+        times = [t for t in range(a, b + 1, step) if t not in lost][:1000]
+        if times and times[0] > S:
+            now[0] = S + 13 * DAY
+            if fails:
+                return httpx.Response(500 if fails == "error" else 200, json=[])
+        rows = [[t, "10", "11", "9", "10", "5", t + step - 1] for t in times]
+        return httpx.Response(200, json=rows)
+
+    def fetch(**given: Any) -> Mapping[str, str]:
+        return d.fetch_rows(transport=httpx.MockTransport(answer), **given)
+
+    store, run = d.Store(), d.Run(now[0])
+    d.ask(store, run, {(BTC, "15m"): range(S, end, QUARTER)}, fetch, lambda: now[0])
+    if fails == "error":  # the first page alone counts for nothing
+        assert run.failed and not run.rows and not run.asked
+        return
+    early, late = S + 13 * DAY - 1, S + 13 * DAY
+    assert run.asked == {(BTC, "15m"): [(early, S, border), (late, border, end)]}
+    got = {int(row.split(",")[0]): when for when, row in run.rows[BTC, "15m"]}
+    assert got == {
+        t: early if t < border else late
+        for t in range(S, border if fails else end, QUARTER)
+        if t not in lost
+    }
+    run = d.Run(late)
+    hours = range(S, S + 9 * HOUR, HOUR)
+    d.ask(store, run, {(BTC, d.FUNDING): hours}, fetch)
+    paid = [int(row.split(",")[0]) for _, row in run.rows[BTC, d.FUNDING]]
+    assert not run.failed and paid == [S, S + 4 * HOUR, S + 8 * HOUR]
+
+
+def test_a_part_of_an_answer_is_none() -> None:
+    def page(a: int, b: int, at_: int = 1) -> d.Page:
+        return d.Page("15m", a, b, at_, frozenset())
+
+    assert d._answers([page(0, 5), page(5, 12, 2)], 0, 9) == [(1, 0, 5), (2, 5, 9)]
+    for pages in ([], [page(0, 5)], [page(0, 4), page(5, 9)], [page(1, 9)]):
+        with pytest.raises(d.CandleDataError, match="a part"):
+            d._answers(pages, 0, 9)
+
+
+def test_an_end_is_entered_at_the_time_it_is_written(
+    tmp_path: Path, two_months: r.Exchange, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its rows count from their receipt, one second before midnight; the end counts
+    for the date on which it was entered."""
+    story = Story(tmp_path, two_months, monkeypatch, None, None)
+    coin, ended, over = "ADAUSDT", S + 3 * DAY, S + 6 * DAY
+    whole = copy.copy(two_months)
+    whole.quarters, whole.hours, whole.funding = (
+        dict(x) | {coin: {at: row for at, row in x[coin].items() if at < ended}}
+        for x in (two_months.quarters, two_months.hours, two_months.funding)
+    )
+    story.whole, story.lost = whole, False
+    story.run(2)
+    ticks = iter([over - 1_000] * 3)
+    r.coin_gone(
+        tmp_path, story.plan, coin, ended, r.Yes("a", 0, ""), over - 9_000,
+        story.fetch, lambda: next(ticks, over),
+    )  # fmt: skip
+    store = d.read(tmp_path, "S")
+    assert max(store.received[coin, "15m"].values()) == over - 1_000
+    assert store.as_of(over).gone == {} and store.as_of(over + 1).gone == {coin: ended}
+    assert ended - QUARTER in store.as_of(over).rows[coin, "15m"]
+
+
 def test_a_record_that_the_owner_ends_has_no_word(
     tmp_path: Path, two_months: r.Exchange, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1389,18 +1653,44 @@ def without(rows: Mapping[str, p.Rows], first: int, end: int) -> dict[str, p.Row
     }
 
 
+def only_these_stop(monkeypatch: pytest.MonkeyPatch, keys: set[str], end: int) -> None:
+    """Made-up stops of these accounts on the day that ends at ``end``."""
+    turn = [key for key in p.HOURS]
+
+    def stopped(days: Any, begin: int, until: int) -> Any:
+        turn.append(turn.pop(0))
+        reached = until * DAY >= end and turn[-1] in keys
+        return (end // DAY - 1, D(0), D(0)) if reached else None
+
+    monkeypatch.setattr(p, "stopped", stopped)
+
+
+@pytest.mark.parametrize("stopped", [None, {p.TEN}, {p.THIRTY}, {p.TEN, p.THIRTY}])
 @pytest.mark.parametrize("lost", [0, 1, 40])
-def test_every_open_trade_closes_after_the_stop_day(
-    lost: int, market_rows: Mapping[str, p.Rows], shallow: None
+def test_only_an_account_that_stopped_is_closed(
+    lost: int,
+    stopped: set[str] | None,
+    market_rows: Mapping[str, p.Rows],
+    shallow: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     whole = at(market_rows, E)
     assert whole.stops and whole.end < E
     end = whole.end
     rows = without(market_rows, end, end + lost * QUARTER)
+    if stopped is None:
+        stopped = set(whole.stops)
+    else:
+        only_these_stop(monkeypatch, stopped, end)
     found = at(rows, end + 5 * DAY)
-    assert (found.end, found.stops, found.waiting) == (end, whole.stops, False)
+    assert (found.end, found.stops) == (end, dict.fromkeys(stopped, end))
+    assert not found.waiting
     closed = 0
     for key in p.HOURS:
+        if key not in stopped:  # valued at the day's end, and nothing of it is closed
+            assert found.books[key] == found.as_held[key]
+            assert any(t.is_open for t in found.books[key].trades)
+            continue
         for before, after in zip(
             found.as_held[key].trades, found.books[key].trades, strict=True
         ):
@@ -1430,7 +1720,7 @@ def test_every_open_trade_closes_after_the_stop_day(
             assert after.cost_out == pytest.approx(
                 rate * after.legs[0].quantity * opened[out], abs=D("1e-9")
             )
-    assert closed > 1
+    assert closed >= 1
     # What the day ends were worth is not moved by the closing.
     for key in p.HOURS:
         for day in range(S // DAY, end // DAY):
@@ -1448,10 +1738,49 @@ def test_no_price_from_the_end_on_closes_a_trade(
         rows = without(market_rows, end, end + lost * QUARTER)
         found = p.state_of(rows, r.SYNTHETIC_MINIMUMS, S, E, end, synthetic=True)
         books, wait = p._closed(
-            rows, r.SYNTHETIC_MINIMUMS, found.accounts, S, end + 8 * QUARTER, end, True
-        )
+            rows, r.SYNTHETIC_MINIMUMS, found.accounts, found.stops, S,
+            end + 8 * QUARTER, end, True,
+        )  # fmt: skip
         assert wait is waiting
         assert any(t.is_open for b in books.values() for t in b.trades) is waiting
+
+
+@pytest.mark.parametrize("stopped", [{p.TEN}, {p.THIRTY}, {p.TEN, p.THIRTY}])
+def test_a_later_price_is_needed_only_by_an_account_that_stopped(
+    stopped: set[str],
+    whole: p.State,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A coin that one account alone holds at the end of the stop day has no candle
+    after it."""
+
+    def held(key: str, end: int) -> set[str]:
+        trades = whole.books[key].trades
+        return {t.coin for t in trades if t.entry < end <= t.out}
+
+    lone = p.TEN if stopped == {p.THIRTY} else p.THIRTY
+    other = p.THIRTY if lone == p.TEN else p.TEN
+    end, coin = next(
+        (end, min(coins))
+        for end in range(S + 20 * DAY, E - 40 * DAY, DAY)
+        if held(other, end) and (coins := held(lone, end) - held(other, end))
+    )
+    only_these_stop(monkeypatch, stopped, end)
+    exchange = r.Exchange(S - p.WARM_UP, 150 + LENGTH)
+    plan = r.Plan(S, E, r.SYNTHETIC_MINIMUMS, "S", "c", synthetic=True)
+    for time in [x for x in exchange.quarters[coin] if x >= end]:
+        del exchange.quarters[coin][time]
+    store, date = d.Store(), r.check_of(end)
+    run = d.Run(date)
+    d.ask(store, run, d.all_missing(store, plan.first, end + 5 * DAY), exchange)
+    run.events = [{"what": "decided", "date_ms": date, "limit_ms": end, "how": r.STOP}]
+    d.save(tmp_path, store, run, "S")
+    report, state = r.judge(plan, store)
+    assert any(t.is_open and t.coin == coin for t in state.books[lone].trades)
+    faults = ["a trade has no price for its exit before E"] if lone in stopped else []
+    assert report["data_not_good_enough"] == faults
+    assert report["word"] == p.word_of(not faults, stopped, [])
 
 
 def test_the_judgement_after_a_stop(
@@ -1611,6 +1940,55 @@ def test_a_warm_up_candle_that_was_missing_at_the_start(
         assert r.tables(state) == r.tables(r.state_at(plan, other, plan.end))
 
 
+@pytest.mark.parametrize("comes", [None, 25, 45])
+def test_an_unresolved_payment_that_would_be_a_stop(
+    comes: int | None, whole: p.State, tmp_path: Path
+) -> None:
+    """Reading 17. SYNTHETIC: a payment so large that the account stops by it. While it
+    is missing the record shows no stop and says that none is excluded. It comes while
+    the stop's own date is still ahead, or after it, or never."""
+    exchange = r.Exchange(S - p.WARM_UP, 150 + 60)
+    plan = r.Plan(S, S + 60 * DAY, r.SYNTHETIC_MINIMUMS, "S", "c", synthetic=True)
+    trade, paid = next(
+        (t, at_)
+        for t in whole.books[p.THIRTY].trades
+        for at_ in range(S + 8 * DAY, S + 12 * DAY, 8 * HOUR)
+        if t.entry + DAY < at_ < t.out - DAY
+    )
+    rate = "3" if trade.side == bl.LONG else "-3"
+    del exchange.funding[trade.coin][paid]
+    january = [S + k * 8 * HOUR for k in range(93)]
+    files = Archive({(trade.coin, "2027-01"): january})
+
+    def run(*days: int) -> dict[str, Any]:
+        for n in days:
+            now = S + n * DAY + 3 * HOUR
+            status = r.day(tmp_path, plan, now, exchange, files=files)
+        return status
+
+    stop = paid // DAY * DAY + DAY
+    status = run(20, 22)
+    assert status["safety_stop"] is None
+    assert f"a stop is not excluded: {trade.coin}" in r.line_of(status)
+    if comes is not None:
+        exchange.funding[trade.coin][paid] = (str(paid), rate)
+        status = run(comes)
+        assert status["safety_stop"]["day"] == bf.stamp(stop - DAY)[:10]
+    status = run(46, 89, 90)
+    assert status["status"] == "DECIDED"
+    last = r.decision(d.read(tmp_path, "S"))
+    assert last is not None
+    report, _ = r.judge(plan, d.read(tmp_path, "S"))
+    if comes == 25:
+        assert (last.limit, last.how) == (stop, r.STOP)
+        assert report["data_not_good_enough"] == []
+        return
+    assert last.how == (r.LAST_DAY if comes is None else r.EARLIER)
+    assert report["word"] == p.JUDGED_NOT
+    (fault,) = report["data_not_good_enough"]
+    assert ("differ from the archive" in fault) is (comes is None)
+
+
 def test_a_computer_that_was_off_for_longer_than_30_days(tmp_path: Path) -> None:
     """What was not there on the date of the last check cannot be told any more."""
     exchange = r.Exchange(S - p.WARM_UP, 150 + 60)
@@ -1705,8 +2083,10 @@ def begin(folder: Path, sha: str, created: str, now: str, **more: Any) -> Any:
         )
         for coin in p.COINS
     }
-    given = {"commit": "c0de", "warm": lambda: rows} | more
-    return r.begin(folder, yes, given["commit"], sha, bf.ms(now), given["warm"])
+    given = {"commit": "c0de", "warm": lambda: rows, "clock": None} | more
+    return r.begin(
+        folder, yes, given["commit"], sha, bf.ms(now), given["warm"], given["clock"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -1751,6 +2131,15 @@ def test_a_late_start_and_an_old_yes_are_refused(
     with pytest.raises(ReadOnlyError, match=why):
         begin(tmp_path, sha, created, now)
     assert not (tmp_path / r.START).exists() and not (tmp_path / d.RUNS).exists()
+
+
+def test_a_start_whose_copy_ends_after_midnight_is_refused(tmp_path: Path) -> None:
+    sha, created = frozen(tmp_path, "2026-12-29"), "2027-01-05T10:00:00Z"
+    midnight = bf.ms("2027-01-06")
+    with pytest.raises(ReadOnlyError, match="NEEDS_A_NEW_YES"):
+        begin(tmp_path, sha, created, "2027-01-05T23:59", clock=lambda: midnight)
+    assert not (tmp_path / r.START).exists() and not (tmp_path / d.RUNS).exists()
+    begin(tmp_path, sha, created, "2027-01-05T23:59", clock=lambda: midnight - 1)
 
 
 def test_a_yes_is_that_of_its_own_step(tmp_path: Path) -> None:

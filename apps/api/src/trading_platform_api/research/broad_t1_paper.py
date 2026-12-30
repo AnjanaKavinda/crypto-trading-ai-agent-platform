@@ -99,8 +99,10 @@ READINGS = (
     " of that date with the rows and the answers of that date.",
     "4. A safety stop closes at the first published 15m open after the stop day, at any"
     " hour, only before E, booked apart from the day-end values. Without such a price:"
-    " NOT_JUDGED.",
-    "5. After a stop neither account is followed on in the reports. The fetch goes on"
+    " NOT_JUDGED. Only an account that hit the stop is closed.",
+    "5. After a stop neither account is followed on in the reports. One that did not hit"
+    " it is valued at the end of the stop day, its open trades at their last price. No"
+    " later price of it is needed. The fetch goes on"
     " until the check has confirmed the stop.",
     "6. The program never decides that a coin is gone for good. A command enters it with"
     " the #516 comment that records it. It refuses if a later candle exists, or while a"
@@ -313,7 +315,7 @@ class Book:
 @dataclass
 class State:
     """The record valued to the day end ``end``. After a first safety stop ``end`` is
-    that day's end, and every trade is closed after it."""
+    that day's end, and every trade of an account that hit it is closed after it."""
 
     start: int
     end: int
@@ -363,23 +365,28 @@ def state_of(
             {c: at for c, at in gone.items() if at <= first},
         )
         books = _held(accounts)
-    closed, waiting = _closed(rows, minimums, accounts, start, last, first, synthetic)
-    return State(start, first, accounts, closed, books, stops, waiting)
+    closed, waiting = _closed(
+        rows, minimums, accounts, stops, start, last, first, synthetic
+    )
+    return State(start, first, accounts, books | closed, books, stops, waiting)
 
 
 def _closed(
     rows: Mapping[str, Rows],
     minimums: Mapping[str, Minimums],
     accounts: Accounts,
+    stopped: Iterable[str],
     start: int,
     last: int,
     at: int,
     synthetic: bool,
 ) -> tuple[dict[str, Book], bool]:
-    """Section 5: every trade open at the stop day's end ends at the next 15m open."""
+    """Section 5: every trade that an account which hit the stop has open at the stop
+    day's end ends at the next 15m open."""
     waiting, books = False, {}
     views: dict[int, Accounts] = {}
-    for key, member in accounts.members.items():
+    for key in stopped:
+        member = accounts.members[key]
         enters = {(e.coin, e.side, now): e for now, e in member.said.enters}
         made = []
         for trade in accounts.found[key].trades:

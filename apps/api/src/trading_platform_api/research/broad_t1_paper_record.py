@@ -20,6 +20,7 @@ import hashlib
 import json
 import sys
 import tempfile
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -51,7 +52,7 @@ from trading_platform_api.research.broad_t1_paper import (
     WARM_UP,
     State,
 )
-from trading_platform_api.research.broad_t1_paper_data import Fetch, Run, Store
+from trading_platform_api.research.broad_t1_paper_data import Clock, Fetch, Run, Store
 from trading_platform_api.research.broad_trades import Minimums, cost_a_side
 from trading_platform_api.research.crowded_positioning import http_get
 from trading_platform_api.research.futures_data import HOUR_MS
@@ -241,6 +242,7 @@ def begin(
     freeze_sha256: str,
     now: int,
     warm: Callable[[], Mapping[str, Any]],
+    clock: Clock | None = None,
 ) -> tuple[str, int, int]:
     """Before S: the start record, and the warm-up rows that exist so far."""
     frozen, _ = _json(folder / FREEZE, freeze_sha256)
@@ -271,6 +273,7 @@ def begin(
             f"NOT_SET_UP: too few warm-up candles for {', '.join(lacking)}"
         )
     end = paper.end_of(start)
+    start_of(yes, frozen, run.tick(clock))  # the copy took time: is it still before S?
     record = _bytes(
         {
             "study": STUDY,
@@ -283,7 +286,7 @@ def begin(
             "end_ms": end,
             "end": stamp(end),
             "warm_up_from": stamp(start - WARM_UP),
-            "written_at": stamp(now),
+            "written_at": stamp(run.at),
             "code_commit": commit,
         }
     )
@@ -377,30 +380,32 @@ def questions(
     date = max(asked) + DAY_MS if asked else check_of(plan.start + DAY_MS)
     until = min(now - now % DAY_MS - DAY_MS, check_of(plan.end))
     found: list[dict[str, Any]] = []
-    # Dates without a run between them share their rows: by the number of runs so far.
+    # Dates between which nothing came in share their rows: by the last time before
+    # their end at which a row or a coin's end was received.
     known: dict[int, int | None] = {}
     stores: dict[int, Store] = {}
+    moments = sorted(store.moments)
 
-    def runs_by(day: int) -> int:
-        return sum(at < day + DAY_MS for at in store.ran)
+    def rows_by(day: int) -> int:
+        return bisect_left(moments, day + DAY_MS)
 
     while date <= until:
         limit = date - CHECK_AFTER + DAY_MS
-        runs = runs_by(date)
-        if runs not in stores:
-            stores[runs] = store.as_of(date + DAY_MS)
-        then = data.rows_as_of(store, plan.first, limit, date, stores[runs])
+        held = rows_by(date)
+        if held not in stores:
+            stores[held] = store.as_of(date + DAY_MS)
+        then = data.rows_as_of(store, plan.first, limit, date, stores[held])
         if then.same and end >= limit:
             stop = state.end if state is not None and state.stops else None
         else:
-            if runs not in known:
+            if held not in known:
                 # What a day shows does not hang on later days, so one replay answers
                 # for all of them.
                 last = max(
-                    d for d in range(date, until + 1, DAY_MS) if runs_by(d) == runs
+                    d for d in range(date, until + 1, DAY_MS) if rows_by(d) == held
                 )
-                known[runs] = first_stop(plan, then.store, last - CHECK_AFTER + DAY_MS)
-            stop = known[runs]
+                known[held] = first_stop(plan, then.store, last - CHECK_AFTER + DAY_MS)
+            stop = known[held]
         found.append({"what": "asked", "date_ms": date})
         if (how := answer(plan, limit, stop)) is not None:
             found.append(
@@ -448,7 +453,7 @@ def day(
     files: payments.Files = _no_files,
 ) -> dict[str, Any]:
     """One run: ask for what is missing, store it, and replay both accounts. ``clock``
-    gives the time when the answers are in; it is what the rows are stamped with.
+    gives the time at which each answer is received.
     ``files`` gives a file of the exchange's archive, asked only about open payments."""
     store = data.read(folder, plan.record)
     if now < store.last_ran_at:
@@ -461,8 +466,8 @@ def day(
         return _status(folder, plan, store, now, "DECIDED", None, None, {})
     until = min((now - SETTLED) // HOUR_MS * HOUR_MS, plan.end)
     run = Run(now)
-    data.ask(store, run, data.all_missing(store, plan.first, until), fetch)
-    run.at = max(now, clock()) if clock else now
+    data.ask(store, run, data.all_missing(store, plan.first, until), fetch, clock)
+    run.tick(clock)
     data.save(folder, store, run, plan.record)
     end, state = _valued(plan, store, until - until % DAY_MS)
     today = run.at - run.at % DAY_MS
@@ -470,9 +475,9 @@ def day(
     refused: Mapping[str, str] = {}
     if wanted := payments.wanted(store, plan.first, until, run.at, check):
         run_2 = Run(run.at)
-        payments.ask(run_2, wanted, files)
+        payments.ask(run_2, wanted, files, clock)
         refused = run_2.failed
-        run_2.at = max(run.at, clock()) if clock else run.at
+        run_2.tick(clock)
         data.save(folder, store, run_2, plan.record)
     if answers := questions(plan, store, store.last_ran_at, end, state):
         data.save(folder, store, Run(store.last_ran_at, events=answers), plan.record)
@@ -507,7 +512,6 @@ def day(
     )
 
 
-Clock = Callable[[], int]
 MUST_RUN = (
     "if any exchange gap lies between S and the day that is checked, the computer must"
     " run on this UTC date:"
@@ -634,6 +638,7 @@ def coin_gone(
     yes: Yes,
     now: int,
     fetch: Fetch,
+    clock: Clock | None = None,
 ) -> int:
     """Reading 6. ``ended``: when the contract ended, as the exchange's notice says.
     Returns the close of its last candle."""
@@ -644,11 +649,13 @@ def coin_gone(
     until = (now - SETTLED) // HOUR_MS * HOUR_MS
     run = Run(now)
     wanted = data.all_missing(store, plan.first, until)
-    data.ask(store, run, {k: v for k, v in wanted.items() if k[0] == coin}, fetch)
+    mine = {k: v for k, v in wanted.items() if k[0] == coin}
+    data.ask(store, run, mine, fetch, clock)
     # A refusal is no "not there". It does no harm if every row up to the end is held:
     # then nothing is left to verify, and a missing one is found as an open gap below.
     if run.failed.get(coin, data.REFUSED) != data.REFUSED:
         raise ReadOnlyError("NOT_ASKED: the exchange could not be asked")
+    run.tick(clock)
     data.save(folder, store, run, plan.record)
     end = max(store.rows[coin, "15m"]) + QUARTER
     if end - QUARTER >= ended or until - ended < DAY_MS:
@@ -660,7 +667,9 @@ def coin_gone(
             " settled. Two answers 24 hours apart are needed"
         )
     event = {"what": "gone", "coin": coin, "end_ms": end, "evidence": yes.address}
-    data.save(folder, store, Run(now, events=[event]), plan.record)
+    entered = Run(run.at, events=[event])
+    entered.tick(clock)
+    data.save(folder, store, entered, plan.record)
     return end
 
 
@@ -757,7 +766,10 @@ def judge(plan: Plan, store: Store) -> tuple[dict[str, Any], State]:
             f"{len(steps)} missing 15m steps with an open trade, more than"
             f" {data.MOST_STEPS}"
         )
-    if any(t.is_open for book in state.books.values() for t in book.trades):
+    # After a stop only the account that stopped has to be closed.
+    if any(
+        t.is_open for k in state.stops or state.books for t in state.books[k].trades
+    ):
         faults.append("a trade has no price for its exit before E")
     lines = [] if state.stops else paper.lines_of(state)
     return _common(plan, store, state) | {
@@ -967,18 +979,15 @@ class Exchange:
         coin, frame = given["symbol"], given["interval"]
         a, b = (int(given[k].timestamp() * 1000) for k in ("start", "now"))
         self.asked.append((coin, frame, a, b))
-        step = data.GRID[frame]
+        step, at = data.GRID[frame], given["clock"]()
         held = (self.quarters if frame == "15m" else self.hours)[coin]
-        lines = [
-            ",".join((*held[at][:6], str(at + step - 1)))
-            for at in range(a, b, step)
-            if at in held
-        ]
-        paid = [
-            ",".join(row)
-            for at, row in sorted(self.funding[coin].items())
-            if a <= at < b
-        ]
+        there = [time for time in range(a, b, step) if time in held]
+        lines = [",".join((*held[t][:6], str(t + step - 1))) for t in there]
+        payments = self.funding[coin]
+        due = sorted(time for time in payments if a <= time < b)
+        paid = [",".join(payments[time]) for time in due]
+        for kind, times in ((frame, there), (data.FUNDING, due)):
+            given["pages"].append(data.Page(kind, a, b, at, frozenset(times)))
         return {"klines": _document(lines), "funding": _document(paid)}
 
 
@@ -1144,7 +1153,7 @@ def _start(args: Any, commit: str, now: int) -> None:
     yes = read_yes(args.yes, "start", args.freeze_sha256)
     digest, start, end = begin(
         args.folder, yes, commit, args.freeze_sha256, now,
-        lambda: load_inputs(args.warm_up),
+        lambda: load_inputs(args.warm_up), _clock,
     )  # fmt: skip
     print(f"S {stamp(start)} UTC, E {stamp(end)} UTC")
     print(f"wrote {START}, sha256 {digest}")
@@ -1165,10 +1174,10 @@ def run_command(args: Any) -> int:
         library.require(args.texts)
         pinned = library.HAND_TEXTS | library.T1_TEXTS | TEXTS
         library.require(args.texts, pinned)
-        now = _clock()
         low_priority()
         if args.stage != "day":
             print(self_check(), flush=True)
+        now = _clock()
         if args.stage == "self-check":
             return
         if args.stage == "old-years":
@@ -1194,8 +1203,9 @@ def run_command(args: Any) -> int:
                 except ValueError:
                     raise ReadOnlyError("WRONG_TIME: give --ended") from None
                 at = coin_gone(
-                    args.folder, plan, args.coin, ended, yes, now, data.fetch_rows
-                )
+                    args.folder, plan, args.coin, ended, yes, now, data.fetch_rows,
+                    _clock,
+                )  # fmt: skip
                 print(f"{args.coin}: the last candle closed at {stamp(at)} UTC")
             elif args.stage == "discontinue":
                 yes = read_yes(args.yes, "discontinue", args.start_sha256)
