@@ -480,6 +480,20 @@ def test_a_clock_that_was_wrong_gives_time_not_known() -> None:
         assert (row["published_at"] is None) == (wrong == 77)
 
 
+def test_other_kinds_of_live_lines_change_nothing() -> None:
+    fact = signal("OF1-BTCUSDT", NINE, event="e", parts=[])
+    checked = days.Checked("", [fact], [], [], {}, None)  # type: ignore[arg-type]
+    spans = dict.fromkeys(COINS, (START, START + DAY))
+    lines = live(fact, NINE + 1000)
+    others = [
+        {"kind": "page", "id": fact["id"], "d": NINE, "levels": []},
+        {"kind": "stop_read", "at_ms": NINE},
+        {"kind": "lead_in_saved"},
+    ]
+    mixed = [*others, *lines, *others]
+    assert days.alerts(checked, mixed, spans) == days.alerts(checked, lines, spans)
+
+
 def test_a_live_alert_that_the_check_does_not_find_is_kept() -> None:
     parts = [{"name": "heavy", "state": "yes"}, {"name": "thin", "state": "yes"}]
     fact = signal("OF3-BTCUSDT", NINE, "sell", event="e", parts=parts)
