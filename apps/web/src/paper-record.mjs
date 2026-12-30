@@ -50,91 +50,14 @@ export async function sendNote(fetcher, note) {
   return { unclear: true };
 }
 
-export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(globalThis), now = () => Date.now(), lookAgain = LOOK_AGAIN,
-  every = READ_EVERY, wait = (time) => new Promise((resolve) => { setTimeout(resolve, time); }) }) {
-  const root = document.querySelector("#paper-record");
-  const h = (tag, props = {}, ...children) => {
-    const node = document.createElement(tag);
-    for (const [key, value] of Object.entries(props)) {
-      if (value === null || value === undefined || value === false) continue;
-      if (key === "on") node.addEventListener("click", value);
-      else if (key === "class") node.className = value;
-      else if (key === "text") node.textContent = value;
-      else node.setAttribute(key, value === true ? "" : String(value));
-    }
-    node.append(...children.flat().filter((child) => child !== null && child !== undefined && child !== false && child !== ""));
-    return node;
-  };
-  const svg = (tag, props = {}, ...children) => {
-    const node = document.createElementNS(NS, tag);
-    for (const [key, value] of Object.entries(props)) node.setAttribute(key, String(value));
-    node.append(...children);
-    return node;
-  };
-
-  let desk = null;
-  let failed = false;
-  let reading = null;
-  let readAt = -Infinity;
+// The owner's two answers and their saving: the same in the Paper record tab and on a
+// signal's page. `readNewly`: a read that starts now, true when it succeeded;
+// `markedNow`: the note in the last answer, or null.
+export function paperNotes({ fetcher, render, readNewly, markedNow, lookAgain = LOOK_AGAIN, wait = (time) => new Promise((resolve) => { setTimeout(resolve, time); }) }) {
   const drafts = new Map(); // signal -> { seen, take, busy, message }
   const saved = new Map(); // signal -> the note the server confirmed in this visit
-  let daysOpen = false;
-  let lines = {}; // the short line of each hidden section
   const draft = (id) => { if (!drafts.has(id)) drafts.set(id, {}); return drafts.get(id); };
 
-  // ---------- hide and show ----------
-  const stored = () => { try { return storedSections(globalThis.localStorage.getItem(SECTIONS_KEY)); } catch { return {}; } };
-  const choices = stored(); // as stored, then as pressed or opened in this visit
-  // Only a press is stored, and only for its own section.
-  function choose(key, shown) {
-    choices[key] = shown;
-    try { globalThis.localStorage.setItem(SECTIONS_KEY, JSON.stringify({ ...stored(), [key]: shown })); } catch { /* this visit only */ }
-    render();
-  }
-  // `fixed`: always open, without the button. The body element is always there; what is hidden is not in the page.
-  function section(key, { title, note, fixed = false, look = "pr-panel pr-section" }, ...children) {
-    const shown = fixed || sectionOpen(key, choices);
-    const beside = shown ? note : lines[key];
-    const id = `paper-record-${key}`;
-    return h("section", { class: look, "data-section": key },
-      h("div", { class: "pr-section-top" },
-        h("div", { class: "pr-head" }, h("h3", { tabindex: "-1", text: title }), beside && h("span", { class: "pr-note", text: beside })),
-        !fixed && h("button", { type: "button", class: "pr-btn pr-toggle", "aria-expanded": String(shown), "aria-controls": id, "aria-label": `${shown ? "Hide" : "Show"}: ${title}`,
-          "data-focus": `toggle|${key}`, on: () => choose(key, !shown) }, h("span", { "aria-hidden": "true", text: shown ? "▾" : "▸" }), shown ? "Hide" : "Show")),
-      h("div", { id, class: "pr-section-body" }, shown ? children.flat() : []));
-  }
-
-  // ---------- reading ----------
-  // One read at a time; a second caller gets the one that is running.
-  function read() {
-    reading ??= (async () => {
-      let good = false;
-      try {
-        desk = await readRecord(fetcher);
-        failed = false;
-        good = true;
-      } catch {
-        failed = true;
-      }
-      readAt = now();
-      reading = null;
-      render();
-      return good;
-    })();
-    return reading;
-  }
-  // A read that starts after this moment (after a save).
-  async function readNewly() {
-    if (reading) await reading;
-    return read();
-  }
-  const rowsOf = () => [...(desk?.today.signals ?? []), ...(desk?.open_trades ?? []), ...(desk?.finished_trades?.trades ?? []), ...(desk?.marks.without_trade ?? [])];
-  const markedNow = (id) => {
-    const row = rowsOf().find((one) => one.signal_id === id && (one.mark || one.marked_at));
-    return row ? row.mark ?? row : null;
-  };
-
-  // ---------- saving ----------
   async function save(id) {
     const mine = draft(id);
     if (mine.busy || typeof mine.seen !== "boolean" || typeof mine.take !== "boolean") return;
@@ -188,6 +111,90 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     if (code === "NOT_SAVED") return { title: "Not saved. Please try again.", text: `${detail ?? ""} Your two answers are still here.`.trim() };
     return { title: /^Not saved/.test(detail ?? "") ? detail : `Not saved. ${detail ?? "The app refused the note."}`, text: "Nothing was stored." };
   }
+  return { drafts, saved, draft, save };
+}
+
+export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(globalThis), now = () => Date.now(), lookAgain = LOOK_AGAIN,
+  every = READ_EVERY, wait }) {
+  const root = document.querySelector("#paper-record");
+  const h = (tag, props = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === "on") node.addEventListener("click", value);
+      else if (key === "class") node.className = value;
+      else if (key === "text") node.textContent = value;
+      else node.setAttribute(key, value === true ? "" : String(value));
+    }
+    node.append(...children.flat().filter((child) => child !== null && child !== undefined && child !== false && child !== ""));
+    return node;
+  };
+  const svg = (tag, props = {}, ...children) => {
+    const node = document.createElementNS(NS, tag);
+    for (const [key, value] of Object.entries(props)) node.setAttribute(key, String(value));
+    node.append(...children);
+    return node;
+  };
+
+  let desk = null;
+  let failed = false;
+  let reading = null;
+  let readAt = -Infinity;
+  let daysOpen = false;
+  let lines = {}; // the short line of each hidden section
+
+  // ---------- hide and show ----------
+  const stored = () => { try { return storedSections(globalThis.localStorage.getItem(SECTIONS_KEY)); } catch { return {}; } };
+  const choices = stored(); // as stored, then as pressed or opened in this visit
+  // Only a press is stored, and only for its own section.
+  function choose(key, shown) {
+    choices[key] = shown;
+    try { globalThis.localStorage.setItem(SECTIONS_KEY, JSON.stringify({ ...stored(), [key]: shown })); } catch { /* this visit only */ }
+    render();
+  }
+  // `fixed`: always open, without the button. The body element is always there; what is hidden is not in the page.
+  function section(key, { title, note, fixed = false, look = "pr-panel pr-section" }, ...children) {
+    const shown = fixed || sectionOpen(key, choices);
+    const beside = shown ? note : lines[key];
+    const id = `paper-record-${key}`;
+    return h("section", { class: look, "data-section": key },
+      h("div", { class: "pr-section-top" },
+        h("div", { class: "pr-head" }, h("h3", { tabindex: "-1", text: title }), beside && h("span", { class: "pr-note", text: beside })),
+        !fixed && h("button", { type: "button", class: "pr-btn pr-toggle", "aria-expanded": String(shown), "aria-controls": id, "aria-label": `${shown ? "Hide" : "Show"}: ${title}`,
+          "data-focus": `toggle|${key}`, on: () => choose(key, !shown) }, h("span", { "aria-hidden": "true", text: shown ? "▾" : "▸" }), shown ? "Hide" : "Show")),
+      h("div", { id, class: "pr-section-body" }, shown ? children.flat() : []));
+  }
+
+  // ---------- reading ----------
+  // One read at a time; a second caller gets the one that is running.
+  function read() {
+    reading ??= (async () => {
+      let good = false;
+      try {
+        desk = await readRecord(fetcher);
+        failed = false;
+        good = true;
+      } catch {
+        failed = true;
+      }
+      readAt = now();
+      reading = null;
+      render();
+      return good;
+    })();
+    return reading;
+  }
+  // A read that starts after this moment (after a save).
+  async function readNewly() {
+    if (reading) await reading;
+    return read();
+  }
+  const rowsOf = () => [...(desk?.today.signals ?? []), ...(desk?.open_trades ?? []), ...(desk?.finished_trades?.trades ?? []), ...(desk?.marks.without_trade ?? [])];
+  const markedNow = (id) => {
+    const row = rowsOf().find((one) => one.signal_id === id && (one.mark || one.marked_at));
+    return row ? row.mark ?? row : null;
+  };
+  const { drafts, saved, draft, save } = paperNotes({ fetcher, render: () => render(), readNewly, markedNow, lookAgain, wait });
 
   // ---------- parts ----------
   const message = (view, ...more) => h("div", { class: `pr-panel pr-message pr-${view.tone ?? "plain"}`, "data-kind": view.kind },

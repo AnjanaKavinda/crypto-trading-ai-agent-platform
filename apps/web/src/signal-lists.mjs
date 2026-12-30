@@ -6,7 +6,7 @@
 // here can show, count, colour or order by them.
 import { PRACTICE_SETUPS, endReason, isActive, listItems, outcomeText, statusText } from "./practice-signals.mjs";
 import {
-  ANSWERS, OUTSIDE, RULES, between, clock, day, dayClock, dayWord, endingText, figure, isDecimal, ms, openTrades, reasonText, rule, signed, statusView,
+  OUTSIDE, RULES, between, clock, dayClock, dayWord, endingText, isDecimal, ms, openTrades, reasonText, rule, signed, statusView,
 } from "./paper-record-state.mjs";
 
 export const LISTS = Object.freeze({
@@ -62,6 +62,15 @@ export function practiceEnd(item) {
 }
 
 // ---------- the paper record ----------
+// The desk with the notes the server confirmed in this visit. While notes are off or
+// cannot be read, no note counts: every open trade is hidden.
+export function withNotes(desk, saved = new Map()) {
+  if (!desk) return desk;
+  const on = desk.marks.status === "ON";
+  const add = (row) => ({ ...row, mark: on ? row.mark ?? saved.get(row.signal_id) ?? null : null });
+  return { ...desk, open_trades: Array.isArray(desk.open_trades) ? desk.open_trades.map(add) : desk.open_trades,
+    today: { ...desk.today, signals: Array.isArray(desk.today.signals) ? desk.today.signals.map(add) : desk.today.signals } };
+}
 // One row per signal_id; what the record itself says comes before the check since then.
 export function paperItems(desk) {
   if (!desk) return [];
@@ -85,23 +94,14 @@ export function paperItems(desk) {
   return [...found.values()];
 }
 
-const FIGURES = ["entry_price", "stop_price", "size_usdt", "risk_usdt"];
-// Exact, or an estimate ("≈"), or not known yet. Never a zero for a missing value.
-function figuresOf(row, sign) {
-  const exact = isDecimal(row.entry_price);
-  const from = exact ? row : row.about ?? {};
-  return FIGURES.map((name) => (isDecimal(from[name]) ? `${exact ? "" : sign}${figure(from[name])}` : "—"));
-}
 const endedAt = (exit) => (exit.exit_reason === "stop" ? between(ms(exit.exit_at)) : clock(ms(exit.exit_at)));
 const say = (text, tone = "muted") => ({ text, tone });
 const toneOf = (value) => ({ up: "win", down: "loss" }[signed(value).tone] ?? "muted");
 const soFar = (desk) => `so far, up to ${clock(ms(desk.record.computed_through))}`;
 
-// What a paper card says: its four figures, its status in parts, and whether a note is asked.
+// What a paper card says: its status in parts, and whether a note is asked. Its figures: signal-pages.mjs.
 export function paperCard(item, desk) {
   const { raw, kind } = item;
-  const [entry, stop, size, risk] = figuresOf(raw, "≈");
-  const cells = kind === "not-taken" ? [] : [["entry", entry], ["stop", stop, "ps-stop"], ["size, USDT", size], ["loss at stop", risk]];
   const needed = ["waiting", "entered", "open"].includes(kind) && !raw.mark;
   let status;
   if (kind === "waiting") {
@@ -118,25 +118,31 @@ export function paperCard(item, desk) {
     status = [item.result ? say(`${signed(value, " USDT").text} after costs`, TONE[item.result] ?? "muted") : say("Result not known"),
       say(`· ${lower(endingText(raw.exit_reason))}${item.result === "ZERO" ? ` · ${NO_SIDE}` : ""}`)];
   } else status = [say(`Not taken, signal ${dayClock(item.at)}. ${reasonText(raw.reason)}. No result.`)];
-  return { cells, status, needed };
+  return { status, needed };
 }
 
 // ---------- the VT-EMA paper record ----------
+// The finished positions stand beside the present ones, once the API sends them.
+const finishedOf = (coin) => (Array.isArray(coin?.page?.finished_positions) ? coin.page.finished_positions : null);
 export function vtItems(body) {
+  return [...presentVt(body), ...list(body?.coins).flatMap((one) => (finishedOf(one) ?? []).map((row) => ({
+    key: `vt:${one.symbol}:${row.closed_at}`, list: "vt", strategy: "VT", coin: one.symbol, timeframe: "1d", at: ms(row.opened_at), kind: "finished", active: false, result: resultOf(row.result_usdt),
+    raw: { ...row, entry_date: row.opened_at, entry_price: row.average_entry_price } })))];
+}
+function presentVt(body) {
   return list(body?.coins).filter((one) => ["long", "short"].includes(one.at_last_daily_close?.position)).map((one) => ({
     key: `vt:${one.symbol}`, list: "vt", strategy: "VT", coin: one.symbol, timeframe: "1d", at: ms(one.at_last_daily_close.entry_date),
-    kind: "position", active: true, result: null, raw: { ...one.at_last_daily_close, side: one.at_last_daily_close.position, now: one.direction_now } }));
+    kind: "position", active: true, result: null, raw: { ...one.at_last_daily_close, side: one.at_last_daily_close.position, now: one.direction_now, page: one.page ?? null } }));
 }
-const trimmed = (value) => (isDecimal(value) && value.includes(".") ? value.replace(/\.?0+$/, "") : value);
-const shareText = (value) => (isDecimal(value) ? `${(Number(value) * 100).toFixed(1)}%` : "—");
-const price = (value) => (isDecimal(value) ? figure(trimmed(value)) : "—");
 const turnedText = (raw) => (raw.now?.differs_from_figures === true
   ? `The rule's direction changed on ${dayClock(ms(raw.now.applies_from))}: ${raw.now.direction === "flat" ? "no position" : `now ${upper(raw.now.direction)}`}. The next daily figures show it.` : null);
 export function vtCard(item, body) {
   const { raw } = item;
+  if (item.kind === "finished") {
+    return { needed: false, note: null, status: item.result ? [say(`${signed(raw.result_usdt, " USDT").text} after costs`, TONE[item.result] ?? "muted"), ...(item.result === "ZERO" ? [say(`· ${NO_SIDE}`)] : [])] : [say("Result not known")] };
+  }
   const value = raw.open_result_pct;
   return { needed: false, note: turnedText(raw),
-    cells: [["entry", price(raw.entry_price)], ["stop", "none"], ["part of account", shareText(raw.share_of_book)], ["since", day(item.at)]],
     status: isDecimal(value) ? [say(signed(value, "%").text, toneOf(value)), say(`so far, up to ${clock(ms(body.computed_through))}`)] : [say("Result so far not known")] };
 }
 
@@ -201,7 +207,12 @@ export function vtNotices(body, show) {
     said.push(Number.isFinite(through) ? notice("vt", "warn", `figures up to ${dayClock(through)}.`, body.status === "DATA_MISSING" ? "The newest day is not in yet." : reasonLine(body.status_reason))
       : notice("vt", "warn", "its figures cannot be shown now.", reasonLine(body.status_reason)));
   }
-  if (ENDED_SHOWS.includes(show)) said.push(notice("vt", "plain", "only the direction now.", "The data has no list of its finished trades yet."));
+  if (ENDED_SHOWS.includes(show)) {
+    const coins = list(body.coins);
+    if (!coins.some((one) => one.page)) said.push(notice("vt", "plain", "only the direction now.", "The data has no list of its finished trades yet."));
+    else if (coins.some((one) => finishedOf(one) === null)) said.push(notice("vt", "warn", "its finished positions cannot be worked out now."));
+    else if (!coins.some((one) => finishedOf(one).length)) said.push(notice("vt", "plain", "no finished position yet."));
+  }
   return said;
 }
 export const OLDER_PRACTICE = Object.freeze(notice("practice", "plain", "the newest signals only.", "Older practice signals are not in this list."));
@@ -231,72 +242,4 @@ export function noTradeYet(desk, now) {
   const next = ms(desk.today.next_check_at);
   if (Number.isFinite(next)) lines.push(`Next check: ${dayWord(next, now) === "today" ? clock(next) : dayClock(next)} (Colombo).`);
   return { title: "No paper trade yet.", lines, button: left.length ? `Show the ${left.length === 1 ? "signal" : `${left.length} signals`}` : null };
-}
-
-// ---------- one paper signal ----------
-const HOURS = { "r2-1h": 24, "t3-4h": 48 };
-function happening({ kind, raw }) {
-  const up = raw.side === "long";
-  const past = kind === "finished" || kind === "ended";
-  const way = up ? "rise" : "fall";
-  const expects = past ? "expected" : "expects";
-  const [seen, then] = {
-    "t1-4h": [`The fast average price ${past ? "had" : "has"} crossed ${up ? "above" : "below"} the slow one.`, `The rule ${expects} a ${way}.`],
-    "r2-1h": [`Price was far ${up ? "below" : "above"} the average price of the day.`, `The rule ${expects} it to come back ${up ? "up" : "down"}.`],
-    "t3-4h": [`A trend ${past ? "had" : "has"} just become strong (ADX above 25) and ${past ? "pointed" : "points"} ${up ? "up" : "down"}.`, `The rule ${expects} a ${way}.`],
-  }[raw.member_key] ?? ["", ""];
-  return kind === "not-taken" ? seen : `${seen} ${then}`.trim();
-}
-function endCell({ kind, raw }) {
-  if (kind === "finished") return ["How it ended", endingText(raw.exit_reason), `${day(ms(raw.exit_at))}, ${endedAt(raw)}, at ${figure(raw.exit_price)}`];
-  if (kind === "ended") return ["How it ended", raw.exit ? endingText(raw.exit.exit_reason) : "Ended", raw.exit ? `${day(ms(raw.exit.exit_at))}, ${endedAt(raw.exit)}` : ""];
-  const latest = ms(raw.latest_exit_at);
-  if (raw.member_key === "t1-4h") return ["How it ends", "When the trend turns", `at the latest ${Number.isFinite(latest) ? dayClock(latest) : "after 10 days"}, or at the stop`];
-  return ["How it ends", "When time is up", `${Number.isFinite(latest) ? dayClock(latest) : `after ${HOURS[raw.member_key]} hours`}, or at the stop`];
-}
-function noteBox(item, desk) {
-  const { kind, raw } = item;
-  const { mark } = raw;
-  const off = { OFF: "Notes are off now.", UNREADABLE: "Notes cannot be read now." }[desk.marks.status];
-  if (kind === "not-taken") return [say("The record did not take this signal.", "strong"), say(`${reasonText(raw.reason)}. There is no paper trade, so there is no result.`, "plain")];
-  if (item.active && !mark) {
-    return [say("Your mark is needed.", "warn"), say(kind === "waiting" ? "Did you see it in time, and would you take it? You answer in the Paper record."
-      : "The last price and the result so far are hidden until you save your note in the Paper record.", "plain"), ...(off ? [say(off, "plain")] : [])];
-  }
-  if (!mark) return [say(off ?? "No mark.", "strong"), ...(off ? [] : [say("The trade ended without your note.", "plain")])];
-  if (mark.counts === false) return [say("Note kept, but it counts as “No mark”.", "strong"), say(`The trade had already ended. ${ANSWERS(mark)}`, "plain")];
-  const said = [say("Your note is saved.", "strong"), say(ANSWERS(mark), "plain")];
-  if (kind === "open" && isDecimal(raw.open_result_after_entry_cost_usdt)) {
-    said.push(say(`Result ${soFar(desk)}:`, "plain"), say(`${signed(raw.open_result_after_entry_cost_usdt, " USDT").text}.`, toneOf(raw.open_result_after_entry_cost_usdt)));
-    if (isDecimal(raw.last_price)) said.push(say(`Last price ${figure(raw.last_price)}.`, "plain"));
-  } else if (kind === "entered" || kind === "ended") said.push(say(`The ${RESULT_COMES}.`, "plain"));
-  return said;
-}
-export function paperDetail(item, desk) {
-  const { raw, kind } = item;
-  const { code, name } = rule(raw.member_key);
-  const [entry, stop, size, risk] = figuresOf(raw, "about ");
-  const words = { waiting: `waiting for the entry at ${clock(ms(raw.entry_at))}`, entered: "entered", open: "entered", ended: "ended, result not in yet", finished: "closed", "not-taken": "not taken" }[kind];
-  return {
-    heading: `${raw.coin} PERP · ${item.timeframe} · ${code} ${name}`, label: desk.label,
-    line: [say(`${upper(raw.side)} · ${words}`), ...(kind === "finished" ? [say("·"), paperCard(item, desk).status[0]] : []), say(`· signal candle closed ${dayClock(item.at)} (Colombo)`)],
-    happening: happening(item),
-    plan: kind === "not-taken" ? [] : [["Entry", entry, `size ${size} USDT`], ["Stop", stop, `loss at the stop ${risk} USDT`, "ps-plan-stop"], endCell(item)],
-    box: noteBox(item, desk), toRecord: true,
-  };
-}
-export function vtDetail(item, body) {
-  const { raw } = item;
-  const up = raw.side === "long";
-  const { status } = vtCard(item, body);
-  const turned = turnedText(raw);
-  return {
-    heading: `${item.coin} PERP · 1d · VT-EMA ${VT_NAME}`, label: body.label,
-    line: [say(`${upper(raw.side)} · since ${dayClock(item.at)} (Colombo)`)],
-    happening: `The fast daily average price is ${up ? "above" : "below"} the slow one. The rule stays a ${up ? "buyer" : "seller"} while that holds.`,
-    plan: [["Entry", price(raw.entry_price), `${shareText(raw.share_of_book)} of its paper account`], ["Stop", "none", "the rule has no stop price", "ps-plan-stop"], ["How it ends", "When the trend turns", "the size is set again every Monday"]],
-    box: [...(status.length > 1 ? [say(`Result ${status[1].text}:`, "plain"), say(`${status[0].text}.`, status[0].tone)] : [say(`${status[0].text}.`, "plain")]),
-      say("This list has its own paper account and asks for no note.", "plain"), ...(turned ? [say(turned, "warn")] : [])],
-    toRecord: false,
-  };
 }

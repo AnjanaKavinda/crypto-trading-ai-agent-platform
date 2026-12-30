@@ -4,13 +4,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadPractice } from "../../apps/web/src/practice-signals.mjs";
 import {
-  allItems, coinsOf, countLine, noTradeYet, notTakenLine, paperCard, paperDetail, paperItems, paperNotices, practiceEnd, practiceItem, resultOf, shownItems, vtCard, vtDetail, vtItems, vtNotices,
+  allItems, coinsOf, countLine, noTradeYet, notTakenLine, paperCard, paperItems, paperNotices, practiceEnd, practiceItem, resultOf, shownItems, vtCard, vtItems, vtNotices,
 } from "../../apps/web/src/signal-lists.mjs";
+import { cardCells } from "../../apps/web/src/signal-pages.mjs";
 import { ABOUT, BUSY, K, left, NIGHT, noTradeBody, NOW, P, paperBody, PRACTICE, practiceBody, signal, TABLE, vtBody } from "./signal-lists-fixture.mjs";
 
 const filter = (more = {}) => ({ show: "ALL", list: "", coin: "", timeframe: "", minStars: 0, ...more });
 const all = () => allItems({ practice: practiceBody(), paper: paperBody(), vt: vtBody() });
 const keys = (more) => shownItems(all(), filter(more)).map((item) => item.key);
+const cells = (item) => cardCells(item, [item]).map(([, value]) => value.text);
 const text = (card) => card.status.map((one) => one.text).join(" ");
 
 test("every row of the button table, for each list; one list, newest signal first", () => {
@@ -33,7 +35,7 @@ test("win, loss and zero come from the exact text; no result is never a zero", (
   const item = paperItems(unknown).find((one) => one.key === K.bnb);
   assert.equal(item.result, null);
   assert.match(text(paperCard(item, unknown)), /^Result not known/);
-  assert.equal(paperCard(paperItems(paperBody((b) => { b.today.signals[0].about = null; })).find((one) => one.key === K.xrp), paperBody()).cells[0][1], "—");
+  assert.equal(cells(paperItems(paperBody((b) => { b.today.signals[0].about = null; })).find((one) => one.key === K.xrp))[0], "—");
 });
 
 test("strategy, coin, timeframe and stars: stars never remove a paper signal, S4 stays", () => {
@@ -51,7 +53,7 @@ test("a hidden trade says nothing of its price or result, up or down; with a not
   const views = [["45390.5", "-0.87"], ["47111.5", "4.32"]].map(([price, result]) => {
     const body = paperBody((b) => Object.assign(b.open_trades[2], { last_price: price, open_result_after_entry_cost_usdt: result }));
     const item = paperItems(body).find((one) => one.key === K.btc);
-    return JSON.stringify([paperItems(body), paperCard(item, body), paperDetail(item, body)]);
+    return JSON.stringify([paperItems(body), paperCard(item, body), cells(item)]);
   });
   assert.equal(views[0], views[1]);
   assert.doesNotMatch(views[0], /45390|47111|-0\.87|4\.32/);
@@ -59,19 +61,17 @@ test("a hidden trade says nothing of its price or result, up or down; with a not
   const card = (key) => paperCard(paperItems(body).find((one) => one.key === key), body);
   assert.deepEqual([text(card(K.btc)), card(K.btc).needed], ["Result hidden until you mark it", true]);
   assert.deepEqual([text(card(K.entered)), card(K.entered).needed], ["Result hidden until you mark it", true]);
-  assert.deepEqual([text(card(K.xrp)), card(K.xrp).cells[0][1]], ["Waiting for the entry, 13:45", `≈${ABOUT.entry_price}`]);
+  assert.deepEqual([text(card(K.xrp)), cells(paperItems(body).find((one) => one.key === K.xrp))[0]], ["Waiting for the entry, 13:45", `≈${ABOUT.entry_price}0`]);
   assert.deepEqual([text(card(K.ada)), card(K.ada).needed], ["+0.97 USDT so far, up to 05:30", false]);
   assert.equal(text(card(K.ended)), "Stop was hit, between 12:45 and 13:00 · result comes after the update at 07:40");
-  assert.doesNotMatch(JSON.stringify(paperDetail(paperItems(body).find((one) => one.key === K.ended), body)), /2\.512/, "no exit price to work a result out from");
 });
 
-test("not taken: once per signal_id, no result and no plan; null and missing are 'not known', never 'none'", () => {
+test("not taken: once per signal_id, no result; null and missing are 'not known', never 'none'", () => {
   const both = paperBody((b) => { b.today.signals.push(signal("NOT_TAKEN", BUSY)); });
   assert.equal(paperItems(both).filter((item) => item.key === K.busy).length, 1);
   assert.deepEqual(notTakenLine(both), { text: "Paper record: 2 signals were not taken.", button: "Show them" });
   const item = paperItems(both).find((one) => one.key === K.busy);
-  assert.deepEqual([paperCard(item, both).cells, text(paperCard(item, both))], [[], "Not taken, signal 11 Jan, 13:30. This rule already had a trade in this coin. No result."]);
-  assert.deepEqual(paperDetail(item, both).plan, []);
+  assert.deepEqual([cells(item), text(paperCard(item, both))], [["not sent yet", "not sent yet", "–", "–"], "Not taken, signal 11 Jan, 13:30. This rule already had a trade in this coin. No result."]);
   for (const value of [null, undefined]) {
     const body = paperBody((b) => { b.signals_not_taken = value; });
     assert.equal(notTakenLine(body), null);
@@ -102,11 +102,11 @@ test("VT-EMA: 'so far', never 'after costs'; flat gives no card; a missing value
   const body = vtBody((b) => { b.coins[1].at_last_daily_close.position = "flat"; });
   const [item, ...rest] = vtItems(body);
   assert.deepEqual([item.key, rest.length], ["vt:BTCUSDT", 0]);
-  assert.deepEqual(vtCard(item, body).cells.map(([, value]) => value), ["44,210.5", "none", "14.0%", "28 Dec"]);
+  assert.deepEqual(cells(item), ["44,210.5", "none", "not sent yet", "—"]);
   assert.equal(text(vtCard(item, body)), "+2.50% so far, up to 05:30");
-  assert.doesNotMatch(JSON.stringify([vtCard(item, body), vtDetail(item, body)]), /after costs/);
+  assert.doesNotMatch(JSON.stringify(vtCard(item, body)), /after costs/);
   const missing = vtBody((b) => { Object.assign(b.coins[0].at_last_daily_close, { open_result_pct: null, share_of_book: null }); });
-  assert.deepEqual([text(vtCard(vtItems(missing)[0], missing)), vtCard(vtItems(missing)[0], missing).cells[2][1]], ["Result so far not known", "—"]);
+  assert.deepEqual([text(vtCard(vtItems(missing)[0], missing)), cells(vtItems(missing)[0])[3]], ["Result so far not known", "—"]);
   assert.deepEqual([vtNotices(body, "ACTIVE").length, vtNotices(body, "WIN")[0].title], [0, "VT-EMA: only the direction now."]);
   const unread = vtBody((b) => { b.status = "DATA_MISSING"; b.computed_through = null; b.status_reason = "SYNTHETIC: files missing."; for (const coin of b.coins) coin.at_last_daily_close = null; });
   assert.deepEqual([vtItems(unread).length, vtNotices(unread, "ACTIVE")[0].title], [0, "VT-EMA: its figures cannot be shown now."]);

@@ -25,15 +25,15 @@ export const LEVELS_FOOTNOTE = "* profit if price reaches the level, after costs
 export const LEVELS_WHY = "Why this target: the nearest level giving at least 1.5R; nearer levels are 'in the way'. Profit if reached is not a forecast.";
 
 const DIGITS = 18;
-const SCALE = 10n ** BigInt(DIGITS);
+export const SCALE = 10n ** BigInt(DIGITS);
 const PRICE = /^(?:0|[1-9]\d{0,14})(?:\.\d+)?$/;
-function exact(text) {
+export function exact(text) {
   if (typeof text !== "string" || !PRICE.test(text)) return null;
   const [whole, fraction = ""] = text.split(".");
   return BigInt(whole) * SCALE + BigInt(fraction.slice(0, DIGITS).padEnd(DIGITS, "0"));
 }
 // value / SCALE rounded half away from zero to `places` decimals, as text.
-function fixed(value, places) {
+export function fixed(value, places) {
   const unit = 10n ** BigInt(DIGITS - places);
   const negative = value < 0n;
   const rounded = ((negative ? -value : value) + unit / 2n) / unit;
@@ -42,7 +42,7 @@ function fixed(value, places) {
   return `${negative && rounded !== 0n ? "-" : ""}${body}`;
 }
 const signed = (text) => (text.startsWith("-") ? text.replace("-", "−") : `+${text}`);
-const ratio = (a, b) => (a * SCALE) / b; // a / b, scaled
+export const ratio = (a, b) => (a * SCALE) / b; // a / b, scaled
 
 // The signal whose levels the chart draws (at most one): the selected one if it
 // is on this chart, else the newest active signal on this chart.
