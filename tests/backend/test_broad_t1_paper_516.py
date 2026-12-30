@@ -1615,6 +1615,7 @@ def test_an_end_is_entered_at_the_time_it_is_written(
     assert max(store.received[coin, "15m"].values()) == over - 1_000
     assert store.as_of(over).gone == {} and store.as_of(over + 1).gone == {coin: ended}
     assert ended - QUARTER in store.as_of(over).rows[coin, "15m"]
+    assert {over - 1_000, over} <= store.moments  # both part the dates
 
 
 def test_a_record_that_the_owner_ends_has_no_word(
