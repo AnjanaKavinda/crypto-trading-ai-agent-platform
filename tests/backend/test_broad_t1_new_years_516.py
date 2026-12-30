@@ -47,6 +47,26 @@ ISSUE = (
 YES = ISSUE + "1"
 
 
+SHIPPED_LEDGER = trial_ledger.load
+
+
+@pytest.fixture(autouse=True)
+def ledger_before_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shipped ledger holds the row of the one read (issuecomment-8219308594), and a
+    recorded read refuses another. Here: as it stood before it."""
+    rows, sha = SHIPPED_LEDGER()
+    before = rows[: [row.study_id for row in rows].index(n.STUDY)]
+    monkeypatch.setattr(trial_ledger, "load", lambda: (before, sha))
+
+
+def test_the_shipped_ledger_refuses_a_second_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trial_ledger, "load", SHIPPED_LEDGER)
+    with pytest.raises(ReadOnlyError, match="in the trial ledger"):
+        n.refuse_a_second(tmp_path)
+
+
 # ---- the eight lines and three words, at their edges ----------------------------------------------
 
 
