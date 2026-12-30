@@ -63,6 +63,13 @@ class Gap:
     until: int
     reason: str
 
+    @property
+    def at(self) -> int:
+        """Its place in the order. Trades count as lost from the last good one on; the
+        book's last valid state still counts for its 5 seconds, so a broken book
+        stands where it shows."""
+        return self.until if self.stream == BOOK else self.since
+
 
 @dataclass(frozen=True, slots=True)
 class Clock:

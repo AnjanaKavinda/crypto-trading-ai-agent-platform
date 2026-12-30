@@ -368,6 +368,7 @@ class Rules:
         self.candles = Candles()
         self.candle: Candle | None = None  # the one being built
         self.candle_minutes = 0
+        self.spare: dict[int, Candle] = {}  # public ones of a 4h not yet over here
         self.btc: dict[str, Decimal] = {}
         self.last_filled = -1
         self.trend_at_start: int | None = None
@@ -450,12 +451,13 @@ class Rules:
                     new.close,
                     public=False,
                 )
-        if (
-            new.end % FOUR_HOURS == 0
-            and self.candle is not None
-            and self.candle_minutes == FOUR_HOURS // MINUTE
-        ):
+        if new.end % FOUR_HOURS:
+            return
+        spare = self.spare.pop(start, None)
+        if self.candle is not None and self.candle_minutes == FOUR_HOURS // MINUTE:
             self.candles.offer(self.candle)
+        elif spare is not None:
+            self.candles.offer(spare)
 
     # ---- shared figures -----------------------------------------------------
 

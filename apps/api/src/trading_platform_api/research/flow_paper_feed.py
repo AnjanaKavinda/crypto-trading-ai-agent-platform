@@ -7,7 +7,9 @@ saves them (``conn`` and ``msg``) and gives the events of ``flow_paper_events``:
 - in the order of the exchange's own time T; at the same T a trade stands before
   a change of the book;
 - repeats dropped; a jump in the trade numbers or in the book's chain is a
-  ``Gap``, placed at the last good event, so nobody decides across it unwarned;
+  ``Gap``. Lost trades count from the last good trade on, so nobody decides across
+  them unwarned; a broken book from the first change that shows it, because its last
+  valid state counts for 5 seconds, as it does live;
 - ``Clock`` at every whole minute, once nothing before it can still come.
 
 An event is held back until the other stream has passed it. The live program does
@@ -213,4 +215,4 @@ def with_candles(
 
 
 def _time(event: Trade | Change | Picture | Gap) -> int:
-    return event.since if isinstance(event, Gap) else event.at
+    return event.at

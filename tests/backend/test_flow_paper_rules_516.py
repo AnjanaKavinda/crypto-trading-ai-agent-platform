@@ -22,6 +22,7 @@ from flow_paper_made_up import (
     START,
     Market,
     at,
+    levels,
     market,
     raw,
 )
@@ -45,6 +46,7 @@ from trading_platform_api.research.flow_paper_events import (
     Funding,
     Gap,
     OrderRules,
+    Picture,
     Trade,
 )
 from trading_platform_api.research.flow_paper_feed import Feed, with_candles
@@ -317,6 +319,68 @@ def test_the_book_is_too_old_after_5_seconds() -> None:
         assert m.kind("signal")[0]["parts"][1]["state"] == state
 
 
+@pytest.mark.parametrize(("before", "state"), [(5000, "no"), (5001, "not known")])
+def test_a_break_seen_after_d_leaves_the_last_state_its_5_seconds(
+    before: int, state: str
+) -> None:
+    """The live program does not know at D that the book has just broken; the daily
+    check, which has the whole file, must give the same answer."""
+    m = market()
+    m.calm(100)
+    m.bar(90005, 89880, 89890)
+    m.bar(89899, 89870, 89880)
+    m.engine = Engine.load(m.engine.save())
+    messages = [
+        Trade(m.number + 1, 1, 1, D(89860), D(1), m.now + 5000, True),
+        Trade(m.number + 2, 2, 2, D(89870), D(1), m.now + 6000, False),
+        Change(
+            m.change_id + 1,
+            m.change_id + 1,
+            m.change_id,
+            m.now + 60_000 - before,
+            (),
+            (),
+        ),
+        Trade(m.number + 3, 3, 3, D(89870), D(1), m.now + 60_100, False),
+        Change(
+            m.change_id + 9, m.change_id + 9, m.change_id + 8, m.now + 60_200, (), ()
+        ),
+        Trade(m.number + 4, 4, 4, D(89870), D(1), m.now + 70_000, False),
+        Change(
+            m.change_id + 10, m.change_id + 10, m.change_id + 9, m.now + 70_000, (), ()
+        ),
+    ]
+    found = []
+    for patience in (None, 5000):
+        engine = Engine.load(m.engine.save())
+        feed = Feed("BTCUSDT", patience_ms=patience, resume=engine.resume())
+        facts = []
+        for message in messages:
+            for event in feed.message(*raw(message)):
+                facts += engine.take(event)
+        assert engine.book.current is None  # and from the break on nothing is known
+        found.append([f for f in facts if f["kind"] == "signal"])
+    assert found[0] == found[1]
+    assert found[0][0]["parts"][1]["state"] == state
+
+
+def test_a_picture_that_is_not_newer_changes_nothing() -> None:
+    m = market()
+    m.calm(3)
+    m.book(m.now + 1000)
+    held, newest = m.engine.book.current, m.change_id
+    assert held is not None and held.seq.snapshot_id == newest
+    far = levels(D(50000), True), levels(D(50001), False)
+    for number in (newest - 1, newest):
+        m.give(Picture(number, m.now + 1000, *far))
+        assert m.engine.book.current is held and m.engine.book.pending is None
+    m.give(Picture(newest + 5, m.now + 1000, *far))  # waits for the changes up to it
+    waits = m.engine.book.pending
+    assert waits is not None
+    m.give(Picture(newest + 4, m.now + 1000, *far))
+    assert m.engine.book.pending is waits
+
+
 def test_the_band_must_be_known_to_its_far_edge() -> None:
     m = market()
     m.calm(100)
@@ -535,6 +599,40 @@ def test_a_4h_candle_with_a_lost_minute_waits_for_the_exchanges_own() -> None:
     assert m.engine.wanted(m.now)["candles_4h"] == [START]
     m.give(Candle4h(START, D(90010), D(89990), D(90000)))
     assert candles.trend(m.now) == 1 and candles.last[-1].public
+
+
+def test_a_turn_at_a_4h_boundary_uses_the_public_candle_if_a_minute_is_lost() -> None:
+    def run(lost: bool, *given: str) -> Market:
+        m = market()
+        m.calm(5, D(83700))
+        if lost:
+            lose(m, 1)
+        else:
+            m.calm(1, D(83700))
+        m.calm(212, D(83700))
+        m.bar(83600, 83000, 83100, sell="5")
+        m.calm(19, D(83200))
+        m.bar(83180, 83050, 83100, sell="5")
+        for close in given:
+            m.give(Candle4h(START, D(83710), D(83000), D(close)))
+        assert m.engine.rules.candles.trend(START + 239 * MINUTE) == 1  # not used yet
+        m.engine = Engine.load(m.engine.save())
+        m.bar(83300, 83090, 83200)
+        assert m.now == START + FOUR_HOURS
+        return m
+
+    own = run(False)
+    (signal,) = [s for s in own.kind("signal") if s["strategy"] == "OF2"]
+    assert signal["d"] == START + FOUR_HOURS and signal["trend_4h"] == "with"
+    (repaired,) = [s for s in run(True, "83200").kind("signal")]
+    assert repaired["trend_4h"] == "with" and repaired["id"] == signal["id"]
+    assert not run(True).kind("signal")  # nothing is guessed without it
+    # our own candle wins if it is whole
+    both = run(False, "1")
+    assert both.facts == own.facts
+    last = both.engine.rules.candles.last[-1]
+    assert (last.close, last.public) == (D(83200), False)
+    assert not both.engine.rules.spare
 
 
 def test_a_first_test_uses_candles_done_by_its_start_a_turn_those_done_by_d() -> None:
@@ -1103,8 +1201,8 @@ def test_the_feed_orders_two_streams_and_names_every_hole() -> None:
         Gap("trades", minute + 100, minute + 300, "TRADE_NUMBER_JUMP"),
         change(1, minute + 100),
         change(2, minute + 200),
-        Gap("book", minute + 200, minute + 400, "BOOK_CHAIN_BROKEN"),
         trade(5, minute + 300),
+        Gap("book", minute + 200, minute + 400, "BOOK_CHAIN_BROKEN"),
         change(5, minute + 400),
         Clock(minute + MINUTE),
         trade(6, minute + MINUTE),

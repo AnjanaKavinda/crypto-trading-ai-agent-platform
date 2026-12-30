@@ -130,7 +130,11 @@ class LiveBook:
 
     def picture(self, picture: Picture) -> None:
         """Takes over at once if it joins the changes so far, else as soon as it
-        has caught up. The running book goes on until then, without a hole."""
+        has caught up. The running book goes on until then, without a hole. One that
+        is not newer (the daily check reads a file twice) changes nothing."""
+        for held in (self.pending, self.current):
+            if held is not None and picture.last_id <= (held.seq.snapshot_id or 0):
+                return
         candidate = Replay(
             "usdm",
             {

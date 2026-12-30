@@ -119,16 +119,23 @@ class Engine:
             case OrderRules():
                 self.order_rules = event
             case Candle4h():
-                self.rules.candles.offer(
-                    rules.Candle(
-                        event.start, event.high, event.low, event.close, public=True
-                    )
-                )
+                self._public_candle(event)
             case BtcClose():
                 self.rules.btc_close(event.day, event.close)
             case Funding():
                 return self._funding(event)
         return []
+
+    def _public_candle(self, event: Candle4h) -> None:
+        """One whose end is still to come here waits for it, so that no minute
+        before its end sees it; it counts only if our own is not whole."""
+        candle = rules.Candle(
+            event.start, event.high, event.low, event.close, public=True
+        )
+        if self.clock is not None and event.start + FOUR_HOURS > self.clock:
+            self.rules.spare[event.start] = candle
+        else:
+            self.rules.candles.offer(candle)
 
     def _trade(self, trade: Trade) -> list[Fact]:
         last, clock = self.last_trade, self.clock
@@ -569,6 +576,7 @@ _RULES = (
     "candles",
     "candle",
     "candle_minutes",
+    "spare",
     "btc",
     "last_filled",
 )
