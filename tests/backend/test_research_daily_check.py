@@ -334,6 +334,8 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
         # hand-paper-record-v1 (#516): runs once its freeze.json is there.
         "hand_record_data": Path("research-data/hand-paper-record"),
         "t1_paper_data": None,
+        # order-flow-paper-v1 (#516): no line until its start.json is there.
+        "order_flow_data": Path("research-data/order-flow-paper-v1"),
         "recorder_pull": None,  # #699: runs only when RECORDER_SSH_* are configured
         "recorder_archive": None,  # also needs RECORDER_RAW_ARCHIVE_DIR
     }

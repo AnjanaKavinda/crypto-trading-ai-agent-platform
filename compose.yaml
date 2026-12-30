@@ -103,6 +103,23 @@ services:
       timeout: 5s
       retries: 20
 
+  # #516 owner-answer:order-flow-paper-v1-build: the live order-flow paper program.
+  # Public market data only: no key, no account, no order. Off twice over: it is not
+  # part of the normal stack (profile), and without the switch and the owner's recorded
+  # start it only waits. Its own network: it cannot reach the database or the API.
+  order-flow-live:
+    profiles: ["order-flow"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    entrypoint: ["python", "-m", "trading_platform_api.order_flow_live"]
+    environment:
+      TRADING_PLATFORM_ORDER_FLOW_LIVE: ${TRADING_PLATFORM_ORDER_FLOW_LIVE:-disabled}
+    volumes:
+      - ${TRADING_PLATFORM_ORDER_FLOW_HOST_DIR:-./research-data/order-flow-paper-v1}:/order-flow-paper-v1
+    network_mode: bridge
+    restart: unless-stopped
+
   web:
     build:
       context: .

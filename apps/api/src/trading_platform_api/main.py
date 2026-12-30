@@ -47,6 +47,7 @@ from trading_platform_api.notifications import (
     TelegramTransport,
     telegram_config,
 )
+from trading_platform_api.order_flow_paper_api import create_order_flow_paper_router
 from trading_platform_api.persistence import (
     create_async_engine_instance,
     create_async_session_factory,
@@ -423,6 +424,7 @@ def create_app(
     app.include_router(create_vt_paper_record_router())
     app.include_router(create_hand_paper_record_router())
     app.include_router(create_hand_paper_record_desk_router())
+    app.include_router(create_order_flow_paper_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
