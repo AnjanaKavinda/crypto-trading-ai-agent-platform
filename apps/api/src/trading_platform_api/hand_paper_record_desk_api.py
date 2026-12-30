@@ -2,9 +2,10 @@
 
 ``GET /api/research/hand-paper-record/desk``: under ``record`` the whole answer of
 ``GET /api/research/hand-paper-record``, unchanged; beside it a ``reason_code``, the
-record's finished and open trades one by one, the safety stop in USDT, and ``today``: the
-signals since the record's last day end (``hand_signal_check``). ``differences`` names
-every trade on which the last check and the record do not agree; the record counts.
+record's finished and open trades one by one, ``signals_not_taken`` with the reason of
+each, the safety stop in USDT, and ``today``: the signals since the record's last day end
+(``hand_signal_check``). ``differences`` names every trade on which the last check and
+the record do not agree; the record counts.
 
 ``mark`` on a trade or signal is the owner's own note (``hand_paper_marks``), and
 ``marks`` the finished trades by note.

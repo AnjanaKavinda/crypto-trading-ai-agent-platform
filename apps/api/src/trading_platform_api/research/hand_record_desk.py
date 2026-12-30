@@ -3,8 +3,8 @@
 A read-only view in two parts. Neither changes the record, its rules, its files or its
 answer, and nothing here is an order:
 
-- ``additions``: the record's own trades one by one, stop prices, the safety stop and a
-  short reason code, for the days the record already covers;
+- ``additions``: the record's own trades one by one, stop prices, the signals it did not
+  take, the safety stop and a short reason code, for the days the record already covers;
 - ``check``: the signals since then, from the record's stored candles and newer closed
   ones, by the record's own code (``hand_replay``) with the frozen holds and minimums.
 
@@ -113,6 +113,24 @@ def reason_code(body: Mapping[str, Any], *, files_there: bool) -> str | None:
     return None
 
 
+def _not_taken(run: rec.HandRun, keys: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Each signal the record counts under ``skipped``, newest first. No price, plan or
+    result, on purpose: what it "would have made" is never worked out."""
+    return [
+        {
+            "signal_id": signal_id(
+                keys[one.member], one.enter.coin, one.enter.side, one.now
+            ),
+            "member_key": keys[one.member],
+            "coin": one.enter.coin,
+            "side": _side(one.enter.side),
+            "signal_at": rec._iso_ms(one.now),
+            "reason": one.what,
+        }
+        for one in sorted(run.group.skipped, key=lambda one: one.now, reverse=True)
+    ]
+
+
 def additions(
     rows: Mapping[str, rec.CoinRows] | None,
     frozen: rec.Frozen | None,
@@ -120,7 +138,12 @@ def additions(
 ) -> dict[str, Any]:
     """The record's trades one by one, for exactly the days of its answer ``body``."""
     if rows is None or frozen is None or body["computed_through"] is None:
-        return {"finished_trades": None, "open_trades": None, "safety_stop": None}
+        return {
+            "finished_trades": None,
+            "open_trades": None,
+            "signals_not_taken": None,
+            "safety_stop": None,
+        }
     end = rec._parse(body["computed_through"])
     run = rec.hand_replay(rows, frozen, end)
     keys = {member.name: key for key, member in run.members.items()}
@@ -166,6 +189,7 @@ def additions(
             ],
         },
         "open_trades": still,
+        "signals_not_taken": _not_taken(run, keys),
         "safety_stop": {
             "highest_value_usdt": rec._usdt(highest),
             "stop_value_usdt": rec._usdt(rec.STOP_LEVEL * highest),

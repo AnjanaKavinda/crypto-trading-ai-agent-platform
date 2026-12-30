@@ -4,7 +4,9 @@ any market."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -318,6 +320,55 @@ def test_the_trades_one_by_one_add_up_to_the_record(rows) -> None:
     assert abs(stop - max(values) * D("0.75")) <= D("0.01")
 
 
+NOT_TAKEN = {"signal_id", "member_key", "coin", "side", "signal_at", "reason"}
+
+
+def named_as_counted(more: dict[str, Any], body: dict[str, Any]) -> list[Any]:
+    """The signals not taken, after a check that they are the ones the record counts."""
+    named, main = more["signals_not_taken"], body["main_result"]
+    assert Counter(s["reason"] for s in named) == main["group"]["skipped"]
+    for one in main["members"]:
+        own_part = (s["reason"] for s in named if s["member_key"] == one["key"])
+        assert Counter(own_part) == one["skipped"]
+    return named
+
+
+def test_every_signal_not_taken_is_named_with_its_reason_and_no_result(rows) -> None:
+    body = rec.paper_record(rows, FROZEN, as_of=at_day(DAYS, 40))
+    before = copy.deepcopy(body)
+    more = desk.additions(rows, FROZEN, body)
+    assert body == before
+    named = named_as_counted(more, body)
+    assert len({s["reason"] for s in named}) > 1
+    assert all(set(s) == NOT_TAKEN for s in named)
+    ids = [s["signal_id"] for s in named]
+    trades = [*more["finished_trades"]["trades"], *more["open_trades"]]
+    assert len(set(ids)) == len(ids)
+    assert not set(ids) & {t["signal_id"] for t in trades}
+    times = [s["signal_at"] for s in named]
+    assert times == sorted(times, reverse=True)
+    assert body["freeze"]["start"] <= times[-1] and times[0] < body["computed_through"]
+    # The check of a day named the same signals, with the same words.
+    moments = [rec._parse(at) for at in times]
+    early = {at - at % DAY_MS for at in moments if at % DAY_MS < desk.LAST_CHECK}
+    midnights = sorted(early - {START_MS})[-3:]
+    assert len(midnights) == 3
+    for midnight in midnights:
+        that_day = checked(rows, midnight + desk.LAST_CHECK)
+        said = {
+            s["signal_id"]: s["reason"]
+            for s in that_day["signals"]
+            if s["state"] == "NOT_TAKEN"
+        }
+        until = that_day["candles_to"]
+        assert said == {
+            s["signal_id"]: s["reason"]
+            for s in named
+            if rec._iso_ms(midnight) <= s["signal_at"] < until
+        }
+        assert said
+
+
 def test_a_stopped_record_closes_every_trade_and_gives_no_new_signal(
     rows, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -331,6 +382,8 @@ def test_a_stopped_record_closes_every_trade_and_gives_no_new_signal(
         more["finished_trades"]["count"]
         == (body["main_result"]["group"]["trades_closed"])
     )
+    named = named_as_counted(more, body)
+    assert all(s["signal_at"] < body["computed_through"] for s in named)
     found = checked(rows, START_MS + (DAYS - 1) * DAY_MS + 8 * HOUR_MS)
     assert found["ended"] is True and found["signals"] == []
 
@@ -626,5 +679,6 @@ def test_the_route_is_read_only_and_says_that_the_check_is_off(
         gone = client.get(f"{path}/desk").json()
         assert gone["reason_code"] == "NO_FREEZE_RECORD"
         assert gone["finished_trades"] is gone["differences"] is None
+        assert gone["signals_not_taken"] is None
         old = client.get(path).json()
         assert {**gone["record"], "as_of": 0} == {**old, "as_of": 0}
