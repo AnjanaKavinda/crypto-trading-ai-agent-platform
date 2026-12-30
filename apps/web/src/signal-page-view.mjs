@@ -93,6 +93,26 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       ...view.notes.map((one) => el("p", one, "ps-warn")), holder, plain, tableBox(view.levels, "levels"), tableBox(view.volume, "volume")];
   }
 
+  const checkRows = (checks) => checks.map(({ name, state, text }) => {
+    const line = el("div", null, "ps-check", { "data-check": name });
+    line.append(el("span", name), el("span", state, `ps-check-${{ "✓": "yes", "–": "no" }[state] ?? "unknown"}`, { role: "img", "aria-label": { "✓": "holds", "–": "does not hold" }[state] ?? "not known" }), el("span", text, "ps-muted"));
+    return line;
+  });
+  function sizeForm(size, settings, change) {
+    if (!size.inputs) return [];
+    const fields = el("div", null, "ps-sizing-form");
+    for (const [name, text] of [["account", "Account (USDT)"], ["risk", "Risk per trade (%)"]]) {
+      const label = el("label", text);
+      const off = name === "risk" && size.inputs === "account";
+      const field = el("input", null, null, { inputmode: "decimal", autocomplete: "off", "data-sizing": name, value: off ? "not used: no stop" : settings[name] });
+      field.disabled = off;
+      field.addEventListener("change", () => { if (!change(name, field.value.trim())) field.setAttribute("aria-invalid", "true"); });
+      label.append(field);
+      fields.append(label);
+    }
+    return [fields];
+  }
+
   function side(view, draft, settings, actions) {
     const { trade, answer, checks, size, times, others } = view;
     const note = box(answer, "answer");
@@ -121,25 +141,8 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
     if (answer.kind === "gold") note.append(go("Open “Record my decision” ›", "open-decision", actions.toDecision));
     if (view.toRecord) note.append(go("Open in the Paper record", "open-paper-record", actions.toRecord));
 
-    const list = checks.rows.map(({ name, state, text }) => {
-      const line = el("div", null, "ps-check", { "data-check": name });
-      line.append(el("span", name), el("span", state, `ps-check-${{ "✓": "yes", "–": "no" }[state] ?? "unknown"}`, { role: "img", "aria-label": { "✓": "holds", "–": "does not hold" }[state] ?? "not known" }), el("span", text, "ps-muted"));
-      return line;
-    });
-    const form = [];
-    if (size.inputs) {
-      const fields = el("div", null, "ps-sizing-form");
-      for (const [name, text] of [["account", "Account (USDT)"], ["risk", "Risk per trade (%)"]]) {
-        const label = el("label", text);
-        const off = name === "risk" && size.inputs === "account";
-        const field = el("input", null, null, { inputmode: "decimal", autocomplete: "off", "data-sizing": name, value: off ? "not used: no stop" : settings[name] });
-        field.disabled = off;
-        field.addEventListener("change", () => { if (!actions.change(name, field.value.trim())) field.setAttribute("aria-invalid", "true"); });
-        label.append(field);
-        fields.append(label);
-      }
-      form.push(fields);
-    }
+    const list = checkRows(checks.rows);
+    const form = sizeForm(size, settings, actions.change);
     return [box(trade, "trade", rows(trade.rows), ...trade.lines.map(words)), note, box(checks, "checks", el("p", checks.note, "ps-muted"), ...list),
       box(size, "size", ...(size.first ? [el("p", size.first)] : []), ...form, ...(size.rows.length ? [rows(size.rows)] : []), ...size.lines.map(words)), box(times, "times", rows(times.rows)),
       box({ title: "The same coin in other lists" }, "others", ...others.said.map((one) => el("p", one)), el("p", others.note, "ps-muted"))];
@@ -202,5 +205,5 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
     const outside = view.lines.filter(far).map((line) => `${line.text} is far outside this picture.`);
     holder.replaceChildren(root, ...[...chart.notes, ...outside].map((one) => el("p", one, "ps-muted ps-mc-note")));
   }
-  return { middle, side };
+  return { middle, side, draw, box, rows, table, tableBox, words, checkRows, sizeForm, TONES };
 }

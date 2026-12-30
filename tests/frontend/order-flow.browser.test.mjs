@@ -1,0 +1,266 @@
+// #516 order-flow cards and pages in the browser. Every answer and candle is SYNTHETIC and routed; no network.
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { extname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { quietAutoRefresh } from "./browser-defaults.mjs";
+import { AUTHORITY, K, NOW } from "./signal-lists-fixture.mjs";
+import { futuresBody, paperPages, practicePages, vtPages } from "./signal-pages-fixture.mjs";
+import { flowBody, keyOf, priceMoved, STATES, withPage } from "./order-flow-fixture.mjs";
+import { createSnapshot } from "./spot-fixture.mjs";
+
+const { chromium } = createRequire(new URL("../../apps/web/package.json", import.meta.url))("playwright");
+const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
+const API = "http://127.0.0.1:8000";
+const SHOTS = process.env.ORDER_FLOW_SHOTS; // a folder: pictures are written there
+let server;
+let origin;
+let browser;
+test.before(async () => {
+  if (SHOTS) await mkdir(SHOTS, { recursive: true });
+  server = createServer(async (request, response) => {
+    try {
+      const raw = new URL(request.url, "http://localhost").pathname;
+      const path = resolve(root, `.${raw === "/" ? "/index.html" : raw}`);
+      const body = await readFile(path);
+      response.writeHead(200, { "Content-Type": { ".html": "text/html", ".mjs": "application/javascript", ".css": "text/css" }[extname(path)] ?? "application/octet-stream" });
+      response.end(body);
+    } catch { response.writeHead(404); response.end(); }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
+});
+test.after(async () => { await browser?.close(); server?.close(); });
+
+// The feed's as_of follows the page's clock, unless api.still is set.
+async function openPanel({ flow = flowBody(), flowStatus = 200, width = 1440, list = "flow", show = "ALL", hours = "all", seen = null } = {}) {
+  const page = await browser.newPage({ viewport: { width, height: 1000 } });
+  page.setDefaultTimeout(15_000);
+  const api = { flow, flowStatus, seen, still: false, reads: 0, posts: [] };
+  const errors = [];
+  await page.clock.install({ time: NOW });
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript((settings) => {
+    localStorage.setItem("spot-research.desk-market.v1", "futures");
+    localStorage.setItem("spot-research.practice-signals.v1", settings);
+  }, JSON.stringify({ filter: { show, list } }));
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
+  await page.routeWebSocket(/.*/, () => {});
+  await page.route(`${API}/**`, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
+    const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers, body: JSON.stringify(body) });
+    const at = url.pathname.replace("/api/research/", "");
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    if (request.method() === "POST") { api.posts.push([at, request.postDataJSON()]); return json(...api.seen(request.postDataJSON())); }
+    if (at === "order-flow-paper") {
+      api.reads += 1;
+      if (api.flowStatus !== 200) return json({ code: "SYNTHETIC" }, api.flowStatus);
+      const body = structuredClone(api.flow);
+      if (!api.still) body.feed.as_of = await page.evaluate(() => Date.now());
+      return json(body);
+    }
+    if (at === "readiness") return json({ served_intervals: { spot: ["15m", "1h", "4h", "1d"] } });
+    if (at === "hand-paper-record/desk") return json(paperPages());
+    if (at === "vt-ema-paper-record") return json(vtPages());
+    if (at === "practice-signals/watching") return json({ authority: AUTHORITY, label: "SYNTHETIC", note: "", as_of: "2027-01-12T08:00:00Z", stale: false, unavailable: {}, items: [] });
+    if (at === "practice-signals/track-record") return json({ authority: AUTHORITY, by_setup: [], by_stars: [], notes: [] });
+    if (at === "practice-signals") return json(practicePages());
+    const coin = /futures\/([A-Z]+USDT)$/.exec(url.pathname)?.[1];
+    if (coin) return json(futuresBody(coin, url.searchParams.get("interval"), { count: 1000 }));
+    if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
+    if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
+    return json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
+  });
+  await page.goto(`${origin}/#charts`);
+  await page.locator("#practice-signals .ps-grid").waitFor({ state: "attached" });
+  await page.locator("#of-tab-practice").click();
+  await page.waitForFunction(() => { const box = document.querySelector("[data-flow=box]"); return box && !/being read/.test(box.textContent) && !/being read/.test(document.querySelector("[data-control=practice-count]")?.textContent ?? ""); });
+  if (hours === "all" && await page.locator('[data-focus="flow-hours|all"]').count()) await page.locator('[data-focus="flow-hours|all"]').click();
+  return { page, api, errors };
+}
+const cardOf = (page, name) => page.locator(`.ps-card[data-signal-id="${keyOf(name)}"]`);
+const box = (page) => page.locator("[data-flow=box]");
+async function open(page, name) {
+  await cardOf(page, name).click();
+  await page.locator(".ps-side-col [data-part=times]").waitFor();
+  await page.waitForFunction(() => document.querySelector(".ps-detail [data-part=chart] svg"));
+}
+const back = (page) => page.locator("[data-control=practice-back]").click();
+// The next read, five seconds later.
+async function next(page, api, change) {
+  change?.();
+  const before = api.reads;
+  await page.clock.runFor(5_100);
+  await assert.doesNotReject(async () => { for (let i = 0; i < 100 && api.reads === before; i += 1) await new Promise((done) => { setTimeout(done, 20); }); assert.ok(api.reads > before); });
+  await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => done()); })).catch(() => {});
+}
+const shot = async (page, name, selector = ".ps-grid") => { if (SHOTS) await page.locator(selector).first().screenshot({ path: `${SHOTS}/${name}.png`, style: "header,.desk-header{visibility:hidden}" }); };
+const sideways = (page) => page.evaluate(() => { const node = document.querySelector("#practice-signals"); return [node.scrollWidth <= node.clientWidth, document.documentElement.scrollWidth <= innerWidth,
+  [...node.querySelectorAll(".ps-card, .ps-flow, .ps-flow-lines, .ps-flow-box, .ps-flow-stop, .ps-page-box, .ps-detail, .ps-side-col, .ps-cards, svg.ps-minichart")].filter((one) => { const edge = one.getBoundingClientRect(); return edge.right > innerWidth + 1 || (one.scrollWidth > one.clientWidth + 1 && one.tagName !== "svg"); }).map((one) => one.className.baseVal ?? one.className)]; });
+const PARTS = ["chart", "trade", "levels", "volume", "answer", "checks", "size", "times", "others"];
+
+for (const width of [1920, 1440, 390]) {
+  test(`${width} px: every state has one card and one page, and nothing moves sideways`, async () => {
+    const { page, errors } = await openPanel({ width, flow: flowBody((b) => { b.signals = b.signals.map(withPage); }) });
+    try {
+      await page.locator("[data-focus=flow-price-only]").click();
+      assert.equal(await page.locator(".ps-flow").count(), STATES.length);
+      assert.deepEqual(await sideways(page), [true, true, []]);
+      await shot(page, `${width}-list`);
+      for (const [name] of STATES) {
+        assert.equal(await cardOf(page, name).count(), 1, name);
+        await open(page, name);
+        assert.deepEqual(await page.$$eval("#practice-signals :is(.ps-detail, .ps-side-col) [data-part]", (nodes) => nodes.map((node) => node.dataset.part)), PARTS, name);
+        assert.deepEqual(await sideways(page), [true, true, []], name);
+        if (["open", "one-ended", "changed", "same", "not-taken", "wide-refused", "not-known"].includes(name)) await shot(page, `${width}-page-${name}`);
+        await back(page);
+      }
+      // No order button and no Follow, Paper only or Skip; one table of the month for each stop.
+      assert.equal(await page.locator("#practice-signals button:not(.ps-card)", { hasText: /order|buy|sell|follow|skip|paper only/i }).count(), 0);
+      assert.equal(await page.locator("[data-control=flow-monthly] table").count(), 2);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("four groups in their order, each with its own number; price only is closed until Show; the hours switch", async () => {
+  const { page } = await openPanel({ hours: "mine" });
+  try {
+    const groups = () => page.$$eval(".ps-flow-group", (nodes) => nodes.map((node) => node.querySelector("h4").textContent));
+    assert.deepEqual(await groups(), ["With order flow (13)", "Order flow not known yet (1)", "You could not have taken these (2)", "Price pattern only, for comparison (1)"]);
+    assert.equal(await cardOf(page, "price-only").count(), 0);
+    assert.equal(await cardOf(page, "same").count(), 0);
+    assert.match(await box(page).textContent(), /Signals from 08:30 to 22:30\. 2 more outside your hours\./);
+    await page.locator("[data-focus=flow-price-only]").click();
+    assert.equal(await cardOf(page, "price-only").count(), 1);
+    await page.locator('[data-focus="flow-hours|all"]').click();
+    assert.equal((await groups())[0], "With order flow (15)");
+    assert.match(await cardOf(page, "same").textContent(), /outside your hours/);
+    const times = await page.$$eval('.ps-flow[data-flow-group="WITH_ORDER_FLOW"] .ps-card', (nodes) => nodes.map((node) => node.dataset.signalId.replace("flow:SYNTHETIC-", "")));
+    assert.deepEqual(times.slice(0, 3), ["waiting", "open", "back"]);
+  } finally { await page.close(); }
+});
+
+test("among all lists only the first group stands by its time; the rest is one line; other lists stay as they are", async () => {
+  const { page } = await openPanel({ list: "", show: "ALL" });
+  try {
+    assert.equal(await page.locator(".ps-flow").count(), 15);
+    for (const name of ["not-known", "late", "found", "price-only"]) assert.equal(await cardOf(page, name).count(), 0, name);
+    assert.match(await page.locator("[data-control=practice-count]").textContent(), /practice · \d+ paper record · \d+ VT-EMA · 15 order flow$/);
+    assert.match(await page.locator("[data-control=flow-apart]").textContent(), /^Order flow: 1 not known yet · 2 published late or found by the check · 1 price pattern only/);
+    // No paper card names an order-flow signal.
+    assert.doesNotMatch(await page.locator(`.ps-card[data-signal-id="${K.btc}"]`).textContent(), /OF\d/);
+    assert.match(await cardOf(page, "open").textContent(), /Other lists: .*R2 LONG, with this one/);
+    await shot(page, "1440-all-lists");
+    await page.locator("[data-control=flow-open-list]").click();
+    assert.equal(await page.locator(".ps-flow-group").count(), 4);
+  } finally { await page.close(); }
+});
+
+test("a price move changes only the order-flow figures: paper cards, their counts and the amber lines stay", async () => {
+  const { page, api, errors } = await openPanel({ list: "" });
+  try {
+    const rest = () => page.evaluate(() => [[...document.querySelectorAll("#practice-signals .ps-card:not(.ps-flow *)")].map((one) => one.outerHTML), document.querySelector("[data-control=practice-count]").textContent, [...document.querySelectorAll("[data-control=flow-mark-needed]")].map((one) => one.textContent)]);
+    const before = await rest();
+    assert.ok(before[0].length > 5);
+    assert.deepEqual(before[2], ["Your mark is needed for BTC in the Paper record. Save it before you look at BTC here."]);
+    const node = await cardOf(page, "final").elementHandle(); // a card that says nothing new is not drawn again
+    await next(page, api, () => { api.flow = priceMoved(api.flow, "-3.21", 0.05); });
+    await cardOf(page, "open").getByText("about −3.21").first().waitFor();
+    assert.deepEqual(await rest(), before);
+    assert.equal(await node.evaluate((one) => one.isConnected), true);
+    // The amber line on the page of this coin, whatever the price did.
+    await open(page, "open");
+    const amber = "Your mark is needed for BTC in the Paper record. Save it before you read this BTC page: its chart and result can show how your open trade is doing.";
+    assert.equal(await page.locator("[data-control=page-amber]").textContent(), amber);
+    await next(page, api, () => { api.flow = priceMoved(api.flow, "4.56", 0.9); });
+    await page.locator(".ps-flow-stop").getByText("about +4.56 USDT").first().waitFor();
+    assert.equal(await page.locator("[data-control=page-amber]").textContent(), amber);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("the feed lost and back: open trades stand still, a stopped answer counts as lost after 15 seconds", async () => {
+  const { page, api } = await openPanel();
+  try {
+    assert.match(await box(page).textContent(), /live feed: trades and order book OK/);
+    await next(page, api, () => { api.flow.feed.state = "LOST"; api.flow.feed.since = NOW; });
+    await cardOf(page, "open").getByText("stands still").first().waitFor();
+    assert.match(await box(page).textContent(), /Live feed lost since 13:37\..*No signal is not the same as nothing happened/);
+    await shot(page, "1440-feed-lost");
+    await next(page, api, () => { api.flow.feed.state = "OK"; api.flow.feed.since = null; });
+    await page.waitForFunction(() => /trades and order book OK/.test(document.querySelector("[data-flow=box]").textContent));
+    assert.equal(await cardOf(page, "open").getByText("stands still").count(), 0);
+    // The program's answer no longer moves on.
+    api.flow.feed.as_of = await page.evaluate(() => Date.now());
+    api.still = true;
+    await next(page, api);
+    assert.match(await box(page).textContent(), /order book OK/);
+    await next(page, api); await next(page, api); await next(page, api);
+    await cardOf(page, "open").getByText("stands still").first().waitFor();
+    // The API does not answer at all: the last answer stays, as lost.
+    await next(page, api, () => { api.flowStatus = 500; });
+    assert.match(await box(page).textContent(), /live feed lost/);
+    assert.equal(await cardOf(page, "final").count(), 1);
+  } finally { await page.close(); }
+});
+
+test("Seen: one tap saves once; a failure is said and the button stays; no late signal has it", async () => {
+  const { page, api } = await openPanel({ seen: () => [{ code: "NOT_SAVED", detail: "SYNTHETIC: it could not be written." }, 503] });
+  try {
+    const row = page.locator(".ps-flow", { has: cardOf(page, "open") });
+    await row.locator("[data-action=flow-seen]").click();
+    await row.getByText("Not saved. SYNTHETIC: it could not be written.").waitFor();
+    assert.equal(await row.locator("[data-action=flow-seen]").isEnabled(), true);
+    api.seen = () => [{ seen_at: NOW + 1_000 }, 201];
+    await row.locator("[data-action=flow-seen]").click();
+    await row.getByText("Seen 13:37:01").waitFor();
+    assert.equal(await row.locator("[data-action=flow-seen]").count(), 0);
+    assert.deepEqual(api.posts, [["order-flow-paper/seen", { signal_id: "SYNTHETIC-open" }], ["order-flow-paper/seen", { signal_id: "SYNTHETIC-open" }]]);
+    for (const name of ["late", "found", "final"]) assert.equal(await page.locator(".ps-flow", { has: cardOf(page, name) }).locator("[data-action=flow-seen]").count(), 0, name);
+    await open(page, "open");
+    assert.match(await page.locator("[data-part=answer]").textContent(), /Seen 13:37:01/);
+  } finally { await page.close(); }
+});
+
+test("not started yet, rehearsal, and an empty list while the feed is lost", async () => {
+  const { page, api, errors } = await openPanel({ flowStatus: 404, list: "", hours: "mine" });
+  try {
+    assert.equal(await box(page).textContent(), "Order flow: not started yet");
+    assert.doesNotMatch(await page.locator("[data-control=practice-count]").textContent(), /order flow/);
+    assert.ok(await page.locator("#practice-signals .ps-card").count() > 5);
+    const asked = api.reads;
+    await page.clock.runFor(30_000);
+    assert.equal(api.reads, asked); // asked again only once a minute
+    api.flowStatus = 200;
+    api.flow = flowBody((b) => { b.status = "REHEARSAL"; b.counts = null; b.rehearsal = { patterns_found: 4 }; }, []);
+    await page.clock.runFor(36_000);
+    await box(page).getByText("patterns found: 4").waitFor();
+    assert.equal(await page.locator(".ps-flow").count(), 0);
+    await next(page, api, () => { api.flow = flowBody((b) => { b.feed.state = "LOST"; b.feed.since = NOW; }, []); });
+    await page.locator("select[data-filter=list]").selectOption("flow");
+    assert.match(await page.locator("[data-state=empty]").textContent(), /^Nothing is shown here\..*This is not the same as nothing happened: the live feed is lost\./);
+    assert.doesNotMatch(await page.locator(".ps-list").textContent(), /No signal yet|No signal matches/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("Show on chart: both stops and targets with a bar that names the signal", async () => {
+  const { page, errors } = await openPanel();
+  try {
+    await page.locator(`.ps-cards .ps-show-chart[data-show-chart="${keyOf("open")}"]`).click();
+    await page.locator("#paper-chart-bar").waitFor();
+    assert.match(await page.locator("#paper-chart-bar").textContent(), /Shown from OF1: LONG, 12 Jan, 09:36/);
+    assert.deepEqual(await page.$$eval(".paper-plan-label", (nodes) => nodes.map((node) => node.textContent).filter((text) => text !== "in").map((text) => text.split(" ").slice(0, -1).join(" "))), ["wide target", "close target", "entry", "close stop", "wide stop"]);
+    assert.equal(await page.locator(".paper-plan line.is-dashed").count(), 2);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

@@ -186,7 +186,7 @@ const row = (name, value, tone) => ({ name, value: typeof value === "string" ? {
 const toneOf = (value) => ({ up: "win", down: "loss" }[signed(value).tone]);
 const usdt = (value) => ({ text: signed(value, " USDT").text });
 const amountRow = (name, value) => (isDecimal(value) ? row(name, usdt(value), toneOf(value)) : row(name, "not known"));
-const awayPercent = (from, to) => fixed(abs(ratio((to - from) * 100n, from)), 1);
+export const awayPercent = (from, to) => fixed(abs(ratio((to - from) * 100n, from)), 1);
 const abs = (value) => (value < 0n ? -value : value);
 const exactSigned = (text) => (text.startsWith("-") ? -exact(text.slice(1)) : exact(text));
 const lost = (value) => (value.startsWith("−") ? value : `−${value}`);
@@ -256,7 +256,7 @@ function dailyLevels(closed) {
 }
 const minusFirst = (text) => (text.startsWith("-") ? text.replace("-", "−") : `+${text}`);
 // [role, source, price] rows into the table's cells: highest price first.
-function levelRows(coin, side, entryText, stopText, notional, costPercent, rows, withR) {
+export function levelRows(coin, side, entryText, stopText, notional, costPercent, rows, withR) {
   const entry = exact(entryText);
   const sign = side === "SHORT" ? -1n : 1n;
   const gap = isDecimal(stopText) ? abs(entry - exact(stopText)) : null;
@@ -302,7 +302,7 @@ function levelsBox(item, items, context) {
     words: [line(`Levels as they were at the signal. Sized with your account and risk from “size it safely”: position ${position === null ? (figures.costPercent ? "not known" : figures.gap) : `${figure(fixed(position, 2))} USDT`}.`)], foot: LEVELS_FOOT };
 }
 const LEVEL_REASONS = { NEEDS_1M_CANDLES: "not known: this record keeps no 1-minute prices", CANDLES_MISSING: "not known: candles are missing" };
-function unknownLevels(unknown) {
+export function unknownLevels(unknown) {
   const reasons = new Map();
   for (const [name, reason] of Object.entries(unknown)) reasons.set(reason, [...(reasons.get(reason) ?? []), levelSource(name)]);
   return [...reasons].map(([reason, names]) => [names.join(", "), LEVEL_REASONS[reason] ?? `not known: ${reason}`]);
@@ -314,19 +314,26 @@ function volumeBox(item, items, candles) {
   const title = "Volume around this signal";
   if (item.list !== "paper") return { title, words: [line("Not worked out for daily signals: the 7 days it uses are only 7 daily candles, too few for a useful picture.", "plain"), line("Useful instead: the high and low of the last 7 days, in the table above.")] };
   if (isLocked(item, items)) return { title, words: [line(AFTER_NOTE, "warn")] };
+  const { from } = planOf(item, items, "");
+  const { stopUnknown, gap } = ruleFigures(item);
+  return weekVolume(item, candles, [["Entry", from.entry_price, gap], ["Stop", from.stop_price, stopUnknown ? "not worked out" : gap]]);
+}
+// Where the prices of a signal sit in the volume of the 7 days up to its candle. own: [name, price, words when there is none].
+export function weekVolume(item, candles, prices) {
+  const title = "Volume around this signal";
   const step = STEP[item.timeframe];
-  const week = (candles ?? []).filter((one) => one.at >= item.at - 7 * DAY && one.at + step <= item.at);
+  const end = Math.floor(item.at / step) * step;
+  const week = (candles ?? []).filter((one) => one.at >= end - 7 * DAY && one.at + step <= end);
   const numeric = (text) => ({ numeric: Number(text) });
   const profile = week.length === (7 * DAY) / step ? candleVolumeProfile(week.map((one) => ({ values: { high: numeric(one.high), low: numeric(one.low), close: numeric(one.close), volume: numeric(one.volume) } })), { rows: PROFILE_ROWS, valueArea: VALUE_AREA }) : null;
   if (!profile) return { title, words: [line("Not available now: the candles of the 7 days before the signal could not be read.")] };
   const text = (value) => price(item.coin, value.toFixed(8)).text;
-  const { from } = planOf(item, items, "");
   const where = (value) => (Number(value) > profile.vah ? "above the busy area" : Number(value) < profile.val ? "below the busy area" : "inside the busy area");
-  const own = (name, value) => ({ className: "", cells: [{ text: name }, isDecimal(value) ? price(item.coin, value) : { text: ruleFigures(item).stopUnknown && name === "Stop" ? "not worked out" : ruleFigures(item).gap }, { text: isDecimal(value) ? where(value) : "–" }] });
+  const own = ([name, value, gap]) => ({ className: "", cells: [{ text: name }, isDecimal(value) ? price(item.coin, value) : { text: gap }, { text: isDecimal(value) ? where(value) : "–" }] });
   return { title, columns: ["Level", "Price", "Where it sits"], missing: [],
-    rows: [own("Entry", from.entry_price), own("Stop", from.stop_price), { className: "", cells: [{ text: "Busiest price (POC)" }, { text: text(profile.pocLine) }, { text: "most volume of the 7 days" }] },
+    rows: [...prices.map(own), { className: "", cells: [{ text: "Busiest price (POC)" }, { text: text(profile.pocLine) }, { text: "most volume of the 7 days" }] },
       { className: "", cells: [{ text: "Busy area" }, { text: `${text(profile.val)} to ${text(profile.vah)}` }, { text: "70% of the volume" }] }],
-    words: [line(`The 7 days up to the signal candle, ${dayClock(item.at - 7 * DAY)} to ${dayClock(item.at)} (Colombo), worked out from the ${item.timeframe} candles.`)],
+    words: [line(`The 7 days up to the signal candle, ${dayClock(end - 7 * DAY)} to ${dayClock(end)} (Colombo), worked out from the ${item.timeframe} candles.`)],
     foot: "Information only: not a signal rule, and nothing after the signal is used." };
 }
 
@@ -403,7 +410,7 @@ function answerBox(item, desk, now) {
 // Holds, does not hold, not known (never counted as a tick).
 const check = (name, state, text) => ({ name, state, text });
 const NO_EVENT = { CALENDAR_NEWER_THAN_SIGNAL: "not known: the calendar was read after this signal", NOT_COVERED: "not known: the calendar does not cover this time" };
-function eventCheck(event, gap, span) {
+export function eventCheck(event, gap, span) {
   if (!event) return check("Event risk", "?", gap);
   if (event.status !== "KNOWN" || typeof event.high_impact_ahead !== "boolean") return check("Event risk", "?", NO_EVENT[event.reason] ?? `not known${event.reason ? `: ${event.reason}` : ""}`);
   return event.high_impact_ahead ? check("Event risk", "–", `high-impact event ahead: ${event.event?.name ?? "name not given"}, ${dayClock(ms(event.event?.at))}`)

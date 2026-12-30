@@ -8,9 +8,14 @@ import {
   endReason, listQuery, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
 } from "./practice-signals.mjs";
 import {
-  LISTS, OLDER_PRACTICE, SHOWS, STRATEGY_CHOICES, VT_LABEL, allItems, chosenLists, coinsOf, countLine, failedNotice, fits, noTradeYet, notTakenLine,
+  LISTS, OLDER_PRACTICE, SHOWS, STRATEGY_CHOICES, VT_LABEL, allItems, chosenLists, coinsOf, countLine, failedNotice, fits, isFlowChoice, noTradeYet, notTakenLine,
   paperCard, paperNotices, practiceEnd, practiceItem, shownItems, vtCard, vtNotices, withNotes,
 } from "./signal-lists.mjs";
+import {
+  FLOW_EVERY_MS, FLOW_LINE, FLOW_RULE, GROUPS, apartText, flowBox, flowCard, flowChart, flowChartNote, flowEmpty, flowItems, flowMarks, flowMissing, flowPage, flowPlan, flowShape, feedView,
+  monthlyTables, readFlow, saveSeen, whyNotQuiet,
+} from "./order-flow-paper.mjs";
+import { flowView } from "./order-flow-view.mjs";
 import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, practicePrice, readCandles, signalPage } from "./signal-pages.mjs";
 import { NARROW, pageView } from "./signal-page-view.mjs";
 import { LABEL } from "./paper-record-state.mjs";
@@ -31,6 +36,7 @@ const FOCUS_MIN_GAP_MS = 30_000;
 const TICK_MS = 15_000;
 // The paper record is read again once a minute while the tab is on screen, as its own tab does.
 const PAPER_EVERY_MS = 60_000;
+const FLOW_AGAIN_MS = 60_000; // while the API does not have the order-flow list
 const VT_PATH = "/api/research/vt-ema-paper-record";
 async function readVt(fetcher) {
   const response = await fetcher(API_ORIGIN + VT_PATH, { method: "GET", credentials: "omit", cache: "no-store", headers: { Accept: "application/json" } });
@@ -66,6 +72,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   let pick = null;
   let onChart = null; // the paper signal on the Single chart: its key only, looked up again at every drawing
   let candles = { key: null, state: "off", rows: null, asOf: null }; // of the open paper page
+  // The order-flow list (read only, but for "Seen"). It never enters everything(): nothing of it may change another list's card.
+  const flow = { body: null, error: null, at: -Infinity, hours: "mine", priceOnly: false, faster: false, seen: new Map() };
   // The note is saved with the same code as in the Paper record tab: one place, one note.
   const notes = paperNotes({ fetcher, render: () => render(),
     markedNow: (id) => { const desk = extra.paper.body; return [...(desk?.open_trades ?? []), ...(desk?.today?.signals ?? []), ...(desk?.finished_trades?.trades ?? [])].find((row) => row.signal_id === id && row.mark)?.mark ?? null; },
@@ -74,6 +82,10 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // All lists without a filter: what is hidden, and "Other lists", never depend on a filter.
   const everything = () => allItems({ ...sources(), practice: groupSource() ?? state.body });
   const complete = () => Boolean(state.body && extra.paper.body && extra.vt.body) && !extra.paper.error && !extra.vt.error;
+
+  const flowAll = () => flowItems(flow.body);
+  const isFlow = (key) => typeof key === "string" && key.startsWith("flow:");
+  const itemOf = (key) => (isFlow(key) ? flowAll() : everything()).find((one) => one.key === key) ?? null;
 
   const el = (tag, text, className, attrs = {}) => {
     const node = document.createElement(tag);
@@ -160,7 +172,48 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   }
   const tabChosen = () => document.getElementById("of-tab-practice")?.getAttribute("aria-selected") === "true";
   const onScreen = () => document.visibilityState === "visible" && tabChosen() && root.getClientRects().length > 0;
-  const loadExtras = () => { if (tabChosen()) { void loadExtra("paper"); void loadExtra("vt"); } };
+  const loadExtras = () => { if (tabChosen()) { void loadExtra("paper"); void loadExtra("vt"); void loadFlow(); } };
+  // Every 5 seconds while the panel is on screen. A failed read keeps the last answer: it grows old, and the feed then counts as lost.
+  function loadFlow() {
+    flow.reading ??= (async () => {
+      const before = [flowShape(flow.body), flowMissing(flow.error), Boolean(flow.error)].join();
+      try { flow.body = await readFlow(fetcher); flow.error = null; } catch (error) { flow.error = error; if (flowMissing(error)) flow.body = null; }
+      flow.at = now();
+      flow.reading = null;
+      if ([flowShape(flow.body), flowMissing(flow.error), Boolean(flow.error)].join() !== before) { paint(true); if (isFlow(onChart)) onChange(); } else updateFlow();
+    })();
+    return flow.reading;
+  }
+  // The parts that follow the order-flow answer, each drawn again in its place: nothing else on the screen moves.
+  const makers = new Map();
+  function live(name, make) {
+    const fresh = () => { const node = make(); node.setAttribute("data-flow", name); return node; };
+    makers.set(name, fresh);
+    return fresh();
+  }
+  function updateFlow() {
+    let keep = null;
+    for (const [name, make] of makers) {
+      const old = [...root.querySelectorAll("[data-flow]")].find((node) => node.dataset.flow === name);
+      if (!old || (typing() && old.contains(document.activeElement))) continue;
+      const node = make();
+      if (node.outerHTML === old.outerHTML) continue;
+      keep ??= focusKeeper();
+      const scrolled = [...old.querySelectorAll(".ps-table-scroll")].map((one) => one.scrollLeft);
+      old.replaceWith(node);
+      [...node.querySelectorAll(".ps-table-scroll")].forEach((one, at) => { one.scrollLeft = scrolled[at] ?? 0; });
+    }
+    keep?.();
+  }
+  async function pressSeen(id) {
+    const mine = flow.seen.get(id);
+    if (mine?.busy || mine?.saved) return;
+    flow.seen.set(id, { busy: true });
+    updateFlow();
+    const { seen_at: saved, problem } = await saveSeen(fetcher, id);
+    flow.seen.set(id, { saved, problem });
+    updateFlow();
+  }
   async function loadSide(background = false) {
     const version = state.recordVersion;
     const [record, watching] = await Promise.allSettled([api.trackRecord(version), api.watching()]);
@@ -242,10 +295,12 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     showOnChart(signal);
   }
   // A paper signal on the Single chart; while its trade waits for the note there is nothing to press.
+  function planOf(key) {
+    const item = key ? itemOf(key) : null;
+    return !item ? null : item.list === "flow" ? flowPlan(item) : chartPlan(item, everything());
+  }
   function showPaper(key) {
-    const items = everything();
-    const item = items.find((one) => one.key === key);
-    const plan = item && showOnChart ? chartPlan(item, items) : null;
+    const plan = showOnChart ? planOf(key) : null;
     if (!plan) return;
     onChart = key;
     showOnChart(plan);
@@ -271,12 +326,12 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   }
   // The candles of the open paper page, from the Futures data the chart uses. A page that may show none reads none.
   function openItem() {
-    if (pick) return everything().find((one) => one.key === pick) ?? null;
+    if (pick) return itemOf(pick);
     return state.detail && isS4(state.detail) ? practiceItem(state.detail) : null;
   }
   async function loadCandles(background = false) {
     const item = openItem();
-    if (!item || signalPage(item, pageContext(everything())).locked) return;
+    if (!item || (item.list !== "flow" && signalPage(item, pageContext(everything())).locked)) return;
     const key = `${item.coin}|${item.timeframe}`;
     if (!background || candles.key !== key) { candles = { key, state: "loading", rows: null, asOf: null }; drawCharts(); }
     let rows = null;
@@ -396,7 +451,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     paper.append(el("b", "Paper record:", "ps-name-paper"), ` ${extra.paper.body?.label ?? LABEL}. `, link);
     const vt = el("p", null, "ps-muted ps-honest", { "data-control": "vt-label-line" });
     vt.append(el("b", "VT-EMA paper record:", "ps-name-vt"), ` ${extra.vt.body?.label ?? VT_LABEL}.`);
-    return [paper, vt];
+    const third = el("p", null, "ps-muted ps-honest", { "data-control": "flow-label-line" });
+    third.append(el("b", "Order flow:", "ps-name-flow"), ` ${FLOW_LINE}`);
+    return [paper, vt, third];
   }
   const v2Line = (item) => (item?.rules_version === "practice-signals-v2" ? el("span", V2_LINE, "ps-muted ps-v2-line", { "data-control": "practice-v2-line" }) : null);
   // #516 v2 desk: the API's break-even sentence under the comfort line, and a small version tag on each card.
@@ -582,7 +639,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const have = sources();
     const coins = coinsOf(have).length;
     const read = Object.values(have).filter(Boolean).length;
-    const meta = el("span", read ? `${read} of 3 lists`.replace("3 of 3", "3") + ` · ${coins} coins` : "", "ps-muted");
+    const meta = el("span", flow.body && read ? `${read + 1} of 4 lists`.replace("4 of 4", "4") + ` · ${coins} coins` : read ? `${read} of 3 lists`.replace("3 of 3", "3") + ` · ${coins} coins` : "", "ps-muted");
     if (updatedAt) meta.append(" · updated ", when(updatedAt), " (Colombo)");
     head.append(el("h3", "Signals", "ps-title"), meta);
     column.append(head, nextChecks());
@@ -612,16 +669,70 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return box;
   };
   // The count line, what each list says about itself, and the cards.
+  const oneSide = (show) => el("p", `You see only the ${show === "WIN" ? "wins" : "losses"}. This does not show how a list is doing.`, "ps-warn", { "data-control": "practice-one-side" });
+  // The order-flow signals that fit the buttons and the hours switch, newest first.
+  const flowShown = () => shownItems(flowAll(), settings.filter).filter((item) => flow.hours === "all" || item.inHours);
+  const flowContext = () => ({ items: everything(), complete: complete(), feed: feedView(flow.body, now()), now: now() });
+  function flowCardNode(item) {
+    return live(`card|${item.key}`, () => {
+      const at = itemOf(item.key) ?? item;
+      return flows.card(at, flowCard(at, { ...flowContext(), seen: flow.seen.get(at.raw.id) }), { chosen: pick === at.key, open: () => (pick === at.key ? deselect() : openPaper(at.key)), chart: paperButton(at, [], "ps-show-chart"), seen: () => { void pressSeen(at.raw.id); } });
+    });
+  }
+  const flowBoxNode = () => live("box", () => flows.box(flowBox(flow.body, { now: now(), error: flow.error, items: flowAll(), hours: flow.hours }), flow.body ? flowMarks(everything()) : [], { hours: flow.hours, change: (hours) => { flow.hours = hours; render(); } }));
+  // Only the order-flow list: its four groups, each with its own number, never one sum.
+  function flowArea() {
+    const { show } = settings.filter;
+    const parts = [flowBoxNode()];
+    if (!flow.body || ["NOT_STARTED", "WAITING_FOR_THE_START", "REHEARSAL", "UNREADABLE"].includes(flow.body.status)) return parts;
+    const items = flowShown();
+    const apart = apartText(items);
+    parts.push(el("p", `Shown: ${items.filter((one) => one.group === "WITH_ORDER_FLOW").length} with order flow.${apart ? ` Apart: ${apart}.` : ""}`, "ps-muted ps-count", { role: "status", "data-control": "practice-count" }), el("p", FLOW_RULE, "ps-muted ps-flow-line"));
+    if (show === "WIN" || show === "LOSS") parts.push(oneSide(show));
+    if (!items.length) {
+      parts.push(live("empty", () => {
+        const none = flowEmpty(flow.body, flowAll(), flow.hours, now());
+        const box = el("div", null, "ps-state ps-no-trade", { "data-state": "empty" });
+        box.append(...(none ? [el("b", none.title), el("span", none.text)] : [el("span", "Nothing here matches these filters.")]));
+        return box;
+      }));
+    }
+    const cards = el("div", null, "ps-cards", { role: "group", "aria-label": "Signals", tabindex: "0", "data-focus": "cards" });
+    for (const [name, group] of GROUPS) {
+      const mine = items.filter((one) => one.group === name);
+      const closed = name === "PRICE_PATTERN_ONLY" && !flow.priceOnly;
+      cards.append(flows.group(name, group, mine.length, name !== "PRICE_PATTERN_ONLY" ? null : { open: flow.priceOnly, press: () => { flow.priceOnly = !flow.priceOnly; render(); } }), ...(closed ? [] : mine.map(flowCardNode)));
+    }
+    parts.push(cards);
+    if (flow.body.monthly_table) parts.push(live("monthly", () => flows.monthly(monthlyTables(flow.body), flow.body.table_note)));
+    return parts;
+  }
+  // Among all lists: only the first group stands between the others; the rest is one line.
+  function flowApart(items) {
+    const apart = apartText(items);
+    if (!apart) return [];
+    const line = el("p", `Order flow: ${apart} `, "ps-muted ps-flow-line", { "data-control": "flow-apart" });
+    const go = el("button", "Open the list", "ps-show-left", { type: "button", "data-control": "flow-open-list" });
+    go.addEventListener("click", () => { save({ ...settings, filter: { ...settings.filter, list: "flow" } }); render(); });
+    line.append(go);
+    return [line];
+  }
   function listArea() {
     const { filter } = settings;
     const { show, list: choice } = filter;
+    if (isFlowChoice(choice)) return flowArea();
     const have = sources();
     const errors = { practice: state.error, paper: extra.paper.body ? null : extra.paper.error, vt: extra.vt.body ? null : extra.vt.error };
     const chosen = chosenLists(choice);
     const missing = Object.fromEntries(chosen.filter((name) => !have[name]).map((name) => [name, errors[name] ? "not read" : "being read"]));
-    const items = shownItems(allItems(have), filter);
-    const parts = [el("p", countLine(items, choice, missing), "ps-muted ps-count", { role: "status", "data-control": "practice-count" })];
-    if (show === "WIN" || show === "LOSS") parts.push(el("p", `You see only the ${show === "WIN" ? "wins" : "losses"}. This does not show how a list is doing.`, "ps-warn", { "data-control": "practice-one-side" }));
+    const flowed = !choice && flow.body ? flowShown() : [];
+    const withFlow = flowed.filter((one) => one.group === "WITH_ORDER_FLOW");
+    const items = shownItems([...allItems(have), ...withFlow], filter);
+    const parts = [...(choice ? [] : [flowBoxNode()]),
+      el("p", `${countLine(items, choice, missing)}${!choice && flow.body ? ` · ${withFlow.length} order flow` : ""}`, "ps-muted ps-count", { role: "status", "data-control": "practice-count" })];
+    if (withFlow.length) parts.push(el("p", FLOW_RULE, "ps-muted ps-flow-line"));
+    parts.push(...flowApart(flowed));
+    if (show === "WIN" || show === "LOSS") parts.push(oneSide(show));
     for (const name of chosen) {
       const others = chosen.some((one) => one !== name && have[one]);
       if (name !== "practice" && errors[name]) parts.push(noteBox(failedNotice(name, others)));
@@ -650,7 +761,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     } else if (!items.length && !Object.values(missing).includes("being read")) {
       const failed = Object.keys(missing).length;
       if (failed < chosen.length) { // no list could be read: nothing is said about signals
-        parts.push(el("p", failed ? "No signal in the lists that could be read matches these filters."
+        const unsure = !choice && flow.body && (flow.body.status !== "RUNNING" || whyNotQuiet(flow.body, now()));
+        parts.push(el("p", failed || unsure ? "No signal in the lists that could be read matches these filters."
           : show === "ACTIVE" && chosen.length === 1 && chosen[0] === "practice" && !filtered() ? "No active practice signal right now. Most watched levels never become a signal, because of the cost rule."
             : "No signal matches these filters yet.", "ps-state", { "data-state": "empty" }));
       }
@@ -666,7 +778,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const all = everything();
     const whole = complete();
     for (const item of items) {
-      if (item.list === "practice" && !isGold(item)) cards.append(card(item.raw), ...(showOnChart ? [showButton(item.raw, "ps-show-chart")] : []));
+      if (item.list === "flow") cards.append(flowCardNode(item));
+      else if (item.list === "practice" && !isGold(item)) cards.append(card(item.raw), ...(showOnChart ? [showButton(item.raw, "ps-show-chart")] : []));
       else cards.append(listCard(item, all, whole), paperButton(item, all, "ps-show-chart"));
     }
     if (items.length) parts.push(cards);
@@ -749,6 +862,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // One paper signal, or gold: the full page (signal-pages.mjs says what may be on it).
   const pages = pageView({ el, svg, narrow: () => root.clientWidth < NARROW });
   const RETRY = /^Not saved(\. Please try again\.| yet\.)/;
+  function changeSizing(name, value) {
+    if (!decimal(value) || !(Number(value) > 0) || (name === "risk" && Number(value) > 100)) return false;
+    save({ ...settings, [name]: value });
+    onChange();
+    render();
+    return true;
+  }
   function paperColumns(middle, side, item, items, more = []) {
     const context = pageContext(items);
     const view = signalPage(item, context);
@@ -759,7 +879,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       toDecision: () => document.getElementById("of-tab-decision")?.click(), toMark: (key) => openPaper(key),
       answer: (name, value) => { const mine = notes.draft(item.raw.signal_id); if (mine.busy) return; mine[name] = value; mine.message = null; render(); },
       save: async () => { await notes.save(item.raw.signal_id); if (onChart) onChange(); },
-      change: (name, value) => { if (!decimal(value) || !(Number(value) > 0) || (name === "risk" && Number(value) > 100)) return false; save({ ...settings, [name]: value }); onChange(); render(); return true; } };
+      change: changeSizing };
     const gold = isGold(item);
     middle.append(backButton(), ...pages.middle(view, chart, tag(item.list), gold ? label(view.label) : el("span", view.label, "ps-label ps-label-paper"), actions), ...more);
     side.setAttribute("aria-label", "Paper trade, note, checks and size");
@@ -767,10 +887,26 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return [middle, side];
   }
 
+  // One order-flow signal: the same parts and places as the other full pages.
+  const flows = flowView({ el, pages });
+  function flowColumns(middle, side, key) {
+    const page = () => { const item = itemOf(key); const { candles: rows } = pageContext([]); return flowPage(item, { ...flowContext(), body: flow.body, settings, candles: rows, seen: flow.seen.get(item.raw.id) }); };
+    const item = itemOf(key);
+    const { candles: rows } = pageContext([]);
+    const chart = { state: rows ? "ready" : candles.state === "ready" ? "off" : candles.state, label: `${item.coin} 15m`, view: (room) => flowChart(itemOf(key) ?? item, rows, room), notes: flowChartNote(item, rows, candles.asOf) };
+    const actions = { page, live: (name, make) => live(`page|${name}`, make), chart, retry: () => { void loadCandles(); }, showButton: paperButton(item, [], "ps-show-chart ps-show-chart-detail"), settings: () => settings, change: changeSizing,
+      seen: () => { void pressSeen(item.raw.id); }, faster: { open: () => flow.faster, set: (on) => { flow.faster = on; } } };
+    middle.append(backButton(), ...flows.middle(actions));
+    side.setAttribute("aria-label", "Your answer, checks and size");
+    side.append(...flows.side(actions));
+    return [middle, side];
+  }
+
   function detailColumns() {
     const middle = el("section", null, "ps-col ps-detail", { "aria-label": "Selected signal" });
     const side = el("section", null, "ps-col ps-side-col", { "aria-label": "Strength, sizing and decision" });
     const items = everything();
+    if (isFlow(pick)) return flowColumns(middle, side, pick);
     const item = pick ? items.find((one) => one.key === pick) : null;
     if (item) return paperColumns(middle, side, item, items);
     if (!state.selected) {
@@ -1073,7 +1209,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
 
   function render() {
     const keepFocus = focusKeeper();
-    if (pick && !everything().some((item) => item.key === pick)) pick = null;
+    if (pick && !itemOf(pick)) pick = null;
+    makers.clear();
     coverageKey = coverageNow();
     // U2: a redraw keeps the scroll position of the panel's own scrolling boxes.
     const scrolled = new Map();
@@ -1222,6 +1359,11 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     tick();
     if (started && onScreen() && now() - extra.paper.at >= PAPER_EVERY_MS) void loadExtra("paper");
   }, TICK_MS);
+  const flowTimer = setInterval(() => {
+    if (!started || !onScreen()) return;
+    if (!flowMissing(flow.error) || now() - flow.at >= FLOW_AGAIN_MS) void loadFlow();
+    updateFlow(); // the time left, and an answer that has grown old
+  }, FLOW_EVERY_MS);
   return {
     refresh,
     chartChanged,
@@ -1233,7 +1375,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     setSettings: (next) => { save({ ...settings, ...next }); renderMenu(); if (settings.boxes) start(); },
     selected: () => state.selected,
     // #516 full signal pages: the paper signal to draw on the Single chart, asked anew at every drawing. null: none, or not allowed now.
-    chartPlan: () => { const items = onChart ? everything() : []; const item = items.find((one) => one.key === onChart); return item ? chartPlan(item, items) : null; },
+    chartPlan: () => planOf(onChart),
     removeFromChart: () => { onChart = null; onChange(); },
     open: (id) => {
       document.getElementById("of-tab-practice")?.click();
@@ -1244,6 +1386,6 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       open(id);
       document.getElementById("of-research")?.scrollIntoView({ block: "start", behavior: "smooth" });
     },
-    stop: () => { clearInterval(timer); clearTimeout(closeTimer); },
+    stop: () => { clearInterval(timer); clearInterval(flowTimer); clearTimeout(closeTimer); },
   };
 }
