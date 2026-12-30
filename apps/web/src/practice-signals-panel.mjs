@@ -281,7 +281,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (!background || candles.key !== key) { candles = { key, state: "loading", rows: null, asOf: null }; drawCharts(); }
     let rows = null;
     let asOf = null;
-    try { const { body } = await readFutures(fetcher, item.coin, item.timeframe); rows = readCandles(body); asOf = researchAsOf(body); } catch { /* said in the chart's place */ }
+    try { const { body } = await readFutures(fetcher, item.coin, item.timeframe, 1000); rows = readCandles(body); asOf = researchAsOf(body); } catch { /* said in the chart's place */ }
     if (candles.key !== key) return;
     if (!rows && candles.rows) return; // a failed re-read keeps the candles shown
     candles = { key, state: rows ? "ready" : "off", rows, asOf };
