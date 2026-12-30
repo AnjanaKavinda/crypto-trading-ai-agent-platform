@@ -95,11 +95,12 @@ READINGS = (
     " hours apart. The record goes on and lists it. Every daily step asks for it again"
     " until the record is decided. The two answers never stand in for that of the"
     " checking day.",
-    "2. The first valid row received stands. If one request for a coin fails, nothing"
-    " of that coin counts from that round of questions (part A1). Rows that are held"
-    " are not fetched again one by one; a held row can come back beside a missing one"
-    " that is asked for, and a held payment with the lists of reading 18; a different"
-    " value is listed, never used.",
+    "2. The first valid row received stands. If one request to the exchange for a coin"
+    " fails, nothing of that coin counts from that round of questions (part A1); each"
+    " file of the archive counts for itself. Rows that are held are not fetched again"
+    " one by one; a held row can come back beside a missing one that is asked for, and"
+    " a held payment with the lists of reading 18; a different value is listed, never"
+    " used.",
     "3. The check is on the UTC date of the day plus 30 days. A late run asks the"
     " question of that date with the rows received by the end of that date and with"
     " that date's own answers.",
@@ -156,10 +157,10 @@ READINGS = (
     "19. Part A3's 'from S to T minus 30' includes the warm-up rows that the replay"
     " needs: a missing one needs its answer of the checking day like any other gap. So"
     " a second sentence follows the approved notice of part A4: 'The same holds for a"
-    " gap in the warm-up or a payment between the regular times.' The last date, while"
-    " no stop is shown, has a notice of its own: 'On this UTC date the computer must"
-    " run, if any exchange gap lies between S and the last day before E.', with the"
-    " same second sentence.",
+    " gap in the warm-up or a payment between the regular times.' The last date"
+    " has a notice of its own, unless the stop that is shown is on the last day before"
+    " E: 'On this UTC date the computer must run, if any exchange gap lies between S"
+    " and the last day before E.', with the same second sentence.",
 )
 
 
