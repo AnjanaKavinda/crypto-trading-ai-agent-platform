@@ -3126,6 +3126,35 @@ A `ran_at` older than about 26 hours means that the step did not run. The daily 
 
 They read no clock, no file and no network, and never see a later event.
 
+### The daily check and the commands (`order-flow-paper`)
+
+```powershell
+# The self-check on made-up data alone. Opens no market file; can be repeated.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage self-check
+# 1. Once: is the 0.10% band known at 1,296 of 1,440 minute ends? If not, OF3 does not start.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage band-check --raw <raw copy> --yes <yes.json>
+# 2. The 14 days with counts only. After a technical fault again, with --fault "<what broke>" and the same yes.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage rehearsal --yes <yes.json>
+# 3. Opens no market file. Post the printed sha256 on #516.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage freeze --yes <yes.json>
+# 4. Before S. Post S, E and the printed sha256 on #516 before S.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage start --freeze-sha256 <as posted> --yes <yes.json>
+# 5. Every day, after the raw files are copied; in the rehearsal and in the record.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage day --raw <raw copy> --start-sha256 <as printed>
+# Only if it happens: a lost stretch in an open trade; no repair possible; the owner's stop.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage repair --raw <raw copy> --start-sha256 <as printed>
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage impossible --signal <name> --raw <raw copy> --start-sha256 <as printed> --yes <yes.json>
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage stop --start-sha256 <as printed> --yes <yes.json>
+```
+
+- **Each step but `day` needs the owner's own yes:** a comment on #516, saved whole with `gh api`, that begins with `<!-- owner-answer:order-flow-paper-v1-<stage> -->`. It must name: for `freeze` `order-flow-paper-v1`; for `start` the sha256 of the freeze record and the words "daily public files"; for `impossible` the signal; for `stop` the sha256 of the start record. **If the yes to the start holds the words "repair from public trades", it covers all repairs;** otherwise each needs its own, naming the coin and the first lost number, as the refusal prints them. That the words are the owner's, a person checks.
+- **The freeze refuses** without the band check, the 14 checked days of the rehearsal, the same rule files as in both, and a readings note on points 6, 7 and 10 with the owner's yes. **That note is not pinned yet, so today it always refuses.**
+- **Protected days** (raw days 14 to 23 December 2026 and 4 to 10 January 2027, the pilot's free days) are never opened, also not as the two days before a start. The start moves to the next free day.
+- **`day` asks the network for nothing.** It reads the local copy of the recorder's raw days, each file checked by sha256, and the live program's `exchange/<day>.json` (order rules, payments, 4h candles, BTC's close); it waits if that file is missing. A missing or damaged raw file stops it; if it is lost for good, `--lost <name>` makes its hours a named data fault. It carries its state from day to day, does every archived day that is due, and stops at the first that is not there yet.
+- **A day's folder never changes:** `check/<day>/` holds the facts (`rows.jsonl`), the minute figures, the trades and book states around every signal, entry and end, the state, the accounts, once a month the comparison (`month.json`), and `manifest.json` with the sha256 of each, of the raw files and of the day before. **It must be backed up; it is the record.** A repair has its own folder `check/repair-...`. `check/now.json` is what the desk reads, and is made anew each time.
+- **`repair` is the only step with a download:** the exchange's public trades for exactly the lost numbers (`fapi.binance.com`, no key). They must join on both sides, or it refuses.
+- **How the text is read** stands in `flow_paper_readings.READINGS`, and later in the freeze record.
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.
