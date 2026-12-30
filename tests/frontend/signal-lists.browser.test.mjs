@@ -151,7 +151,7 @@ test("one list fails: it is named, the others stay; it is never read as 'no sign
       assert.match(await page.locator(".ps-list").innerText(), words);
       assert.equal(await count(page), line);
       await page.selectOption('#practice-signals [data-filter="list"]', name === "vt" ? "VT" : name);
-      assert.doesNotMatch(await page.locator(".ps-list").innerText(), /No signal matches|No active practice|No paper trade/);
+      assert.doesNotMatch((await page.locator(".ps-list").innerText()).replace(/^Watching.*$/gm, ""), /No signal|No active practice|No paper trade/);
       if (name === "paper") await shot(page, "failed-paper");
       assert.deepEqual(errors, []);
     } finally { await page.close(); }

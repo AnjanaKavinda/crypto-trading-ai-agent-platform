@@ -587,8 +587,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       box.append(el("b", none.title), ...none.lines.map((line) => el("span", line)), ...(none.button ? [showNotTaken(none.button)] : []));
       parts.push(box);
     } else if (!items.length && !Object.values(missing).includes("being read")) {
-      const failed = Object.keys(missing).length > 0;
-      if (!failed || missing.practice === undefined || chosen.length > 1) {
+      const failed = Object.keys(missing).length;
+      if (failed < chosen.length) { // no list could be read: nothing is said about signals
         parts.push(el("p", failed ? "No signal in the lists that could be read matches these filters."
           : show === "ACTIVE" && chosen.length === 1 && chosen[0] === "practice" && !filtered() ? "No active practice signal right now. Most watched levels never become a signal, because of the cost rule."
             : "No signal matches these filters yet.", "ps-state", { "data-state": "empty" }));
