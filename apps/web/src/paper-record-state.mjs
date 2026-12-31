@@ -295,7 +295,7 @@ function blockedText(desk) {
   return `Saving a mark must wait until the app knows again whether this trade is still open.${reason}`;
 }
 
-function cardOf(row, desk, now, saved) {
+export function cardOf(row, desk, now, saved) {
   const { code, name, frame } = rule(row.member_key);
   const signalAt = ms(row.signal_at);
   const word = dayWord(signalAt, now);

@@ -9,13 +9,15 @@ import {
 } from "./practice-signals.mjs";
 import {
   LISTS, OLDER_PRACTICE, SHOWS, STRATEGY_CHOICES, VT_LABEL, allItems, chosenLists, coinsOf, countLine, failedNotice, fits, noTradeYet, notTakenLine,
-  paperCard, paperDetail, paperNotices, practiceEnd, practiceItem, shownItems, vtCard, vtDetail, vtNotices,
+  paperCard, paperNotices, practiceEnd, practiceItem, shownItems, vtCard, vtNotices, withNotes,
 } from "./signal-lists.mjs";
+import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, practicePrice, readCandles, signalPage } from "./signal-pages.mjs";
+import { NARROW, pageView } from "./signal-page-view.mjs";
 import { LABEL } from "./paper-record-state.mjs";
-import { readRecord } from "./paper-record.mjs";
+import { paperNotes, readRecord } from "./paper-record.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
-import { readFutures } from "./futures-data.mjs";
+import { readFutures, researchAsOf } from "./futures-data.mjs";
 import { LEVELS_FOOTNOTE, LEVELS_WHY, levelSource, signalLevels, sizingWords } from "./signal-levels.mjs";
 import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, RANGE_MAX_HOURS, RANGE_MIN_HOURS, profileLimits, profileRangeText, profileRows } from "./signal-profile.mjs";
 import { conflictNote, groupNote, groupTag, resultsByGroup, signalConflicts, signalGroups } from "./signal-groups.mjs";
@@ -62,7 +64,16 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // The two paper lists (read only). A paper signal is chosen by its key, apart from `selected`: the chart knows practice signals only.
   const extra = { paper: { read: readRecord, body: null, error: null, at: -Infinity }, vt: { read: readVt, body: null, error: null, at: -Infinity } };
   let pick = null;
-  const sources = () => ({ practice: state.body, paper: extra.paper.body, vt: extra.vt.body });
+  let onChart = null; // the paper signal on the Single chart: its key only, looked up again at every drawing
+  let candles = { key: null, state: "off", rows: null, asOf: null }; // of the open paper page
+  // The note is saved with the same code as in the Paper record tab: one place, one note.
+  const notes = paperNotes({ fetcher, render: () => render(),
+    markedNow: (id) => { const desk = extra.paper.body; return [...(desk?.open_trades ?? []), ...(desk?.today?.signals ?? []), ...(desk?.finished_trades?.trades ?? [])].find((row) => row.signal_id === id && row.mark)?.mark ?? null; },
+    readNewly: async () => { await extra.paper.reading; await loadExtra("paper"); return !extra.paper.error; } });
+  const sources = () => ({ practice: state.body, paper: withNotes(extra.paper.body, notes.saved), vt: extra.vt.body, now: now() });
+  // All lists without a filter: what is hidden, and "Other lists", never depend on a filter.
+  const everything = () => allItems({ ...sources(), practice: groupSource() ?? state.body });
+  const complete = () => Boolean(state.body && extra.paper.body && extra.vt.body) && !extra.paper.error && !extra.vt.error;
 
   const el = (tag, text, className, attrs = {}) => {
     const node = document.createElement(tag);
@@ -143,7 +154,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       try { one.body = await one.read(fetcher); one.error = null; } catch (error) { one.error = error; }
       one.at = now();
       one.reading = null;
-      if ([said(one.body), Boolean(one.error)].join() !== before) paint(true);
+      if ([said(one.body), Boolean(one.error)].join() !== before) { paint(true); if (onChart) onChange(); }
     })();
     return one.reading;
   }
@@ -171,6 +182,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       if (state.selected !== id) return;
       state.detail = body.signal;
       state.detailError = null;
+      if (!background && isS4(body.signal)) void loadCandles();
       // A background re-read keeps the mini chart's extra candles (same signal).
       if (!background) state.context = null;
       // More candles around the signal for its mini chart: Binance public
@@ -192,7 +204,10 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const context = await researchContext(readFutures, fetcher, signal);
     if (state.selected !== id || !context) return;
     state.researchContext = context;
-    for (const holder of root.querySelectorAll(".ps-minichart-holder")) drawMini(holder);
+    drawCharts();
+  }
+  function drawCharts() {
+    for (const holder of root.querySelectorAll(".ps-minichart-holder")) { if (holder.signal) drawMini(holder); else holder.draw?.(); }
   }
   async function loadContext(signal, id) {
     const candles = await contextCandles(fetcher, signal, now());
@@ -201,7 +216,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     render();
   }
   let lastRead = null;
-  const refresh = async (background = false) => { lastRead = now(); loadExtras(); await loadList(background); void loadSide(background); if (state.selected) void loadDetail(background); };
+  const refresh = async (background = false) => { lastRead = now(); loadExtras(); void loadCandles(true); await loadList(background); void loadSide(background); if (state.selected) void loadDetail(background); };
 
   // Owner, 2026-12-19: back to the watching list (button, the selected card again, or Esc).
   // The page keeps its scroll position.
@@ -222,8 +237,25 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // "Show on chart": boxes on, then the app moves the chart to the signal.
   function show(signal) {
     if (!showOnChart || !signal) return;
+    onChart = null;
     if (!settings.boxes) { save({ ...settings, boxes: true }); renderMenu(); start(); }
     showOnChart(signal);
+  }
+  // A paper signal on the Single chart; while its trade waits for the note there is nothing to press.
+  function showPaper(key) {
+    const items = everything();
+    const item = items.find((one) => one.key === key);
+    const plan = item && showOnChart ? chartPlan(item, items) : null;
+    if (!plan) return;
+    onChart = key;
+    showOnChart(plan);
+  }
+  function paperButton(item, items, className) {
+    const open = chartAllowed(item, items);
+    const button = el("button", open ? "Show on chart ›" : "Show on chart: after your note", className, { type: "button", "data-show-chart": item.key, "data-focus": `${className}|${item.key}`, ...(open ? { title: `Switch the chart to ${item.coin} PERP ${item.timeframe} (Futures, Single) with this signal in view` } : {}) });
+    button.disabled = !open || !showOnChart;
+    button.addEventListener("click", (event) => { event.stopPropagation(); showPaper(item.key); });
+    return button;
   }
   const showButton = (signal, className) => {
     const button = el("button", "Show on chart ›", className, { type: "button", "data-show-chart": signal.signal_id, title: `Switch the chart to ${signal.coin} PERP ${signal.timeframe} (Futures, Single) with this signal's box in view` });
@@ -235,6 +267,30 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     deselect();
     pick = key;
     render();
+    void loadCandles();
+  }
+  // The candles of the open paper page, from the Futures data the chart uses. A page that may show none reads none.
+  function openItem() {
+    if (pick) return everything().find((one) => one.key === pick) ?? null;
+    return state.detail && isS4(state.detail) ? practiceItem(state.detail) : null;
+  }
+  async function loadCandles(background = false) {
+    const item = openItem();
+    if (!item || signalPage(item, pageContext(everything())).locked) return;
+    const key = `${item.coin}|${item.timeframe}`;
+    if (!background || candles.key !== key) { candles = { key, state: "loading", rows: null, asOf: null }; drawCharts(); }
+    let rows = null;
+    let asOf = null;
+    try { const { body } = await readFutures(fetcher, item.coin, item.timeframe, 1000); rows = readCandles(body); asOf = researchAsOf(body); } catch { /* said in the chart's place */ }
+    if (candles.key !== key) return;
+    if (!rows && candles.rows) return; // a failed re-read keeps the candles shown
+    candles = { key, state: rows ? "ready" : "off", rows, asOf };
+    paint(background);
+  }
+  function pageContext(items) {
+    const item = openItem();
+    const rows = item && candles.key === `${item.coin}|${item.timeframe}` ? candles.rows : null;
+    return { items, complete: complete(), desk: sources().paper, vt: extra.vt.body, settings, now: now(), candles: rows };
   }
   function toRecord() {
     document.getElementById("tab-paper-record")?.click();
@@ -402,27 +458,39 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const TONES = { win: "ps-result-win", loss: "ps-result-loss", warn: "ps-warn", muted: "ps-muted" };
   const part = ({ text, tone }) => el(["win", "loss", "strong"].includes(tone) ? "b" : "span", text, TONES[tone] ?? null);
 
-  // A paper signal: its list, its rule and what may be shown of it. No stars, no decision.
-  function listCard(item) {
-    const chosen = item.key === pick;
-    const view = item.list === "vt" ? vtCard(item, extra.vt.body) : paperCard(item, extra.paper.body);
+  function groupLine(id) {
+    const { groups, conflicts } = grouping();
+    const text = groupTag(id, groups, conflicts);
+    return el("span", `Group / conflict: ${text}`, `ps-card-group${text === "—" ? " ps-muted" : ""}`, { "data-group": text });
+  }
+
+  // A paper signal, and gold (S4): its list, its rule and what may be shown of it. No stars, no decision.
+  function listCard(item, items, whole) {
+    const gold = isGold(item);
+    const chosen = item.key === (gold ? state.selected : pick);
+    const view = gold ? { status: [], needed: false, note: null } : item.list === "vt" ? vtCard(item, extra.vt.body) : paperCard(item, sources().paper);
+    const more = cardExtras(item, items, whole);
     const box = el("button", null, `ps-card${chosen ? " is-selected" : ""}${item.active ? "" : " is-closed"}`, { type: "button", "data-signal-id": item.key, "aria-pressed": String(chosen) });
-    const side = String(item.raw.side);
+    const side = String(item.raw.side).toLowerCase();
     const head = el("span", null, "ps-card-head");
     head.append(el("b", `${item.coin} PERP`), el("span", item.timeframe, "ps-muted"), el("span", side.toUpperCase(), `ps-side ps-side-${side}`));
+    if (gold) head.append(el("span", null, "ps-grow"), el("span", "not scored", "ps-stars-none", { title: item.raw.stars_note ?? "No stars" }));
     const names = STRATEGY_CHOICES.flatMap(([, ...choices]) => choices);
     box.append(head, setupLine(item.list, names.find(([value]) => value === item.strategy)?.[1] ?? item.strategy));
-    if (view.cells.length) {
-      const grid = el("span", null, "ps-card-grid");
-      for (const [name, value, tone] of view.cells) { const cell = el("span", null, "ps-cell"); cell.append(el("span", name, "ps-muted"), el("b", value, tone)); grid.append(cell); }
-      box.append(grid);
-    }
+    const grid = el("span", null, "ps-card-grid");
+    for (const [name, { text, title }, tone] of cardCells(item, items)) { const cell = el("span", null, "ps-cell"); cell.append(el("span", name, "ps-muted"), el("b", text, tone, title && title !== text ? { title } : {})); grid.append(cell); }
+    box.append(grid, el("span", more.cost, "ps-muted ps-card-cost"));
     const foot = el("span", null, "ps-card-foot");
-    foot.append(...view.status.map(part), el("span", null, "ps-grow"), el("span", ago(item.raw.signal_at ?? item.raw.entry_date, now()), "ps-muted"));
+    foot.append(gold ? label(item.raw.label) : el("span", more.label, "ps-label ps-label-paper"), ...(gold ? [endedText(item.raw) ?? el("span", statusText(item.raw.status), "ps-muted")] : view.status.map(part)),
+      el("span", null, "ps-grow"), el("span", ago(gold ? item.raw.created_at : item.raw.signal_at ?? item.raw.entry_date, now()), "ps-muted"));
     box.append(foot);
+    if (more.line) box.append(el("span", more.line, "ps-muted ps-card-line"));
     if (view.needed) box.append(el("span", "Your mark is needed", "ps-warn"));
     if (view.note) box.append(el("span", view.note, "ps-warn"));
-    box.addEventListener("click", () => (item.key === pick ? deselect() : openPaper(item.key)));
+    if (gold && item.raw.decision) box.append(el("span", `My decision: ${choiceText(item.raw.decision.choice)}`, "ps-card-decision"));
+    if (gold) box.append(groupLine(item.key));
+    else box.append(el("span", more.others, `ps-card-group${more.others.endsWith("—") ? " ps-muted" : ""}`, { "data-control": "other-lists" }));
+    box.addEventListener("click", () => (chosen ? deselect() : gold ? open(item.key) : openPaper(item.key)));
     return box;
   }
 
@@ -434,7 +502,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const plan = item.plan ?? {};
     const costs = item.costs ?? {};
     const grid = el("span", null, "ps-card-grid");
-    const cell = (name, value, tone) => { const c = el("span", null, "ps-cell"); c.append(el("span", name, "ps-muted"), el("b", value ?? "—", tone)); return c; };
+    const cell = (name, value, tone) => { const short = practicePrice(item.coin, value); const c = el("span", null, "ps-cell"); c.append(el("span", name, "ps-muted"), el("b", short ?? "—", tone, short === value ? {} : { title: value })); return c; };
     grid.append(
       cell("entry", plan.entry), cell("stop", plan.stop, "ps-stop"), cell("target", plan.target ?? plan.target_text, "ps-target"),
       cell("R:R · cost", `${plan.reward_to_risk ?? "—"} · ${decimal(costs.share_of_risk_percent) ? `${costs.share_of_risk_percent}%` : `${costs.round_trip_percent ?? "—"}% rt`}`),
@@ -445,7 +513,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     { const line = v2Line(item); if (line) box.append(line); }
     { const line = breakEvenLine(item); if (line) box.append(line); }
     if (item.decision) box.append(el("span", `My decision: ${choiceText(item.decision.choice)}`, "ps-card-decision"));
-    { const { groups, conflicts } = grouping(); const tag = groupTag(item.signal_id, groups, conflicts); box.append(el("span", `Group / conflict: ${tag}`, `ps-card-group${tag === "—" ? " ps-muted" : ""}`, { "data-group": tag })); }
+    box.append(groupLine(item.signal_id));
     box.addEventListener("click", () => (item.signal_id === state.selected ? deselect() : open(item.signal_id)));
     return box;
   }
@@ -520,7 +588,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const updatedAt = state.body?.engine?.updated_at;
     const have = sources();
     const coins = coinsOf(have).length;
-    const read = Object.values(have).filter(Boolean).length;
+    const read = Object.keys(LISTS).filter((name) => have[name]).length;
     const meta = el("span", read ? `${read} of 3 lists`.replace("3 of 3", "3") + ` · ${coins} coins` : "", "ps-muted");
     if (updatedAt) meta.append(" · updated ", when(updatedAt), " (Colombo)");
     head.append(el("h3", "Signals", "ps-title"), meta);
@@ -602,9 +670,11 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     }
     if (filtered() && state.allError) parts.push(el("p", `Groups and conflicts could not be checked across all signals (${state.allError.message}); none are marked.`, "ps-warn", { "data-state": "groups-unchecked" }));
     const cards = el("div", null, "ps-cards", { role: "group", "aria-label": "Signals", tabindex: "0", "data-focus": "cards" });
+    const all = everything();
+    const whole = complete();
     for (const item of items) {
-      if (item.list === "practice") cards.append(card(item.raw), ...(showOnChart ? [showButton(item.raw, "ps-show-chart")] : []));
-      else cards.append(listCard(item));
+      if (item.list === "practice" && !isGold(item)) cards.append(card(item.raw), ...(showOnChart ? [showButton(item.raw, "ps-show-chart")] : []));
+      else cards.append(listCard(item, all, whole), paperButton(item, all, "ps-show-chart"));
     }
     if (items.length) parts.push(cards);
     return parts;
@@ -628,10 +698,15 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const all = [...merged.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
     const lines = [["target", plan.target, "ps-mc-target"], ["entry", plan.entry, "ps-mc-entry"], ["stop", plan.stop, "ps-mc-stop"]].filter(([, v]) => decimal(v));
     if (!all.length || !lines.length) { holder.replaceChildren(el("p", "No stored candles to draw for this signal.", "ps-muted")); return; }
-    const W = Math.max(320, Math.round(holder.clientWidth || 600));
-    const H = 230; const pad = 14; const gutter = 130; const right = W - gutter;
+    const narrow = root.clientWidth < NARROW;
+    const W = Math.max(narrow ? 240 : 320, Math.round(holder.clientWidth || 600));
+    const H = 230; const pad = 14; const gutter = narrow ? 104 : 130; const right = W - gutter;
     const slot = 9; // px per candle: the window fills the width when there are enough candles
-    const shown = all.slice(-Math.max(stored.length, Math.floor((right - 10) / slot)));
+    const room = Math.floor((right - 10) / slot);
+    // A phone: fewer candles, up to a few after the signal's own, so that the letters stay readable.
+    const last = all.findLastIndex((c) => storedTimes.has(Date.parse(c.open_time)));
+    const phoneEnd = Math.min(all.length, Math.max(last, 0) + Math.floor(room / 2));
+    const shown = narrow ? all.slice(Math.max(0, phoneEnd - (room - 3)), phoneEnd) : all.slice(-Math.max(stored.length, room));
     const step = Math.min(28, (right - 10) / Math.max(shown.length + 3, 8));
     const values = [...shown.flatMap((c) => [Number(c.high), Number(c.low)]), ...lines.map(([, v]) => Number(v))];
     const hi = Math.max(...values); const lo = Math.min(...values); const span = hi - lo || 1;
@@ -653,12 +728,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     for (const [name, value, cls] of lines) {
       box.append(svg("line", { x1: 10, x2: right, y1: y(value), y2: y(value), class: cls }));
       const text = svg("text", { x: right + 6, y: y(value) + 4, class: `${cls}-label` });
-      text.textContent = `${name} ${value}`;
+      text.textContent = `${name} ${practicePrice(signal.coin, value)}`;
+      if (practicePrice(signal.coin, value) !== value) { const full = svg("title"); full.textContent = value; text.append(full); }
       box.append(text);
     }
     if (signal.level && decimal(signal.level.price)) {
       const text = svg("text", { x: 12, y: y(signal.level.price) - 4, class: "ps-mc-level-label" });
-      text.textContent = `level ${signal.level.price}`;
+      text.textContent = `level ${practicePrice(signal.coin, signal.level.price)}`;
       box.append(svg("line", { x1: 10, x2: right, y1: y(signal.level.price), y2: y(signal.level.price), class: "ps-mc-level" }), text);
     }
     const note = state.context
@@ -677,36 +753,33 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return back;
   }
 
-  // One paper signal: its plan and the way to its note. No stars, no size advice, no decision here.
-  function paperColumn(middle, item) {
-    const view = item.list === "vt" ? vtDetail(item, extra.vt.body) : paperDetail(item, extra.paper.body);
-    const head = el("div", null, "ps-head");
-    head.append(tag(item.list), el("h3", view.heading, "ps-title"));
-    const row = (parts, className) => { const p = el("p", null, className); parts.forEach((one, index) => p.append(...(index ? [" "] : []), part(one))); return p; };
-    const words = el("div", null, "ps-words");
-    words.append(el("h4", "What is happening (plain words)"), el("p", view.happening));
-    middle.append(backButton(), head, el("p", view.label, "ps-muted ps-paper-label"), row(view.line, "ps-paper-line"), words);
-    if (view.plan.length) {
-      const plan = el("div", null, "ps-plan");
-      for (const [name, value, note, className] of view.plan) { const cell = el("div", null, `ps-plan-cell ${className ?? ""}`.trim()); cell.append(el("span", name, "ps-muted"), el("b", value), el("span", note, "ps-muted")); plan.append(cell); }
-      middle.append(plan);
-    }
-    const box = el("div", null, "ps-paper-note", { "data-control": "paper-note" });
-    box.append(row(view.box));
-    if (view.toRecord) {
-      const button = el("button", "Open in the Paper record", null, { type: "button", "data-control": "open-paper-record" });
-      button.addEventListener("click", toRecord);
-      box.append(button);
-    }
-    middle.append(box, el("p", "A paper signal. No stars, no size advice and no Follow or Skip here. No order is ever placed.", "ps-muted"));
-    return middle;
+  // One paper signal, or gold: the full page (signal-pages.mjs says what may be on it).
+  const pages = pageView({ el, svg, narrow: () => root.clientWidth < NARROW });
+  const RETRY = /^Not saved(\. Please try again\.| yet\.)/;
+  function paperColumns(middle, side, item, items, more = []) {
+    const context = pageContext(items);
+    const view = signalPage(item, context);
+    const held = notes.drafts.get(item.raw.signal_id) ?? {};
+    const draft = item.list !== "paper" ? {} : { ...held, message: held.message && RETRY.test(held.message.title) ? { title: "Not saved. Try again.", text: held.message.text } : held.message };
+    const chart = { state: context.candles ? "ready" : candles.state === "ready" ? "off" : candles.state, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room), notes: chartNote(item, candles.asOf) };
+    const actions = { showButton: paperButton(item, items, "ps-show-chart ps-show-chart-detail"), retry: () => { void loadCandles(); }, toRecord,
+      toDecision: () => document.getElementById("of-tab-decision")?.click(), toMark: (key) => openPaper(key),
+      answer: (name, value) => { const mine = notes.draft(item.raw.signal_id); if (mine.busy) return; mine[name] = value; mine.message = null; render(); },
+      save: async () => { await notes.save(item.raw.signal_id); if (onChart) onChange(); },
+      change: (name, value) => { if (!decimal(value) || !(Number(value) > 0) || (name === "risk" && Number(value) > 100)) return false; save({ ...settings, [name]: value }); onChange(); render(); return true; } };
+    const gold = isGold(item);
+    middle.append(backButton(), ...pages.middle(view, chart, tag(item.list), gold ? label(view.label) : el("span", view.label, "ps-label ps-label-paper"), actions), ...more);
+    side.setAttribute("aria-label", "Paper trade, note, checks and size");
+    side.append(...pages.side(view, draft, settings, actions));
+    return [middle, side];
   }
 
   function detailColumns() {
     const middle = el("section", null, "ps-col ps-detail", { "aria-label": "Selected signal" });
     const side = el("section", null, "ps-col ps-side-col", { "aria-label": "Strength, sizing and decision" });
-    const item = pick ? allItems(sources()).find((one) => one.key === pick) : null;
-    if (item) return [paperColumn(middle, item), side];
+    const items = everything();
+    const item = pick ? items.find((one) => one.key === pick) : null;
+    if (item) return paperColumns(middle, side, item, items);
     if (!state.selected) {
       middle.append(el("p", "Select a signal to see its plan. For a practice signal, also the reasons for its stars and a safe size.", "ps-state", { "data-state": "none-selected" }), watchingTable());
       return [middle, side];
@@ -723,22 +796,20 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (ended) closed.append(reasonView(ended), " · signal candle closed ");
     closed.append(when(s.candle_close_time), " (Colombo)");
     middle.append(head, closed, ...groupNotes(s.signal_id));
+    if (isS4(s)) {
+      middle.replaceChildren();
+      return paperColumns(middle, side, practiceItem(s), items, [...groupNotes(s.signal_id), ...(state.detailStaleError ? [el("p", `Not up to date: the last re-read failed (${state.detailStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" })] : [])]);
+    }
     { const line = v2Line(s); if (line) { const note = el("p", null, "ps-v2-note"); note.append(line); middle.append(note); } }
     { const line = breakEvenLine(s); if (line) { const note = el("p", null, "ps-v2-note"); note.append(line); middle.append(note); } }
     if (state.detailStaleError) middle.append(el("p", `Not up to date: the last re-read failed (${state.detailStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
-    if (isS4(s)) {
-      middle.append(el("p", s.stars_note ?? "Not scored.", "ps-muted"),
-        el("p", `Entry ${s.plan?.entry ?? "—"} · stop ${s.plan?.stop ?? "—"} · ${s.plan?.target_text ?? "exit by rule"} · costs ${s.costs?.round_trip_percent ?? "—"}% round trip (funding included).`),
-        el("p", s.decision_note ?? "Use the existing Record my decision for this signal.", "ps-warn"));
-      return [middle, side];
-    }
     middle.append(miniChart(s));
     const words = s.words ?? {};
     const plain = el("div", null, "ps-words");
     plain.append(el("h4", "What is happening (plain words)"), el("p", words.what_is_happening ?? "—"));
     plain.append(el("h4", "The plan"));
     const plan = el("div", null, "ps-plan");
-    const planCell = (name, value, note, cls) => { const c = el("div", null, `ps-plan-cell ${cls}`); c.append(el("span", name), el("b", value ?? "—"), el("span", note ?? "", "ps-muted")); return c; };
+    const planCell = (name, value, note, cls) => { const c = el("div", null, `ps-plan-cell ${cls}`); const short = practicePrice(s.coin, value); c.append(el("span", name), el("b", short ?? "—", null, short === value ? {} : { title: value }), el("span", note ?? "", "ps-muted")); return c; };
     plan.append(planCell("Entry", s.plan?.entry, words.entry, ""), planCell("Stop", s.plan?.stop, words.stop, "ps-plan-stop"), planCell("Target", s.plan?.target, words.target, "ps-plan-target"));
     plain.append(plan, el("p", null, "ps-cancel"));
     plain.lastChild.append(el("b", "The signal is cancelled if "), document.createTextNode(`${words.cancelled_if ?? "—"}.`));
@@ -823,6 +894,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return [middle, side];
   }
 
+  // A wide table scrolls inside its own box, never the page.
+  function sideways(table, name) {
+    const box = el("div", null, "ps-table-scroll", { tabindex: "0", role: "region", "aria-label": `${name}: table, can be scrolled sideways` });
+    box.append(table);
+    return box;
+  }
+
   // #516 signal profile (owner-answer:signal-profile-design): where the signal's entry,
   // stop, target and levels in the way sit against the auto FRVP around it, worked out
   // from the candles on the chart (profileFor). Information only: never changes the signal.
@@ -843,14 +921,14 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       const body = el("tbody");
       for (const row of profileRows(s, sp, levelSource)) {
         const tr = el("tr", null, row.zone ? `ps-profile-${row.zone}` : null);
-        tr.append(el("td", row.role), el("td", row.price, "ps-num"), el("td", row.text));
+        tr.append(el("td", row.role), el("td", practicePrice(s.coin, row.price), "ps-num", { title: row.price }), el("td", row.text));
         body.append(tr);
       }
       table.append(thead, body);
       const legend = el("p", null, "ps-profile-legend");
       const [high, low] = PROFILE_LEGEND.split(" · ");
       legend.append(el("span", `■ ${high}`, "ps-profile-key-high"), document.createTextNode(" · "), el("span", `■ ${low}`, "ps-profile-key-low"));
-      box.append(table, legend);
+      box.append(sideways(table, "Volume around this signal"), legend);
     }
     box.append(el("p", PROFILE_NOTE, "ps-muted", { title: PROFILE_RULES }));
     return box;
@@ -893,11 +971,11 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const body = el("tbody");
     for (const row of view.rows) {
       const tr = el("tr", null, `ps-level-${row.className}`);
-      tr.append(el("td", row.role), el("td", row.source), el("td", row.price, "ps-num"), el("td", row.r, "ps-num"), el("td", row.move, "ps-num"), el("td", row.usdt, "ps-num"));
+      tr.append(el("td", row.role), el("td", row.source), el("td", practicePrice(s.coin, row.price), "ps-num", { title: row.price }), el("td", row.r, "ps-num"), el("td", row.move, "ps-num"), el("td", row.usdt, "ps-num"));
       body.append(tr);
     }
     table.append(thead, body);
-    box.append(table, el("p", LEVELS_FOOTNOTE, "ps-muted"), el("p", LEVELS_WHY, "ps-muted"));
+    box.append(sideways(table, "Levels in this signal"), el("p", LEVELS_FOOTNOTE, "ps-muted"), el("p", LEVELS_WHY, "ps-muted"));
     return box;
   }
 
@@ -1002,7 +1080,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
 
   function render() {
     const keepFocus = focusKeeper();
-    if (pick && !allItems(sources()).some((item) => item.key === pick)) pick = null;
+    if (pick && !everything().some((item) => item.key === pick)) pick = null;
     coverageKey = coverageNow();
     // U2: a redraw keeps the scroll position of the panel's own scrolling boxes.
     const scrolled = new Map();
@@ -1012,7 +1090,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const [middle, side] = detailColumns();
     const grid = el("div", null, "ps-grid");
     // No signal selected: the right column has nothing to show, so the centre (the watching table) takes its width too.
-    if (state.selected) grid.append(listColumn(), middle, side);
+    if (pick || (state.detail && isS4(state.detail) && state.selected)) grid.classList.add("is-paper");
+    if (state.selected || pick) grid.append(listColumn(), middle, side);
     else { middle.classList.add("is-wide"); grid.append(listColumn(), middle); }
     root.replaceChildren(honestLine(), ...paperLines(), grid, recordSection());
     for (const [key, [top, left]] of scrolled) {
@@ -1021,7 +1100,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       if (box && box.className === className) { box.scrollTop = top; box.scrollLeft = left; }
     }
     keepFocus();
-    for (const holder of root.querySelectorAll(".ps-minichart-holder")) drawMini(holder);
+    drawCharts();
     renderMenu();
     renderChip();
   }
@@ -1102,7 +1181,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       // Shown again (a note may have been saved in the Paper record tab meanwhile): that list is read again.
       if (!lastWidth && started && tabChosen() && now() - extra.paper.at > 1000) void loadExtra("paper");
       lastWidth = width;
-      for (const holder of root.querySelectorAll(".ps-minichart-holder")) drawMini(holder);
+      drawCharts();
     });
     resized.observe(root);
   }
@@ -1146,8 +1225,20 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const lastClose = nextClose(now() - AFTER_CLOSE_MS, 15) - 15 * 60_000 + AFTER_CLOSE_MS;
     if (lastRead === null || lastRead < lastClose) void refresh(true);
   });
+  // An entry time that has come hides its signal at once, not only at the next read.
+  const waiting = () => everything().filter((item) => item.kind === "waiting" && !item.due).map((item) => item.key);
+  let waited = [];
+  const entryCame = () => {
+    const still = waiting();
+    const came = waited.some((key) => !still.includes(key));
+    waited = still;
+    if (!came) return;
+    paint(true);
+    if (onChart) onChange();
+  };
   const timer = setInterval(() => {
     tick();
+    entryCame();
     if (started && onScreen() && now() - extra.paper.at >= PAPER_EVERY_MS) void loadExtra("paper");
   }, TICK_MS);
   return {
@@ -1160,6 +1251,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     // #516 chart views: set the existing chart toggles (boxes, levels, signal profile) as the menu does.
     setSettings: (next) => { save({ ...settings, ...next }); renderMenu(); if (settings.boxes) start(); },
     selected: () => state.selected,
+    // #516 full signal pages: the paper signal to draw on the Single chart, asked anew at every drawing. null: none, or not allowed now.
+    chartPlan: () => { const items = onChart ? everything() : []; const item = items.find((one) => one.key === onChart); return item ? chartPlan(item, items) : null; },
+    removeFromChart: () => { onChart = null; onChange(); },
     open: (id) => {
       document.getElementById("of-tab-practice")?.click();
       // A closed signal opened from the chart is listed, not hidden by "Active".

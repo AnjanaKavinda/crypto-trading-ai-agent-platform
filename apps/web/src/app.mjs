@@ -115,6 +115,7 @@ import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
 import { chartSignals, practiceApi, PracticeError } from "./practice-signals.mjs";
 import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLabelsClearOfBox, keyLevelsView, loadKeyLevels, placeCloseLabels, presetText, saveKeyLevels } from "./key-levels.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
+import { drawPaperPlan } from "./signal-page-view.mjs";
 import { drawPracticeBoxes } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
 import { labelScale, loadDisplay, saveDisplay } from "./chart-view-settings.mjs";
@@ -987,6 +988,22 @@ function markerVerdictBanner(choice) {
   };
 }
 
+// #516 full signal pages: which paper signal the Single chart shows, and the way to take it off.
+function showPaperBar(plan) {
+  let bar = $("#paper-chart-bar");
+  if (!plan) { bar?.remove(); return; }
+  if (!bar) {
+    bar = element("p", null, "paper-chart-bar");
+    bar.id = "paper-chart-bar";
+    bar.setAttribute("role", "status");
+    $("#chart-signal-banner")?.after(bar);
+  }
+  const off = element("button", "Remove from chart ×");
+  off.type = "button";
+  off.addEventListener("click", () => practice?.removeFromChart());
+  bar.replaceChildren(element("b", plan.title), element("span", "Its own candle is outlined. The lines are only shown: nothing can be dragged or ordered."), off);
+}
+
 function renderMarkerControls(snapshot, preferences, timeframe, { onSignals, onStrategy, onTimeframe }) {
   const controls = $("#markers-controls");
   const banner = $("#markers-banner");
@@ -1699,6 +1716,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const practiceShown = main && futures && practice?.settings().boxes && document.querySelector("#charts-workspace")?.dataset.layout !== "panels"
     ? chartSignals(practice.body(), { market: "usdm", symbol: snapshot.symbol, timeframe: snapshot.timeframe }, practice.settings()) : [];
   if (main) ctx.practiceDrawn = practiceShown.length > 0;
+  // #516 full signal pages: one paper signal, on its own coin and timeframe, only while it may be shown.
+  const paperShown = main && futures && document.querySelector("#charts-workspace")?.dataset.layout !== "panels" ? practice?.chartPlan?.() ?? null : null;
+  const paperPlan = paperShown?.coin === snapshot.symbol && paperShown.timeframe === snapshot.timeframe ? paperShown : null;
+  if (main) { ctx.paperDrawn = Boolean(paperPlan); showPaperBar(paperPlan); }
   // #516 chart views: a toggle changed by hand switches the view to Custom.
   if (main) noteChartView(toolbarPreferences);
   // #516 signal profile: the signal card works it out from the main chart's validated candles (no request).
@@ -2011,6 +2032,12 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           const skipped = keyLabelsClearOfBox(areas, keyLabels, svg.querySelectorAll("text.signal-level-label"));
           svg.querySelector(".smc-overlay")?.setAttribute("data-key-labels-skipped", String(skipped));
         }
+      }
+      if (paperPlan) {
+        const openIndex = new Map(allCandles.map(({ source }, index) => [Date.parse(source.open_time), index]));
+        const own = allCandles[openIndex.get(paperPlan.own)]?.values;
+        drawPaperPlan(svg, paperPlan, { svgNode, ownRange: own ? [own.high.numeric, own.low.numeric] : null, clipUrl, priceY: g.priceY, spacing: g.spacing, right: width - rightStrip - axisTagGap,
+          xOfTime: (time) => { const index = openIndex.get(Math.floor(time / timeframeMs) * timeframeMs); return index === undefined ? null : xOfIndex(index); } });
       }
       if (events) {
         const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };
@@ -3830,7 +3857,7 @@ export async function mountCharts({ desk }) {
   practice = mountPracticeSignals({ document, liveOn: () => live.enabled(),
     chart: () => (futuresView() ? { market: "usdm", symbol: futuresSymbol(), timeframe: chartTimeframe() } : { market: "spot", symbol: snapshot?.symbol ?? "", timeframe: chartTimeframe() }),
     // A full render (not only the overlay): the chart background follows whether boxes are drawn. Nothing to do while they are off.
-    onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn) redrawChart(); noteChartView(preferences); },
+    onChange: () => { if (practice?.settings().boxes || MAIN_CHART.practiceDrawn || MAIN_CHART.paperDrawn || practice?.chartPlan()) redrawChart(); noteChartView(preferences); },
     showOnChart: (signal) => showSignalOnChart(signal),
     // #516 signal profile for the card: only when the main chart shows the signal's own Futures coin and timeframe.
     profileFor: (signal) => {

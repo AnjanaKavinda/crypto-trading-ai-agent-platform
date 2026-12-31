@@ -94,7 +94,7 @@ test("the five buttons for each list: the right signals, each list's own number,
     await press(page, "ALL");
     assert.equal(await count(page), "Shown: 8 practice · 14 paper record · 2 VT-EMA");
     const tags = await page.$$eval("#practice-signals .ps-card", (nodes) => nodes.map((node) => [node.dataset.signalId, node.querySelector(".ps-list-tag").textContent, node.querySelectorAll(".ps-stars").length]));
-    for (const [key, tag, stars] of tags) assert.deepEqual([tag, stars], key.startsWith("paper:") ? ["Paper record", 0] : key.startsWith("vt:") ? ["VT-EMA paper record", 0] : ["Practice", 1], key);
+    for (const [key, tag, stars] of tags) assert.deepEqual([tag, stars], key.startsWith("paper:") ? ["Paper record", 0] : key.startsWith("vt:") ? ["VT-EMA paper record", 0] : ["Practice", [P(7), P(8)].includes(key) ? 0 : 1], key);
     for (const [list, buttons] of Object.entries(TABLE)) {
       await page.selectOption('#practice-signals [data-filter="list"]', list);
       for (const [show, expected] of Object.entries(buttons)) { await press(page, show); assert.deepEqual(await shown(page), expected, `${list} ${show}`); }
@@ -132,7 +132,7 @@ test("a hidden trade that is up and one that is down: the whole panel is the sam
         assert.equal(views[show].includes(K.btc), ["ACTIVE", "ALL"].includes(show), show);
       }
       await page.locator(`.ps-card[data-signal-id="${K.btc}"]`).click();
-      await page.locator("[data-control=paper-note]").waitFor();
+      await page.locator("[data-part=answer]").waitFor();
       views.detail = await html();
       assert.deepEqual(errors, []);
       return views;
@@ -140,7 +140,7 @@ test("a hidden trade that is up and one that is down: the whole panel is the sam
   }));
   for (const view of Object.keys(seen[0])) assert.equal(seen[0][view] === seen[1][view], true, view);
   for (const view of Object.values(seen[0])) assert.doesNotMatch(view, /45,?390|47,?111|0\.87|4\.32/);
-  assert.match(seen[0].detail, /are hidden until you save your note in the Paper record/);
+  assert.match(seen[0].detail, /Result and last price are hidden until you save your note\./);
 });
 
 test("one list fails: it is named, the others stay; it is never read as 'no signals'", async () => {
@@ -168,8 +168,8 @@ test("signals not taken: a signal in both lists once, 'Show them', null and an e
     assert.deepEqual(await shown(page), TABLE.paper.CLOSED);
     assert.equal(await page.inputValue('#practice-signals [data-filter="list"]'), "paper");
     await page.locator(`.ps-card[data-signal-id="${K.busy}"]`).click();
-    assert.match(await page.locator("[data-control=paper-note]").innerText(), /There is no paper trade, so there is no result\./);
-    assert.equal(await page.locator(".ps-detail .ps-plan").count(), 0);
+    assert.match(await page.locator("[data-part=answer]").innerText(), /No note is asked\./);
+    assert.match(await page.locator("[data-part=trade]").innerText(), /No result is worked out for it, here or in the Paper record\./);
   } finally { await both.page.close(); }
   const first = await openPanel({ paper: noTradeBody([NIGHT]), filter: { show: "ACTIVE", list: "paper" } });
   try {
@@ -189,13 +189,12 @@ test("signals not taken: a signal in both lists once, 'Show them', null and an e
   } finally { await first.page.close(); }
 });
 
-test("a paper signal opens with its plan, without stars, size advice or a decision; the note is given in the Paper record tab, and is seen here on return", async () => {
+test("a paper signal opens with its plan, without stars or a decision; a note given in the Paper record tab is seen here on return", async () => {
   const { page, api, errors, requests } = await openPanel();
   try {
     await page.locator(`.ps-card[data-signal-id="${K.btc}"]`).click();
     assert.match(await page.locator(".ps-detail").innerText(), /BTCUSDT PERP · 1h · R2 Back to the average[\s\S]*LONG · entered · signal candle closed 11 Jan, 16:30 \(Colombo\)/);
-    assert.equal(await page.locator(".ps-detail :is(.ps-stars, .ps-sizing, .ps-decision, input, [data-choice])").count(), 0);
-    assert.equal(await page.locator(".ps-side-col").count(), 0);
+    assert.equal(await page.locator(":is(.ps-detail, .ps-side-col) :is(.ps-stars, .ps-decision, [data-choice])").count(), 0);
     await shot(page, "detail-hidden");
     await page.keyboard.press("Escape");
     await page.locator(".ps-watching-table").waitFor();
@@ -208,7 +207,8 @@ test("a paper signal opens with its plan, without stars, size advice or a decisi
     await page.clock.runFor(2_000);
     await page.locator("#tab-charts").click();
     await page.waitForFunction((key) => /−0\.87 USDT/.test(document.querySelector(`.ps-card[data-signal-id="${key}"]`)?.innerText), K.btc);
-    assert.match(await page.locator("[data-control=paper-note]").innerText(), /Your note is saved\. Seen in time: yes\. Would take: yes\. Result so far, up to 05:30: −0\.87 USDT\. Last price 45,390\.5\./);
+    assert.match(await page.locator("[data-part=answer]").innerText(), /Saved\. Seen in time: yes\. Would take: yes\./);
+    assert.match(await page.locator("[data-part=trade]").innerText(), /Result so far, up to 05:30\s+−0\.87 USDT\s+Price then\s+45,390\.5/);
     assert.ok(requests.every((one) => one.startsWith("GET ")), "nothing is written");
     // A practice signal takes the place of the paper one.
     await page.locator(`.ps-card[data-signal-id="${P(2)}"]`).click();

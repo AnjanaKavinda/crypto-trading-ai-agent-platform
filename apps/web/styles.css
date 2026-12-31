@@ -1741,3 +1741,45 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 .ps-paper-note p { margin: 0; }
 @media (max-width: 900px) { .ps-list .ps-cards { max-height: 560px; } }
 @container (max-width: 700px) { .ps-paper-line ~ .ps-plan { grid-template-columns: minmax(0, 1fr); } }
+
+/* #516 full signal pages: the page of a paper signal (VT-EMA, T1, R2, T3, not taken, gold). Add-only. */
+.ps-grid.is-paper { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) 340px; }
+@container (max-width: 1150px) { .ps-grid.is-paper { grid-template-columns: minmax(0, 1fr) 340px; } .is-paper .ps-list { grid-column: 1 / -1; } .is-paper .ps-side-col { grid-column: auto; display: flex; } }
+@container (max-width: 900px) { .ps-grid.is-paper { grid-template-columns: minmax(0, 1fr); } }
+@container (max-width: 700px) { .ps-plan { grid-template-columns: minmax(0, 1fr); } .ps-card { min-width: 0; } }
+.ps-label-paper { color: #94a3b8; border-color: #475569; white-space: normal; }
+.ps-card-cost, .ps-card-line { font-size: 11px; }
+.ps-turns { color: #f59e0b; }
+.ps-show-chart:disabled { opacity: .7; cursor: default; }
+.ps-page-amber { margin: 0; padding: .5rem .7rem; border: 1px solid #b45309; border-radius: .45rem; background: rgba(120, 53, 15, .25); color: #fbbf24; }
+.ps-page-box .ps-sizing-rows dd { font-size: 12px; }
+.ps-paper-line { margin: 0; }
+.ps-minichart-holder .ps-page-chart { height: auto; }
+.ps-chart-place { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .4rem; min-height: 180px; padding: .8rem; border: 1px dashed var(--border-strong); border-radius: .45rem; background: var(--inset); color: var(--muted); text-align: center; }
+.ps-chart-place.ps-warn { color: #f59e0b; }
+.ps-mc-turns { stroke: #f59e0b; stroke-width: 1.2; } .ps-mc-turns-label { fill: #fbbf24; }
+.ps-mc-fast { stroke: #60a5fa; stroke-width: 1; } .ps-mc-fast-label { fill: #93c5fd; }
+.ps-mc-slow { stroke: #a78bfa; stroke-width: 1; } .ps-mc-slow-label { fill: #c4b5fd; }
+.ps-minichart .is-dashed, .paper-plan .is-dashed { stroke-dasharray: 6 4; }
+.ps-mc-curve { fill: none; }
+.ps-mc-hidden { fill: none; stroke: #f59e0b; stroke-dasharray: 4 4; } .ps-mc-hidden-label { fill: #fbbf24; }
+.ps-mc-mark { fill: #e2e8f0; stroke: #070b12; stroke-width: 1; } .ps-mc-mark-label { fill: #e2e8f0; }
+.ps-check { display: grid; grid-template-columns: 92px 16px minmax(0, 1fr); gap: .45rem; padding: .3rem 0; border-bottom: 1px solid #111a28; }
+.ps-check-yes { color: #22c55e; } .ps-check-no { color: #f59e0b; } .ps-check-unknown { color: var(--muted); }
+.ps-question { margin: .4rem 0 0; }
+.ps-choice.is-on { border-color: var(--accent); background: var(--accent); color: #fff; }
+.ps-level-turns td:first-child { color: #fbbf24; }
+.ps-level-missing td { white-space: normal; }
+.paper-chart-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .7rem; margin: 0; padding: .3rem .6rem; border: 1px solid var(--border); border-radius: .4rem; font-size: .78rem; color: var(--muted); }
+.paper-chart-bar b { color: var(--text); }
+.paper-chart-bar button { min-height: 0; margin-left: auto; padding: .1rem .5rem; font-size: .74rem; }
+.paper-plan-label { font: 10.5px "JetBrains Mono", ui-monospace, monospace; paint-order: stroke; stroke: #070b12; stroke-width: 3px; stroke-linejoin: round; }
+.paper-plan-own { fill: none; stroke: #facc15; stroke-width: 1; }
+/* Part 4 (small width): the two number fields and long figures stay inside their box. */
+.ps-sizing-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.ps-sizing-form input { width: 100%; min-width: 0; box-sizing: border-box; }
+.ps-page-box .ps-sizing-rows { grid-template-columns: minmax(0, 1fr) minmax(0, max-content); }
+.ps-page-box :is(dd, dt, p, td) { overflow-wrap: anywhere; }
+.ps-page-box .ps-table { overflow-wrap: normal; }
+.ps-page-box .ps-table td { overflow-wrap: normal; }
+.ps-page-box > button { margin-top: .45rem; }
