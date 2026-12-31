@@ -233,13 +233,14 @@ test("costs in USDT and gold's result so far (SYNTHETIC): the figure sent, 'not 
   assert.deepEqual(cost(rows(K.sol, sent)), [["Entry cost, counted already", "−0.14 USDT", undefined]]);
   assert.deepEqual(cost(rows(K.ada, { ...sent, in: "0.10" })), [["Entry cost, counted already", "−0.15 USDT", undefined]]);
   assert.deepEqual(cost(rows(K.eth, sent)), [["Costs, at 1.5 times", "−0.29 USDT", undefined]]);
+  assert.deepEqual(cost(rows(K.zero, sent)), [["Costs, at 1.5 times", "−0.29 USDT", undefined]], "finished without a note: its result stands there too");
   for (const missing of [undefined, null, {}, { in: null, counted_round_trip: null }]) {
     assert.deepEqual([cost(rows(K.sol, missing)), cost(rows(K.eth, missing))], [[["Entry cost, counted already", "not sent yet", undefined]], [["Costs, at 1.5 times", "not sent yet", undefined]]]);
   }
   const others = (list) => list.filter(([name]) => !/^(Entry cost|Costs, at)/.test(name));
-  for (const key of [K.sol, K.ada, K.eth]) assert.deepEqual(others(rows(key, sent)), others(rows(key, undefined)), key);
-  // No cost in USDT where no note is, nor before the entry, just after it, just ended or not taken.
-  for (const key of [K.btc, K.xrp, K.entered, K.ended, K.busy, LOCKED, K.zero]) {
+  for (const key of [K.sol, K.ada, K.eth, K.zero]) assert.deepEqual(others(rows(key, sent)), others(rows(key, undefined)), key);
+  // No cost in USDT for an open trade without its note, nor before the entry, just after it, just ended or not taken.
+  for (const key of [K.btc, K.xrp, K.entered, K.ended, K.busy, LOCKED]) {
     const one = world({ paper: paperPages((b) => { for (const row of [...b.open_trades, ...b.finished_trades.trades, ...b.today.signals, ...b.signals_not_taken]) if (row.page) row.page.costs_usdt = sent; }) }).page(key);
     assert.deepEqual(cost(one.view.trade.rows.map(({ name }) => [name])), [], key);
     assert.doesNotMatch(said([one.view, one.card, one.chart, one.plan, one.status]), /0\.0933|0\.0911|0\.1844|0\.2932|−0\.14 USDT|−0\.29 USDT/, key);
