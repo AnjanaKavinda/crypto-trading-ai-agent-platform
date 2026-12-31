@@ -289,7 +289,8 @@ def result_line(end: Mapping[str, Any]) -> str:
 
 
 HIDDEN_RESULT = (
-    "The result comes after your note on the other open paper trade in this coin"
+    "No result in this message: another open paper trade in this coin may still wait "
+    "for your note. No later message brings it, the desk shows it"
 )
 
 

@@ -43,6 +43,7 @@ from trading_platform_api.research.event_calendar import calendars_in_use
 # The last additions, for one state of the files and one day covered.
 _CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _HEADERS = {"Cache-Control": "no-store"}
+PHONE_LIMIT_SECONDS = 2.0
 _LONGEST = 1024  # bytes of a note's request
 
 
@@ -76,7 +77,8 @@ async def phone_since(state: Any) -> dict[str, Any]:
     if store is None:
         return dict(notes.NEVER_ON)
     try:
-        at = await first_switch_on(store)
+        # The page needs no database for anything else, so it does not wait for one.
+        at = await asyncio.wait_for(first_switch_on(store), PHONE_LIMIT_SECONDS)
     except Exception:  # noqa: BLE001 - said in the answer; the page is still served
         return {"status": "NOT_KNOWN", "since": None}
     if at is None:

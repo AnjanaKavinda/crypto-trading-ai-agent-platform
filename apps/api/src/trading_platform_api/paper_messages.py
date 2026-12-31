@@ -67,6 +67,7 @@ SOON = timedelta(minutes=15)  # after a close; later the first look is late
 GRACE = timedelta(hours=1)
 LOOK_BACK = timedelta(days=8)  # for corrections
 ENDED_BACK = timedelta(days=30)
+KNOWN_SOON = timedelta(minutes=45)  # after the entry; later its message is late
 TOGETHER = 3  # this many late signals that were not taken come as one message
 HELD = "HELD_FOR_EVENING"
 _TIME = r"([01][0-9]|2[0-3]):([0-5][0-9])"
@@ -226,7 +227,8 @@ class PaperMessages:
         self.seen: Any = None  # the check whose signals have all been told
         self.looked: dict[str, datetime] = {}  # by list, the last close looked at
         self.record_key: Any = None
-        self.record_at = datetime.min.replace(tzinfo=UTC)
+        self.record_at = self.gold_at = datetime.min.replace(tzinfo=UTC)
+        self.record_seen: tuple[Any, datetime] | None = None  # new files, since when
         self.evening_done: str | None = None
 
     # -- the loop -----------------------------------------------------------------------
@@ -248,6 +250,7 @@ class PaperMessages:
             parts.append(("vt-ema-record", self._vt_record))
         if GOLD_LIST in self.chosen.lists:
             parts.append((GOLD_LIST, self._gold))
+            parts.append(("gold-record", self._gold_record))
         if self.chosen.evening is not None:
             parts.append(("evening", self._evening))
         for name, part in parts:
@@ -311,6 +314,18 @@ class PaperMessages:
             if one is not None and one.last is not None
         ]
         return max(found, key=lambda one: rec._parse(one["candles_to"]), default=None)
+
+    def _last_to(self, moment: datetime, wait_until: datetime) -> Any:
+        """The last check if it reaches ``moment``, the newest price of a message. Else
+        an open trade can be missing in it: first wait for it, then None (not known)."""
+        last = self._last()
+        if last is not None and texts.parse(last["candles_to"]) >= moment:
+            return last
+        if self.clock() < wait_until:
+            raise looks.NotChecked(
+                "It waits for the paper record's check, to hide what waits for a note."
+            )
+        return None
 
     async def _hidden(self, last: Mapping[str, Any] | None) -> _Hidden:
         place = notes.folder()
@@ -394,93 +409,113 @@ class PaperMessages:
         done = await self.dispatch.times(
             [_key(name, stage) for name in names for stage in stages]
         )
-        late_ones: list[tuple[str, str]] = []
+        for name in [name for name in self.problems if name.startswith("signal ")]:
+            del self.problems[name]
+        late_ones: list[tuple[str, str, str]] = []
         for one in sorted(signals, key=lambda one: one["signal_at"]):
             name = one["signal_id"]
             stage = {"WAITING_FOR_ENTRY": "NEW"}.get(one["state"], one["state"])
-            if _key(name, stage) in done:
-                continue
-            first = done.get(_key(name, "NEW"))
-            more: dict[str, Any] = {
-                "found": found,
-                "hide": hidden.after(name),
-                "others": others(one["coin"], name),
-            }
-            if stage == "NEW":
-                await self._new(one, pages[name], more, count, hidden.noted(name))
-                continue
-            trouble = _first_trouble(one, first, found)
-            if stage == "ENTERED":
-                text = texts.entered_text(
-                    one,
-                    pages[name],
-                    first=trouble,
-                    count=count,
-                    note=hidden.noted(name),
-                    **more,
-                )
-                await self._send(_key(name, stage), text, found)
+            key, first = _key(name, stage), done.get(_key(name, "NEW"))
+            if key in done:
                 continue
             how = "each" if first is not None else self.chosen.not_taken
-            key = _key(name, stage)
-            if how == "off":
+            if stage == "NOT_TAKEN" and how == "off":
                 continue
-            if how == "evening":
-                await self._hold(key, texts.not_taken_line(one), found)
+            if stage == "NEW" and not self._still_new(one):
+                continue
+            trouble = _first_trouble(one, first, found)
+
+            def words(
+                one: Mapping[str, Any] = one,
+                name: str = name,
+                stage: str = stage,
+                told: bool = first is not None,
+                trouble: str | None = trouble,
+            ) -> list[str]:
+                more: dict[str, Any] = {
+                    "found": found,
+                    "hide": hidden.after(name),
+                    "others": others(one["coin"], name),
+                }
+                page = pages[name]
+                if stage == "NOT_TAKEN":
+                    more |= {"first": trouble, "told": told}
+                    return [
+                        texts.not_taken_text(one, page, **more),
+                        texts.not_taken_line(one),
+                    ]
+                more |= {"count": count, "note": hidden.noted(name)}
+                if stage == "ENTERED":
+                    return [texts.entered_text(one, page, first=trouble, **more)]
+                return [
+                    texts.new_text(one, page, late=late, **more)
+                    for late in (False, True)
+                ]
+
+            said = self._words(name, words)
+            if said is None:
+                continue
+            if stage == "NEW":
+                late = (texts.parse(one["entry_at"]), said[1])
+                await self._send(key, said[0], found, late=late)
+            elif stage == "ENTERED":
+                await self._send(key, said[0], found)
+            elif how == "evening":
+                await self._hold(key, said[1], found)
             elif first is None and trouble is not None:
-                late_ones.append((key, texts.not_taken_line(one)))
-                if len(late_ones) == 1:
-                    single = texts.not_taken_text(
-                        one, pages[name], first=trouble, told=False, **more
-                    )
+                late_ones.append((key, said[0], said[1]))
             else:
-                text = texts.not_taken_text(
-                    one, pages[name], first=trouble, told=first is not None, **more
-                )
+                await self._send(key, said[0], found)
+        if len(late_ones) < TOGETHER:
+            for key, text, _ in late_ones:
                 await self._send(key, text, found)
-        if len(late_ones) == 1:
-            await self._send(late_ones[0][0], single, found)
-        elif late_ones:
-            keys = [key for key, _ in late_ones]
+        else:
+            keys = [key for key, _, _ in late_ones]
             digest = hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest()
-            text = texts.not_taken_together([line for _, line in late_ones], found)
+            text = texts.not_taken_together([line for _, _, line in late_ones], found)
             await self._send(f"{PAPER}-late:{digest}", text, found, covers=keys)
         for one, end in sorted(over, key=lambda pair: pair[1]["exit_at"]):
             name = one["signal_id"]
             if _key(name, "ENDED") in done:
                 continue
             first = done.get(_key(name, "ENTERED"))
-            text = texts.ended_text(
-                one,
-                end,
-                found=found,
-                first=None
-                if first and _accepted(first)
-                else "No message on its entry reached Telegram before",
-                hide=hidden.open_in(one["coin"]),
-                count=count,
-            )
-            await self._send(_key(name, "ENDED"), text, found)
 
-    async def _new(
-        self,
-        one: Mapping[str, Any],
-        page: Mapping[str, Any],
-        more: Mapping[str, Any],
-        count: int,
-        note: bool,
-    ) -> None:
-        entry = texts.parse(one["entry_at"])
-        if self.clock() >= entry:
-            return  # not new any more: the next check says what became of it
-        if one["about"] is None and self.chosen.not_taken != "each":
-            return
-        text, late = (
-            texts.new_text(one, page, count=count, note=note, late=late, **more)
-            for late in (False, True)
-        )
-        key = _key(one["signal_id"], "NEW")
-        await self._send(key, text, more["found"], late=(entry, late))
+            def closing(
+                one: Mapping[str, Any] = one,
+                end: Mapping[str, Any] = end,
+                told: bool = bool(first and _accepted(first)),
+            ) -> list[str]:
+                none = "No message on its entry reached Telegram before"
+                return [
+                    texts.ended_text(
+                        one,
+                        end,
+                        found=found,
+                        first=None if told else none,
+                        hide=hidden.open_in(one["coin"]),
+                        count=count,
+                    )
+                ]
+
+            said = self._words(name, closing)
+            if said is not None:
+                await self._send(_key(name, "ENDED"), said[0], found)
+
+    def _words(self, name: str, make: Callable[[], list[str]]) -> list[str] | None:
+        """A signal whose message cannot be made costs only its own message; the next
+        check tries it again."""
+        try:
+            return make()
+        except Exception as exc:  # noqa: BLE001 - said in the status
+            self.problems[f"signal {name}"] = type(exc).__name__
+            LOGGER.exception("paper_messages_signal_failed %s", name)
+            return None
+
+    def _still_new(self, one: Mapping[str, Any]) -> bool:
+        """After the planned entry the next check says what became of it."""
+        if self.clock() >= texts.parse(one["entry_at"]):
+            return False
+        return one["about"] is not None or self.chosen.not_taken == "each"
 
     async def _hold(self, key: str, line: str, found: datetime) -> None:
         """Written down for the evening message, not sent."""
@@ -535,14 +570,7 @@ class PaperMessages:
             return
         root, refreshed = self._files()
         found = await asyncio.to_thread(looks.vt_looks, root, refreshed, now, since)
-        last = self._last()
-        if last is None or texts.parse(last["candles_to"]) < close:
-            if found and now < close + GRACE:
-                raise looks.NotChecked(
-                    "It waits for the paper record's check, to hide what waits for a "
-                    "note."
-                )
-            last = None  # not known, so nothing is shown
+        last = self._last_to(close, close + GRACE) if found else None
         hidden, others = await self._hidden(last), await self._others(last)
         for one in found:
             name = f"{VT}:{one.coin}:{one.side}:{_iso(one.close)}"
@@ -582,7 +610,11 @@ class PaperMessages:
         if covered is None:
             self.record_key = key
             return
-        through, hidden = texts.parse(covered), await self._hidden(self._last())
+        through = texts.parse(covered)
+        if self.record_seen is None or self.record_seen[0] != key:
+            self.record_seen = (key, now)
+        last = self._last_to(through, self.record_seen[1] + GRACE)
+        hidden = await self._hidden(last)
         kept: set[str] = set()
         for coin in answer["coins"]:
             symbol = coin["symbol"]
@@ -647,18 +679,33 @@ class PaperMessages:
                 if not await self.dispatch.known([key]):
                     until = (one.close + SOON, late)
                     await self._send(key, text, seen_at, late=until)
+        self.looked[GOLD_LIST] = close
+
+    async def _gold_record(self) -> None:
+        """What the daily check stored for a close that a first look has told."""
+        now = self.clock()
+        if now < self.gold_at:
+            return
+        told_now = await self.dispatch.since(now - LOOK_BACK)
+        names = [
+            key.removesuffix(":NEW")
+            for key in told_now
+            if key.startswith(GOLD) and key.endswith(":NEW")
+        ]
+        stored = (
+            await self.notifier.signals.recent_matching(1000, GOLD_FIELDS)
+            if names
+            else []
+        )
         by_close = {_iso(one.candle_close_time): one.side for one in stored}
-        for told in await self.dispatch.since(now - LOOK_BACK):
-            name = told.removesuffix(":NEW")
-            if not told.startswith(GOLD) or name == told:
-                continue
+        for name in names:
             _, coin, side, at = name.split(":", 3)
             if by_close.get(at, side) != side:
                 text = texts.look_correction_text(
                     f"{side} {coin}, S4 gold", texts.parse(at)
                 )
                 await self._once(f"{name}:CORRECTION", text, now)
-        self.looked[GOLD_LIST] = close
+        self.gold_at = now + RECORD_EVERY
 
     # -- the evening ---------------------------------------------------------------------------
 
@@ -752,6 +799,8 @@ def _first_trouble(
             f"LATE: the first message reached Telegram only at {texts.clock(accepted)}, "
             "after the planned entry"
         )
+    if found - entry > KNOWN_SOON:
+        return f"LATE: found {texts.at(found)}, {texts.lasted(found - entry)} after the planned entry"
     return None
 
 

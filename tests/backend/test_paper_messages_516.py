@@ -27,6 +27,7 @@ from test_lineage_postgresql import database_url as database_url
 from test_signal_scheduler import Clock
 from test_telegram_notifications_690 import CONFIG, FakeTransport, signal
 from trading_platform_api import hand_paper_marks as notes
+from trading_platform_api import hand_paper_record_desk_api as desk_api
 from trading_platform_api import paper_looks as looks
 from trading_platform_api import paper_messages as papers
 from trading_platform_api import paper_texts as texts
@@ -580,8 +581,9 @@ def daily(phone: Phone, **files: Any) -> None:
     phone.service.root = phone.service.refreshed = Path("/not/used")
 
 
+@pytest.mark.parametrize("stale", [False, True])
 def test_vt_ema_first_look_hides_and_the_record_confirms_or_corrects(
-    place: Path, monkeypatch: pytest.MonkeyPatch
+    place: Path, monkeypatch: pytest.MonkeyPatch, stale: bool
 ) -> None:
     phone = Phone({papers.LISTS_ENV: "vt-ema"})
     daily(phone)
@@ -591,8 +593,9 @@ def test_vt_ema_first_look_hides_and_the_record_confirms_or_corrects(
     ]
     monkeypatch.setattr(looks, "vt_looks", lambda *_: found)
     monkeypatch.setattr(papers.vt_api, "_root", lambda: Path("/not/used"))
-    keys = iter(range(99))
-    monkeypatch.setattr(papers.vt_api, "_files_key", lambda _: next(keys))
+    monkeypatch.setattr(
+        papers.vt_api, "_files_key", lambda _: answer["computed_through"]
+    )
     answer: dict[str, Any] = {"computed_through": None, "coins": [], "status": "X"}
     monkeypatch.setattr(papers.vt_api, "record_answer", lambda _: answer)
     btc = row("ENTERED", MIDNIGHT - timedelta(days=1), coin="BTCUSDT")
@@ -625,6 +628,16 @@ def test_vt_ema_first_look_hides_and_the_record_confirms_or_corrects(
     }
     later_on = MIDNIGHT + timedelta(days=1, hours=2)
     monkeypatch.setattr(looks, "vt_looks", lambda *_: [])
+    if stale:  # the paper check has not worked since yesterday
+        phone.clock.now = later_on
+        asyncio.run(phone.service.step())
+        assert "waits for the paper record" in phone.service.problems["vt-ema-record"]
+        phone.clock.now = later_on + timedelta(hours=2)
+        sent = len(phone.transport.sent)
+        asyncio.run(phone.service.step())
+        said = phone.transport.sent[sent:]
+        assert texts.NOT_KNOWN in said[0] and "99.6" not in said[0]
+        return
     said = phone.at(later_on, check(to=later_on))
     assert ["ENTERED: BUY ETHUSDT" in one for one in said] == [True, False]
     assert "Entry 99.6" in said[0] and "CORRECTION: SELL BTCUSDT" in said[1]
@@ -659,8 +672,7 @@ def test_gold_is_told_once_first_look_or_daily_check(
     assert len(phone.transport.sent) == 1  # never twice, and never lost
     assert ("First look" in phone.transport.sent[0]) is not failed
     stored[0] = signal("NO_TRADE", symbol="XAUUSDT", candle_close_time=MIDNIGHT)
-    phone.clock.now = MIDNIGHT + timedelta(days=1, minutes=2)
-    monkeypatch.setattr(looks, "gold_looks", lambda *_: [])
+    phone.clock.now = MIDNIGHT + timedelta(hours=2, minutes=30)  # the same morning
     asyncio.run(phone.service.step())
     assert "CORRECTION: BUY XAUUSDT" in phone.transport.sent[-1]
 
@@ -846,3 +858,40 @@ def test_the_api_starts_the_service_only_when_a_list_is_named(
 
     on = {"status": "ON_SINCE", "since": iso(NOON)}
     assert asyncio.run(since()) == [notes.NEVER_ON, on]
+
+
+def test_one_signal_without_a_page_costs_only_its_own_message(place: Path) -> None:
+    phone = Phone()
+    bad = check(row("ENTERED"), row("ENTERED", coin="ETHUSDT"), to=HALF)
+    name = row("ENTERED")["signal_id"]
+    del bad["pages"][name]
+    phone.clock.now = HALF
+    phone.page.last, phone.page.checked = bad, desk.wanted_all_hours(HALF)
+    phone.page.checked_at = HALF
+    asyncio.run(phone.service.step())
+    (said,) = phone.transport.sent
+    assert "ETHUSDT" in said
+    assert phone.service.problems == {f"signal {name}": "KeyError"}
+    later_on = HALF + timedelta(minutes=30)
+    (said,) = phone.at(later_on, check(row("ENTERED"), to=later_on))
+    assert "ADAUSDT" in said
+
+
+@pytest.mark.parametrize("state", ["ENTERED", "NOT_TAKEN"])
+def test_an_answer_found_hours_later_says_so(place: Path, state: str) -> None:
+    phone = Phone()
+    phone.at(SOON, check(row("WAITING_FOR_ENTRY"), to=NOON))
+    late = NOON + timedelta(hours=6)
+    one = row(state, reason="a trade was open" if state == "NOT_TAKEN" else None)
+    (said,) = phone.at(late, check(one, to=late))
+    assert "LATE: found 01 Mar 19:30, 5 h 45 min after the planned entry" in said
+
+
+def test_the_page_does_not_wait_for_a_table_that_does_not_answer(monkeypatch) -> None:
+    class Stuck:
+        async def marks(self) -> None:
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr(desk_api, "PHONE_LIMIT_SECONDS", 0.05)
+    said = asyncio.run(phone_since(SimpleNamespace(dispatch_store=Stuck())))
+    assert said == {"status": "NOT_KNOWN", "since": None}
