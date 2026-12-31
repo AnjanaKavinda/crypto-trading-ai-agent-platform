@@ -290,6 +290,8 @@ class Program:
     saved: Saved
     clock: Clock
     calendars: Calendars = ()
+    state: ah.State | None = None  # of the last count since the program began
+    publish: Callable[[Program], None] = lambda program: None
 
     def _add(self, what: str, **more: Any) -> dict[str, Any]:
         line = self.journal.add(self.clock(), what, **more)
@@ -364,6 +366,7 @@ class Program:
             return
         rows = saved.store.coins()
         state = ah.state_of(rows, terms.frozen, terms.start, terms.last, close)
+        self.state = state
         now = answers_of(
             state, saved.store.lost_payments(self.clock()), saved.store.beside_of()
         )
@@ -410,13 +413,17 @@ class Program:
                 **found,
             )
             if until >= self.terms.start and (first or found["rows"]):
+                known = len(self.saved.marks)
                 self.tell_signals(until, abs(ahead) + unsure)
+                if self.state is not None and len(self.saved.marks) > known:
+                    self.publish(self)  # at once: the accounts take longer
             coins = self.saved.store.waiting(until)
             if not coins or self.clock() >= begun + PATIENCE:
                 break
             pause(AGAIN_SECONDS)
             first = False
         self.tell_answers(until)
+        self.publish(self)
         return self.status(close, ahead, failed)
 
     def status(

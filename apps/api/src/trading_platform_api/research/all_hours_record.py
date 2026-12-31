@@ -10,7 +10,7 @@ the program that runs all day.
   record, and it refuses to run other code than the frozen one.
 
 The record's folder: ``freeze.json``, ``hand-freeze.json``, ``start.json``,
-``warm-up.json.gz``, ``days/``, ``status.json`` and perhaps ``stop.json``. SIMULATED: no
+``warm-up.json.gz``, ``days/``, ``status.json``, ``counted.json.gz`` and perhaps ``stop.json``. SIMULATED: no
 order path, no exchange key, no advice.
 """
 
@@ -29,6 +29,7 @@ from typing import Any
 
 import httpx
 
+from trading_platform_api.research import all_hours_counted as counted
 from trading_platform_api.research import all_hours_data as data
 from trading_platform_api.research import all_hours_paper as ah
 from trading_platform_api.research import broad_approved as library
@@ -63,6 +64,11 @@ ROUND_AFTER = 60_000  # a round begins this long after the full or half hour
 AGAIN_AFTER = 60_000  # after a round that failed
 # Word for word from addition 1, section 3. They stand in the freeze record, and no
 # message or screen may say anything else about old years.
+ABOVE = (
+    "All figures are his hours, seven coins, 1,000 USDT, costs at 1.5 times. At all hours"
+    " these strategies were counted once on old years with an older sizing (section 1 of"
+    " addition 1); that is a look, not a test, and it does not show what the night adds."
+)
 SENTENCES = {
     "T1": "T1 on old years (2020 to 2024, his hours, seven coins): +1,163.45 USDT on 759"
     " trades, largest fall 236.63. On 2025-2026 it was not shown: −292.45 USDT on 687"
@@ -192,6 +198,7 @@ def freeze(folder: Path, hand: bytes, commit: str, yes: Yes, now: int) -> str:
         "round": "begins one minute after each full and half hour",
         "clock_limit_ms": data.CLOCK_LIMIT,
         "missing_candle_asked_for_days": data.ASKED_FOR // DAY_MS,
+        "above_the_sentences": ABOVE,
         "sentences_on_old_years": SENTENCES,
         "readings": list(ah.READINGS),
     }
@@ -363,7 +370,7 @@ def _stopped(folder: Path, record: str) -> int | None:
 def program_of(folder: Path, clock: data.Clock) -> Program:
     """Everything that is on disk, checked and read."""
     started, digest = _record(folder / START)
-    _, frozen = _frozen(folder, started["freeze_sha256"])
+    fixed, frozen = _frozen(folder, started["freeze_sha256"])
     raw = (folder / WARM_UP).read_bytes()
     if sha(raw) != started["warm_up_sha256"]:
         raise ReadOnlyError(f"WRONG_RECORD: {WARM_UP} is not the copy of the start")
@@ -376,6 +383,18 @@ def program_of(folder: Path, clock: data.Clock) -> Program:
         clock,
         calendars_in_use(),
     )
+    stopped = made.terms.stopped
+    facts = {
+        "record_id": ah.RECORD_ID,
+        "label": LABEL,
+        "start": started["start"],
+        "end": started["end"],
+        "stopped_at": None if stopped is None else rec._iso_ms(stopped),
+        "order_minimums_read_on": fixed["running_record"]["order_minimums_read_on"],
+        "above_the_sentences": fixed["above_the_sentences"],
+        "sentences_on_old_years": fixed["sentences_on_old_years"],
+    }
+    made.publish = lambda program: counted.write(folder, facts, program)
     made.load()
     return made
 
