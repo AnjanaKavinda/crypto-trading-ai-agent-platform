@@ -3110,6 +3110,22 @@ The folder is `research-data/t1-10-against-30-paper`. It holds `freeze.json`, `s
 
 A `ran_at` older than about 26 hours means that the step did not run. How the text was read stands in every report (`broad_t1_paper.READINGS`).
 
+## Three order-flow strategies on paper (`order-flow-paper-v1`, Lane R)
+
+[`order-flow-paper-v1`](data/order-flow-paper-v1.md), issue 3 ([approval of the rules](data/order-flow-paper-v1-approval.md), [approval to build](data/order-flow-paper-v1-build-approval.md), made-up data only). OF1, OF2 and OF3 on BTC and ETH, live market, new days only. A record without a verdict: no pass word, no counted trial, no order, no key.
+
+**The rules are written once** and used by the live program and by the daily check, so a difference between the two can only come from different messages:
+
+| Module in `research/` | What it does |
+|---|---|
+| `flow_paper_events.py`, `flow_paper_feed.py` | the recorder's raw messages of one coin as one ordered list of events; every lost number is a gap |
+| `flow_paper_book.py` | the book as far as it is known, the 0.10% band, the price of a size |
+| `flow_paper_rules.py` | minutes, OF1 to OF3 on both sides, the order-flow flags |
+| `flow_paper_trades.py` | entries at 2, 30, 60 and 120 seconds, the close and the wide stop, size, costs, ends |
+| `flow_paper_engine.py` | takes one event at a time and answers with facts; saves and loads its whole state |
+
+They read no clock, no file and no network, and never see a later event.
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.
