@@ -1,6 +1,6 @@
 // The codes of GET /api/research/order-flow-paper in plain words (#516): the parts of the order flow, the reasons,
 // lost data, the rehearsal's numbers and the table of the month. Pure. A code that is not named here reads "not known".
-import { clock, coinName, day, figure, isDecimal, minus, signed } from "./paper-record-state.mjs";
+import { clock, coinName, day, dayClock, figure, isDecimal, minus, signed } from "./paper-record-state.mjs";
 import { fixed, exact } from "./signal-levels.mjs";
 
 const HOUR = 3_600_000;
@@ -83,6 +83,65 @@ export const lostDays = (missing) => list(missing).filter((one) => one?.raw_file
     text: `${lost.length ? `Lost: ${lost.join(", ")}. ` : ""}${one.raw_files_lost ? "The raw files of the day are lost. " : ""}${signals ? "Not a quiet time. Signals of these hours are missing for good." : NO_BOOK}` };
 });
 
+// ---------- a time that waits for its repair ----------
+// "11 Jan, 13:20 to 13:34"; both days over midnight; one time when both ends are the same minute.
+function stretch(from, to) {
+  const [first, last] = [dayClock(from), dayClock(to)];
+  return first === last ? first : `${first} to ${Number.isFinite(to) && day(from) === day(to) ? clock(to) : last}`;
+}
+// The served reason can hold file names: only these words are ever shown.
+const LOOKS = [
+  [(reason) => reason.endsWith("is not published yet"), "the exchange has not published its file yet."],
+  [(reason) => /does not pass its (checksum|format check)/.test(reason), "the exchange’s file was damaged. It is tried again."],
+  [(reason) => reason.startsWith("the exchange could not be asked"), "the exchange could not be reached. It is tried again."],
+  [(reason) => reason.startsWith("RAW_FILES_GONE"), "the recorder’s own files of these days are not on this computer. Restore them from the backup.", true],
+];
+function heldThen(ids, signals) {
+  const known = ids.map((id) => signals.find((one) => one?.id === id)).filter(Boolean).map((raw) => `${raw.strategy} ${coinName(raw.coin)} ${raw.side === "buy" ? "buy" : "sell"}, ${dayClock(raw.times?.pattern_complete)}`);
+  const others = ids.length - known.length;
+  const last = others ? `${known.length ? ", and " : ""}${others} that ${others === 1 ? "is" : "are"} not in this list` : "";
+  const more = ids.length > 1;
+  return `${more ? `${ids.length} trades were` : "A trade was"} open then${ids.length ? `: ${known.join("; ")}${last}` : ""}. The order-flow accounts that held ${more ? "them" : "it"} stand still until this time is repaired.`;
+}
+// Newest first: { title, text, look, needsYou }.
+export const repairsOf = (repairs, signals) => [...list(repairs)].sort((a, b) => b.since - a.since).map((one) => {
+  const [, words, needsYou = false] = LOOKS.find(([fits]) => fits(String(one.reason).trim())) ?? [null, "the repair could not be tried yet."];
+  const looked = Number.isFinite(one.last_look_at) && (one.reason ?? null) !== null;
+  return { title: `Waiting for a repair: ${coinName(one.coin)}, ${stretch(one.since, one.until)}.`, text: heldThen([...new Set(list(one.signals))], list(signals)),
+    look: looked ? `Last look ${dayClock(one.last_look_at)}: ${words}` : "Not looked yet. The next morning check does it.", needsYou: looked && needsYou };
+});
+
+// ---------- payment times that are not certain ----------
+export const PAYMENTS_NOT_SENT = "Funding payment times: not sent yet.";
+export const REPAIRS_NOT_SENT = "Repairs: not sent yet.";
+const SHOWN = 3;
+const firstThree = (all) => `${all.slice(0, SHOWN).join("; ")}${all.length > SHOWN ? ` and ${all.length - SHOWN} more` : ""}`;
+// "" says nothing: an empty list, or null before the first check.
+export function paymentsText(value) {
+  if (value === undefined) return PAYMENTS_NOT_SENT;
+  const all = [...list(value)].sort((a, b) => (a.day === b.day ? 0 : a.day > b.day ? -1 : 1)).map((one) => `${coinName(one.coin)}, ${Number.isFinite(dayAt(one.day)) ? day(dayAt(one.day)) : "day not known"}`);
+  if (!all.length) return "";
+  return `Funding payment times not certain: ${firstThree(all)}. ${all.length === 1 ? "One payment can be missing from the results of that day." : "A payment can be missing from the results of those days."}`;
+}
+
+// ---------- 4h candles from the exchange, OF2 only ----------
+// { value, text }: the row, and the grey words under it when one of the 42 candles is named.
+export function candlesFrom(sent) {
+  if (sent === undefined) return { value: "not sent yet" };
+  if (sent === null) return { value: "not checked yet" };
+  const starts = sent.among_the_42;
+  if (!Array.isArray(starts)) return { value: "not known" };
+  const inside = sent.in_the_averages;
+  if (!starts.length && inside === 0) return { value: "none" };
+  const value = `${starts.length ? count(starts.length) : "none"} of its 42 · ${Number.isFinite(inside) ? `${inside ? count(inside) : "none"} in its averages` : "averages not known"}`;
+  if (!starts.length) return { value };
+  const one = starts.length === 1;
+  const it = one ? "it" : "them";
+  const live = { yes: `The live program had ${it} before the signal.`, no: `The live program did not have ${one ? "it" : "all of them"} at the signal, so this signal could not have been shown live.` }[sent.live_had_them] ?? `It is not known if the live program had ${it} before the signal.`;
+  const times = firstThree([...starts].sort((a, b) => b - a).map((at) => stretch(at, at + 4 * HOUR)));
+  return { value, text: `OF2 looks back at 42 candles of 4 hours. Our own data had ${one ? "a gap in this one, so the exchange’s public candle was" : `gaps in ${count(starts.length)} of them, so the exchange’s public candles were`} used: ${times}. ${live}` };
+}
+
 // ---------- the rehearsal: numbers only, no side, no price ----------
 const SHORT = { "OF1 heavy": "heavy trading after the break", "OF2 heavy_a": "heavy trading at the first test", "OF2 heavy_b": "heavy trading at the second test", "OF3 heavy": "heavy trading in the break", "OF3 thin": "thin orders ahead of the break" };
 const STATES = [["yes", "Yes"], ["no", "No"], ["unknown", "Not known"]];
@@ -139,10 +198,11 @@ export function monthlyTable(body, hours = "mine") {
   if (!month || !Array.isArray(month.rows)) return null;
   const view = hours === "all" ? "all hours" : "his hours";
   const rows = (stop) => month.rows.filter((one) => FLOW_NAMES[one?.strategy] && one.view === view && one.stop === stop && one.delay === HAND).sort((a, b) => (a.strategy < b.strategy ? -1 : 1));
-  const [from, until] = [dayAt(month.from), dayAt(month.until) - DAY]; // `until` is not included: the last day is the one before
+  const at = (value) => (Number.isFinite(value) ? value : NaN); // in ms, not days as the `from` and `until` of the list
+  const [from, until] = [at(month.from), at(month.until) - DAY]; // `until` is not included: the last day is the one before
   const enough = Number.isFinite(month.needed?.comparable) ? `Figures come only from ${count(month.needed.comparable)} trades that can be compared, with at least ${count(month.needed.in_each_group)} in each group.` : "";
-  const days = from === until ? day(from) : `${day(from)} to ${day(until)}`;
-  const line = [Number.isFinite(from) && Number.isFinite(until) ? `${days}${month.part_month === true ? ", a part of a month" : ""}.` : null, hours === "all" ? "All 24 hours." : "Your hours.", "Entry 120 seconds after the signal, costs at 1.5 times.", enough].filter(Boolean).join(" ");
+  const span = from === until ? day(from) : `${day(from)} to ${day(until)}`;
+  const line = [Number.isFinite(from) && Number.isFinite(until) ? `${span}${month.part_month === true ? ", a part of a month" : ""}.` : null, hours === "all" ? "All 24 hours." : "Your hours.", "Entry 120 seconds after the signal, costs at 1.5 times.", enough].filter(Boolean).join(" ");
   const tables = [["close", "Close stop"], ["wide", "Wide stop"]].flatMap(([stop, title]) => {
     const found = rows(stop);
     const combined = found.flatMap((one) => (one.strategy === "OF3" ? list(one.four_combinations) : []));
@@ -151,5 +211,7 @@ export function monthlyTable(body, hours = "mine") {
       ...(one.strategy === "OF2" && one.each_test_apart ? TESTS.map(([key, words]) => [`OF2, ${words} alone`, ...withAndWithout(one.each_test_apart[key]), ""]) : [])]) },
     ...(combined.length ? [{ title: `${title}: OF3, its two parts`, columns: [`${title}: OF3, its two parts`, "Trades"], rows: combined.map((one) => [`heavy trading: ${held(one.heavy)}, thin orders: ${held(one.thin)}`, groupText(one)]) }] : [])];
   }).filter((one) => one.rows.length);
-  return { line, tables };
+  const days = month.days_with_payment_interval_not_certain;
+  const payments = days === undefined ? PAYMENTS_NOT_SENT : days > 0 ? `Funding payment times were not certain on ${many(days, "day", "days")} of this table.` : "";
+  return { line, tables, last: month.final === true, payments };
 }

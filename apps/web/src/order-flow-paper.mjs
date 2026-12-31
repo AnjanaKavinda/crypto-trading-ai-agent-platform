@@ -6,7 +6,7 @@ import { ago } from "./practice-signals.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
 import { clock, coinName, day, dayClock, dayWord, figure, isDecimal, signed } from "./paper-record-state.mjs";
 import { NOT_SENT, amberLine, eventCheck, isHidden, levelRows, price, unknownLevels, weekVolume } from "./signal-pages.mjs";
-import { FLOW_NAMES, dayAt, lostDays, missingParts, notTakenText, partText, rehearsalLines, usdtResult } from "./order-flow-words.mjs";
+import { FLOW_NAMES, REPAIRS_NOT_SENT, candlesFrom, dayAt, lostDays, missingParts, notTakenText, partText, paymentsText, rehearsalLines, repairsOf, usdtResult } from "./order-flow-words.mjs";
 import { SCALE, exact, fixed, levelSource, ratio } from "./signal-levels.mjs";
 
 export const FLOW_PATH = "/api/research/order-flow-paper";
@@ -116,12 +116,14 @@ export function whyNotQuiet(body, now) {
   return checkRan(body, now) ? null : "the morning check has not run yet";
 }
 
+const REPAIRS_SHOWN = 3;
 const LOST_SHOWN = 4; // newest days; the others are counted
 const named = (coins) => (coins ? ` (${coins.map(coinName).join(", ")})` : "");
 // `from` and `until` are days as text, as `last_check`; the list ends at 05:30 (Colombo) of `until`.
 const waits = (body) => (typeof body.feed?.waiting_for === "string" && body.feed.waiting_for.trim() ? [{ title: "The program is waiting:", text: `${body.feed.waiting_for.trim().replace(/\.$/, "")}.`, tone: "warn" }] : []);
 // The box above the list: { state, title, lines [{ title, text, tone }], switch: show the hours switch }.
-export function flowBox(body, { now, error = null, items = [], hours = "mine" }) {
+// `own`: the list Order flow itself is open; only there stand the repairs. `allRepairs`: "Show 2 more" was pressed.
+export function flowBox(body, { now, error = null, items = [], hours = "mine", own = false, allRepairs = false }) {
   if (!body) return flowMissing(error) ? { state: "missing", title: "Order flow: not started yet", lines: [] } : error ? { state: "warn", title: "Order flow: could not be read.", lines: [{ text: "Its signals are left out. The other lists are still shown." }] } : { state: "plain", title: "Order flow: being read…", lines: [] };
   const say = (title, text = "", tone = "warn") => ({ title, text, tone });
   const reason = body.reason ? `Reason: ${body.reason}` : "";
@@ -152,6 +154,11 @@ export function flowBox(body, { now, error = null, items = [], hours = "mine" })
   const lost = lostDays(body.missing_data);
   for (const { title, text } of lost.slice(0, LOST_SHOWN)) lines.push(say(title, text));
   if (lost.length > LOST_SHOWN) lines.push(say(`${lost.length - LOST_SHOWN} more with saved data missing.`, lost.slice(LOST_SHOWN).some((one) => one.signals) ? "Not a quiet time either." : ""));
+  const payments = paymentsText(body.payment_interval_not_certain);
+  if (payments) lines.push(say("", payments, "plain"));
+  if (own && body.repairs_waiting === undefined) lines.push(say("", REPAIRS_NOT_SENT, "plain"));
+  const repairs = own ? repairsOf(body.repairs_waiting, body.signals) : [];
+  if (repairs.length) { const shown = allRepairs ? repairs : repairs.slice(0, REPAIRS_SHOWN); lines.push({ ...say(""), repairs: shown, more: repairs.length - shown.length }); }
   if (body.broken_log_lines > 0) lines.push(say(`${body.broken_log_lines} ${body.broken_log_lines === 1 ? "line" : "lines"} of its log could not be read.`, "Something may be missing here."));
   const running = Number.isFinite(body.feed?.running_since) ? ` Running since ${clock(body.feed.running_since)} ${dayWord(body.feed.running_since, now)}.` : "";
   const live = Number.isFinite(body.feed?.last_message_at) ? `Last message ${seconds(body.feed.last_message_at)}.${running}` : running.trim();
@@ -253,19 +260,19 @@ function statusLines(item, pair, feed) {
     const which = isSame(pair) ? "trade" : unknown.length === 2 ? "two trades" : `${pair.indexOf(unknown[0]) ? "wide" : "close"} stop’s trade`;
     said.push(raw.in_the_check ? say(`Data are missing for a time in which the ${which} could have ended. ${unknown.length === 2 && !isSame(pair) ? "They are" : "That trade is"} counted in no sum.`) : say("What happened while the feed was lost is not known until the check.", "warn"));
   }
-  const changed = ended.filter((one) => isFinal(one) && isDecimal(one.about?.result_1_5x_usdt) && isDecimal(one.final?.result_1_5x_usdt) && exactly(one.about.result_1_5x_usdt) !== exactly(one.final.result_1_5x_usdt));
+  const changed = ended.filter((one) => isFinal(one) && isDecimal(one.about?.result_1_5x_usdt) && isDecimal(one.final?.result_1_5x_usdt) && usdtResult(one.about.result_1_5x_usdt).text !== usdtResult(one.final.result_1_5x_usdt).text); // only what is seen to differ
   const before = (key) => `Live before: about ${(isSame(pair) ? [changed[0]] : changed).map((one) => `${usdtResult(one.about.result_1_5x_usdt)[key] ?? usdtResult(one.about.result_1_5x_usdt).text}${isSame(pair) || changed.length === 2 ? "" : ` (${pair.indexOf(one) ? "wide" : "close"} stop)`}`).join(" and ")}`;
   if (changed.length) said.push({ ...say(before("text")), title: before("title") });
   return said;
 }
-const exactly = (text) => (text.startsWith("-") ? -exact(text.slice(1)) : exact(text));
 // The direction of the same coin in the other lists: never how one of them does.
 export function flowOthers(item, items, complete) {
   const others = items.filter((one) => one.list !== "flow" && one.active && one.coin === item.coin);
   if (!others.length) return complete ? "—" : "not known now";
   return others.map((one) => { const side = String(one.raw.side).toUpperCase(); return `${one.list === "vt" ? "VT-EMA" : one.strategy} ${side}, ${side === upper(item.raw) ? "with" : "against"} this one`; }).join("; ");
 }
-const marksOf = (raw) => [...new Set([...(raw.provisional ? ["provisional"] : []), ...list(raw.marks).filter((one) => typeof one === "string"), ...(raw.confirmed !== false && tradesAt(raw, HAND).some(assumed) ? [ASSUMED] : [])])];
+const MARKS = { "used a replacement 4h candle": "4h candle from the exchange" };
+const marksOf = (raw) => [...new Set([...(raw.provisional ? ["provisional"] : []), ...list(raw.marks).filter((one) => typeof one === "string").map((one) => MARKS[one] ?? one), ...(raw.confirmed !== false && tradesAt(raw, HAND).some(assumed) ? [ASSUMED] : [])])];
 export function flowCard(item, { items, complete, feed, now, seen = {} }) {
   const { raw } = item;
   const { tag, look } = groupOf(item.group);
@@ -390,6 +397,7 @@ export function flowPage(item, { items, complete, body, feed, settings, now, can
   const capped = position?.capped ? ` The ${same ? "" : "close stop’s "}position was capped at your account of ${figure(settings.account)} USDT, so its loss at the stop is smaller than your risk.` : "";
   const t = raw.times ?? {};
   const late = item.group === "COULD_NOT_HAVE_TAKEN";
+  const replaced = item.strategy === "OF2" ? candlesFrom(raw.replacement_candles) : null;
   const answer = card.seen?.at ? line(`You pressed it at ${card.seen.at.replace("Seen ", "")}.`, "plain") : card.seen?.ask ? line("Saves the time you saw it. It changes nothing in the record. This list has no Follow, Paper only or Skip.")
     : line(late ? "No “Seen” here. This signal was not shown to you as a new one." : item.group === "WITH_ORDER_FLOW" ? "It can no longer be saved that you saw it." : "No “Seen” here. It is asked only for order-flow signals that were shown live.");
   return { tag, look, heading: `${coin} PERP · ${item.strategy} ${FLOW_NAMES[item.strategy] ?? ""}`, label: "Research paper signal, unvalidated. No order sent.", amber: amberLine({ ...item, raw: {} }, items)?.replace("its chart, last price and result", "its chart and result") ?? null,
@@ -404,7 +412,7 @@ export function flowPage(item, { items, complete, body, feed, settings, now, can
     size: { title: "If I take it: size it safely", inputs: card.notTaken ? false : "both", rows: sizes, lines: card.notTaken ? [line("There is no paper entry, so no size is worked out.")] : [line(`Size = risk ÷ (stop + round-trip cost${costPercent ? ` ${fixed(allClose.cost, 2)}%` : ""}). Left out: funding, a price gap through the stop, and a slower entry by hand.${capped} The platform never places orders.`)] },
     times: { title: "Times (Colombo)", rows: [row("Pattern complete", tenths(t.pattern_complete)), row("Decided", Number.isFinite(t.decided) ? tenths(t.decided) : raw.alert === "not alerted" ? "found by the check" : "not known"), row("Published", Number.isFinite(t.published) ? tenths(t.published) : raw.alert === "not alerted" || (item.group === "PRICE_PATTERN_ONLY" && raw.alert !== "time not known") ? "never" : "not known"),
       ...(card.seen?.at ? [row("Your “Seen”", card.seen.at.replace("Seen ", ""))] : []), row("Paper entry", card.notTaken ? "none" : seconds(main?.entered_at ?? main?.planned_entry_at ?? t.planned_entry)),
-      row("Time limit", card.notTaken ? "none" : Number.isFinite(main?.limit_at) ? dayClock(main.limit_at) : "not known"), row("Age", flowAge(item, now))] },
+      row("Time limit", card.notTaken ? "none" : Number.isFinite(main?.limit_at) ? dayClock(main.limit_at) : "not known"), row("Age", flowAge(item, now)), ...(replaced ? [row("4h candles from the exchange", replaced.value)] : [])], lines: replaced?.text ? [line(replaced.text)] : [] },
     others: { said: [card.others === "—" ? `No other list has a signal in ${coinName(coin)} now.` : `${card.others}.`], note: "Only the direction is compared. The lists are never added together." } };
 }
 

@@ -74,7 +74,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   let onChart = null; // the paper signal on the Single chart: its key only, looked up again at every drawing
   let candles = { key: null, state: "off", rows: null, asOf: null }; // of the open paper page
   // The order-flow list (read only, but for "Seen"). It never enters everything(): nothing of it may change another list's card.
-  const flow = { body: null, error: null, at: -Infinity, hours: "mine", priceOnly: false, faster: false, seen: new Map() };
+  const flow = { body: null, error: null, at: -Infinity, hours: "mine", priceOnly: false, allRepairs: false, faster: false, seen: new Map() };
   // The note is saved with the same code as in the Paper record tab: one place, one note.
   const notes = paperNotes({ fetcher, render: () => render(),
     markedNow: (id) => { const desk = extra.paper.body; return [...(desk?.open_trades ?? []), ...(desk?.today?.signals ?? []), ...(desk?.finished_trades?.trades ?? [])].find((row) => row.signal_id === id && row.mark)?.mark ?? null; },
@@ -687,11 +687,11 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       return flows.card(at, flowCard(at, { ...flowContext(), seen: flow.seen.get(at.raw.id) }), { chosen: pick === at.key, open: () => (pick === at.key ? deselect() : openPaper(at.key)), chart: paperButton(at, [], "ps-show-chart"), seen: () => { void pressSeen(at.raw.id); } });
     });
   }
-  const flowBoxNode = () => live("box", () => flows.box(flowBox(flow.body, { now: now(), error: flow.error, items: flowAll(), hours: flow.hours }), flow.body ? flowMarks(everything()) : [], { hours: flow.hours, change: (hours) => { flow.hours = hours; render(); } }));
+  const flowBoxNode = (own = false) => live("box", () => flows.box(flowBox(flow.body, { now: now(), error: flow.error, items: flowAll(), hours: flow.hours, own, allRepairs: flow.allRepairs }), flow.body ? flowMarks(everything()) : [], { hours: flow.hours, change: (hours) => { flow.hours = hours; render(); }, showRepairs: () => { flow.allRepairs = true; render(); } }));
   // Only the order-flow list: its four groups, each with its own number, never one sum.
   function flowArea() {
     const { show } = settings.filter;
-    const parts = [flowBoxNode()];
+    const parts = [flowBoxNode(true)];
     if (flow.body?.status === "REHEARSAL") return [...parts, live("rehearsal", () => flows.numbers("flow-rehearsal", "The rehearsal in numbers", { tables: rehearsalTables(flow.body?.rehearsal) }, "Only numbers of patterns: no side, no price and no result. Each strategy stands apart."))];
     if (!flow.body || ["NOT_STARTED", "WAITING_FOR_THE_START", "REHEARSAL", "UNREADABLE"].includes(flow.body.status)) return parts;
     const items = flowShown();

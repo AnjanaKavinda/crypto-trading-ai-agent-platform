@@ -42,7 +42,7 @@ export function flowSignal(id, { strategy = "OF1", coin = "BTCUSDT", side = "buy
   const value = own[0].final?.result_1_5x_usdt;
   return { id: `SYNTHETIC-${id}`, event: `SYNTHETIC-event-${id}`, strategy, coin, side, d: 1, flag: FLAG[group], pattern: PATTERN[strategy], volume: [{ minute: at, total: "900", share_at_or_below: "0.97" }, { minute: at + 60_000, total: null, share_at_or_below: null }], trend_4h: "with", btc_28d: "up", provisional: false, group, parts: PARTS[strategy], in_his_hours: true,
     alert: "published within 30 seconds", times: { pattern_complete: at, input_ready: at + 900, decided: at + 1_100, published: at + 2_800, seen: null, planned_entry: at + 120_000 }, tab: active ? "ACTIVE" : "CLOSED",
-    outcome: final && more.confirmed !== false ? (!/[1-9]/.test(value) ? "EVEN" : value.startsWith("-") ? "LOSS" : "WIN") : null, final, confirmed: final ? true : null, in_the_check: final, live_flag: true, marks: [], beside_open_trade: null, can_be_seen: active, trades, ...more };
+    outcome: final && more.confirmed !== false ? (!/[1-9]/.test(value) ? "EVEN" : value.startsWith("-") ? "LOSS" : "WIN") : null, final, confirmed: final ? true : null, in_the_check: final, live_flag: true, replacement_candles: { among_the_42: strategy === "OF2" ? [] : null, in_the_averages: 0, live_had_them: null }, marks: [], beside_open_trade: null, can_be_seen: active, trades, ...more };
 }
 const late = (minutes, seconds) => { const at = NOW - minutes * MINUTE; return { pattern_complete: at, input_ready: at + 900, decided: at + 1_100, published: at + seconds * 1000, seen: null, planned_entry: at + 120_000 }; };
 const found = (minutes) => ({ ...late(minutes, 1), decided: null, published: null });
@@ -75,7 +75,7 @@ export const feed = (more = {}) => ({ state: "OK", since: null, waiting_for: nul
 // The table of the month: 48 rows, all "too few to say".
 const FEW = "too few to say";
 const pair = (yes, no) => ({ word: FEW, yes: { trades: yes }, no: { trades: no } });
-export const monthly = () => ({ from: "2027-01-01", until: "2027-01-12", part_month: true, needed: { comparable: 100, in_each_group: 40 },
+export const monthly = () => ({ from: Date.parse("2027-01-01T00:00:00Z"), until: Date.parse("2027-01-12T00:00:00Z"), part_month: true, final: false, days_with_payment_interval_not_certain: 0, needed: { comparable: 100, in_each_group: 40 },
   rows: ["OF1", "OF2", "OF3"].flatMap((strategy) => ["his hours", "all hours"].flatMap((view) => ["close", "wide"].flatMap((stop) => [2, 30, 60, 120].map((delay) => ({ strategy, view, stop, delay, signals: view === "his hours" ? 20 : 31, not_compared: { "SYNTHETIC reason": 2, "SYNTHETIC other reason": 1 }, ...pair(view === "his hours" ? 6 : 9, 11),
     ...(strategy === "OF2" ? { each_test_apart: { heavy_a: pair(8, 9), heavy_b: pair(7, 10) } } : {}), ...(strategy === "OF3" ? { four_combinations: [["yes", "yes", 6], ["yes", "no", 5], ["no", "yes", 4], ["no", "no", 2]].map(([heavy, thin, trades]) => ({ heavy, thin, trades })) } : {}) }))))) });
 export const rehearsal = { live_signals: [{ strategy: "OF1", coin: "BTCUSDT", hour_utc: 3, count: 2 }, { strategy: "OF1", coin: "BTCUSDT", hour_utc: 9, count: 1 }, { strategy: "OF3", coin: "ETHUSDT", hour_utc: 20, count: 1 }],
@@ -83,7 +83,7 @@ export const rehearsal = { live_signals: [{ strategy: "OF1", coin: "BTCUSDT", ho
   check: { signals: 5, by_hour_utc: [{ strategy: "OF1", coin: "BTCUSDT", hour: 3, count: 3 }], parts: [{ strategy: "OF2", part: "heavy_b", state: "no", count: 1 }], flags: [{ strategy: "OF1", flag: "yes", count: 2 }], no_pattern_for_lost_data: [{}], live_against_check: { "SYNTHETIC: the same": 4, "SYNTHETIC: check only": 1 } } };
 export const flowBody = (change = () => {}, signals = STATES.map(([, one]) => one)) => {
   const body = structuredClone({ label: "SYNTHETIC label.", notice: "SYNTHETIC notice of the order-flow list.", by_hand: "SYNTHETIC: “By hand” is an entry 120 seconds after the signal: an assumption, not his measured speed.", table_note: "SYNTHETIC note of the table.", status: "RUNNING", reason: null, mode: "LIVE", from: "2027-01-01", until: null, approval: "SYNTHETIC",
-    last_check: "2027-01-11", missing_data: null, feed: feed(), counts: null, signals: [...signals].sort((a, b) => b.times.pattern_complete - a.times.pattern_complete), rehearsal: null, broken_log_lines: 0,
+    last_check: "2027-01-11", missing_data: null, repairs_waiting: [], payment_interval_not_certain: [], feed: feed(), counts: null, signals: [...signals].sort((a, b) => b.times.pattern_complete - a.times.pattern_complete), rehearsal: null, broken_log_lines: 0,
     monthly_table: monthly() });
   const count = (list) => Object.fromEntries(["WITH_ORDER_FLOW", "ORDER_FLOW_NOT_KNOWN", "COULD_NOT_HAVE_TAKEN", "PRICE_PATTERN_ONLY"].map((group) => [group, list.filter((one) => one.group === group).length]));
   body.counts = { his_hours: count(body.signals.filter((one) => one.in_his_hours)), all_hours: count(body.signals) };

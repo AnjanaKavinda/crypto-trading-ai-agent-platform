@@ -12,7 +12,27 @@ export function flowView({ el, pages }) {
   const tag = (view) => el("span", view.tag, `ps-flow-tag is-${view.look}`);
   const pill = (text, look) => el("span", text, `ps-flow-pill ${PILL[look] ?? ""}`.trim());
 
-  // actions: { hours, change(hours) }
+  // One time that waits for its repair. `Needs you.` is the only amber part of its grey line.
+  function repair({ title, text, look, needsYou }) {
+    const node = el("div", null, "ps-flow-box is-warn", { "data-control": "flow-repair" });
+    const words = el("p", null, "ps-warn");
+    words.append(el("b", `${title} `), text);
+    const grey = el("p", null, "ps-muted");
+    grey.append(...(needsYou ? [el("b", "Needs you.", "ps-warn"), " "] : []), look);
+    node.append(words, grey);
+    return node;
+  }
+  function repairs({ repairs: list, more }, showAll) {
+    const nodes = list.map(repair);
+    if (more) {
+      const button = el("button", `Show ${more} more`, "ps-show-left", { type: "button", "data-control": "flow-more-repairs", "data-focus": "flow-more-repairs" });
+      button.addEventListener("click", showAll);
+      nodes.push(button);
+    }
+    return nodes;
+  }
+
+  // actions: { hours, change(hours), showRepairs }
   function box(view, marks, actions) {
     const node = el("section", null, `ps-flow-box is-${view.state}`, { "aria-label": "Order flow: the live feed", "data-state": view.state });
     const head = el("div", null, "ps-head");
@@ -20,7 +40,7 @@ export function flowView({ el, pages }) {
     else head.append(el("b", view.title));
     node.append(head);
     if (view.live) node.append(el("p", view.live, "ps-muted"));
-    for (const { title, text, tone } of view.lines) { const line = el("p", null, tone === "warn" ? "ps-warn" : "ps-muted"); if (title) line.append(el("b", `${title} `)); line.append(text); node.append(line); }
+    for (const one of view.lines) { if (one.repairs) { node.append(...repairs(one, actions.showRepairs)); continue; } const { title, text, tone } = one; const line = el("p", null, tone === "warn" ? "ps-warn" : "ps-muted"); if (title) line.append(el("b", `${title} `)); line.append(text); node.append(line); }
     if (view.notice) node.append(el("p", view.notice, "ps-muted"));
     if (view.switch) {
       const group = el("div", null, "segmented ps-show", { role: "group", "aria-label": "Order flow: hours" });
@@ -109,12 +129,14 @@ export function flowView({ el, pages }) {
   }
 
   // Tables of numbers: the month, and the rehearsal. A cell is a text or { text, title }.
-  function numbers(name, title, { line, tables }, note) {
+  function numbers(name, title, { line, tables, last, payments }, note) {
     const node = el("section", null, "ps-flow-box is-plain", { "aria-label": title, "data-control": name });
     node.append(el("h4", title));
+    if (last) { const words = el("p", null, null, { "data-control": "flow-last-table" }); words.append(el("b", "The last table of this record."), " It does not change any more."); node.append(words); }
     if (line) node.append(el("p", line, "ps-muted"));
     for (const one of tables) node.append(table({ columns: one.columns, rows: one.rows.map((cells) => ({ cells: cells.map((one) => (typeof one === "string" ? { text: one } : one)) })), missing: [] }, one.title));
     if (!tables.length) node.append(el("p", "No row yet.", "ps-muted"));
+    if (payments) node.append(el("p", payments, "ps-muted"));
     if (note) node.append(el("p", note, "ps-muted"));
     return node;
   }
@@ -174,7 +196,7 @@ export function flowView({ el, pages }) {
     return [live("answer", () => { const view = page(); return pageBox(view.answer, "answer", ...(view.seen ? [block("ps-flow-seen", {}, ...seen(view.seen, press, "page"))] : []), ...view.answer.lines.map(words)); }),
       live("checks", () => { const { checks } = page(); return pageBox(checks, "checks", el("p", checks.note, "ps-muted"), ...checkRows(checks.rows)); }),
       live("size", () => { const { size } = page(); return pageBox(size, "size", ...sizeForm(size, settings(), change), ...(size.rows.length ? [rows(size.rows)] : []), ...size.lines.map(words)); }),
-      live("times", () => { const { times } = page(); return pageBox(times, "times", rows(times.rows)); }),
+      live("times", () => { const { times } = page(); return pageBox(times, "times", rows(times.rows), ...times.lines.map(words)); }),
       live("others", () => { const { others } = page(); return pageBox({ title: "The same coin in other lists" }, "others", ...others.said.map((text) => el("p", text)), el("p", others.note, "ps-muted")); })];
   }
   return { box, group, card, numbers, middle, side };

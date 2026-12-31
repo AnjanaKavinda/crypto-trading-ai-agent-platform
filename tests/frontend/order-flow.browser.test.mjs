@@ -8,6 +8,7 @@ import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { quietAutoRefresh } from "./browser-defaults.mjs";
+import { note } from "./paper-record-fixture.mjs";
 import { AUTHORITY, K, NOW } from "./signal-lists-fixture.mjs";
 import { futuresBody, paperPages, practicePages, vtPages } from "./signal-pages-fixture.mjs";
 import { flowBody, keyOf, priceMoved, STATES, withPage, rehearsal } from "./order-flow-fixture.mjs";
@@ -39,7 +40,7 @@ test.before(async () => {
 test.after(async () => { await browser?.close(); server?.close(); });
 
 // The feed's as_of follows the page's clock, unless api.still is set.
-async function openPanel({ flow = flowBody(), flowStatus = 200, width = 1440, list = "flow", show = "ALL", hours = "all", seen = null } = {}) {
+async function openPanel({ flow = flowBody(), flowStatus = 200, width = 1440, list = "flow", show = "ALL", hours = "all", seen = null, paper = paperPages() } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 1000 } });
   page.setDefaultTimeout(15_000);
   const api = { flow, flowStatus, seen, still: false, reads: 0, posts: [] };
@@ -68,7 +69,7 @@ async function openPanel({ flow = flowBody(), flowStatus = 200, width = 1440, li
       return json(body);
     }
     if (at === "readiness") return json({ served_intervals: { spot: ["15m", "1h", "4h", "1d"] } });
-    if (at === "hand-paper-record/desk") return json(paperPages());
+    if (at === "hand-paper-record/desk") return json(paper);
     if (at === "vt-ema-paper-record") return json(vtPages());
     if (at === "practice-signals/watching") return json({ authority: AUTHORITY, label: "SYNTHETIC", note: "", as_of: "2027-01-12T08:00:00Z", stale: false, unavailable: {}, items: [] });
     if (at === "practice-signals/track-record") return json({ authority: AUTHORITY, by_setup: [], by_stars: [], notes: [] });
@@ -292,4 +293,73 @@ test("a result with eight decimals (SYNTHETIC) is drawn with two and its full te
     assert.deepEqual((await drawn(".ps-flow-faster")).map(([text, title]) => [text.split(",")[0], title]), Array(3).fill(["+7.98", full]));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
+});
+
+// The five additions of 31 December 2026, all at once. SYNTHETIC, with a file name in every reason.
+const FILE = "SYNTHETIC-BTCUSDT-aggTrades.zip";
+const additions = () => flowBody((b) => {
+  const at = (text) => Date.parse(`${text}:00+05:30`);
+  const wait = (since, until, more) => ({ coin: "BTCUSDT", since: at(since), until: at(until), signals: ["SYNTHETIC-open", "SYNTHETIC-gone"], last_look_at: at("2027-01-12T07:44"), reason: `RAW_FILES_GONE: ${FILE}`, ...more });
+  Object.assign(b, { missing_data: [{ day: "2027-01-11", coin: "BTCUSDT", lost_seconds: { trades: 840, book: 840, bids: 0, asks: 0 }, raw_files_lost: false }], payment_interval_not_certain: [{ day: "2027-01-10", coin: "ETHUSDT" }],
+    repairs_waiting: [wait("2027-01-08T10:00", "2027-01-08T10:05"), wait("2027-01-11T13:20", "2027-01-11T13:34"), wait("2027-01-10T23:50", "2027-01-11T00:12", { reason: `${FILE} does not pass its checksum` }), wait("2027-01-09T10:00", "2027-01-09T10:00", { last_look_at: null, reason: null })] });
+  Object.assign(b.monthly_table, { final: true, days_with_payment_interval_not_certain: 2 });
+  const one = b.signals.find((signal) => signal.id === "SYNTHETIC-same");
+  one.replacement_candles = { among_the_42: [at("2027-01-10T09:30"), at("2027-01-10T21:30")], in_the_averages: 3, live_had_them: "no" };
+  one.marks = ["used a replacement 4h candle"];
+});
+
+for (const width of [1440, 390]) {
+  test(`${width} px: repairs, payment times, candles from the exchange, the mark and the last table; no served reason and no id anywhere`, async () => {
+    const { page, errors } = await openPanel({ width, flow: additions() });
+    try {
+      const repairs = page.locator("[data-control=flow-repair]");
+      assert.equal(await repairs.count(), 3);
+      assert.match(await repairs.first().textContent(), /^Waiting for a repair: BTC, 11 Jan, 13:20 to 13:34\. 2 trades were open then: OF1 BTC buy, 12 Jan, 09:36, and 1 that is not in this list\..*Needs you\. Last look 12 Jan, 07:44: the recorder’s own files/);
+      assert.deepEqual(await repairs.first().locator(".ps-muted .ps-warn").allTextContents(), ["Needs you."]);
+      assert.match(await box(page).textContent(), /Saved data missing: 11 Jan, BTC\..*Funding payment times not certain: ETH, 10 Jan\..*Waiting for a repair/);
+      await shot(page, `${width}-additions-list`);
+      await page.getByRole("button", { name: "Show 1 more", exact: true }).click();
+      assert.equal(await repairs.count(), 4);
+      assert.equal(await page.getByRole("button", { name: /^Show \d more$/ }).count(), 0);
+      assert.deepEqual(await sideways(page), [true, true, []]);
+      const table = await page.locator("[data-control=flow-monthly]").textContent();
+      assert.match(table, /once a monthThe last table of this record\. It does not change any more\.1 Jan to 11 Jan.*Funding payment times were not certain on 2 days of this table\./);
+      assert.equal(await cardOf(page, "same").locator(".ps-flow-pill.is-warn", { hasText: /^4h candle from the exchange$/ }).count(), 1);
+      await open(page, "same");
+      assert.match(await page.locator("[data-part=times]").textContent(), /4h candles from the exchange2 of its 42 · 3 in its averagesOF2 looks back/);
+      assert.deepEqual(await sideways(page), [true, true, []]);
+      await shot(page, `${width}-additions-page`);
+      assert.doesNotMatch(await page.locator("#practice-signals").evaluate((node) => node.outerHTML), /aggTrades|RAW_FILES|checksum|SYNTHETIC-gone|used a replacement/);
+      // Not among all lists.
+      await back(page);
+      await page.locator("select[data-filter=list]").selectOption("");
+      await page.locator("[data-flow=box]").waitFor();
+      assert.equal(await repairs.count(), 0);
+      assert.deepEqual(await sideways(page), [true, true, []]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("a hidden trade of the Paper record in the same coin, up, down or already marked: the five additions are the same", async () => {
+  const trade = (more) => paperPages((b) => Object.assign(b.open_trades[2], more));
+  const marked = trade({ mark: note(true, true, "2027-01-12T08:07:10Z"), can_mark: false });
+  const seen = await Promise.all([trade({ last_price: "47111.5", open_result_after_entry_cost_usdt: "4.32" }), trade({ last_price: "44390.5", open_result_after_entry_cost_usdt: "-3.87" }), marked].map(async (paper) => {
+    const flow = additions();
+    Object.assign(flow.signals.find((one) => one.id === "SYNTHETIC-same"), { coin: "BTCUSDT" }); // the coin of the hidden trade
+    const { page } = await openPanel({ flow, paper });
+    try {
+      const html = (selector) => page.$$eval(selector, (nodes) => nodes.map((node) => node.outerHTML));
+      const said = await page.locator("[data-control=flow-mark-needed]").count();
+      const own = [await html("[data-control=flow-repair]"), await html("[data-flow=box] > p.ps-muted, [data-flow=box] > p.ps-warn:not([data-control])"), await html("[data-control=flow-monthly]"), await html(`.ps-card[data-signal-id="${keyOf("same")}"] .ps-flow-pill`)];
+      await open(page, "same");
+      const amber = await page.locator("[data-control=page-amber]").evaluateAll(([node]) => (node ? node.compareDocumentPosition(document.querySelector("[data-part=times]")) & Node.DOCUMENT_POSITION_FOLLOWING : null));
+      return { own: [...own, await html("[data-part=times]")], hidden: [said, amber] };
+    } finally { await page.close(); }
+  }));
+  assert.deepEqual(seen.map((one) => one.hidden), [[1, 4], [1, 4], [0, null]]);
+  assert.ok(seen[0].own.every((part) => part.length > 0));
+  assert.deepEqual(seen[1].own, seen[0].own);
+  assert.deepEqual(seen[2].own, seen[0].own);
+  assert.doesNotMatch(seen[0].own.join(), /Paper record/);
 });

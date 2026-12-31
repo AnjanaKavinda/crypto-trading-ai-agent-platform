@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { feedView, flowBox, flowCard, flowChart, flowEmpty, flowItems, flowMarks, flowPage, flowPlan, flowShape, readFlow, saveSeen, why } from "../../apps/web/src/order-flow-paper.mjs";
-import { lostDays, monthlyTable, rehearsalTables, usdtResult } from "../../apps/web/src/order-flow-words.mjs";
+import { candlesFrom, lostDays, monthlyTable, paymentsText, rehearsalTables, usdtResult } from "../../apps/web/src/order-flow-words.mjs";
 import { readCandles } from "../../apps/web/src/signal-pages.mjs";
 import { fits } from "../../apps/web/src/signal-lists.mjs";
 import { NOW } from "./signal-lists-fixture.mjs";
@@ -300,8 +300,11 @@ test("a result in USDT has two decimals, its full text is the tooltip, and its c
   const [close, wide] = card("long", {}, from).lines;
   assert.deepEqual([close.result, close.full, close.tone, wide.result, wide.full, wide.tone], ["+7.98", "+7.98221688 USDT", "win", "0.00", "−0.0011 USDT", "loss"]);
   assert.deepEqual([card("long-open", {}, from).lines[0].result, card("long-open", {}, from).lines[0].full], ["about −1.12", "about −1.120977 USDT"]);
+  // The live figures differ only after the second decimal: nothing is said about them.
+  assert.doesNotMatch(said("long", {}, from).join(), /Live before/);
+  for (const trade of from.signals.at(-2).trades) if (trade.stop_kind === "wide") trade.about.result_1_5x_usdt = "0.0091234";
   const before = card("long", {}, from).status.at(-1);
-  assert.deepEqual([before.text, before.title], ["Live before: about +7.98 and 0.00", "Live before: about +7.98221699 USDT and −0.0012 USDT"]);
+  assert.deepEqual([before.text, before.title], ["Live before: about +0.01 (wide stop)", "Live before: about +0.0091234 USDT (wide stop)"]);
   const view = page("long", {}, from);
   assert.deepEqual([view.stops[0].result.value, view.stops[0].result.title, view.stops[1].result.tone], ["+7.98 USDT", "+7.98221688 USDT", "loss"]);
   assert.match(view.faster.rows[0].cells[1].text, /^\+7\.98, target/);
@@ -342,6 +345,90 @@ test("the table of the month: the reasons not compared are added up, and the las
   const table = (change) => { const from = flowBody((b) => change(b.monthly_table)); return monthlyTable(from); };
   const signals = (not_compared) => table((month) => { for (const one of month.rows) one.not_compared = not_compared; }).tables[0].rows[0][4];
   assert.deepEqual([signals({ "SYNTHETIC a": 1, "SYNTHETIC b": 4 }), signals({}), signals(null)], ["20, 5 not compared", "20", "20"]);
-  const days = (from, until) => table((month) => Object.assign(month, { from, until, part_month: false })).line.split(".")[0];
-  assert.deepEqual([days("2027-02-10", "2027-03-01"), days("2027-02-10", "2027-02-11"), days(null, "2027-03-01")], ["10 Feb to 28 Feb", "10 Feb", "Your hours"]);
+  const days = (from, until, part_month = false) => table((month) => Object.assign(month, { from, until, part_month })).line.split(".")[0];
+  assert.deepEqual([days(1802217600000, 1803859200000, true), days(1802217600000, 1802304000000), days(null, 1803859200000)], ["10 Feb to 28 Feb, a part of a month", "10 Feb", "Your hours"]);
+});
+
+// ---------- the five additions of 31 December 2026: every value SYNTHETIC ----------
+const local = (text) => Date.parse(`${text}:00+05:30`);
+const repair = (more = {}) => ({ coin: "BTCUSDT", since: local("2027-01-11T13:20"), until: local("2027-01-11T13:34"), signals: ["SYNTHETIC-open"], last_look_at: null, reason: null, ...more });
+const waits = (repairs_waiting, more = {}) => flowBox(flowBody((b) => { b.repairs_waiting = repairs_waiting; b.signals.find((one) => one.id === "SYNTHETIC-open").times.pattern_complete = local("2027-01-11T13:05"); }), { now: NOW, items, own: true, ...more });
+const boxes = (...args) => waits(...args).lines.find((one) => one.repairs);
+
+test("waiting for a repair: the time, the trades that were open, and what the last look found", () => {
+  const [one] = boxes([repair()]).repairs;
+  assert.deepEqual(one, { title: "Waiting for a repair: BTC, 11 Jan, 13:20 to 13:34.", text: "A trade was open then: OF1 BTC buy, 11 Jan, 13:05. The order-flow accounts that held it stand still until this time is repaired.", look: "Not looked yet. The next morning check does it.", needsYou: false });
+  const title = (more) => boxes([repair(more)]).repairs[0].title;
+  assert.equal(title({ coin: "ETHUSDT", since: local("2027-01-10T23:50"), until: local("2027-01-11T00:12") }), "Waiting for a repair: ETH, 10 Jan, 23:50 to 11 Jan, 00:12.");
+  assert.equal(title({ until: local("2027-01-11T13:20") + 40_000 }), "Waiting for a repair: BTC, 11 Jan, 13:20.");
+  const text = (signals) => boxes([repair({ signals })]).repairs[0].text;
+  assert.match(text(["SYNTHETIC-open", "SYNTHETIC-gone"]), /^2 trades were open then: OF1 BTC buy, 11 Jan, 13:05, and 1 that is not in this list\. The order-flow accounts that held them stand still/);
+  assert.match(text(["SYNTHETIC-gone"]), /^A trade was open then: 1 that is not in this list\. The order-flow accounts that held it /);
+  assert.match(text(["SYNTHETIC-open", "SYNTHETIC-same"]), /^2 trades were open then: OF1 BTC buy, 11 Jan, 13:05; OF2 ETH buy, 12 Jan, 08:07\. /);
+  const at = local("2027-01-12T07:44");
+  const FILE = "SYNTHETIC-BTCUSDT-aggTrades-2027-01-11.zip";
+  for (const [reason, words, needsYou = false] of [[`${FILE} is not published yet`, "the exchange has not published its file yet."], [`${FILE} does not pass its checksum`, "the exchange’s file was damaged. It is tried again."], [`${FILE} does not pass its format check: line 3`, "the exchange’s file was damaged. It is tried again."],
+    [`the exchange could not be asked: ${FILE}`, "the exchange could not be reached. It is tried again."], [`RAW_FILES_GONE: ${FILE}`, "the recorder’s own files of these days are not on this computer. Restore them from the backup.", true], [`SYNTHETIC new reason ${FILE}`, "the repair could not be tried yet."]]) {
+    const view = boxes([repair({ last_look_at: at, reason })]);
+    assert.deepEqual([view.repairs[0].look, view.repairs[0].needsYou], [`Last look 12 Jan, 07:44: ${words}`, needsYou]);
+    assert.doesNotMatch(JSON.stringify(view), /SYNTHETIC|\.zip|RAW_FILES|failed|impossible/);
+  }
+  for (const more of [{ last_look_at: at }, { reason: `RAW_FILES_GONE: ${FILE}` }]) assert.deepEqual([boxes([repair(more)]).repairs[0].look, boxes([repair(more)]).repairs[0].needsYou], ["Not looked yet. The next morning check does it.", false]);
+});
+
+test("repairs stand only in the list Order flow: newest first, three and the button; [] and null say nothing, an absent key says so", () => {
+  const four = [1, 2, 3, 4].map((n) => repair({ since: local(`2027-01-0${n}T10:00`), until: local(`2027-01-0${n}T10:05`) }));
+  const days = (view) => view.repairs.map((one) => /(\d) Jan/.exec(one.title)[1]);
+  assert.deepEqual([days(boxes(four)), boxes(four).more], [["4", "3", "2"], 1]);
+  assert.deepEqual([days(boxes(four, { allRepairs: true })), boxes(four, { allRepairs: true }).more], [["4", "3", "2", "1"], 0]);
+  assert.equal(boxes(four, { own: false }), undefined);
+  assert.deepEqual([waits([]).lines, waits(null).lines], [[], []]);
+  assert.deepEqual(waits(undefined).lines.map((one) => [one.text, one.tone]), [["Repairs: not sent yet.", "plain"]]);
+  assert.deepEqual(waits(undefined, { own: false }).lines, []);
+});
+
+test("payment times that are not certain: one grey line under the missing data", () => {
+  const at = (day, coin) => ({ day, coin });
+  assert.equal(paymentsText([at("2027-01-10", "ETHUSDT")]), "Funding payment times not certain: ETH, 10 Jan. One payment can be missing from the results of that day.");
+  assert.equal(paymentsText([at("2027-01-08", "BTCUSDT"), at("2027-01-10", "ETHUSDT")]), "Funding payment times not certain: ETH, 10 Jan; BTC, 8 Jan. A payment can be missing from the results of those days.");
+  assert.match(paymentsText([1, 2, 3, 4, 5, 6, 7].map((n) => at(`2027-01-0${n}`, "BTCUSDT"))), /: BTC, 7 Jan; BTC, 6 Jan; BTC, 5 Jan and 4 more\. A payment/);
+  assert.deepEqual([paymentsText([]), paymentsText(null), paymentsText(undefined)], ["", "", "Funding payment times: not sent yet."]);
+  const missing = [{ day: "2027-01-11", coin: "BTCUSDT", lost_seconds: { trades: 60 }, raw_files_lost: false }];
+  const view = flowBox(flowBody((b) => { Object.assign(b, { missing_data: missing, payment_interval_not_certain: [at("2027-01-10", "ETHUSDT")], repairs_waiting: [repair()] }); }), { now: NOW, items, own: true });
+  assert.deepEqual(view.lines.map((one) => (one.repairs ? "repairs" : `${one.tone}: ${(one.title || one.text).slice(0, 15)}`)), ["warn: Saved data miss", "plain: Funding payment", "repairs"]);
+});
+
+test("4h candles from the exchange: a row on the page of OF2 only, and words only when one of the 42 is named", () => {
+  const start = local("2027-01-10T09:30");
+  const sent = (among_the_42, in_the_averages, live_had_them = "yes") => ({ among_the_42, in_the_averages, live_had_them });
+  const rowOf = (value) => { const from = flowBody((b) => { b.signals.find((one) => one.id === "SYNTHETIC-same").replacement_candles = value; }); const { times } = page("same", {}, from); return [times.rows.at(-1).name, times.rows.at(-1).value.text, times.lines[0]?.text]; };
+  for (const [value, words] of [[null, "not checked yet"], [undefined, "not sent yet"], [sent([], 0), "none"], [sent([], 3), "none of its 42 · 3 in its averages"], [sent([], null), "none of its 42 · averages not known"], [sent(null, 3), "not known"], [sent(null, null), "not known"]]) assert.deepEqual(rowOf(value), ["4h candles from the exchange", words, undefined]);
+  assert.deepEqual(rowOf(sent([start], 3)).slice(1), ["1 of its 42 · 3 in its averages", "OF2 looks back at 42 candles of 4 hours. Our own data had a gap in this one, so the exchange’s public candle was used: 10 Jan, 09:30 to 13:30. The live program had it before the signal."]);
+  assert.equal(rowOf(sent([start], null))[1], "1 of its 42 · averages not known");
+  const live = (word, starts = [start]) => candlesFrom(sent(starts, 3, word)).text.split(". ").at(-1);
+  assert.equal(live("no"), "The live program did not have it at the signal, so this signal could not have been shown live.");
+  for (const word of ["not known", null, "SYNTHETIC"]) assert.equal(live(word), "It is not known if the live program had it before the signal.");
+  const H4 = 4 * 3_600_000;
+  const five = [0, 1, 2, 3, 4].map((n) => start + n * H4);
+  assert.match(candlesFrom(sent(five, 3)).text, /Our own data had gaps in 5 of them, so the exchange’s public candles were used: 11 Jan, 01:30 to 05:30; 10 Jan, 21:30 to 11 Jan, 01:30; 10 Jan, 17:30 to 21:30 and 2 more\. The live program had them before the signal\.$/);
+  assert.match(live("no", five), /did not have all of them at the signal/);
+  assert.match(live("not known", five), /had them before the signal/);
+  for (const name of ["open", "changed"]) for (const value of [undefined, null, sent([start], 3)]) { const from = flowBody((b) => { for (const one of b.signals) one.replacement_candles = value; }); assert.doesNotMatch(JSON.stringify(page(name, {}, from)), /4h candles from|public candle/, name); }
+});
+
+test("the mark of a replaced candle has its own words, and moves and counts nothing", () => {
+  const change = (b) => { b.signals.find((one) => one.id === "SYNTHETIC-final").marks = ["changed by the check", "used a replacement 4h candle"]; };
+  const from = flowBody(change);
+  const [plain, marked] = [card("final"), card("final", {}, from)];
+  assert.deepEqual(marked.marks, ["changed by the check", "4h candle from the exchange"]);
+  assert.deepEqual({ ...marked, marks: [] }, { ...plain, marks: [] });
+  assert.doesNotMatch(JSON.stringify([marked, page("final", {}, from)]), /used a replacement/);
+  assert.equal(item("final", flowItems(from)).result, "LOSS");
+});
+
+test("the last table says so only when the API does; days with payment times not certain are counted", () => {
+  const month = (more) => { const { last, payments } = monthlyTable(flowBody((b) => { Object.assign(b.monthly_table, more); })); return [last, payments]; };
+  assert.deepEqual([month({ final: true }), month({ final: false }), month({ final: undefined })], [[true, ""], [false, ""], [false, ""]]);
+  const KEY = "days_with_payment_interval_not_certain";
+  assert.deepEqual([2, 1, 0, null, undefined].map((days) => month({ [KEY]: days })[1]), ["Funding payment times were not certain on 2 days of this table.", "Funding payment times were not certain on 1 day of this table.", "", "", "Funding payment times: not sent yet."]);
 });
