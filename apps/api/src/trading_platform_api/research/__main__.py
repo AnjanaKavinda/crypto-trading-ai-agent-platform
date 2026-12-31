@@ -407,6 +407,12 @@ def _parser() -> argparse.ArgumentParser:
         help="Folder of t1-10-against-30-paper-v1, in its own checkout (freeze.json "
         "inside). Only its status file is read. Not given: no line.",
     )
+    check.add_argument(
+        "--order-flow-data",
+        default=Path("research-data/order-flow-paper-v1"),
+        type=Path,
+        help="Folder of order-flow-paper-v1; one line, only once start.json exists.",
+    )
 
     check.add_argument(
         "--backup-dir",
@@ -1156,6 +1162,7 @@ def main(argv: list[str] | None = None) -> int:
             vt_margin_tiers=args.vt_margin_tiers,
             hand_record_data=args.hand_record_data,
             t1_paper_data=args.t1_paper_data,
+            order_flow_data=args.order_flow_data,
             recorder_pull=recorder_pull,
             recorder_archive=(
                 None
