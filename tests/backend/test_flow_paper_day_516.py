@@ -23,9 +23,12 @@ from flow_paper_made_up import (
 from flow_paper_world import COMMIT, HOUR, World, made_up_world, public_day
 from trading_platform_api.research import flow_paper_accounts as ledgers
 from trading_platform_api.research import flow_paper_day as days
+from trading_platform_api.research import flow_paper_rules as rules
+from trading_platform_api.research import flow_paper_table as table
 from trading_platform_api.research.flow_paper_events import (
     COINS,
     DAY,
+    FOUR_HOURS,
     MINUTE,
     Candle4h,
     Gap,
@@ -54,7 +57,12 @@ ENGINE_KINDS = {
 
 
 def engine_facts(world: World) -> list[dict[str, Any]]:
-    return [f for f in days.all_facts(world.run) if f["kind"] in ENGINE_KINDS]
+    """What the engine said, without what the check adds to a signal."""
+    return [
+        {k: v for k, v in f.items() if not k.startswith("replacement_candles")}
+        for f in days.all_facts(world.run)
+        if f["kind"] in ENGINE_KINDS
+    ]
 
 
 def test_the_check_day_by_day_gives_the_facts_of_one_continuous_engine(
@@ -637,3 +645,263 @@ def test_the_value_at_a_days_end_holds_payments_and_only_these_lines_count(
     path.write_text("".join(json.dumps(line) + "\n" for line in lines) + '{"id": "c')
     mine = days.run_name(days.Settings(START, END))
     assert days._live_lines(tmp_path, [START], mine) == lines[:2]
+
+
+# ---- readings note 1: candles that are missing, late or never there -------------------
+
+
+def candle(k: int, close: int = 90_000) -> rules.Candle:
+    price = D(close + k % 7)
+    return rules.Candle(k * FOUR_HOURS, price + 5, price - 5, price, public=k % 2 == 0)
+
+
+def offered(*which: range | tuple[int, ...]) -> rules.Candles:
+    found = rules.Candles()
+    for part in which:
+        for k in part:
+            found.offer(candle(k, 80_000 if k < 895 else 90_000))
+    return found
+
+
+def figures(one: rules.Candles) -> Any:
+    at = one.next or 0
+    return one.next, one.trend(at), one.fast.value, one.slow.value, list(one.last)
+
+
+def test_the_averages_start_afresh_after_900_unbroken_candles() -> None:
+    almost = offered(range(900), range(901, 1800))
+    assert almost.next == 900 * FOUR_HOURS and almost.first == 0
+    assert almost.trend(1800 * FOUR_HOURS) is None
+    fresh = offered(range(900), range(901, 1801))
+    alone = offered(range(901, 1801))
+    assert figures(fresh) == figures(alone) and not fresh.waiting
+    assert fresh.first == 901 * FOUR_HOURS and fresh.trend(fresh.next or 0) is not None
+    before = figures(fresh)
+    fresh.offer(candle(900))  # it comes too late to be used
+    assert figures(fresh) == before
+
+
+def test_a_further_missing_candle_starts_the_count_again() -> None:
+    whole = offered(range(900), range(901, 1500), range(1501, 2400))
+    assert whole.first == 0
+    whole.offer(candle(2400))
+    assert whole.first == 1501 * FOUR_HOURS
+    # the second one is found first: the row then goes back to the first hole
+    other = offered(range(900), range(901, 1500), range(1501, 1801), (1500,))
+    assert other.first == 901 * FOUR_HOURS and other.next == 1801 * FOUR_HOURS
+
+
+def test_a_missing_candle_that_comes_in_time_gives_the_old_averages() -> None:
+    late = offered(range(900), range(901, 1800), (900,))
+    assert figures(late) == figures(offered(range(1800))) and late.first == 0
+
+
+def test_a_lead_in_with_a_hole_keeps_only_of2_silent() -> None:
+    assert offered(range(500), range(501, 900)).trend(900 * FOUR_HOURS) is None
+    after = offered(range(500), range(501, 1401))
+    assert figures(after) == figures(offered(range(501, 1401)))
+
+
+def of2_market(given: dict[int, Candle4h], late: Any = ()) -> days.Follower:
+    """A pullback whose turn is at 04:20; 00:05 of that day was lost."""
+    m = market()
+    public = days.Public(
+        {coin: [] for coin in COINS},
+        {coin: [] for coin in COINS},
+        {"BTCUSDT": given, "ETHUSDT": {}},
+        [],
+    )
+    replaced: list[int] = []
+    one = days.Follower(m.engine, public, START, late, replaced)
+    m.give = one.take  # type: ignore[method-assign]
+    low = D(83700)
+    m.calm(5, low)
+    m.trade(1, low)
+    one.take(Gap("trades", m.now + 1000, m.now + 2000, "TRADE_NUMBER_JUMP"))
+    m.number += 3
+    m.trade(9, low)
+    m.fresh(m.now + 59_900)
+    m.end()
+    m.calm(232, low)
+    m.bar(83600, 83000, 83100, sell="5")
+    m.calm(19, D(83200))
+    m.bar(83180, 83050, 83100, sell="5")
+    m.bar(83300, 83090, 83200)
+    return one
+
+
+GIVEN = Candle4h(START, D(83710), D(83000), D(83200))
+
+
+def test_a_signal_names_the_replacement_candles_it_used() -> None:
+    one = of2_market({START: GIVEN})
+    (fact,) = [f for f in one.facts if f["kind"] == "signal"]
+    assert fact["d"] == START + 4 * HOUR + 20 * MINUTE
+    assert fact["replacement_candles"] == one.replaced == [START]
+    assert fact["replacement_candles_in_averages"] == 1
+    # one that is not in the 42 any more stays in the averages
+    one.replaced.append(START - 50 * FOUR_HOURS)
+    again = one._with_replaced({**fact})
+    assert again["replacement_candles"] == [START]
+    assert again["replacement_candles_in_averages"] == 2
+    of1 = one._with_replaced({**fact, "strategy": "OF1", "replacement_candles": None})
+    assert (
+        of1["replacement_candles_in_averages"] == 2 and not of1["replacement_candles"]
+    )
+    one.engine.rules.candles.first = START  # the averages began afresh here
+    assert one._with_replaced(fact)["replacement_candles_in_averages"] == 1
+
+
+@pytest.mark.parametrize(("seconds", "found"), [(0, 1), (1, 0)])
+def test_a_late_candle_counts_from_the_moment_it_is_known(
+    seconds: int, found: int
+) -> None:
+    turn = START + 4 * HOUR + 20 * MINUTE
+    assert not [f for f in of2_market({}).facts if f["kind"] == "signal"]
+    one = of2_market({}, [(turn + seconds * 1000, GIVEN)])
+    assert len([f for f in one.facts if f["kind"] == "signal"]) == found
+    assert len(one.late) == 1 - found and one.replaced == [START] * found
+
+
+def test_whether_the_live_program_had_the_candle() -> None:
+    fact = signal("OF2-BTCUSDT", NINE, event="e", parts=[])
+    fact |= {"replacement_candles": [START, START + FOUR_HOURS]}
+    checked = days.Checked("", [fact], [], [], {}, None)  # type: ignore[arg-type]
+    spans = dict.fromkeys(COINS, (START, START + DAY))
+
+    def taken(start: int, at: int | None, coin: str = "BTCUSDT") -> dict[str, Any]:
+        return {"kind": "candle_taken", "coin": coin, "start": start, "taken_at": at}
+
+    def said(*lines: dict[str, Any]) -> Any:
+        return days.alerts(checked, lines, spans)[0]["live_had_replacement_candles"]
+
+    first, second = taken(START, NINE - 5), taken(START + FOUR_HOURS, NINE)
+    assert said(first, second) == "yes"
+    assert said(first, taken(START + FOUR_HOURS, NINE + 1), second) == "no"
+    assert said(first) == said() == "not known"
+    assert said(first, taken(START + FOUR_HOURS, None)) == "not known"
+    assert said(first, taken(START + FOUR_HOURS, NINE, "ETHUSDT")) == "not known"
+    assert said(*live(fact, NINE + 5)) == "yes"  # it found the signal itself
+    del fact["replacement_candles"]
+    assert said(first) is None
+
+
+def test_the_log_of_a_week_ago_is_read_only_for_its_candles(tmp_path: Path) -> None:
+    lines = [
+        {"run": "record", "kind": "candle_taken", "start": START},
+        {"run": "record", "id": "OF2-old"},
+        {"run": "rehearsal", "kind": "candle_taken", "start": START},
+    ]
+    text = "".join(json.dumps(line) + "\n" for line in lines)
+    (tmp_path / f"{days.name_of(START)}.jsonl").write_text(text)
+    used: list[dict[str, Any]] = [{"replacement_candles": [START]}]
+    for later, found in ((1, lines[:2]), (9, lines[:1]), (10, [])):
+        day = START + later * DAY
+        assert days._live_near(tmp_path, day, "record", used) == found
+    assert days._live_near(tmp_path, START + 9 * DAY, "record", [{}]) == []
+
+
+def test_a_used_replacement_candle_is_remembered_and_marked(world: World) -> None:
+    carried = days.carried_from(days.day_folders(world.run)[-1])
+    assert carried.replaced == {"BTCUSDT": [], "ETHUSDT": [START + 4 * HOUR]}
+    facts = days.all_facts(world.run)
+    one = next(f for f in facts if f["kind"] == "signal")
+    mark = "used a replacement 4h candle"
+    assert all(mark not in s["marks"] for s in table.desk_signals(facts))
+    one["replacement_candles"] = [START]
+    marked = [s["id"] for s in table.desk_signals(facts) if mark in s["marks"]]
+    assert marked == [one["id"]]
+
+
+def test_a_candle_that_is_not_given_is_marked_and_a_late_one_is_carried(
+    world: World, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    shutil.copytree(world.run / "exchange", run / "exchange")
+    path = run / "exchange" / "2027-02-10.json"
+    body = json.loads(path.read_text())
+    lost = START + 4 * HOUR  # the ETH candle with the hole
+    row = body["candles_4h"]["ETHUSDT"][1]
+    assert row["start"] == lost
+    body["candles_4h"]["ETHUSDT"][1] = {"start": lost, "missing": True}
+    path.write_text(json.dumps(body))
+    later = run / "exchange" / "2027-02-11.json"
+    after = json.loads(later.read_text())
+    known = START + 2 * DAY + 10 * MINUTE  # when that file was written
+    after["late_candles_4h"] = {"BTCUSDT": [], "ETHUSDT": [{**row, "known_at": known}]}
+    later.write_text(json.dumps(after))
+    made = World(world.root, run, world.direct)
+    made.check()
+    folder = made.check()
+    health = days.read_manifest(folder)[0]["health"]
+    assert health["candles_4h_not_given"] == [{"coin": "ETHUSDT", "start": lost}]
+    eth = days.carried_from(folder).engines["ETHUSDT"]
+    assert eth.rules.candles.next == lost
+    carried = days.carried_from(made.check())
+    assert [at for at, _ in carried.late["ETHUSDT"]] == [known]
+    assert carried.engines["ETHUSDT"].rules.candles.next == lost
+    assert carried.replaced["ETHUSDT"] == []
+    engine = carried.engines["ETHUSDT"]
+    assert engine.last_trade is not None
+    last = engine.last_trade.at
+    eth_late = [(last + 1, carried.late["ETHUSDT"][0][1])]
+    public = days.read_public(run / "exchange", (START + DAY,))
+    public.late["ETHUSDT"] = []
+    one = days.Follower(engine, public, START, eth_late, carried.replaced["ETHUSDT"])
+    one.take(Trade(10**6, 1, 1, D(89700), D(1), last, True))
+    assert engine.rules.candles.next == lost
+    one.take(Trade(10**6 + 1, 1, 1, D(89700), D(1), last + 1, True))
+    assert engine.rules.candles.next == START + DAY + 20 * HOUR
+
+
+def test_every_regular_payment_must_be_there(tmp_path: Path) -> None:
+    def tried(change: Any) -> days.Public:
+        public_day(tmp_path, START)
+        path = tmp_path / "2027-02-10.json"
+        body = json.loads(path.read_text())
+        change(body)
+        path.write_text(json.dumps(body))
+        return days.read_public(tmp_path, (START,))
+
+    def move(ms: int) -> Any:
+        return lambda body: body["funding"][1].update(at=START + 8 * HOUR + ms)
+
+    def interval(hours: Any, asked: int = START + 2 * DAY) -> Any:
+        def change(body: Any) -> None:
+            body["funding_interval_hours"]["ETHUSDT"] = hours
+            body["funding_interval_asked_at"] = asked
+
+        return change
+
+    def four(body: Any) -> None:
+        interval(4)(body)
+        body["funding"] += [
+            {"coin": "ETHUSDT", "at": START + h * HOUR, "rate": "0", "mark": "9"}
+            for h in (4, 12, 20)
+        ]
+
+    assert tried(lambda _: None).interval_not_certain == []
+    assert tried(move(60_000)).interval_not_certain == []
+    with pytest.raises(ReadOnlyError, match="NOT_READY.*BTCUSDT at 08:00"):
+        tried(move(60_001))
+    with pytest.raises(ReadOnlyError, match="NOT_READY.*ETHUSDT at 16:00"):
+        tried(lambda body: body["funding"].pop())
+    for key, value in (("rate", None), ("mark", ""), ("mark", "0"), ("mark", "NaN")):
+        with pytest.raises(ReadOnlyError, match="WRONG_FILE"):
+            tried(lambda body, k=key, v=value: body["funding"][0].update({k: v}))
+    with pytest.raises(ReadOnlyError, match="NOT_READY.*ETHUSDT at 04:00"):
+        tried(interval(4))
+    assert tried(four).interval_not_certain == []
+    assert len(tried(four).funding["ETHUSDT"]) == 6
+    assert tried(interval(4, START + 2 * DAY + 1)).interval_not_certain == [*COINS]
+
+    def more(body: Any) -> None:  # an hour that nobody named
+        four(body)
+        interval(None)(body)
+
+    assert tried(more).interval_not_certain == ["ETHUSDT"]
+    for wrong in (3, "8", True):
+        with pytest.raises(ReadOnlyError, match="WRONG_FILE"):
+            tried(interval(wrong))
+    with pytest.raises(ReadOnlyError, match="WRONG_FILE"):
+        tried(lambda body: body["candles_4h"]["BTCUSDT"].pop())

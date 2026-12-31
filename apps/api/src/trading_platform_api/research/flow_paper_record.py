@@ -7,8 +7,9 @@
   again with ``--fault`` and the same yes.
 - ``freeze``: everything that is fixed. Opens no market file.
 - ``start``: after the owner's yes and before S.
-- ``day``: every morning, for each archived day that was not checked yet.
-- ``repair``, ``impossible``, ``stop``: as the text allows them.
+- ``day``: every morning, for each archived day that was not checked yet; then the
+  repairs, in the one way that the yes to the start has chosen.
+- ``stop``: the owner's word that the record ends.
 
 The folder holds ``band-check.json``, ``freeze.json``, ``start.json``, ``stop.json``,
 ``check/``, and Lane E's ``live/`` and ``exchange/``. A finished rehearsal is moved to
@@ -44,7 +45,7 @@ from trading_platform_api.research.flow_paper_events import (
     Picture,
 )
 from trading_platform_api.research.flow_paper_feed import Feed
-from trading_platform_api.research.flow_paper_readings import NEEDS_A_NOTE, READINGS
+from trading_platform_api.research.flow_paper_readings import READINGS
 from trading_platform_api.research.flow_paper_rules import NEEDED
 from trading_platform_api.research.long_run import low_priority, only_one, write_whole
 from trading_platform_api.research.read_only_report import ReadOnlyError, guarded
@@ -63,16 +64,20 @@ TEXTS: dict[str, tuple[str, str]] = {
         "issuecomment-8230016581",
         "2bf373fb98796c798a1e0236f65ccd8462e5960e635101eb9a4187c7a59e5b1d",  # pragma: allowlist secret
     ),
+    "order-flow-paper-v1-readings-note-1.md": (
+        "issuecomment-8232084375",
+        "4d189321fdcd0fc08375d6933f77d931c30a5fb99d349712c26decdc23977fbb",  # pragma: allowlist secret
+    ),
+    "order-flow-paper-v1-readings-note-1-approval.md": (
+        "issuecomment-8243116933",
+        "ce94c1f1d31cdbee8f0edd313340421e8bcb0c74fe761f461860441183818cc0",  # pragma: allowlist secret
+    ),
 }
-# The readings note for points 6, 7 and 10, and its approval, once they exist. Without
-# them there is no freeze.
-NOTE: tuple[str, ...] = ()
 
 BAND, FREEZE, START, STOP = "band-check.json", "freeze.json", "start.json", "stop.json"
 REHEARSAL_DAYS = 14
 ENDS_A_DAY = 1440
 PUBLIC_WORDS = "daily public files"
-REPAIR_WORDS = "repair from public trades"
 RULE_FILES = (
     "events",
     "feed",
@@ -82,6 +87,7 @@ RULE_FILES = (
     "engine",
     "accounts",
     "table",
+    "repair",
 )
 
 
@@ -317,12 +323,6 @@ def rehearse(
 def freeze(folder: Path, yes: Yes, commit: str, now: int) -> str:
     if (folder / FREEZE).exists():
         raise ReadOnlyError("FROZEN_BEFORE: the record has its freeze record")
-    if not NOTE:
-        raise ReadOnlyError(
-            "NEEDS_THE_READINGS_NOTE: readings "
-            + ", ".join(str(n) for n in NEEDS_A_NOTE)
-            + " need a note with the owner's yes, pinned in this program"
-        )
     band, band_sha = saved(folder / BAND)
     tried, tried_sha = saved(folder / START)
     done = days.day_folders(folder)
@@ -363,14 +363,17 @@ def begin(
         raise ReadOnlyError("STARTED_BEFORE: the record has its start record")
     if yes.created <= frozen["written_at_ms"]:
         raise ReadOnlyError("WRONG_APPROVAL: that yes is older than the freeze record")
+    ways = [way for way in repairs.WAYS if way in yes.body]
+    if len(ways) != 1:
+        raise ReadOnlyError(
+            "WRONG_APPROVAL: that yes must hold exactly one of the two ways: "
+            + " or ".join(f'"{way}"' for way in repairs.WAYS)
+        )
     start = first_day(yes.created, now)
     end = a_year_later(start)
     of3 = frozen["of3_starts"]
     body = _start_record(days.RECORD, start, end, yes, commit, now, of3)
-    body |= {
-        "freeze_sha256": freeze_sha256,
-        "repairs_approved": REPAIR_WORDS in yes.body,
-    }
+    body |= {"freeze_sha256": freeze_sha256, "repairs": ways[0]}
     _put_aside(folder)
     write_whole(folder / START, _bytes(body))
     return body, sha(_bytes(body))
@@ -447,38 +450,18 @@ def check_days(
     return done
 
 
-def repair_all(
-    folder: Path,
-    root: Path,
-    plan: Plan,
-    commit: str,
-    yes_file: Path | None,
-    get: Callable[[str], bytes | None],
-) -> list[str]:
-    """Each lost stretch that is closed on both sides. The download needs the words in
-    the yes to the start, or an own yes that names the coin and the first number."""
-    source, said = days.Source(root), []
-    seen: set[repairs.Stretch] = set()
-    while True:
-        found, facts = repairs.open_holes(folder)
-        left = [one for one in found if one not in seen]
-        if not left:
-            break
-        stretch = min(left, key=lambda one: (one.since, one.coin))
-        seen.add(stretch)
-        name = f"{stretch.coin} {stretch.after + 1}"
-        approval = plan.record["approval"]
-        if not plan.record.get("repairs_approved"):
-            approval = read_yes(yes_file, "repair", name).address
-        rows = repairs.fetch(stretch, get)
-        more = {
-            "code_commit": commit,
-            "start_sha256": plan.sha256,
-            "approval": approval,
-        }
-        keys = found[stretch]
-        repairs.repair(folder, source, stretch, keys, facts, rows, more)
-        said.append(f"{name} to {stretch.before - 1}: {len(keys)} trades replayed")
+def settle(
+    folder: Path, root: Path, plan: Plan, commit: str, get: repairs.Get,
+    clock: Callable[[], int],
+) -> list[str]:  # fmt: skip
+    """After the days: the repairs, and the final table once nothing can change."""
+    if plan.settings.rehearsal:
+        return []
+    source = days.Source(root)
+    more = {"code_commit": commit, "start_sha256": plan.sha256}
+    said = repairs.settle_all(folder, source, plan.record["repairs"], more, get, clock)
+    if days.write_final(folder, plan.settings, commit, plan.sha256):
+        said.append("the final table is made: every trade and every repair is final")
     if said:
         days.write_now(folder, source, plan.settings)
     return said
@@ -509,8 +492,7 @@ def stop(folder: Path, plan: Plan, yes: Yes) -> int:
 # ---- the command ----------------------------------------------------------------------------
 
 STAGES = (
-    "self-check", "band-check", "rehearsal", "freeze", "start", "day", "repair",
-    "impossible", "stop",
+    "self-check", "band-check", "rehearsal", "freeze", "start", "day", "stop",
 )  # fmt: skip
 
 
@@ -529,7 +511,6 @@ def add_command(commands: Any) -> None:
     command.add_argument("--fault", help="For a new rehearsal: what broke, in words")
     command.add_argument("--freeze-sha256", help="For start: as posted on #516")
     command.add_argument("--start-sha256", help="After a start: as it was printed")
-    command.add_argument("--signal", help="For impossible: the signal's name")
     command.add_argument(
         "--lost", action="append", default=[],
         help="For day: a raw file that is lost for good, as the refusal names it",
@@ -583,8 +564,7 @@ def _stage(args: Any, commit: str, now: int, raw: Callable[[], Path]) -> None:
         yes = read_yes(args.yes, stage, args.freeze_sha256, PUBLIC_WORDS)
         body, digest = begin(folder, yes, commit, args.freeze_sha256, now)
         print(f"S {body['from']}, E {body['until']} (not included), 00:00 UTC")
-        covered = "are" if body["repairs_approved"] else "are NOT"
-        print(f"repairs from public trades {covered} covered by this yes")
+        print(f"repairs, for the whole record: {body['repairs']}")
         print(f"wrote {START}, sha256 {digest}")
         print("Post both and this sha256 on #516 BEFORE S. If not, there is no start.")
         return
@@ -595,19 +575,11 @@ def _stage(args: Any, commit: str, now: int, raw: Callable[[], Path]) -> None:
         )
         waits = days.name_of(days.next_day(folder, plan.settings))
         print(f"checked: {', '.join(done) or 'no new day'}; next day: {waits}")
+        for line in settle(folder, raw(), plan, commit, http_get, _clock):
+            print(line)
         return
     if plan.settings.rehearsal:
         raise ReadOnlyError("NOT_IN_A_REHEARSAL: it has no trades")
-    if stage == "repair":
-        said = repair_all(folder, raw(), plan, commit, args.yes, http_get)
-        print("\n".join(said) or "no lost stretch can be repaired now")
-    elif stage == "impossible":
-        yes = read_yes(args.yes, stage, str(args.signal))
-        more = {"approval": yes.address, "start_sha256": plan.sha256}
-        repairs.impossible(folder, args.signal, more | {"code_commit": commit})
-        days.write_now(folder, days.Source(raw()), plan.settings)
-        print(f"{args.signal}: no repair; its accounts end at the lost stretch")
-    else:
-        at = stop(folder, plan, read_yes(args.yes, stage, plan.sha256))
-        print(f"stopped at {datetime.fromtimestamp(at / 1000, UTC):%Y-%m-%d %H:%M:%S}")
-        print("Open trades run to their own end; go on with the daily step until then")
+    at = stop(folder, plan, read_yes(args.yes, stage, plan.sha256))
+    print(f"stopped at {datetime.fromtimestamp(at / 1000, UTC):%Y-%m-%d %H:%M:%S}")
+    print("Open trades run to their own end; go on with the daily step until then")

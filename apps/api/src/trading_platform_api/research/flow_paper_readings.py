@@ -1,12 +1,11 @@
 """``order-flow-paper-v1``: how this program reads the places of the text that can be
-read in more than one way. The statistics lead agreed to 1 to 25 on 30 December 2026.
-The freeze record repeats them, and the owner sees them before the freeze. None was
-chosen by looking at a result: no market data had been opened.
+read in more than one way. The owner approved those that change or add something in
+readings note 1 on 31 December 2026 (issuecomment-8232084375, 8243116933). The freeze
+record repeats them all, and the owner sees them before the freeze. None was chosen by
+looking at a result: no market data had been opened.
 """
 
 from __future__ import annotations
-
-NEEDS_A_NOTE = (6, 7, 10)  # each needs the owner's own yes on #516 before the freeze
 
 READINGS = (
     "1. The 10% cap of the wide stop: fees and slippage of both sides as rates on the"
@@ -18,20 +17,27 @@ READINGS = (
     " book on either side. The size is not made smaller to fit the book.",
     "4. A size below the exchange's smallest order gives no trade: 'too small'.",
     "5. Trades lost anywhere from D to the entry trade: 'missing data'.",
-    "6. A 4h candle is built from our own trades. If a minute in it is lost, the"
-    " exchange's public 4h candle is used, from the daily public files. The previous"
-    " day's high and low have no such replacement.",
-    "7. Funding payments and BTC's daily close come from the daily public files. The"
-    " daily check waits until that day's file is there.",
+    "6. Note 1, A1: a 4h candle is built from our own trades. If a minute in it is"
+    " lost, the exchange's own public 4h candle is used, only for decisions at or"
+    " after its close. The previous day's high and low have no such replacement. A"
+    " signal of OF2 names each such candle among its 42 and whether the live program"
+    " had it at D; every signal shows how many are in the averages. Candles of the"
+    " lead-in are no replacements.",
+    "7. Note 1, A2: payments and BTC's daily close come from the daily public"
+    " files, the close from the finished daily candle. The day waits until each"
+    " regular payment of each coin is there with its rate and mark price: 00:00,"
+    " 08:00 and 16:00 UTC, and more if the exchange's own list names a shorter"
+    " interval.",
     "8. If one part of a flag is 'no' and the other 'not known', the flag is"
     " 'not known'.",
     "9. Whether a coin is free is decided at D. Held or waiting on the same side:"
     " 'agrees'; on the other side, or two opposite signals at one D: 'conflicts'. An"
     " account with an unresolved trade stands still, so 'coin busy' is never used."
     " 'Limit' and 'over the cap' are decided at the entry.",
-    "10. An unresolved trade stops its accounts at the lost stretch. After the repair"
-    " their later days are calculated from the saved rows. That a repair is impossible"
-    " is entered only on the owner's word.",
+    "10. Note 1, A3 and B1: an unresolved trade stops its accounts at the lost"
+    " stretch. After the repair they are calculated again from the first saved row,"
+    " the stop at 750 included, and say so. Whether repairs are tried is chosen"
+    " once, at the start.",
     "11. The 10% of lost seconds is judged at the end of each calendar month and of the"
     " part month at the start, for each coin apart: trades, book, and the band of each"
     " side. A second is lost for trades if a gap touches it, for the book if at its end"
@@ -73,9 +79,10 @@ READINGS = (
     " next day's check.",
     "28. A signal's view 'his hours' in the comparison is decided by D and the planned"
     " entry, so that signals without an entry are counted in the same view.",
-    "29. The comparison is made on the first of each month over everything known before"
-    " it, once at the end of the record and once more when the last trade has ended."
-    " It is not made again in between, also not after a repair.",
+    "29. Note 1, C4: the comparison is made on the first of each month over"
+    " everything known before it and once at the end of the record, not again in"
+    " between, also not after a repair. The final table stands apart: it is made"
+    " when every trade has ended or is unresolved for good and no repair is open.",
     "30. One of OF3's four combinations shows figures only if the whole comparison may"
     " and the combination itself has 40 trades. OF2's tests each follow the rule of 100"
     " and 40 alone.",
@@ -87,6 +94,31 @@ READINGS = (
     " are listed, taken by no account and in no comparison.",
     "33. S also moves on if one of the two days before it is protected, because the"
     " last hour of the second is read for a whole first minute.",
-    "34. The end of a repaired trade takes its cost from the recorder's own book of that"
-    " moment, if those raw files still exist.",
+    "34. Note 1, C9: the end of a repaired trade takes its cost from the recorder's"
+    " own book of that moment. The raw days from the day before the loss to its last"
+    " day are on a list of days to keep. If they are gone, the repair waits until"
+    " they are restored.",
+    "35. Note 1, B2: if a missing 4h candle never comes, the averages start afresh"
+    " with the first candle after the last missing one, once 900 stand there in an"
+    " unbroken row. OF2 is silent until then. A missing candle that comes earlier is"
+    " used from that moment on, and nothing is decided afterwards; one that comes"
+    " later is not used.",
+    "36. A public 4h candle counts as not given only if the exchange answered"
+    " correctly without it at least 24 hours after the day's end. The 24 hours are"
+    " the builder's number.",
+    "37. If the payments of a day show other hours than the known interval"
+    " explains, or the interval was asked for more than a day after the day's end,"
+    " the day is listed as 'payment interval not certain'. A payment may stand up to"
+    " 60 seconds after its hour; the 60 seconds are the builder's number.",
+    "38. The public trades of a repair are Binance's daily file of grouped trades,"
+    " whole UTC days, with its checksum. For a stretch over midnight both files must"
+    " be sound before the one test. 'Not offered' needs the clear answer that there"
+    " is no such file, after the end of the 7th UTC day after the lost one; a file"
+    " found on a later look is still used.",
+    "39. A raw file that a day's check had already named as lost for good is one"
+    " that the recorder's copy never had: the end's cost is then 'assumed' if the"
+    " book cannot be rebuilt without it.",
+    "40. Whether the live program had a replacement candle at D is 'yes' if it"
+    " found the signal itself or logged all of them by D, 'no' if it logged one"
+    " later, and otherwise 'not known'.",
 )

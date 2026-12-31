@@ -47,7 +47,7 @@ from trading_platform_api.research.intraday_futures import Ema
 
 D = Decimal
 FORMAT = "order-flow-paper-v1-engine-1"
-LEAD_CANDLES = 900  # 150 days
+LEAD_CANDLES = rules.FRESH
 BTC_CLOSES = 29
 
 Fact = dict[str, Any]

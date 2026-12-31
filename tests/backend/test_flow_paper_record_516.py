@@ -4,8 +4,11 @@ SYNTHETIC data only."""
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import shutil
+import zipfile
 from argparse import ArgumentParser
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +21,7 @@ from trading_platform_api.research import flow_paper_day as days
 from trading_platform_api.research import flow_paper_record as commands
 from trading_platform_api.research import flow_paper_repair as repairs
 from trading_platform_api.research import flow_paper_table as table
+from trading_platform_api.research.crowded_positioning import CrowdedError
 from trading_platform_api.research.flow_paper_events import DAY, MINUTE
 from trading_platform_api.research.flow_paper_readings import READINGS
 from trading_platform_api.research.flow_paper_self_check import self_check
@@ -153,7 +157,7 @@ def test_when_a_table_is_made() -> None:
     assert days.table_until(day("2027-03-02"), SETTINGS, False) is None
     assert days.table_until(day("2028-02-10"), SETTINGS, False) == day("2028-02-10")
     assert days.table_until(day("2028-02-11"), SETTINGS, False) is None
-    assert days.table_until(day("2028-02-11"), SETTINGS, True) == day("2028-02-12")
+    assert days.table_until(day("2028-02-11"), SETTINGS, True) is None
     assert not days.whole_month(day("2027-03-01"), START)
     assert days.whole_month(day("2027-04-01"), START)
     assert not days.whole_month(day("2028-02-10"), START)
@@ -185,43 +189,113 @@ def test_the_desk_file_names_every_state(copy: World) -> None:
 def lost_trades(stretch: repairs.Stretch, price: str) -> list[dict[str, Any]]:
     """Made-up public rows for exactly the lost numbers."""
     return [
-        {"a": n, "f": n, "l": n, "p": price, "q": "1", "m": True,
-         "T": stretch.since + 1000 * (n - stretch.after)}
+        {"a": n, "p": price, "q": "1", "f": n, "l": n,
+         "T": stretch.since + 1000 * (n - stretch.after), "m": True}
         for n in range(stretch.after + 1, stretch.before)
     ]  # fmt: skip
 
 
-def plan(approved: bool = True) -> commands.Plan:
-    record = {"approval": "a yes", "repairs_approved": approved}
-    return commands.Plan(SETTINGS, record, "s" * 64)
+DAY_OF_HOLE = "2027-02-10"
+FILE = f"ETHUSDT-aggTrades-{DAY_OF_HOLE}.zip"
+SOON = START + 2 * DAY  # one day after the lost one
+DEADLINE = START + 8 * DAY
 
 
-def exchange(rows: list[dict[str, Any]], asked: list[str]) -> Any:
-    def get(url: str) -> bytes:
-        asked.append(url)
-        number = int(url.split("fromId=")[1].split("&")[0])
-        limit = int(url.split("limit=")[1])
-        return json.dumps([r for r in rows if r["a"] >= number][:limit]).encode()
+def packed(rows: list[dict[str, Any]], name: str = FILE, header: bool = True) -> bytes:
+    lines = [",".join(repairs.COLUMNS)] if header else []
+    for row in rows:
+        cells = [row[k] for k in ("a", "p", "q", "f", "l", "T")]
+        lines.append(",".join(map(str, cells)) + "," + str(row["m"]).lower())
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as made:
+        made.writestr(name.replace(".zip", ".csv"), "\n".join(lines) + "\n")
+    return out.getvalue()
 
-    return get
+
+class Exchange:
+    """Made-up public files by name; ``down``: the network does not answer."""
+
+    def __init__(self, files: dict[str, bytes], now: int = SOON) -> None:
+        self.files, self.now, self.asked, self.down = files, now, [], False  # type: ignore[var-annotated]
+        self.sums = {
+            name: f"{hashlib.sha256(raw).hexdigest()}  {name}\n".encode()
+            for name, raw in files.items()
+        }
+
+    def get(self, url: str) -> bytes | None:
+        self.asked.append(url)
+        if self.down:
+            raise CrowdedError("NETWORK_UNAVAILABLE: made up")
+        name = url.rsplit("/", 1)[1]
+        if name.endswith(".CHECKSUM"):
+            return self.sums.get(name.removesuffix(".CHECKSUM"))
+        return self.files.get(name)
+
+
+def settle(copy: World, given: Exchange, way: str = repairs.ALWAYS) -> list[str]:
+    plan = commands.Plan(SETTINGS, {"repairs": way}, "s" * 64)
+    return commands.settle(
+        copy.run, copy.root, plan, COMMIT, given.get, lambda: given.now
+    )
+
+
+def now_of(copy: World) -> dict[str, Any]:
+    found = json.loads((copy.run / "check" / "now.json").read_text())
+    assert isinstance(found, dict)
+    return found
+
+
+def the_hole(copy: World) -> tuple[repairs.Stretch, list[repairs.Key]]:
+    ((stretch, keys),) = repairs.open_holes(copy.run)[0].items()
+    return stretch, keys
+
+
+def neighbours(stretch: repairs.Stretch) -> list[dict[str, Any]]:
+    """The saved trades on both sides stand in the public file as well."""
+    sides = ((stretch.after, stretch.since), (stretch.before, stretch.until))
+    return [
+        {"a": n, "p": "89850", "q": "1", "f": n, "l": n, "T": at, "m": True}
+        for n, at in sides
+    ]
+
+
+def whole_file(copy: World, price: str = "89850", spike: str = "") -> bytes:
+    stretch, _ = the_hole(copy)
+    rows = lost_trades(stretch, price)
+    if spike:
+        rows[2]["p"] = spike
+    first, last = neighbours(stretch)
+    return packed([first, *rows, last])
 
 
 def test_a_repair_that_finds_nothing_gives_the_trade_its_later_end(copy: World) -> None:
-    ((stretch, keys),) = repairs.open_holes(copy.run)[0].items()
+    stretch, keys = the_hole(copy)
     assert stretch.coin == "ETHUSDT" and stretch.since == HOLE
     assert stretch.before - stretch.after == 6 and len(keys) == 4
-    asked: list[str] = []
     before = {p: p.read_bytes() for p in (copy.run / "check").rglob("*") if p.is_file()}
-    get = exchange(lost_trades(stretch, "89850"), asked)
-    said = commands.repair_all(copy.run, copy.root, plan(), COMMIT, None, get)
-    assert said == [
+    given = Exchange({FILE: whole_file(copy)})
+    days.write_now(copy.run, days.Source(copy.root), SETTINGS)
+    kept = json.loads((copy.run / "check" / "keep-raw.json").read_text())
+    kept = kept["do_not_delete_the_raw_files_of"]
+    assert [one["day"] for one in kept] == ["2027-02-09", "2027-02-10"]
+    waiting = now_of(copy)["repairs_waiting"]
+    assert [(w["coin"], w["since"], w["reason"]) for w in waiting] == [
+        ("ETHUSDT", HOLE, None)
+    ]
+    assert settle(copy, given) == [
         f"ETHUSDT {stretch.after + 1} to {stretch.before - 1}: 4 trades replayed"
     ]
-    assert asked == [
-        repairs.URL.format(coin="ETHUSDT", number=stretch.after + 1, limit=5)
-    ]
-    assert all(p.read_bytes() == raw for p, raw in before.items())
-    body = json.loads((copy.run / "check" / "now.json").read_text())
+    url = f"{repairs.HOST}/data/futures/um/daily/aggTrades/ETHUSDT/{FILE}"
+    assert given.asked == [url, f"{url}.CHECKSUM"]
+    assert all(
+        p.read_bytes() == raw
+        for p, raw in before.items()
+        if p.name not in ("now.json", "keep-raw.json")
+    )
+    body = now_of(copy)
+    kept = json.loads((copy.run / "check" / "keep-raw.json").read_text())
+    assert kept == {"do_not_delete_the_raw_files_of": []}
+    assert body["repairs_waiting"] == []
     eth = next(s for s in body["signals"] if s["strategy"] == "OF3")
     end = eth["entries"][3]["stops"]["close"]["result"]
     facts = days.all_facts(copy.run)
@@ -233,22 +307,24 @@ def test_a_repair_that_finds_nothing_gives_the_trade_its_later_end(copy: World) 
     assert end["result_1_5x"] == as_if["result_1_5x"] and end["reason"] == "time"
     assert "repaired from public trades" in eth["marks"]
     assert all(a["state"] == "running" for a in body["accounts"])
+    for one in body["accounts"]:  # and only those that held it say so
+        held = any(r["id"] == eth["id"] for r in one["rows"] if r["what"] == "entered")
+        again = [{"id": eth["id"], "from": HOLE}] if held else []
+        assert one["calculated_again_after_a_repair"] == again
     assert repairs.open_holes(copy.run)[0] == {}
-    assert commands.repair_all(copy.run, copy.root, plan(), COMMIT, None, get) == []
+    assert settle(copy, given) == [] and len(given.asked) == 2
 
 
 def test_a_stop_in_the_lost_stretch_ends_the_trade_there(copy: World) -> None:
-    ((stretch, _),) = repairs.open_holes(copy.run)[0].items()
-    rows = lost_trades(stretch, "89850")
-    rows[2]["p"] = "90700"  # a sell from 89,850: the close stop stands near 90,569
-    get = exchange(rows, [])
-    commands.repair_all(copy.run, copy.root, plan(), COMMIT, None, get)
+    stretch, _ = the_hole(copy)
+    # a sell from 89,850: the close stop stands near 90,569
+    settle(copy, Exchange({FILE: whole_file(copy, spike="90700")}))
     facts = days.all_facts(copy.run)
     done = [f for f in facts if f["kind"] == "repair" and f["delay"] == 120]
     ends = {f["stop_kind"]: f["end"] for f in done if f["limit"] == "plain"}
     assert set(ends) == {"close"} and ends["close"]["reason"] == "stop"
     assert ends["close"]["price"] == "90700"
-    assert ends["close"]["at"] == rows[2]["T"] and ends["close"]["repaired"]
+    assert ends["close"]["at"] == stretch.since + 3000 and ends["close"]["repaired"]
     # the recorder's own book was there, and better than 3 bps
     assert not ends["close"]["exit_cost_assumed"]
     entry = next(
@@ -262,27 +338,53 @@ def test_a_stop_in_the_lost_stretch_ends_the_trade_there(copy: World) -> None:
 
 
 def test_the_repair_uses_the_recorders_book_of_that_moment(copy: World) -> None:
-    ((stretch, _),) = repairs.open_holes(copy.run)[0].items()
-    trade = repairs.joined(stretch, lost_trades(stretch, "89850"))[0]
+    stretch, _ = the_hole(copy)
+    files = repairs.raw_files(copy.run, days.Source(copy.root), stretch)
+    assert list(files) == [START - DAY, START]
     source = days.Source(copy.root)
     events = copy.direct["ETHUSDT"].events
     moment = next(
         e.at for e in events
         if isinstance(e, repairs.Change) and START + HOUR < e.at < START + 9 * HOUR
     )  # fmt: skip
-    fresh = repairs.Trade(1, 1, 1, D(1), D(1), moment + 1000, True)
-    view = repairs.book_before(copy.run, source, "ETHUSDT", fresh)
-    assert isinstance(view, repairs.View) and view.at == moment
-    assert view.band("bids") == D(180)  # 180 levels of 1 within 0.10%
-    exact = repairs.Trade(1, 1, 1, D(1), D(1), moment, True)
-    earlier = repairs.book_before(copy.run, source, "ETHUSDT", exact)
-    assert isinstance(earlier, repairs.View) and earlier.at == moment - 200
-    nowhere = days.Source(copy.run)
-    assert isinstance(repairs.book_before(copy.run, nowhere, "ETHUSDT", trade), str)
+
+    def view(at: int) -> Any:
+        trade = repairs.Trade(1, 1, 1, D(1), D(1), at, True)
+        return repairs.book_before(copy.run, source, files, "ETHUSDT", trade)
+
+    fresh = view(moment + 1000)
+    assert isinstance(fresh, repairs.View) and fresh.at == moment
+    assert fresh.band("bids") == D(180)  # 180 levels of 1 within 0.10%
+    assert view(moment).at == moment - 200
+
+
+def test_a_repair_waits_for_raw_files_that_are_gone(
+    copy: World, tmp_path: Path
+) -> None:
+    root = tmp_path / "raw"
+    shutil.copytree(copy.root, root)
+    name = days.Source(root).files(DAY_OF_HOLE, ())[0][0]["file"]
+    held = (root / name).read_bytes()
+    (root / name).unlink()
+    without = World(root, copy.run, copy.direct)
+    given = Exchange({FILE: whole_file(copy)})
+    (said,) = settle(without, given)
+    assert "waits, RAW_FILES_GONE" in said and given.asked == []
+    assert "RAW_FILES_GONE" in now_of(copy)["repairs_waiting"][0]["reason"]
+    assert days.repair_folders(copy.run) == []
+    # a file that the day's own check had named as lost never reached the copy
+    folder = copy.run / "check" / DAY_OF_HOLE / "manifest.json"
+    body = json.loads(folder.read_text())
+    folder.write_text(json.dumps(body | {"raw_files_lost": [name]}))
+    stretch, _ = the_hole(copy)
+    assert repairs.raw_files(copy.run, days.Source(root), stretch)[START][1] == [name]
+    folder.write_text(json.dumps(body, indent=1, sort_keys=True) + "\n")
+    (root / name).write_bytes(held)
+    assert "replayed" in settle(without, given)[0]
 
 
 def test_a_repaired_end_holds_the_payments_until_then(copy: World) -> None:
-    ((stretch, keys),) = repairs.open_holes(copy.run)[0].items()
+    stretch, keys = the_hole(copy)
     facts = days.all_facts(copy.run)
     rows = lost_trades(stretch, "90700")
     key = next(k for k in keys if k[1] == 120 and k[3] == "plain")
@@ -300,46 +402,196 @@ def test_a_repaired_end_holds_the_payments_until_then(copy: World) -> None:
         for when, amount in ((rows[0]["T"], "-0.5"), (rows[0]["T"] + 1, "-9"))
     ]
     source = days.Source(copy.root)
-    folder = repairs.repair(copy.run, source, stretch, [key], [*facts, *paid], rows, {})
+    files = repairs.raw_files(copy.run, source, stretch)
+    lost = repairs.joined(stretch, rows)
+    folder = repairs.repair(
+        copy.run, source, files, stretch, [key], [*facts, *paid], lost, rows, {}
+    )
     (fact,) = days.rows_of(folder)
     assert fact["end"]["funding"] == "-0.5"
 
 
-def test_public_trades_must_join_on_both_sides(copy: World) -> None:
-    ((stretch, _),) = repairs.open_holes(copy.run)[0].items()
+def test_trades_that_do_not_join_are_final_at_the_first_sound_file(
+    copy: World,
+) -> None:
+    stretch, _ = the_hole(copy)
     rows = lost_trades(stretch, "89850")
     late = [*rows[:-1], rows[-1] | {"T": stretch.until + 1}]
     for wrong in (rows[1:], rows[:-1], rows[:2] + rows[3:], late, []):
-        with pytest.raises(ReadOnlyError, match="REPAIR_NOT_POSSIBLE"):
-            get = exchange(wrong, [])
-            commands.repair_all(copy.run, copy.root, plan(), COMMIT, None, get)
-    assert days.repair_folders(copy.run) == []
-
-
-def test_a_repair_needs_a_yes_and_impossible_ends_the_accounts(
-    copy: World, tmp_path: Path
-) -> None:
-    ((stretch, _),) = repairs.open_holes(copy.run)[0].items()
-    get = exchange(lost_trades(stretch, "89850"), asked := [])
-    with pytest.raises(ReadOnlyError, match="NEEDS_A_YES"):
-        commands.repair_all(copy.run, copy.root, plan(False), COMMIT, None, get)
-    other = yes(tmp_path, "repair", "ETHUSDT 1")
-    if f"ETHUSDT {stretch.after + 1}" != "ETHUSDT 1":
-        with pytest.raises(ReadOnlyError, match="does not name"):
-            commands.repair_all(copy.run, copy.root, plan(False), COMMIT, other, get)
-    assert asked == []
-    signal = next(
-        f["id"] for f in days.all_facts(copy.run) if f["kind"] == "unresolved"
-    )
-    repairs.impossible(copy.run, signal, {"approval": "a yes"})
-    body = days.write_now(copy.run, days.Source(copy.root), SETTINGS)
-    ended = [a for a in body["accounts"] if a["state"] == "ended at the lost stretch"]
+        with pytest.raises(repairs.Impossible):
+            repairs.joined(stretch, wrong)
+    first, last = neighbours(stretch)
+    given = Exchange({FILE: packed([first, *rows[:2], *rows[3:], last])})
+    (said,) = settle(copy, given)
+    assert said.endswith("no repair, the public trades do not join the saved ones")
+    better = Exchange({FILE: whole_file_of(stretch, rows)})
+    assert settle(copy, better) == [] and better.asked == []
+    (folder,) = days.repair_folders(copy.run)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert manifest["public_files_sha256"] == {
+        FILE: hashlib.sha256(given.files[FILE]).hexdigest()
+    }
+    assert manifest["tried_at_ms"] == SOON
+    ended = [
+        a for a in now_of(copy)["accounts"] if a["state"] == "ended at the lost stretch"
+    ]
     assert ended and all(a["since"] == HOLE for a in ended)
-    eth = next(s for s in body["signals"] if s["strategy"] == "OF3")
+    eth = next(s for s in now_of(copy)["signals"] if s["strategy"] == "OF3")
     assert eth["entries"][3]["stops"]["close"]["result"] == "unresolved"
+    assert now_of(copy)["repairs_waiting"] == []
+
+
+def whole_file_of(stretch: repairs.Stretch, rows: list[dict[str, Any]]) -> bytes:
+    first, last = neighbours(stretch)
+    return packed([first, *rows, last])
+
+
+def test_what_is_no_attempt_leaves_the_repair_open(copy: World) -> None:
+    good = whole_file(copy)
+    stretch, _ = the_hole(copy)
+    rows = [*neighbours(stretch)[:1], *lost_trades(stretch, "89850")]
+    other_sum = Exchange({FILE: good})
+    other_sum.sums[FILE] = f"{'0' * 64}  {FILE}".encode()
+    no_sum = Exchange({FILE: good})
+    no_sum.sums = {}
+    other_name = Exchange({FILE: good})
+    other_name.sums[FILE] = other_name.sums[FILE].replace(b"ETHUSDT", b"BTCUSDT")
+    down = Exchange({FILE: good}, DEADLINE + DAY)
+    down.down = True
+    broken = [
+        packed([*rows, rows[-1]]),  # a number twice
+        packed([*rows[:-1], rows[-1] | {"T": START + DAY}]),  # another day
+        packed([*rows[:-1], rows[-1] | {"p": "0"}]),
+        packed([*rows[:-1], rows[-1] | {"m": "?"}]),
+        packed([rows[0] | {"a": "x"}, *rows[1:]], header=False),
+        packed(rows, name="other.zip"),
+        packed([]),
+        b"no zip",
+    ]
+    for given, reason in (
+        (Exchange({}, DEADLINE - 1), "is not published yet"),
+        (other_sum, "checksum"),
+        (no_sum, "checksum"),
+        (other_name, "checksum"),
+        (down, "could not be asked (CrowdedError)"),
+        *((Exchange({FILE: raw}), "format check") for raw in broken),
+    ):
+        (said,) = settle(copy, given)
+        assert "waits" in said and reason in said
+        assert days.repair_folders(copy.run) == []
+        (waits,) = now_of(copy)["repairs_waiting"]
+        assert reason in waits["reason"] and waits["last_look_at"] == given.now
+        assert "waiting for the repair" in {
+            a["state"] for a in now_of(copy)["accounts"]
+        }
+    looks = (copy.run / "check" / "repair-looks.jsonl").read_text().splitlines()
+    assert len(looks) == 5 + len(broken)
+    # an old file without a header, on a look long after the deadline, still counts
+    first, last = neighbours(stretch)
+    found = packed([first, *lost_trades(stretch, "89850"), last], header=False)
+    assert "replayed" in settle(copy, Exchange({FILE: found}, DEADLINE + 9 * DAY))[0]
+
+
+def test_without_a_network_the_other_stretches_are_not_asked_for(
+    copy: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one, keys = the_hole(copy)
+    two = repairs.Stretch("BTCUSDT", 1, 4, one.since, one.until)
+    monkeypatch.setattr(repairs, "open_holes", lambda _: ({one: keys, two: []}, []))
+    monkeypatch.setattr(repairs, "raw_files", lambda *_: {})
+    given = Exchange({})
+    given.down = True
+    said = settle(copy, given)
+    assert len(said) == 2 and len(given.asked) == 1
+    assert all("could not be asked" in line for line in said)
+
+
+def test_no_such_file_after_seven_whole_days_is_final(copy: World) -> None:
+    (said,) = settle(copy, Exchange({}, DEADLINE))
+    assert "no repair, the exchange does not offer" in said
     assert repairs.open_holes(copy.run)[0] == {}
-    with pytest.raises(ReadOnlyError, match="NOTHING_UNRESOLVED"):
-        repairs.impossible(copy.run, signal, {})
+    facts = days.all_facts(copy.run)
+    assert {f["reason"] for f in facts if f["kind"] == "impossible"} == {
+        f"the exchange does not offer {FILE}"
+    }
+
+
+def test_a_stretch_over_midnight_needs_both_files() -> None:
+    since, until = START + DAY - 2000, START + DAY + 4000
+    stretch = repairs.Stretch("BTCUSDT", 10, 16, since, until)
+    names = [f"BTCUSDT-aggTrades-2027-02-{day}.zip" for day in (10, 11)]
+    rows = lost_trades(stretch, "90000")  # the second of them at 00:00
+    files = {names[0]: packed(rows[:1], names[0]), names[1]: packed(rows[1:], names[1])}
+    got, sums = repairs.fetch(stretch, Exchange(files).get, lambda: SOON)
+    assert got == rows and list(sums) == names
+    assert len(repairs.joined(stretch, got)) == 5
+    for name in names:
+        one = {k: v for k, v in files.items() if k != name}
+        with pytest.raises(repairs.NoAnswer, match="not published yet"):
+            repairs.fetch(stretch, Exchange(one).get, lambda: DEADLINE - 1)
+    second = {names[0]: files[names[0]]}
+    with pytest.raises(repairs.NoAnswer):  # its own seven days
+        repairs.fetch(stretch, Exchange(second).get, lambda: DEADLINE)
+    with pytest.raises(repairs.Impossible):
+        repairs.fetch(stretch, Exchange(second).get, lambda: DEADLINE + DAY)
+
+
+def test_no_repairs_ends_the_accounts_and_asks_nobody(copy: World) -> None:
+    given = Exchange({FILE: whole_file(copy)})
+    (said,) = settle(copy, given, repairs.NEVER)
+    assert said.endswith("no repairs") and given.asked == []
+    ended = {a["state"] for a in now_of(copy)["accounts"]}
+    assert ended == {"running", "ended at the lost stretch"}
+    assert settle(copy, given, repairs.NEVER) == []
+    with pytest.raises(ReadOnlyError, match="names no way"):
+        settle(copy, given, "?")
+
+
+def test_the_final_table_waits_for_the_last_repair(copy: World) -> None:
+    good = whole_file(copy)
+    shutil.rmtree(copy.run / "check")
+    end = START + 6 * HOUR  # the owner's stop; ETH's trade with the hole runs on
+    settings = days.Settings(START, end)
+    source = days.Source(copy.root)
+    plan = commands.Plan(settings, {"repairs": repairs.ALWAYS}, "s" * 64)
+
+    def done(given: Exchange) -> list[str]:
+        return commands.settle(
+            copy.run, copy.root, plan, COMMIT, given.get, lambda: given.now
+        )
+
+    days.check_day(copy.run, source, settings, COMMIT, "s" * 64)
+    assert done(Exchange({})) == []  # nothing open, but the record goes on
+    days.check_day(copy.run, source, settings, COMMIT, "s" * 64)
+    # the other limit of that trade runs until the next day
+    days.check_day(copy.run, source, settings, COMMIT, "s" * 64)
+    with pytest.raises(ReadOnlyError, match="RECORD_OVER"):
+        days.check_day(copy.run, source, settings, COMMIT, "s" * 64)
+    final = copy.run / "check" / "final-table"
+    (said,) = done(Exchange({}))
+    assert "waits" in said and not final.exists()
+    assert "final" not in now_of(copy)["monthly_table"]
+    said_last = done(Exchange({FILE: good}))[-1]
+    assert "final table" in said_last
+    table_now = now_of(copy)["monthly_table"]
+    assert table_now["final"] and table_now["until"] == START + 2 * DAY
+    row = next(
+        r for r in table_now["rows"]
+        if (r["strategy"], r["view"], r["stop"], r["delay"])
+        == ("OF3", "all hours", "close", 120)
+    )  # fmt: skip
+    assert sum(row[k]["trades"] for k in ("yes", "no")) == 1
+    accounts = json.loads((final / "accounts.json").read_text())
+    assert accounts == now_of(copy)["accounts"]
+    assert done(Exchange({})) == []
+
+
+def test_a_record_ends_only_when_its_last_minute_was_checked() -> None:
+    carried = days.carried_from(made_up_world().run / "check" / "2027-02-09")
+    clock = min(e.clock or 0 for e in carried.engines.values())
+    assert days.is_done(carried) and clock < START
+    assert days.is_over(carried, days.Settings(START - DAY, clock))
+    assert not days.is_over(carried, days.Settings(START - DAY, clock + 1))
 
 
 # ---- the commands ------------------------------------------------------------------------------
@@ -478,7 +730,6 @@ def test_from_the_rehearsal_to_the_start(
     )  # fmt: skip
     with pytest.raises(ReadOnlyError, match="--fault"):
         call(run, "rehearsal", now, yes=trial)
-    monkeypatch.setattr(commands, "NOTE", ("made up",))
     allow = yes(tmp_path, "freeze", "order-flow-paper-v1")
     with pytest.raises(ReadOnlyError, match="NEEDS_THE_REHEARSAL"):
         call(run, "freeze", now, yes=allow)
@@ -497,14 +748,20 @@ def test_from_the_rehearsal_to_the_start(
     assert not list((run / "check").glob("*/accounts.json"))
     call(run, "freeze", now, yes=allow)
     frozen = commands.sha((run / "freeze.json").read_bytes())
-    monkeypatch.setattr(commands, "NOTE", ())
-    words = f"{frozen} {commands.PUBLIC_WORDS}"
+    words = f"{frozen} {commands.PUBLIC_WORDS} {repairs.ALWAYS}"
     early = yes(tmp_path, "start", words, "2027-02-09T10:29:00Z")
     with pytest.raises(ReadOnlyError, match="older than the freeze"):
         call(run, "start", now, yes=early, freeze_sha256=frozen)
     bare = yes(tmp_path, "start", frozen, "2027-02-09T11:00:00Z")
     with pytest.raises(ReadOnlyError, match="does not name daily public files"):
         call(run, "start", "2027-02-09T11:30:00Z", yes=bare, freeze_sha256=frozen)
+    for said in ("", f"{repairs.ALWAYS} or {repairs.NEVER}"):
+        wrong = f"{frozen} {commands.PUBLIC_WORDS} {said}"
+        unclear = yes(tmp_path, "start", wrong, "2027-02-09T11:00:00Z")
+        with pytest.raises(ReadOnlyError, match="exactly one of the two ways"):
+            call(
+                run, "start", "2027-02-09T11:30:00Z", yes=unclear, freeze_sha256=frozen
+            )
     good = yes(tmp_path, "start", words, "2027-02-09T11:00:00Z")
     with pytest.raises(ReadOnlyError, match="OTHER_CODE"):
         start = commands.read_yes(good, "start")
@@ -512,10 +769,12 @@ def test_from_the_rehearsal_to_the_start(
     call(run, "start", "2027-02-09T11:30:00Z", yes=good, freeze_sha256=frozen)
     record = json.loads((run / "start.json").read_text())
     assert record["mode"] == "RECORD" and record["until"] == "2028-02-10"
-    assert record["of3"] is True and record["repairs_approved"] is False
+    assert record["of3"] is True and record["repairs"] == repairs.ALWAYS
     assert (run / "rehearsal-1" / "check" / "now.json").exists()
     assert not (run / "check").exists()
     digest = commands.sha((run / "start.json").read_bytes())
+    monkeypatch.setattr(commands, "http_get", Exchange({}).get)
+    monkeypatch.setattr(commands, "_clock", lambda: SOON)
     call(run, "day", now, raw=made.root, start_sha256=digest)
     assert "checked: 2027-02-09, 2027-02-10, 2027-02-11" in capsys.readouterr().out
     direct = days.all_facts(made.run)
@@ -531,14 +790,8 @@ def test_from_the_rehearsal_to_the_start(
     assert settings.end == stopped
 
 
-def test_the_freeze_refuses_without_the_note_and_with_other_rules(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_freeze_refuses_other_rules(tmp_path: Path) -> None:
     allow = yes(tmp_path, "freeze", "order-flow-paper-v1")
-    with pytest.raises(
-        ReadOnlyError, match="NEEDS_THE_READINGS_NOTE: readings 6, 7, 10"
-    ):
-        call(tmp_path / "run", "freeze", "2027-02-09T10:30:00Z", yes=allow)
     run = tmp_path / "run"
     (run / "check").mkdir(parents=True)
     shutil.copytree(
@@ -548,7 +801,6 @@ def test_the_freeze_refuses_without_the_note_and_with_other_rules(
     (run / "band-check.json").write_text(json.dumps(base))
     trial = base | {"mode": "REHEARSAL", "until": "2027-02-12"}
     (run / "start.json").write_text(json.dumps(trial))
-    monkeypatch.setattr(commands, "NOTE", ("made up",))
     with pytest.raises(ReadOnlyError, match="RULES_CHANGED"):
         call(run, "freeze", "2027-02-09T10:30:00Z", yes=allow)
 

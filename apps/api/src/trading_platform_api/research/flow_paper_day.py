@@ -58,14 +58,25 @@ from trading_platform_api.research.flow_paper_events import (
     Trade,
 )
 from trading_platform_api.research.flow_paper_feed import Feed
-from trading_platform_api.research.flow_paper_rules import OF3, SELL, UNKNOWN, text
+from trading_platform_api.research.flow_paper_rules import (
+    OF2,
+    OF3,
+    SELL,
+    SWING,
+    UNKNOWN,
+    text,
+)
 from trading_platform_api.research.flow_paper_trades import BY_HAND, ENTERED
 from trading_platform_api.research.long_run import write_whole
 from trading_platform_api.research.read_only_report import ReadOnlyError
 
 D = Decimal
+HOUR = 60 * MINUTE
 FORMAT = "order-flow-paper-check-day-v1"
 CHECK, EXCHANGE, LIVE = "check", "exchange", "live"
+FINAL = "final-table"  # in CHECK
+KEEP_RAW = "keep-raw.json"  # in CHECK: raw days that nobody may delete yet
+LOOKS = "repair-looks.jsonl"  # in CHECK: each look for a repair that gave no answer
 LEAD_IN = "lead-in-{}.json"  # the first day of the record
 MONTH, NOW = "month.json", "now.json"
 ROWS, MINUTES, AROUND = "rows.jsonl", "minutes.jsonl.gz", "around.jsonl.gz"
@@ -80,6 +91,8 @@ MOST_LOST = D("0.10")
 KEEP_BEFORE, KEEP_AFTER = 60 * SECOND, 15 * SECOND
 AFTER_SIGNAL = (BY_HAND + 15) * SECOND
 PUBLISHED_WITHIN = 30 * SECOND
+PAID_AT = (0, 8, 16)  # the regular hours, unless the exchange's list says more
+PAID_WITHIN = 60 * SECOND
 
 IN_TIME, LATE, NOT_ALERTED, CHANGED, TIME_UNKNOWN = (
     "published within 30 seconds",
@@ -169,6 +182,9 @@ def millis(moment: str) -> int:
 # ---- what the exchange publishes ----------------------------------------------------
 
 
+Late = tuple[int, Candle4h]  # known from this moment on
+
+
 @dataclass
 class Public:
     """The figures of the public daily files that a day's check needs."""
@@ -177,6 +193,12 @@ class Public:
     funding: dict[str, list[Funding]]
     candles: dict[str, dict[int, Candle4h]]
     closes: list[BtcClose]
+    # the day's own file: candles that came late, with the moment they became known
+    late: dict[str, list[Late]] = field(
+        default_factory=lambda: {coin: [] for coin in COINS}
+    )
+    not_given: list[dict[str, Any]] = field(default_factory=list)
+    interval_not_certain: list[str] = field(default_factory=list)
 
 
 def read_json(path: Path, what: str) -> dict[str, Any]:
@@ -206,6 +228,44 @@ def _rules(day: str, row: Mapping[str, Any]) -> OrderRules:
     )
 
 
+def _payments(
+    day: int, coin: str, body: Mapping[str, Any]
+) -> tuple[list[Funding], bool]:
+    """The day's payments, and whether its regular times are certain. A regular one
+    that is not there, or has no rate or mark price, makes the day wait."""
+    paid = []
+    for row in body["funding"]:
+        if row["coin"] == coin and day <= int(row["at"]) < day + DAY:
+            one = Funding(int(row["at"]), D(row["rate"]), D(row["mark"]))
+            if not (one.rate.is_finite() and one.mark.is_finite() and one.mark > 0):
+                raise ValueError
+            paid.append(one)
+    paid.sort(key=lambda one: one.at)
+    every = body["funding_interval_hours"][coin]  # null: not in the exchange's list
+    if every is not None and (type(every) is not int or every not in (1, 2, 4, 8)):
+        raise ValueError
+    hours = set(PAID_AT)
+    late = int(body["funding_interval_asked_at"]) > day + 2 * DAY
+    if every is not None and not late:  # asked later, it may be another day's
+        hours |= set(range(0, 24, every))
+    there = {
+        (one.at - day) // HOUR for one in paid if (one.at - day) % HOUR <= PAID_WITHIN
+    }
+    if lacking := sorted(hours - there):
+        raise ReadOnlyError(
+            f"NOT_READY: {EXCHANGE}/{name_of(day)}.json lacks the payment of {coin} at"
+            f" {lacking[0]:02}:00 UTC"
+        )
+    return paid, not late and len(paid) == len(hours)
+
+
+def _candles(day: int, rows: Sequence[Mapping[str, Any]]) -> list[Candle4h]:
+    """Six rows; one that the exchange did not give is marked as missing."""
+    if [int(row["start"]) for row in rows] != list(range(day, day + DAY, FOUR_HOURS)):
+        raise ValueError
+    return [_candle(row) for row in rows if row.get("missing") is not True]
+
+
 def read_public(folder: Path, days: Sequence[int]) -> Public:
     """``days``: the day before and the day itself; the payments of the day must have
     been asked for after its end."""
@@ -227,16 +287,23 @@ def read_public(folder: Path, days: Sequence[int]) -> Public:
                 if asked is not None:
                     rules = int(asked["asked_at"]), _rules(name, asked[coin])
                     public.rules[coin].append(rules)
-                candles = [_candle(row) for row in body["candles_4h"][coin]]
+                candles = _candles(day, body["candles_4h"][coin])
                 public.candles[coin] |= {c.start: c for c in candles}
-                paid = [
-                    Funding(int(row["at"]), D(row["rate"]), D(row["mark"]))
-                    for row in body["funding"]
-                    if row["coin"] == coin and day <= int(row["at"]) < day + DAY
+                paid, certain = _payments(day, coin, body)
+                public.funding[coin] += paid
+                if day != days[-1]:
+                    continue
+                if not certain:
+                    public.interval_not_certain.append(coin)
+                public.not_given += [
+                    {"coin": coin, "start": start}
+                    for start in range(day, day + DAY, FOUR_HOURS)
+                    if start not in public.candles[coin]
                 ]
-                if not paid or len(candles) != DAY // FOUR_HOURS:
-                    raise ValueError
-                public.funding[coin] += sorted(paid, key=lambda one: one.at)
+                public.late[coin] = [
+                    (int(row["known_at"]), _candle(row))
+                    for row in body.get("late_candles_4h", {}).get(coin, ())
+                ]
             public.closes.append(BtcClose(name, D(body["btc_close"])))
         except (KeyError, TypeError, ValueError, ArithmeticError):
             raise ReadOnlyError(f"WRONG_FILE: {what} is not whole") from None
@@ -244,6 +311,12 @@ def read_public(folder: Path, days: Sequence[int]) -> Public:
 
 
 # ---- one coin through one day ---------------------------------------------------------
+
+
+def _minute_of(event: str) -> int:
+    """The last part of an event's name, 20270210T0140Z."""
+    found = datetime.strptime(event.rsplit("-", 1)[1], "%Y%m%dT%H%MZ")
+    return int(found.replace(tzinfo=UTC).timestamp() * 1000)
 
 
 def _next_second(at: int) -> int:
@@ -292,8 +365,18 @@ class Follower:
     """Hands one coin's events to the engine, puts the public figures in at their
     time, and counts what was lost, in seconds."""
 
-    def __init__(self, engine: Engine, public: Public, day: int) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        public: Public,
+        day: int,
+        late: Iterable[Late] = (),
+        replaced: list[int] | None = None,
+    ) -> None:
         coin = engine.coin
+        self.late = deque(sorted([*late, *public.late[coin]], key=lambda one: one[0]))
+        # starts of the exchange's own candles that took the place of ours
+        self.replaced = [] if replaced is None else replaced
         self.engine, self.public = engine, public
         since = day if engine.clock is None else engine.clock
         self.payments = deque(p for p in public.funding[coin] if p.at >= since)
@@ -356,6 +439,10 @@ class Follower:
             engine.take(self.rules.popleft()[1])
         while self.payments and self.payments[0].at <= at:
             self.facts += engine.take(self.payments.popleft())
+        given = False
+        while self.late and self.late[0][0] <= at:
+            engine.take(self.late.popleft()[1])
+            given = True
         if isinstance(event, Gap):
             self._gap(event)
         elif isinstance(event, Trade):
@@ -369,7 +456,11 @@ class Follower:
             for start in wanted:
                 if start in self.public.candles[engine.coin]:
                     engine.take(self.public.candles[engine.coin][start])
-        self.facts += engine.take(event)
+                    given = True
+        found = engine.take(event)
+        if given:
+            self._note_replaced()
+        self.facts += [self._with_replaced(fact) for fact in found]
         if isinstance(event, Clock):
             minute = engine.rules.minutes[-1]
             self.minutes.append(
@@ -387,6 +478,25 @@ class Follower:
                     "book": minute.book,
                 }
             )
+
+    def _note_replaced(self) -> None:
+        candles, own = self.engine.rules.candles, self.engine.settings.start - DAY
+        for one in (*candles.last, *candles.waiting.values()):
+            if one.public and one.start >= own and one.start not in self.replaced:
+                self.replaced.append(one.start)  # before ``own`` it is the lead-in
+
+    def _with_replaced(self, fact: Fact) -> Fact:
+        """How far a signal rests on such candles (readings note 1, A1)."""
+        if fact["kind"] != "signal":
+            return fact
+        d, first = fact["d"], self.engine.rules.candles.first or 0
+        known = [at for at in sorted(self.replaced) if at + FOUR_HOURS <= d]
+        more = {"replacement_candles_in_averages": sum(at >= first for at in known)}
+        if fact["strategy"] != OF2:
+            return {**fact, **more}
+        a = _minute_of(fact["event"])
+        since = a - a % FOUR_HOURS - SWING * FOUR_HOURS
+        return {**fact, **more, "replacement_candles": [k for k in known if k >= since]}
 
     def price_before(self, at: int) -> Decimal | None:
         place = bisect_left(self.times, at)
@@ -407,6 +517,12 @@ class Carried:
     due: int  # seconds of this month so far that belong to the record
     ended: list[dict[str, Any]]  # parts that ended for lost data
     manifest: str  # sha256 of the day's manifest
+    late: dict[str, list[Late]] = field(  # known only after the last checked moment
+        default_factory=lambda: {coin: [] for coin in COINS}
+    )
+    replaced: dict[str, list[int]] = field(
+        default_factory=lambda: {coin: [] for coin in COINS}
+    )
 
 
 def fresh(settings: Settings, lead: Mapping[str, Any], public: Public) -> Carried:
@@ -503,7 +619,9 @@ def replay(
     feeds, followers, clocks = {}, {}, {}
     for coin, engine in engines.items():
         feeds[coin] = Feed(coin, patience_ms=None, resume=engine.resume())
-        followers[coin] = Follower(engine, public, day)
+        followers[coin] = Follower(
+            engine, public, day, carried.late[coin], carried.replaced[coin]
+        )
         clocks[coin] = engine.clock
     for close in public.closes:
         if close.day != name_of(day):
@@ -518,7 +636,8 @@ def replay(
     for coin, feed in feeds.items():
         for event in feed.finish():
             followers[coin].take(event)
-    for follower in followers.values():
+    for coin, follower in followers.items():
+        carried.late[coin] = list(follower.late)
         facts += [apply_ended(one, carried.ended) for one in follower.facts]
     if not settings.rehearsal:
         facts += _marks(day, settings, facts, followers)
@@ -543,7 +662,12 @@ def replay(
         sorted(facts, key=lambda one: (one["at"], one["kind"] != "signal")),
         [minute for follower in followers.values() for minute in follower.minutes],
         [line for follower in followers.values() for line in follower.kept.lines],
-        {"coins": health, "holes": holes},
+        {
+            "coins": health,
+            "holes": holes,
+            "candles_4h_not_given": public.not_given,
+            "payment_interval_not_certain": public.interval_not_certain,
+        },
         carried,
     )
 
@@ -608,6 +732,8 @@ def _marks(
 
 
 WRONG_CLOCK = "clock_wrong"
+CANDLE_TAKEN = "candle_taken"
+YES, NO, NOT_KNOWN = "yes", "no", "not known"
 
 
 def run_name(settings: Settings) -> str:
@@ -630,9 +756,43 @@ def _live_lines(folder: Path, days: Iterable[int], name: str) -> list[dict[str, 
                 continue  # a line that the power cut: it says nothing
             if not isinstance(found, dict) or found.get("run") != name:
                 continue
-            if isinstance(found.get("id"), str) or found.get("kind") == WRONG_CLOCK:
+            other = found.get("kind") in (WRONG_CLOCK, CANDLE_TAKEN)
+            if isinstance(found.get("id"), str) or other:
                 lines.append(found)
     return lines
+
+
+def _live_near(
+    folder: Path, day: int, name: str, facts: Iterable[Fact]
+) -> list[dict[str, Any]]:
+    """The log around a day; further back only for the candles that a signal used."""
+    seen = _live_lines(folder, (day - DAY, day, day + DAY), name)
+    if any(fact.get("replacement_candles") for fact in facts):
+        weeks = range(day - 9 * DAY, day - DAY, DAY)  # 42 candles and a day more
+        older = _live_lines(folder, weeks, name)
+        seen = [x for x in older if x.get("kind") == CANDLE_TAKEN] + seen
+    return seen
+
+
+def _had_candles(
+    fact: Fact, line: Mapping[str, Any] | None, live: Sequence[Mapping[str, Any]]
+) -> str | None:
+    """Whether the live program had the replacement candles at D. It has all it needs
+    if it found the signal itself; without a word in its log nobody knows. ``None``:
+    the signal used none."""
+    used = fact.get("replacement_candles")
+    if not used:
+        return None
+    if line is not None and line["id"] == fact["id"]:
+        return YES
+    first: dict[int, int | None] = {}  # ``None``: the clock was not compared
+    for one in live:
+        if one.get("kind") == CANDLE_TAKEN and one.get("coin") == fact["coin"]:
+            first.setdefault(one["start"], one["taken_at"])
+    times = [first.get(start) for start in used]
+    if any(at is not None and at > fact["d"] for at in times):
+        return NO
+    return NOT_KNOWN if None in times else YES
 
 
 def alerts(
@@ -670,6 +830,7 @@ def alerts(
             "live_flag": None,
             "live_id": None,
             "live_provisional": False,
+            "live_had_replacement_candles": _had_candles(fact, mine, live),
             "book_part_differed": False,
         }
         found.append(row)
@@ -759,6 +920,13 @@ def carried_from(folder: Path) -> Carried:
         body["due"],
         body["ended"],
         digest,
+        {
+            coin: [
+                (at, Candle4h(start, D(h), D(low), D(c))) for at, start, h, low, c in v
+            ]
+            for coin, v in body["late"].items()
+        },
+        body["replaced"],
     )
 
 
@@ -836,7 +1004,7 @@ def check_day(
                 raise ReadOnlyError("OTHER_RECORD: the state has other settings")
             engine.settings = settings  # the owner's stop may have moved the end
             engine.rules.end = settings.end
-        if day >= settings.end and is_done(carried):
+        if is_over(carried, settings):
             raise ReadOnlyError("RECORD_OVER: every trade has its end")
     else:
         lead_in = LEAD_IN.format(name_of(settings.start))
@@ -848,7 +1016,7 @@ def check_day(
     ranges = {coin: engine.clock or 0 for coin, engine in carried.engines.items()}
     previous = carried.manifest
     checked = replay(day, carried, source.messages([*needed, *entries]), public, say)
-    seen = _live_lines(run / LIVE, (day - DAY, day, day + DAY), run_name(settings))
+    seen = _live_near(run / LIVE, day, run_name(settings), checked.facts)
     spans = {
         coin: (ranges[coin], engine.clock or 0)
         for coin, engine in carried.engines.items()
@@ -864,6 +1032,14 @@ def check_day(
                     "lost": carried.lost,
                     "due": carried.due,
                     "ended": carried.ended,
+                    "late": {
+                        coin: [
+                            [at, c.start, str(c.high), str(c.low), str(c.close)]
+                            for at, c in rows
+                        ]
+                        for coin, rows in carried.late.items()
+                    },
+                    "replaced": carried.replaced,
                 }
             ).encode(),
             6,
@@ -931,6 +1107,73 @@ def is_done(carried: Carried) -> bool:
     return not any(e.waiting or e.positions for e in carried.engines.values())
 
 
+def is_over(carried: Carried, settings: Settings) -> bool:
+    """The last minute of a day comes with the next day's check, so every clock must
+    have passed the end too."""
+    clocks = [engine.clock or 0 for engine in carried.engines.values()]
+    return min(clocks) >= settings.end and is_done(carried)
+
+
+def _of(fact: Mapping[str, Any]) -> tuple[str, int, str, str]:
+    return fact["id"], fact["delay"], fact["stop_kind"], fact["limit"]
+
+
+def unsettled(facts: Iterable[Fact]) -> list[Fact]:
+    """Lost stretches in a trade whose repair has not reached its final state."""
+    over, repaired, holes = set(), set(), []
+    for fact in facts:
+        if fact["kind"] == "impossible" or (fact["kind"] == "repair" and fact["end"]):
+            over.add(_of(fact))
+        elif fact["kind"] == "repair":
+            repaired.add((_of(fact), fact["since"]))
+        elif fact["kind"] == "unresolved":
+            holes.append(fact)
+    return [
+        hole
+        for hole in holes
+        if _of(hole) not in over and (_of(hole), hole["since"]) not in repaired
+    ]
+
+
+def raw_days(since: int, until: int) -> range:
+    """What the repair of a stretch needs: from the day before it to its last day."""
+    return range(since - since % DAY - DAY, until + 1, DAY)
+
+
+def write_final(run: Path, settings: Settings, code_commit: str, record: str) -> bool:
+    """The final table: every trade has its end or is unresolved for good, and every
+    day's payments were there, because no day is checked without them."""
+    folders, folder = day_folders(run), run / CHECK / FINAL
+    if settings.rehearsal or not folders or folder.exists():
+        return False
+    if not is_over(carried_from(folders[-1]), settings):
+        return False
+    facts = all_facts(run)
+    if unsettled(facts):
+        return False
+    until = start_of(folders[-1].name) + DAY
+    shown = table.comparison(
+        facts, until, settings.start, settings.with_of3,
+        whole_month(until, settings.start),
+    )  # fmt: skip
+    accounts = ledgers.accounts(facts, settings.with_of3)
+    files = {
+        MONTH: (json.dumps(shown | {"final": True}, indent=1) + "\n").encode(),
+        ACCOUNTS: (json.dumps(accounts, indent=1) + "\n").encode(),
+    }
+    write_folder(
+        folder,
+        files,
+        {
+            "code_commit": code_commit,
+            "start_sha256": record,
+            "previous_manifest_sha256": read_manifest(folders[-1], ())[1],
+            "repairs": {p.name: read_manifest(p, ())[1] for p in repair_folders(run)},
+        },
+    )
+    return True
+
+
 def whole_month(until: int, start: int) -> bool:
     """Whether the last month in a table is there from its first to its last day."""
     last = datetime.fromtimestamp((until - DAY) / 1000, UTC)
@@ -939,9 +1182,9 @@ def whole_month(until: int, start: int) -> bool:
 
 
 def table_until(day: int, settings: Settings, done: bool) -> int | None:
-    """The table is made once a month, at the end of the record, and once more when
-    the last trade has its end; ``None``: not on this day."""
-    if day + DAY > settings.end and done:
+    """The table is made once a month and at the end of the record; ``None``: not on
+    this day. The final one stands apart (``write_final``)."""
+    if day < settings.end < day + DAY and done:  # stopped, and nothing is open
         return day + DAY
     if day <= settings.start:
         return None
@@ -951,6 +1194,44 @@ def table_until(day: int, settings: Settings, done: bool) -> int | None:
 
 
 # ---- what the desk reads ------------------------------------------------------------------
+
+
+def _waiting(run: Path, holes: Sequence[Fact]) -> list[dict[str, Any]]:
+    """Each lost stretch that still waits, with the last look for its repair."""
+    path = run / CHECK / LOOKS
+    lines = path.read_text("utf-8").splitlines() if path.is_file() else []
+    last = {(x["coin"], x["after"]): x for x in map(json.loads, lines)}
+    found: dict[tuple[str, int], dict[str, Any]] = {}
+    for hole in holes:
+        place = hole["coin"], hole["after"]
+        look = last.get(place, {})
+        one = found.setdefault(
+            place,
+            {
+                "coin": hole["coin"],
+                "since": hole["since"],
+                "until": hole["until"],
+                "signals": [],
+                "last_look_at": look.get("at"),
+                "reason": look.get("reason"),
+            },
+        )
+        if hole["id"] not in one["signals"]:
+            one["signals"].append(hole["id"])
+    return list(found.values())
+
+
+def _keep_raw(run: Path, holes: Sequence[Fact]) -> None:
+    kept: dict[int, set[str]] = {}
+    for hole in holes:
+        for day in raw_days(hole["since"], hole["until"]):
+            kept.setdefault(day, set()).add(hole["id"])
+    body = {
+        "do_not_delete_the_raw_files_of": [
+            {"day": name_of(day), "for": sorted(kept[day])} for day in sorted(kept)
+        ]
+    }
+    write_whole(run / CHECK / KEEP_RAW, (json.dumps(body, indent=1) + "\n").encode())
 
 
 def write_now(run: Path, source: Source, settings: Settings) -> dict[str, Any]:
@@ -971,10 +1252,18 @@ def write_now(run: Path, source: Source, settings: Settings) -> dict[str, Any]:
                         "raw_files_lost": len(manifest["raw_files_lost"]),
                     }
                 )
+    uncertain = [
+        {"day": f.name, "coin": coin}
+        for f in folders
+        for coin in read_manifest(f, ())[0]["health"]["payment_interval_not_certain"]
+    ]
+    open_holes = unsettled(facts)
     body: dict[str, Any] = {
         "run": run_name(settings),
         "last_check": folders[-1].name if folders else None,
         "missing_data": missing,
+        "payment_interval_not_certain": uncertain,
+        "repairs_waiting": _waiting(run, open_holes),
         "signals": [],
         "live_only": [],
         "monthly_table": None,
@@ -990,8 +1279,10 @@ def write_now(run: Path, source: Source, settings: Settings) -> dict[str, Any]:
             f for f in facts if f["kind"] == "part_ended"
         ]
         body["accounts"] = ledgers.accounts(facts, settings.with_of3)
-        months = [f / MONTH for f in folders if (f / MONTH).is_file()]
+        made = [*folders, run / CHECK / FINAL]
+        months = [f / MONTH for f in made if (f / MONTH).is_file()]
         if months:
             body["monthly_table"] = json.loads(months[-1].read_bytes())
+    _keep_raw(run, open_holes)
     write_whole(run / CHECK / NOW, (json.dumps(body, indent=1) + "\n").encode())
     return body

@@ -203,6 +203,8 @@ def desk_signals(
             marks.add("after the end for lost data")
         if said["live_provisional"]:
             marks.add("provisional")
+        if signal.get("replacement_candles"):
+            marks.add("used a replacement 4h candle")
         if gone(day_of(signal["d"])):
             marks.add("raw files no longer held")
         entries = []
@@ -228,6 +230,7 @@ def desk_signals(
                 "published_at": said["published_at"],
                 "live_flag": said["live_flag"],
                 "book_part_differed": said["book_part_differed"],
+                "live_had_replacement_candles": said["live_had_replacement_candles"],
                 "entries": entries,
                 "marks": sorted(marks),
             }

@@ -129,6 +129,7 @@ class Account:
     stopped: bool = False
     lowest_end: Decimal = CASH
     ended_days: list[tuple[int, Decimal]] = field(default_factory=list)
+    again: list[dict[str, Any]] = field(default_factory=list)
 
     def value(self, prices: Mapping[str, Decimal]) -> Decimal:
         return self.cash + sum(
@@ -152,6 +153,7 @@ class Book:
     marks: dict[int, Mapping[str, Decimal]] = field(default_factory=dict)
     day_ends: list[int] = field(default_factory=list)
     impossible: set[Key] = field(default_factory=set)
+    repaired: dict[Key, int] = field(default_factory=dict)  # from which moment on
 
 
 def key_of(fact: Fact) -> Key:
@@ -190,6 +192,7 @@ def settle(facts: Iterable[Fact], delay: int = BY_HAND) -> Book:
             repairs[key_of(fact)][fact["since"]] = fact
         elif kind == "impossible":
             book.impossible.add(key_of(fact))
+    book.repaired = {key: min(found) for key, found in repairs.items() if found}
     for key, found in holes.items():
         for hole in sorted(found, key=lambda one: one["since"]):
             repair = repairs[key].get(hole["since"])
@@ -210,6 +213,12 @@ def his_key(entry: Fact, stop: str) -> Key:
     limit = int(entry["stops"][stop]["limit_at"])
     moved = entry["his_hours"] and moved_limit(limit) != limit
     return entry["id"], stop, MOVED if moved else PLAIN
+
+
+def key_in(name: Name, entry: Fact) -> Key:
+    if name.hours == HIS:
+        return his_key(entry, name.stop)
+    return entry["id"], name.stop, PLAIN
 
 
 # ---- one account ---------------------------------------------------------------
@@ -240,8 +249,7 @@ def _steps(book: Book, name: Name) -> list[tuple[int, int, int, int, Any]]:
         leg = entry["stops"].get(name.stop)
         if entry["state"] != ENTERED or leg is None or leg["state"] != OPEN:
             continue
-        key = his_key(entry, name.stop) if name.hours == HIS else None
-        key = key or (signal["id"], name.stop, PLAIN)
+        key = key_in(name, entry)
         end = book.ends.get(key)
         for payment in book.payments.get(key, ()):
             if end is None or payment["at"] <= end["at"]:
@@ -346,6 +354,9 @@ def _enter(account: Account, at: int, entry: Fact, book: Book) -> None:
             held.rate_out = D(leg["slippage_out_estimate"])
             held.planned_loss = D(leg["planned_loss"])
             _row(account, at, entry["id"], "entered", value=text(value))
+            since = book.repaired.get(key_in(account.name, entry))
+            if since is not None:
+                account.again.append({"id": entry["id"], "from": since})
             return
         reason = LIMIT
     del account.held[entry["coin"]]
@@ -404,6 +415,8 @@ def shown(account: Account) -> dict[str, Any]:
         "result_1_5x": text(sum(results, D(0))),
         "refused": dict(sorted(refused.items())),
         "open": sorted(held.signal for held in account.held.values()),
+        # what was shown between that moment and the repair has been replaced
+        "calculated_again_after_a_repair": account.again,
         "rows": account.rows,
     }
 

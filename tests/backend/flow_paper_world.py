@@ -106,6 +106,8 @@ def public_day(folder: Path, day: int, rate: str = "0.0001") -> None:
             for k in range(3)
         ],
         "funding_asked_at": day + DAY + 10 * MINUTE,
+        "funding_interval_hours": {"BTCUSDT": None, "ETHUSDT": 8},
+        "funding_interval_asked_at": day + DAY + 10 * MINUTE,
         "btc_close": "90000",
         "candles_4h": {"BTCUSDT": candles, "ETHUSDT": candles},
     }
