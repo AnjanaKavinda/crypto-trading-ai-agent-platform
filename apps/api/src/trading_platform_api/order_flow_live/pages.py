@@ -19,8 +19,8 @@ from trading_platform_api.order_flow_live import day_files
 from trading_platform_api.order_flow_live.feed import PublicRequests, RequestFailed
 from trading_platform_api.practice_signals import rules
 from trading_platform_api.practice_signals.document import number
-from trading_platform_api.research.event_calendar import calendar_or_none
-from trading_platform_api.research.signal_page_fields import event_risk
+from trading_platform_api.research.event_calendar import calendars_in_use
+from trading_platform_api.research.signal_page_fields import event_risk_at
 
 QUARTER_MS = 900_000
 DAY = timedelta(days=1)
@@ -45,7 +45,7 @@ def _bars(candles: Sequence[Mapping[str, Any]]) -> list[rules.Bar]:
 
 def risk(d: int) -> dict[str, Any]:
     moment = datetime.fromtimestamp(d / 1000, UTC)
-    return event_risk(calendar_or_none(), moment, looking_back=True)
+    return event_risk_at(calendars_in_use(), moment)
 
 
 def page(found: Mapping[str, Decimal], d: int) -> dict[str, Any]:
