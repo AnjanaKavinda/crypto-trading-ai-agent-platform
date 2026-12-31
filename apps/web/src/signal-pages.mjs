@@ -16,7 +16,8 @@ import { PROFILE_ROWS, VALUE_AREA } from "./signal-profile.mjs";
 
 export const NOT_SENT = "not sent yet";
 export const AFTER_NOTE = "after your note";
-export const NO_CHART = "The chart is not available now. Try again.";
+export const NO_CHART = "The chart is not available now. Try again."; // only after a request that failed
+export const NOT_IN_DATA = "The candle of this signal is not in these data.";
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MONDAY = 4 * DAY; // 1970-01-05, a Monday

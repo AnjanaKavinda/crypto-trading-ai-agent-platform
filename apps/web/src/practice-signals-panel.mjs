@@ -761,7 +761,10 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const view = signalPage(item, context);
     const held = notes.drafts.get(item.raw.signal_id) ?? {};
     const draft = item.list !== "paper" ? {} : { ...held, message: held.message && RETRY.test(held.message.title) ? { title: "Not saved. Try again.", text: held.message.text } : held.message };
-    const chart = { state: context.candles ? "ready" : candles.state === "ready" ? "off" : candles.state, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room), notes: chartNote(item, candles.asOf) };
+    // Asked again at every draw: "off" only when the last read of these very candles failed; before and during a read "loading".
+    const own = `${item.coin}|${item.timeframe}`;
+    if (!view.locked && candles.key !== own) queueMicrotask(() => { if (candles.key !== own) void loadCandles(); }); // a page that opens by itself, as after a note
+    const chart = { get state() { return context.candles ? "ready" : candles.key === own && candles.state === "off" ? "off" : "loading"; }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room), notes: chartNote(item, candles.asOf) };
     const actions = { showButton: paperButton(item, items, "ps-show-chart ps-show-chart-detail"), retry: () => { void loadCandles(); }, toRecord,
       toDecision: () => document.getElementById("of-tab-decision")?.click(), toMark: (key) => openPaper(key),
       answer: (name, value) => { const mine = notes.draft(item.raw.signal_id); if (mine.busy) return; mine[name] = value; mine.message = null; render(); },
