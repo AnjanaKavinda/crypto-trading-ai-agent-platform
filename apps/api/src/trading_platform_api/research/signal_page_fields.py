@@ -27,7 +27,7 @@ from trading_platform_api.research import broad_trades as engine
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import vt_paper_record as vt_record
 from trading_platform_api.research.broad_data import PRICE_DIGITS, QUARTER, Candle
-from trading_platform_api.research.broad_hand import TRADED, Member, Outcome
+from trading_platform_api.research.broad_hand import TRADED, HandTrade, Member, Outcome
 from trading_platform_api.research.broad_library import Enter, Say, Signal
 from trading_platform_api.research.carry_inputs import MarginSchedule
 from trading_platform_api.research.event_calendar import EventCalendar
@@ -220,6 +220,23 @@ def _costs(coin: str, distance: Decimal | None) -> dict[str, Any]:
     }
 
 
+def _costs_usdt(trade: HandTrade | None) -> dict[str, Any] | None:
+    """Fee and slippage of a trade that was taken. While it is open the way out is taken
+    at the entry price: from the last price it would show how the trade is doing."""
+    if trade is None:
+        return None
+    cost_out = trade.cost_in if trade.is_open else trade.cost_out
+    trip = trade.cost_in + cost_out
+    return {
+        "in": rounded(trade.cost_in, VALUE_PLACES),
+        "out": rounded(cost_out, VALUE_PLACES),
+        "out_is_about": trade.is_open,
+        "round_trip": rounded(trip, VALUE_PLACES),
+        "counted_round_trip": rounded(engine.STRESS * trip, VALUE_PLACES),
+        "funding_included": False,
+    }
+
+
 def _stop_distance(
     run: rec.HandRun, member: Member, said: Outcome, close: Decimal
 ) -> Decimal | None:
@@ -237,8 +254,10 @@ def at_signals(
     rows: Mapping[str, rec.CoinRows],
     wanted: Mapping[str, tuple[str, Outcome]],
     calendar: EventCalendar | None,
+    taken: Iterable[HandTrade],
 ) -> dict[str, dict[str, Any]]:
-    """``page`` of each wanted signal: its name -> (member key, signal)."""
+    """``page`` of each wanted signal: its name -> (member key, signal). ``taken``: the
+    trades as the record shows them, also those that its own stop closed."""
     asked = wanted.values()
     seen: dict[str, _Seen] = {}
     for key in sorted({key for key, _ in asked}):
@@ -247,7 +266,7 @@ def at_signals(
         watched = _watched(member.signal, seen[key])
         engine.listen(run.market, [watched], member.timeframe)
     bars = {coin: _Bars(rows[coin]) for coin in {one.enter.coin for _, one in asked}}
-    trades = {(t.member, t.now, t.coin, t.side): t for t in run.group.trades}
+    trades = {(t.member, t.now, t.coin, t.side): t for t in taken}
     pages = {}
     for name, (key, one) in wanted.items():
         coin, side = one.enter.coin, one.enter.side
@@ -265,6 +284,7 @@ def at_signals(
             "trend_and_volume": mark
             and {"trend": mark.trend, "volume": mark.volume, "b": mark.b},
             "costs": _costs(coin, part if trade is None else trade.risk / trade.size),
+            "costs_usdt": _costs_usdt(trade),
             "levels": levels_at(bars[coin], moment),
             "event_risk": event_risk(calendar, moment, looking_back=True),
             "for_information": None
