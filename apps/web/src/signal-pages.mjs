@@ -17,6 +17,10 @@ import { PROFILE_ROWS, VALUE_AREA } from "./signal-profile.mjs";
 export const NOT_SENT = "not sent yet";
 export const AFTER_NOTE = "after your note";
 export const NO_CHART = "The chart is not available now. Try again."; // only after a request that failed
+// A turning price farther from the candles shown (`top` to `low`) than their whole height would press them flat:
+// it does not count for the price scale, and it is named beside the picture. For the page's chart and the Single chart.
+export const isFar = (line, top, low) => line.className === "turns" && (line.value > top + (top - low) || line.value < low - (top - low));
+export const farText = (line) => `${line.text} is far outside this picture.`;
 export const NOT_IN_DATA = "The candle of this signal is not in these data.";
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;

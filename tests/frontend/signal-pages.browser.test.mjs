@@ -44,7 +44,7 @@ const detail = (item) => (item.setup === "S4" ? item : { ...item, plan: { ...ite
   inputs: { candles: futuresBody(item.coin, item.timeframe).perp_candles.filter((one) => Date.parse(one.close_time) < Date.parse(item.candle_close_time)).slice(-60) },
   words: { what_is_happening: "SYNTHETIC words.", entry: "SYNTHETIC", stop: "SYNTHETIC", target: "SYNTHETIC", cancelled_if: "SYNTHETIC" }, strength: { parts: {} }, sizing: null });
 
-async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL" } = {}) {
+async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 1000 } });
   page.setDefaultTimeout(15_000);
   const api = { paper, vt, futures, save, wait: null, change: (body) => body };
@@ -57,6 +57,7 @@ async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, wid
     localStorage.setItem("spot-research.desk-market.v1", "futures");
     localStorage.setItem("spot-research.practice-signals.v1", filter);
   }, JSON.stringify({ filter: { show } }));
+  if (keyLevels) await page.addInitScript(() => localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: ["key-levels"], volume: false, signals: false })));
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
   await page.routeWebSocket(/.*/, () => {});
   await page.route(`${API}/**`, async (route) => {
@@ -72,6 +73,7 @@ async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, wid
     if (at === "practice-signals/watching") return json({ authority: AUTHORITY, label: "SYNTHETIC", note: "", as_of: "2027-01-12T08:00:00Z", stale: false, unavailable: {}, items: [] });
     if (at === "practice-signals/track-record") return json({ authority: AUTHORITY, by_setup: [], by_stars: [], notes: [] });
     if (at === "practice-signals") return json(practicePages());
+    if (at === "practice-signals/levels") return keyLevels ? json(keyLevels) : json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
     if (at.startsWith("practice-signals/")) return json({ authority: AUTHORITY, signal: detail(practicePages().items.find((one) => at.endsWith(one.signal_id))) });
     const coin = /futures\/([A-Z]+USDT)$/.exec(url.pathname)?.[1];
     if (coin) await api.wait;
@@ -233,6 +235,86 @@ test("'Show on chart' draws the signal on the Single chart with its bar; it goes
   } finally { await page.close(); }
 });
 
+// Where two prices of the BTC candles (SYNTHETIC) sit: how high the candles are drawn.
+const height = (page) => page.evaluate(() => { const c = document.querySelector("#chart-container"); return Math.round(c.priceToY(45_000) - c.priceToY(46_200)); });
+const turning = (price) => vtPages((b) => { b.coins[0].page.turning_price = price; b.coins[0].page.turns_when_close_is = "above"; });
+const bar = (page) => page.locator("#paper-chart-bar");
+
+test("a turning price three times the price (SYNTHETIC): the candles keep their height, the bar says so, and nothing stays after 'Remove from chart'", async () => {
+  const { page, errors } = await openPanel({ vt: turning("136800"), show: "ALL" });
+  try {
+    await button(page, "vt:BTCUSDT").click();
+    await bar(page).waitFor();
+    await page.locator("#chart-container .paper-plan-label").first().waitFor();
+    await page.waitForTimeout(500);
+    assert.match(await bar(page).textContent(), /dragged or ordered\.turns 136,800\.0 is far outside this picture\.Remove from chart/);
+    const shown = await height(page);
+    if (SHOTS) await page.locator("#single-chart-card, .chart-card").first().screenshot({ path: `${SHOTS}/on-chart-vt-far.png`, style: "header,.desk-header{display:none}" });
+    // The entry counts for the scale: it is in the picture.
+    const entry = await page.evaluate(() => { const c = document.querySelector("#chart-container"); const line = c.querySelector(".paper-plan .ps-mc-entry"); return [Number(line.getAttribute("y1")), Number(c.querySelector('clipPath[id^="price-pane-clip"] rect').getAttribute("height"))]; });
+    assert.ok(entry[0] > 0 && entry[0] < entry[1], String(entry));
+    await bar(page).locator("button").click();
+    await page.waitForFunction(() => !document.querySelector("#paper-chart-bar, .paper-plan"));
+    await page.waitForTimeout(300);
+    const without = await height(page);
+    assert.ok(without > 60, `the candles are not flat: ${without}`);
+    assert.ok(shown > without * 0.75, `as high as without the signal, but for its entry: ${shown} and ${without}`);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a turning price inside the picture (SYNTHETIC) is drawn and counts for the scale, without the sentence; the prices of a trade that becomes hidden leave the scale", async () => {
+  const { page, api, errors } = await openPanel({ vt: turning("46900") });
+  try {
+    await button(page, "vt:BTCUSDT").click();
+    await page.locator("#chart-container .paper-plan .ps-mc-turns").waitFor({ state: "attached" });
+    await page.waitForTimeout(500);
+    const [y, high] = await page.evaluate(() => { const c = document.querySelector("#chart-container"); return [c.priceToY(46_900), Number(c.querySelector('clipPath[id^="price-pane-clip"] rect').getAttribute("height"))]; });
+    assert.ok(y > 0 && y < high, `${y} of ${high}`);
+    assert.doesNotMatch(await bar(page).textContent(), /far outside/);
+    // A trade with its note and a stop far above: it stretches the scale only while it is on the chart.
+    const sol = (more) => paperPages((b) => Object.assign(b.open_trades.find((row) => `paper:${row.signal_id}` === K.sol), { entry_price: "180", stop_price: "260" }, more));
+    api.paper = sol({});
+    await page.clock.fastForward(76_000);
+    await page.clock.runFor(1_000);
+    await button(page, K.sol).click();
+    await page.waitForFunction(() => /T1: SHORT/.test(document.querySelector("#paper-chart-bar")?.textContent));
+    await page.waitForTimeout(500);
+    const tall = () => page.evaluate(() => { const c = document.querySelector("#chart-container"); return Math.round(c.priceToY(178) - c.priceToY(182)); });
+    const pressed = await tall();
+    api.paper = sol({ mark: null, can_mark: true }); // its note is not there any more: hidden
+    await page.clock.fastForward(76_000);
+    await page.clock.runFor(1_000);
+    await page.waitForFunction(() => !document.querySelector("#paper-chart-bar, .paper-plan"));
+    await page.waitForTimeout(300);
+    const free = await tall();
+    assert.ok(free > pressed * 3, `${pressed} then ${free}`);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("key-level labels (SYNTHETIC) make room for the labels of the paper signal", async () => {
+  const day = Math.floor(NOW / 86_400_000) * 86_400_000;
+  const level = (name, price) => ({ name, group: name.replace(/_(high|low|poc|vah|val)$/, ""), label: `SYNTHETIC ${name}`, calculation: "SYNTHETIC", period: { start: new Date(day - 86_400_000).toISOString(), end: new Date(day).toISOString() }, price, used_by: { trigger: [], second_level: [], target: [] }, inputs_sha256: "0".repeat(64) });
+  const { page, errors } = await openPanel({ keyLevels: { notice: "SYNTHETIC", authority: AUTHORITY, label: "Key levels (signal engine)", note: "SYNTHETIC", rules_version: "practice-signals-v1", as_of: "2027-01-12T03:00:00Z",
+    items: [{ coin: "BTCUSDT", status: "CURRENT", reason: null, levels: [level("prior_day_high", "46515"), level("prior_day_poc", "46060"), level("prior_day_low", "45200")], left_out: [], today_forming: null }] } });
+  try {
+    await button(page, "vt:BTCUSDT").click();
+    await page.locator("#chart-container .paper-plan-label").first().waitFor();
+    await page.locator("#chart-container .smc-overlay text.key-level").first().waitFor();
+    await page.waitForTimeout(500);
+    const [own, keys, over] = await page.evaluate(() => {
+      const boxes = (selector) => [...document.querySelectorAll(`#chart-container ${selector}`)].map((node) => node.getBBox());
+      const [own, keys] = [boxes(".paper-plan-label"), boxes(".smc-overlay text.key-level")];
+      return [own.length, keys.length, keys.filter((a) => own.some((b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height)).length];
+    });
+    assert.ok(own >= 3 && keys >= 1, `${own} and ${keys} labels`);
+    assert.equal(over, 0);
+    if (SHOTS) await page.locator(".chart-card").screenshot({ path: `${SHOTS}/key-labels.png`, style: "header,.desk-header{display:none}" });
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("the entry time comes while the list still says waiting: the page, its button and the Single chart close by themselves", async () => {
   const { page, errors } = await openPanel();
   try {
@@ -240,7 +322,9 @@ test("the entry time comes while the list still says waiting: the page, its butt
     await page.locator("#paper-chart-bar").waitFor();
     await open(page, K.xrp);
     assert.equal(await page.locator(".ps-detail .ps-mc-hidden").count(), 0);
-    await page.clock.runFor(8 * 60_000 + 20_000); // 08:15:20 UTC; the answers stay the same
+    // 08:15:20 UTC; the answers stay the same
+    await page.clock.fastForward(8 * 60_000 + 20_000); // the jump, without 31,000 drawn frames
+    await page.clock.runFor(60_000); // the next minute's tick closes the page
     await page.locator(".ps-detail .ps-mc-hidden").waitFor();
     assert.equal(await page.locator(".ps-show-chart-detail").isDisabled(), true);
     assert.equal(await button(page, K.xrp).isDisabled(), true);
