@@ -267,3 +267,29 @@ test("Show on chart: both stops and targets with a bar that names the signal", a
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+test("a result with eight decimals (SYNTHETIC) is drawn with two and its full text in the tooltip: card, page, faster entries, month", async () => {
+  const { page, errors } = await openPanel({ flow: flowBody((b) => {
+    for (const one of b.signals) for (const trade of one.trades) if (one.id === "SYNTHETIC-win" && trade.final) Object.assign(trade.final, { result_1_5x_usdt: "7.98221688" });
+    Object.assign(b.monthly_table.rows.find((one) => one.view === "his hours" && one.delay === 120), { word: null, yes: { trades: 60, usdt_a_trade_1_5x: "0.35123456" }, no: { trades: 70, usdt_a_trade_1_5x: "-0.52" } });
+    b.missing_data = [{ day: "2027-01-11", coin: "BTCUSDT", lost_seconds: { trades: 0, book: 60, bids: 0, asks: 0 }, raw_files_lost: false }];
+    b.feed.waiting_for = "the owner's recorded start";
+  }) });
+  try {
+    await page.locator("[data-focus='flow-hours|all']").click();
+    const drawn = (selector) => page.$$eval(`${selector} [title]`, (nodes) => nodes.map((one) => [one.textContent, one.title]).filter(([, title]) => title.includes("USDT")));
+    const full = "+7.98221688 USDT";
+    assert.deepEqual(await drawn(`.ps-card[data-signal-id="${keyOf("win")}"] .ps-flow-result`), [["+7.98", full]]);
+    await page.locator("[data-focus='flow-hours|mine']").click();
+    assert.deepEqual(await drawn("[data-control=flow-monthly]"), [["60 trades; +0.35 USDT a trade", "60 trades; +0.35123456 USDT a trade"], ["+0.87 USDT a trade", "+0.87123456 USDT a trade"]]);
+    const said = await page.locator(".ps-flow-box").first().textContent();
+    assert.match(said, /The program is waiting: the owner's recorded start\./);
+    assert.match(said, /and a paper trade cannot be priced\./);
+    assert.doesNotMatch(said, /Just started|missing for good/);
+    await page.locator("[data-focus='flow-hours|all']").click();
+    await open(page, "win");
+    assert.deepEqual(await drawn(".ps-flow-stop"), [["+7.98 USDT", full]]);
+    assert.deepEqual((await drawn(".ps-flow-faster")).map(([text, title]) => [text.split(",")[0], title]), Array(3).fill(["+7.98", full]));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

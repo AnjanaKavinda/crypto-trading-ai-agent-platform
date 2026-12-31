@@ -5,9 +5,10 @@ const PILL = { yes: "is-yes", no: "is-no", unknown: "is-warn", warn: "is-warn" }
 
 export function flowView({ el, pages }) {
   const { TONES, box: pageBox, rows, table, tableBox, words, checkRows, sizeForm, draw } = pages;
-  const p = ({ text, tone, strong }, tag = "p") => { const node = el(tag, null, tone === "strong" ? null : TONES[tone] ?? null); if (strong) node.append(el("b", `${strong} `)); node.append(tone === "strong" ? el("b", text) : text); return node; };
+  const titled = (title, text) => (title && title !== text ? { title } : {});
+  const p = ({ text, tone, strong, title }, tag = "p") => { const node = el(tag, null, tone === "strong" ? null : TONES[tone] ?? null, titled(title, text)); if (strong) node.append(el("b", `${strong} `)); node.append(tone === "strong" ? el("b", text) : text); return node; };
   const span = (one) => p(one, "span");
-  const money = ({ text, title }, className) => el("b", text, className, title && title !== text ? { title } : {});
+  const money = ({ text, title }, className) => el("b", text, className, titled(title, text));
   const tag = (view) => el("span", view.tag, `ps-flow-tag is-${view.look}`);
   const pill = (text, look) => el("span", text, `ps-flow-pill ${PILL[look] ?? ""}`.trim());
 
@@ -65,7 +66,7 @@ export function flowView({ el, pages }) {
       if (one.refused) node.append(el("span", one.refused, "ps-flow-refused ps-muted"));
       else {
         const result = el("span", null, "ps-flow-result");
-        result.append(el("b", one.result, TONES[one.tone] ?? null), el("span", one.sub, "ps-muted"));
+        result.append(el("b", one.result, TONES[one.tone] ?? null, titled(one.full)), el("span", one.sub, "ps-muted"));
         node.append(money(one.stop, "ps-stop"), money(one.target, "ps-target"), result);
       }
       node.append(el("b", one.costs, "ps-flow-costs"));
@@ -107,12 +108,12 @@ export function flowView({ el, pages }) {
     return wrap;
   }
 
-  // Tables of numbers: the month, and the rehearsal. Rows are plain texts.
+  // Tables of numbers: the month, and the rehearsal. A cell is a text or { text, title }.
   function numbers(name, title, { line, tables }, note) {
     const node = el("section", null, "ps-flow-box is-plain", { "aria-label": title, "data-control": name });
     node.append(el("h4", title));
     if (line) node.append(el("p", line, "ps-muted"));
-    for (const one of tables) node.append(table({ columns: one.columns, rows: one.rows.map((cells) => ({ cells: cells.map((text) => ({ text })) })), missing: [] }, one.title));
+    for (const one of tables) node.append(table({ columns: one.columns, rows: one.rows.map((cells) => ({ cells: cells.map((one) => (typeof one === "string" ? { text: one } : one)) })), missing: [] }, one.title));
     if (!tables.length) node.append(el("p", "No row yet.", "ps-muted"));
     if (note) node.append(el("p", note, "ps-muted"));
     return node;
@@ -135,7 +136,7 @@ export function flowView({ el, pages }) {
       names.append(el("span", "stop"), el("span", "entry"), el("span", "target"));
       node.append(bar, names);
     }
-    if (view.result) { const said = el("p", view.result.text, "ps-flow-said"); if (view.result.value) said.append(el("b", view.result.value, TONES[view.result.tone] ?? null)); node.append(said); }
+    if (view.result) { const said = el("p", view.result.text, "ps-flow-said"); if (view.result.value) said.append(el("b", view.result.value, TONES[view.result.tone] ?? null, titled(view.result.title))); node.append(said); }
     if (view.note) node.append(el("p", view.note, "ps-muted"));
     return node;
   }

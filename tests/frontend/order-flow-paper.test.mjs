@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { feedView, flowBox, flowCard, flowChart, flowEmpty, flowItems, flowMarks, flowPage, flowPlan, flowShape, readFlow, saveSeen, why } from "../../apps/web/src/order-flow-paper.mjs";
-import { lostDays, monthlyTable, rehearsalTables } from "../../apps/web/src/order-flow-words.mjs";
+import { lostDays, monthlyTable, rehearsalTables, usdtResult } from "../../apps/web/src/order-flow-words.mjs";
 import { readCandles } from "../../apps/web/src/signal-pages.mjs";
 import { fits } from "../../apps/web/src/signal-lists.mjs";
 import { NOW } from "./signal-lists-fixture.mjs";
@@ -98,8 +98,8 @@ test("the box says every state of the list and of its feed", () => {
   assert.equal(flowBox(null, { now: NOW, error: { status: 404 } }).title, "Order flow: not started yet");
   assert.equal(flowBox(null, { now: NOW, error: { status: 500 } }).title, "Order flow: could not be read.");
   for (const [change, expected] of [[() => {}, /^live feed: trades and order book OK$/], [(b) => { b.feed.state = "LOST"; b.feed.since = NOW - 60_000; }, /Live feed lost since .*No signal is not the same as nothing happened/], [(b) => { b.feed.coins.BTCUSDT.book.lost_since = NOW; }, /Order book lost since .*no paper trade is made/],
-    [(b) => { b.feed = feed({ off: [{ from: NOW - 9e6, to: NOW - 7e6 }] }); }, /The laptop was off from 11:07 to 11:40\./], [(b) => { b.feed.waiting_for = "SYNTHETIC sentence of the program."; }, /Just started\. .*about a day of the order book\. SYNTHETIC sentence of the program\./], [(b) => { b.feed.clock_difference_ms = -2400; }, /The clock is 2\.4 seconds off/], [(b) => { b.last_check = null; }, /The morning check has not run yet/],
-    [(b) => { b.missing_data = [{ day: "2027-01-11", coin: "BTCUSDT", lost_seconds: { trades: 4500, book: 30, bids: null, asks: 0 }, raw_files_lost: true }]; }, /Saved data missing: 11 Jan, BTC\. Lost: trades 1 h 15 min, order book 30 s\. The raw files of the day are lost\. Not a quiet time/], [(b) => { b.status = "ENDED"; b.until = NOW; b.reason = "SYNTHETIC"; }, /This list has ended\..*Reason: SYNTHETIC/], [(b) => { b.status = "NOT_STARTED"; }, /not started\..*your yes to the start/], [(b) => { b.status = "WAITING_FOR_THE_START"; }, /waiting for the start/],
+    [(b) => { b.feed = feed({ off: [{ from: NOW - 9e6, to: NOW - 7e6 }] }); }, /The laptop was off from 11:07 to 11:40\./], [(b) => { b.feed.waiting_for = "SYNTHETIC sentence of the program."; }, /The program is waiting: SYNTHETIC sentence of the program\.$/], [(b) => { b.feed.clock_difference_ms = -2400; }, /The clock is 2\.4 seconds off/], [(b) => { b.last_check = null; }, /The morning check has not run yet/],
+    [(b) => { b.missing_data = [{ day: "2027-01-11", coin: "BTCUSDT", lost_seconds: { trades: 4500, book: 30, bids: null, asks: 0 }, raw_files_lost: true }]; }, /Saved data missing: 11 Jan, BTC\. Lost: trades 1 h 15 min, order book 30 s\. The raw files of the day are lost\. Not a quiet time/], [(b) => { b.status = "ENDED"; b.until = "2027-01-12"; b.reason = "SYNTHETIC"; }, /This list has ended\..*Reason: SYNTHETIC/], [(b) => { b.status = "NOT_STARTED"; }, /not started\..*your yes to the start/], [(b) => { b.status = "WAITING_FOR_THE_START"; }, /waiting for the start/],
     [(b) => { b.status = "UNREADABLE"; b.reason = "SYNTHETIC"; }, /cannot be read now\..*Reason: SYNTHETIC/], [(b) => { b.status = "REHEARSAL"; b.signals = []; b.counts = null; b.rehearsal = rehearsal; }, /Rehearsal\. Only the numbers are shown, no signal and no result\. Published: 4, 3 of them within 30 seconds\. Time to publishing: middle 2\.8 s, longest 41\.2 s\. The morning check found 5 price patterns\./]]) assert.match(text(change), expected);
   assert.match(flowBox(body, { now: Date.parse("2027-02-01T03:00:00Z"), items }).lines.map((one) => one.title).join(), /No signals on the 1st of a month/);
 });
@@ -205,7 +205,7 @@ test("the last check belongs to an earlier run: no final figure, and the check h
 });
 
 test("stopped: ended from that time on, while open trades still run on and are followed", () => {
-  const box = (change, list) => { const body = flowBody((b) => { Object.assign(b, { status: "ENDED", stopped_at: NOW - 3_600_000, until: NOW + 86_400_000 }); change?.(b); }); return flowBox(body, { now: NOW, items: list }); };
+  const box = (change, list) => { const body = flowBody((b) => { Object.assign(b, { status: "ENDED", stopped_at: NOW - 3_600_000, until: "2027-02-10" }); change?.(b); }); return flowBox(body, { now: NOW, items: list }); };
   const running = box(null, items);
   assert.deepEqual([running.feed, running.state, running.lines[0].title], [true, "ok", "This list has ended."]);
   assert.match(running.lines[0].text, /^On 12 Jan, 12:37 \(Colombo\)\. No new signals\. Open trades still end by their rules\./);
@@ -262,7 +262,7 @@ test("the table of the month: 'too few to say' stands as it is; a difference onl
   assert.deepEqual(few.tables.map((one) => [one.title, one.rows.length]), [["Close stop", 5], ["Close stop: OF3, its two parts", 4], ["Wide stop", 5], ["Wide stop: OF3, its two parts", 4]]);
   assert.deepEqual(few.tables[0].rows.slice(0, 3), [["OF1 · Failed break", "6 trades", "11 trades", "too few to say", "20, 3 not compared"], ["OF2 · Deep pullback", "6 trades", "11 trades", "too few to say", "20, 3 not compared"], ["OF2, first test alone", "8 trades", "9 trades", "too few to say", ""]]);
   assert.deepEqual(few.tables[1].rows[1], ["heavy trading: yes, thin orders: no", "5 trades"]);
-  assert.match(few.line, /^1 Jan to 12 Jan, a part of a month\. Your hours\. .*from 100 trades that can be compared, with at least 40 in each group\.$/);
+  assert.match(few.line, /^1 Jan to 11 Jan, a part of a month\. Your hours\. .*from 100 trades that can be compared, with at least 40 in each group\.$/);
   assert.equal(monthlyTable(body, "all").tables[0].rows[0][1], "9 trades");
   const figures = (value, trades, winners) => ({ trades, usdt_a_trade_1_5x: value, usdt_a_trade_1x: "9.99", planned_losses_a_trade: "-0.104", winners });
   const enough = flowBody((b) => { b.monthly_table = monthly(); Object.assign(b.monthly_table.rows.find((one) => one.strategy === "OF1" && one.view === "his hours" && one.stop === "close" && one.delay === 120), { word: null, yes: figures("0.35", 60, 25), no: figures("-0.52", 70, 30) }); });
@@ -289,4 +289,59 @@ test("levels: in the way only up to the target; without an entry they are just n
   const named = (name) => page(name, {}, sent).levels.rows.map((one) => one.cells.slice(0, 2).map((cell) => cell.text).join(": "));
   assert.deepEqual(["In the way: prior-day high", "Beyond the target: last week's high", "Behind the entry: prior-day low"].every((text) => named("open").includes(text)), true, named("open").join("; "));
   assert.deepEqual(named("not-taken"), ["Nearby: last week's high", "Nearby: prior-day high", "Nearby: prior-day low"]);
+});
+
+// ---------- the early review of the branch: SYNTHETIC values in the exact shapes of the API ----------
+test("a result in USDT has two decimals, its full text is the tooltip, and its colour follows the exact value", () => {
+  assert.deepEqual(["7.98221688", "-1.120977", "0.34", "-0.00400000", "0.004", "0", "-0.00000000"].map((value) => { const { text, tone, title } = usdtResult(value); return [text, tone, title]; }), [
+    ["+7.98", "up", "+7.98221688 USDT"], ["−1.12", "down", "−1.120977 USDT"], ["+0.34", "up", undefined], ["0.00", "down", "−0.00400000 USDT"], ["0.00", "up", "+0.004 USDT"], ["0.00", "flat", "0 USDT"], ["0.00", "flat", "0.00000000 USDT"]]);
+  const at = (minutes) => NOW - minutes * 60_000;
+  const from = flowBody((b) => { b.signals.push(flowSignal("long", { minutes: 1600, close: ended("7.98221699", "target", at(1500), "7.98221688"), wide: ended("-0.0012", "time", at(1400), "-0.0011") }), flowSignal("long-open", { minutes: 200, close: open("-1.120977") })); });
+  const [close, wide] = card("long", {}, from).lines;
+  assert.deepEqual([close.result, close.full, close.tone, wide.result, wide.full, wide.tone], ["+7.98", "+7.98221688 USDT", "win", "0.00", "−0.0011 USDT", "loss"]);
+  assert.deepEqual([card("long-open", {}, from).lines[0].result, card("long-open", {}, from).lines[0].full], ["about −1.12", "about −1.120977 USDT"]);
+  const before = card("long", {}, from).status.at(-1);
+  assert.deepEqual([before.text, before.title], ["Live before: about +7.98 and 0.00", "Live before: about +7.98221699 USDT and −0.0012 USDT"]);
+  const view = page("long", {}, from);
+  assert.deepEqual([view.stops[0].result.value, view.stops[0].result.title, view.stops[1].result.tone], ["+7.98 USDT", "+7.98221688 USDT", "loss"]);
+  assert.match(view.faster.rows[0].cells[1].text, /^\+7\.98, target/);
+  assert.equal(view.faster.rows[0].cells[1].title, "+7.98221688 USDT");
+  const month = flowBody((b) => { Object.assign(b.monthly_table.rows.find((one) => one.view === "his hours" && one.delay === 120), { word: null, yes: { trades: 60, usdt_a_trade_1_5x: "0.35123456" }, no: { trades: 70, usdt_a_trade_1_5x: "-0.52" } }); });
+  assert.deepEqual(monthlyTable(month).tables[0].rows[0].slice(1, 4), [{ text: "60 trades; +0.35 USDT a trade", title: "60 trades; +0.35123456 USDT a trade" }, "70 trades; −0.52 USDT a trade", { text: "+0.87 USDT a trade", title: "+0.87123456 USDT a trade" }]);
+});
+
+test("`from` and `until` are days as text: the start is said, and the end when no stop time is sent", () => {
+  const line = (more) => flowBox(flowBody((b) => { Object.assign(b, more); }), { now: NOW, items: [] }).lines[0].text;
+  assert.equal(line({ status: "WAITING_FOR_THE_START", from: "2027-02-10" }), "It starts on 10 Feb, 05:30 (Colombo).");
+  assert.equal(line({ status: "WAITING_FOR_THE_START", from: null }), "Its start is not known yet.");
+  assert.match(line({ status: "ENDED", stopped_at: null, until: "2027-01-12" }), /^On 12 Jan, 05:30 \(Colombo\)\. /);
+  assert.match(line({ status: "ENDED", stopped_at: NOW, until: "2027-02-10" }), /^On 12 Jan, 13:37 \(Colombo\)\. /);
+  assert.match(flowEmpty(flowBody(), [], "mine", NOW).text, /^The list runs since 1 Jan, 05:30\. /);
+});
+
+test("what the program waits for stands alone, with nothing added", () => {
+  const box = (waiting_for, status = "RUNNING") => flowBox(flowBody((b) => { b.status = status; b.feed.waiting_for = waiting_for; }), { now: NOW, items }).lines.filter((one) => /waiting:|started/i.test(one.title)).map((one) => `${one.title} ${one.text}`);
+  assert.deepEqual(["the owner's recorded start", "SYNTHETIC: a request failed.", null, ""].map((one) => box(one)), [["The program is waiting: the owner's recorded start."], ["The program is waiting: SYNTHETIC: a request failed."], [], []]);
+  assert.deepEqual(box("the owner's recorded start", "WAITING_FOR_THE_START"), ["The program is waiting: the owner's recorded start."]);
+});
+
+test("lost data: signals are missing for good only when trades or raw files were lost", () => {
+  const lost = (more, raw_files_lost = false) => [{ day: "2027-01-11", coin: "BTCUSDT", lost_seconds: { trades: 0, book: 0, bids: 0, asks: 0, ...more }, raw_files_lost }];
+  const GOOD = /Not a quiet time\. Signals of these hours are missing for good\.$/;
+  const BOOK = /In that time the order flow can be not known, and a paper trade cannot be priced\.$/;
+  for (const [missing, words, title] of [[lost({ trades: 60 }), GOOD, "Nothing is shown here."], [lost({}, true), GOOD, "Nothing is shown here."], [lost({ trades: 60, book: 60 }), GOOD, "Nothing is shown here."],
+    [lost({ book: 60 }), BOOK, "No signal yet."], [lost({ bids: 60 }), BOOK, "No signal yet."], [lost({ asks: 60 }), BOOK, "No signal yet."]]) {
+    const [{ text }] = lostDays(missing);
+    assert.match(text, words);
+    assert.doesNotMatch(text, words === GOOD ? BOOK : GOOD);
+    assert.equal(flowEmpty(flowBody((b) => { b.missing_data = missing; }), [], "mine", NOW).title, title);
+  }
+});
+
+test("the table of the month: the reasons not compared are added up, and the last day is the one before `until`", () => {
+  const table = (change) => { const from = flowBody((b) => change(b.monthly_table)); return monthlyTable(from); };
+  const signals = (not_compared) => table((month) => { for (const one of month.rows) one.not_compared = not_compared; }).tables[0].rows[0][4];
+  assert.deepEqual([signals({ "SYNTHETIC a": 1, "SYNTHETIC b": 4 }), signals({}), signals(null)], ["20, 5 not compared", "20", "20"]);
+  const days = (from, until) => table((month) => Object.assign(month, { from, until, part_month: false })).line.split(".")[0];
+  assert.deepEqual([days("2027-02-10", "2027-03-01"), days("2027-02-10", "2027-02-11"), days(null, "2027-03-01")], ["10 Feb to 28 Feb", "10 Feb", "Your hours"]);
 });

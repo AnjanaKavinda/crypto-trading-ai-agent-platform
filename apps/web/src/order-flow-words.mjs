@@ -8,6 +8,13 @@ const DAY = 24 * HOUR;
 export const FLOW_NAMES = Object.freeze({ OF1: "Failed break", OF2: "Deep pullback", OF3: "Break that holds" });
 const list = (value) => (Array.isArray(value) ? value : []);
 const count = (value) => (Number.isFinite(value) ? figure(String(value)) : "not known");
+// A result in USDT: two decimals, the colour of the exact value, and the full text as `title` when it says more.
+export function usdtResult(value) {
+  const full = signed(value);
+  const size = exact(value.replace("-", ""));
+  const text = size === null ? full.text : signed(fixed(value.startsWith("-") ? -size : size, 2)).text;
+  return { text, tone: full.tone, title: text === full.text ? undefined : `${full.text} USDT` };
+}
 const many = (value, one, more) => `${count(value)} ${value === 1 ? one : more}`;
 
 // ---------- the parts ----------
@@ -59,7 +66,6 @@ export const notTakenText = (reason) => NOT_TAKEN[reason] ?? "the reason is not 
 
 // ---------- lost data ----------
 export const dayAt = (text) => (typeof text === "string" && /^\d{4}-\d{2}-\d{2}$/.test(text) ? Date.parse(`${text}T00:00:00Z`) : NaN);
-const whenOf = (value) => (Number.isFinite(value) ? value : dayAt(value));
 const STREAMS = [["trades", "trades"], ["book", "order book"], ["bids", "buy side of the book"], ["asks", "sell side of the book"]];
 function spanOf(value) {
   if (!Number.isFinite(value)) return "for a time that is not known";
@@ -67,11 +73,14 @@ function spanOf(value) {
   const minutes = Math.round(value / 60);
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
-// Newest day first: { title, text } for each day and coin with lost data.
+// Newest day first: { title, text, signals } for each day and coin with lost data. `signals`: signals can be missing
+// for good, which is so only when trades or the raw files were lost; without the book a price pattern is still found.
+const NO_BOOK = "In that time the order flow can be not known, and a paper trade cannot be priced.";
 export const lostDays = (missing) => list(missing).filter((one) => one?.raw_files_lost || STREAMS.some(([name]) => one?.lost_seconds?.[name])).sort((a, b) => (a.day > b.day ? -1 : 1)).map((one) => {
   const lost = STREAMS.filter(([name]) => one.lost_seconds?.[name]).map(([name, words]) => `${words} ${spanOf(one.lost_seconds[name])}`);
-  return { title: `Saved data missing: ${Number.isFinite(dayAt(one.day)) ? day(dayAt(one.day)) : "day not known"}, ${coinName(one.coin)}.`,
-    text: `${lost.length ? `Lost: ${lost.join(", ")}. ` : ""}${one.raw_files_lost ? "The raw files of the day are lost. " : ""}Not a quiet time. Signals of these hours are missing for good.` };
+  const signals = Boolean(one.raw_files_lost || one.lost_seconds?.trades);
+  return { signals, title: `Saved data missing: ${Number.isFinite(dayAt(one.day)) ? day(dayAt(one.day)) : "day not known"}, ${coinName(one.coin)}.`,
+    text: `${lost.length ? `Lost: ${lost.join(", ")}. ` : ""}${one.raw_files_lost ? "The raw files of the day are lost. " : ""}${signals ? "Not a quiet time. Signals of these hours are missing for good." : NO_BOOK}` };
 });
 
 // ---------- the rehearsal: numbers only, no side, no price ----------
@@ -101,7 +110,9 @@ export function rehearsalTables(rehearsal) {
 
 // ---------- the table of the month ----------
 const HAND = 120;
-const usdt = (value) => `${signed(value).text} USDT a trade`;
+// A cell is a text, or { text, title } when a result in it is cut to two decimals.
+const cell = (parts) => { const join = (key) => parts.map((one) => (typeof one === "string" ? one : one[key])).join("; "); return join("text") === join("title") ? join("text") : { text: join("text"), title: join("title") }; };
+const usdt = (value) => { const { text, title } = usdtResult(value); return { text: `${text} USDT a trade`, title: `${title ?? `${text} USDT`} a trade` }; };
 const inRisk = (value) => signed(value.startsWith("-") ? `-${fixed(exact(value.slice(1)), 2)}` : fixed(exact(value), 2)).text;
 // One group: its trades, and its figures only where the API sends them.
 function groupText(group) {
@@ -110,30 +121,33 @@ function groupText(group) {
   if (isDecimal(group.usdt_a_trade_1_5x)) said.push(usdt(group.usdt_a_trade_1_5x));
   if (isDecimal(group.planned_losses_a_trade)) said.push(`${inRisk(group.planned_losses_a_trade)} times the planned loss`);
   if (Number.isFinite(group.winners)) said.push(`${count(group.winners)} gained`);
-  return said.join("; ");
+  return cell(said);
 }
 // With minus without: only when there are enough trades (`word` is null) and both figures are sent.
 function differenceText({ word, yes, no }) {
   if (word !== null) return typeof word === "string" && word ? word : "not known";
-  return isDecimal(yes?.usdt_a_trade_1_5x) && isDecimal(no?.usdt_a_trade_1_5x) ? usdt(minus(yes.usdt_a_trade_1_5x, no.usdt_a_trade_1_5x)) : "not known";
+  return isDecimal(yes?.usdt_a_trade_1_5x) && isDecimal(no?.usdt_a_trade_1_5x) ? cell([usdt(minus(yes.usdt_a_trade_1_5x, no.usdt_a_trade_1_5x))]) : "not known";
 }
 const withAndWithout = (one) => [groupText(one?.yes), groupText(one?.no), differenceText(one ?? {})];
 const TESTS = [["heavy_a", "first test"], ["heavy_b", "second test"]];
 const held = (value) => ({ yes: "yes", no: "no", true: "yes", false: "no" }[String(value)] ?? "not known");
+// { reason: number }, {} when there is none.
+const notCompared = (reasons) => Object.values(reasons ?? {}).filter(Number.isFinite).reduce((sum, one) => sum + one, 0);
 // hours: "mine" or "all". Only the rows "by hand" (120 seconds). null: no table yet.
 export function monthlyTable(body, hours = "mine") {
   const month = body?.monthly_table;
   if (!month || !Array.isArray(month.rows)) return null;
   const view = hours === "all" ? "all hours" : "his hours";
   const rows = (stop) => month.rows.filter((one) => FLOW_NAMES[one?.strategy] && one.view === view && one.stop === stop && one.delay === HAND).sort((a, b) => (a.strategy < b.strategy ? -1 : 1));
-  const [from, until] = [whenOf(month.from), whenOf(month.until)];
+  const [from, until] = [dayAt(month.from), dayAt(month.until) - DAY]; // `until` is not included: the last day is the one before
   const enough = Number.isFinite(month.needed?.comparable) ? `Figures come only from ${count(month.needed.comparable)} trades that can be compared, with at least ${count(month.needed.in_each_group)} in each group.` : "";
-  const line = [Number.isFinite(from) && Number.isFinite(until) ? `${day(from)} to ${day(until)}${month.part_month === true ? ", a part of a month" : ""}.` : null, hours === "all" ? "All 24 hours." : "Your hours.", "Entry 120 seconds after the signal, costs at 1.5 times.", enough].filter(Boolean).join(" ");
+  const days = from === until ? day(from) : `${day(from)} to ${day(until)}`;
+  const line = [Number.isFinite(from) && Number.isFinite(until) ? `${days}${month.part_month === true ? ", a part of a month" : ""}.` : null, hours === "all" ? "All 24 hours." : "Your hours.", "Entry 120 seconds after the signal, costs at 1.5 times.", enough].filter(Boolean).join(" ");
   const tables = [["close", "Close stop"], ["wide", "Wide stop"]].flatMap(([stop, title]) => {
     const found = rows(stop);
     const combined = found.flatMap((one) => (one.strategy === "OF3" ? list(one.four_combinations) : []));
     return [{ title, columns: [title, "With", "Without", "Difference", "Signals"], rows: found.flatMap((one) => [
-      [strategyOf(one.strategy), ...withAndWithout(one), `${count(one.signals)}${one.not_compared ? `, ${count(one.not_compared)} not compared` : ""}`],
+      [strategyOf(one.strategy), ...withAndWithout(one), `${count(one.signals)}${notCompared(one.not_compared) ? `, ${count(notCompared(one.not_compared))} not compared` : ""}`],
       ...(one.strategy === "OF2" && one.each_test_apart ? TESTS.map(([key, words]) => [`OF2, ${words} alone`, ...withAndWithout(one.each_test_apart[key]), ""]) : [])]) },
     ...(combined.length ? [{ title: `${title}: OF3, its two parts`, columns: [`${title}: OF3, its two parts`, "Trades"], rows: combined.map((one) => [`heavy trading: ${held(one.heavy)}, thin orders: ${held(one.thin)}`, groupText(one)]) }] : [])];
   }).filter((one) => one.rows.length);
