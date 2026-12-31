@@ -416,8 +416,7 @@ def test_trades_that_do_not_join_are_final_at_the_first_sound_file(
 ) -> None:
     stretch, _ = the_hole(copy)
     rows = lost_trades(stretch, "89850")
-    late = [*rows[:-1], rows[-1] | {"T": stretch.until + 1}]
-    for wrong in (rows[1:], rows[:-1], rows[:2] + rows[3:], late, []):
+    for wrong in (rows[1:], rows[:-1], rows[:2] + rows[3:], [*rows, rows[-1]], []):
         with pytest.raises(repairs.Impossible):
             repairs.joined(stretch, wrong)
     first, last = neighbours(stretch)
@@ -439,6 +438,40 @@ def test_trades_that_do_not_join_are_final_at_the_first_sound_file(
     eth = next(s for s in now_of(copy)["signals"] if s["strategy"] == "OF3")
     assert eth["entries"][3]["stops"]["close"]["result"] == "unresolved"
     assert now_of(copy)["repairs_waiting"] == []
+
+
+def test_a_time_that_steps_back_does_not_make_a_repair_impossible() -> None:
+    since, until = START + DAY - 2000, START + DAY + 4000
+    stretch = repairs.Stretch("BTCUSDT", 10, 14, since, until)
+    rows = lost_trades(stretch, "90000")
+    for when, row in zip((since - 1, until + 1, until), rows, strict=True):
+        row["T"] = when
+    assert [t.at for t in repairs.joined(stretch, rows)] == [since, until, until]
+    # number 12 came before midnight and 11 after it: each stands in the other file
+    names = [f"BTCUSDT-aggTrades-2027-02-{day}.zip" for day in (10, 11)]
+    rows[0]["T"], rows[1]["T"], rows[2]["T"] = START + DAY, START + DAY - 1, until
+    files = {names[0]: packed([rows[1]], names[0])}
+    files[names[1]] = packed([rows[0], rows[2]], names[1])
+    got, _ = repairs.fetch(stretch, Exchange(files).get, lambda: SOON)
+    assert [t.id for t in repairs.joined(stretch, got)] == [11, 12, 13]
+    # so close to midnight the other file is asked for as well
+    near = repairs.Stretch("BTCUSDT", 10, 14, START + DAY - 900, START + DAY - 1)
+    assert repairs.fetch(near, Exchange(files).get, lambda: SOON)[0] == got
+    far = repairs.Stretch("BTCUSDT", 10, 14, START + DAY - 5000, START + DAY - 1001)
+    assert list(repairs.fetch(far, Exchange(files).get, lambda: SOON)[1]) == names[:1]
+
+
+def test_a_look_that_the_power_cut_stops_nothing(copy: World) -> None:
+    settle(copy, Exchange({}))
+    path = copy.run / "check" / "repair-looks.jsonl"
+    whole = path.read_text()
+    path.write_bytes(whole.encode() + b'{"coin": "ETHUSDT", "af\xc3')
+    given = Exchange({}, SOON + DAY)
+    settle(copy, given)
+    (waits,) = now_of(copy)["repairs_waiting"]
+    assert waits["last_look_at"] == given.now
+    assert path.read_bytes().startswith(whole.encode())
+    assert len(path.read_bytes().splitlines()) == 3
 
 
 def whole_file_of(stretch: repairs.Stretch, rows: list[dict[str, Any]]) -> bytes:

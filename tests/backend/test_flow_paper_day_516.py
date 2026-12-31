@@ -546,6 +546,55 @@ def test_order_rules_are_taken_when_they_were_asked_and_no_earlier(
         assert one.engine.order_rules.day == day
 
 
+def test_until_the_order_rules_are_known_no_signal_is_formed(
+    world: World, tmp_path: Path
+) -> None:
+    """The program did not run on the day before the start. BTC's break begins at
+    04:00 and would be decided at 04:03, ETH's at 05:03."""
+
+    def checked(asked: dict[str, int | None], times: int = 3) -> World:
+        run = tmp_path / str(len(list(tmp_path.iterdir())))
+        shutil.copytree(world.run / "exchange", run / "exchange")
+        for name, at in asked.items():
+            path = run / "exchange" / f"{name}.json"
+            body = json.loads(path.read_text())
+            if at is None:
+                body["order_rules"] = None
+            else:
+                body["order_rules"]["asked_at"] = at
+            path.write_text(json.dumps(body))
+        made = World(world.root, run, world.direct)
+        for _ in range(times):
+            made.check()
+        return made
+
+    def of(made: World, coin: str, day: int = START) -> list[dict[str, Any]]:
+        facts = [f for f in engine_facts(made) if f["coin"] == coin]
+        return [f for f in facts if day <= f["at"] < day + DAY]
+
+    def gap(made: World) -> list[tuple[str, int, int | None]]:
+        body = days.write_now(
+            made.run, days.Source(made.root), days.Settings(START, END)
+        )
+        rows = body["order_rules_not_known"]
+        return [(one["coin"], one["since"], one["until"]) for one in rows]
+
+    assert gap(world) == []
+    known = START + 4 * HOUR + 2 * MINUTE
+    late = checked({"2027-02-09": None, "2027-02-10": known})
+    assert of(world, "BTCUSDT") and not of(late, "BTCUSDT")
+    assert of(late, "ETHUSDT") == of(world, "ETHUSDT")  # it begins after that moment
+    assert gap(late) == [(coin, START, known) for coin in COINS]
+    before = checked({"2027-02-09": None, "2027-02-10": START + 4 * HOUR}, 2)
+    assert of(before, "BTCUSDT")[0]["kind"] == "signal"
+    never = checked({"2027-02-09": None, "2027-02-10": None, "2027-02-11": None})
+    assert not engine_facts(never)
+    # the day's first break was used up, as on a day without signals
+    folder = never.run / "check" / "2027-02-10"
+    assert days.carried_from(folder).engines["BTCUSDT"].rules.breached[1]
+    assert gap(never) == [(coin, START, None) for coin in COINS]
+
+
 def test_a_candle_with_a_lost_minute_is_the_exchanges_own(world: World) -> None:
     engine = days.carried_from(world.run / "check" / "2027-02-11").engines["ETHUSDT"]
     assert engine.rules.candles.missing(START + 2 * DAY - 4 * HOUR) == []

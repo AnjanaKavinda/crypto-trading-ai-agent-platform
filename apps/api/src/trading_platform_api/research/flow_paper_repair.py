@@ -41,6 +41,7 @@ from trading_platform_api.research.flow_paper_book import View
 from trading_platform_api.research.flow_paper_events import (
     BOOK,
     DAY,
+    SECOND,
     Change,
     Gap,
     Picture,
@@ -219,15 +220,18 @@ def fetch(
     """The public rows of the lost numbers, and the sha256 of each file. All files of a
     stretch over midnight must be sound before any is used."""
     rows, files = [], {}
-    first = stretch.since - stretch.since % DAY
-    for day in range(first, stretch.until + 1, DAY):
+    # so close to midnight a step back can put a number into the other day's file
+    since, until = stretch.since - SECOND, stretch.until + SECOND
+    for day in range(since - since % DAY, until + 1, DAY):
         name = FILE.format(coin=stretch.coin, day=days.name_of(day))
         raw, files[name] = public_file(stretch.coin, day, get, clock)
         rows += rows_in(raw, name, day, stretch)
-    return rows, files
+    return sorted(rows, key=lambda row: int(row["a"])), files
 
 
 def joined(stretch: Stretch, rows: Sequence[Mapping[str, Any]]) -> list[Trade]:
+    """The numbers alone decide. The exchange's time can step back between two numbers;
+    as in the feed, a trade is then never earlier than the one before it."""
     numbers = list(range(stretch.after + 1, stretch.before))
     found: list[Trade] = []
     try:
@@ -236,9 +240,9 @@ def joined(stretch: Stretch, rows: Sequence[Mapping[str, Any]]) -> list[Trade]:
         at = stretch.since
         for row in rows:
             moment, price = int(row["T"]), D(row["p"])
-            if not (stretch.since <= moment <= stretch.until and price > 0):
+            if price <= 0:
                 raise ValueError
-            at = max(at, moment)
+            at = min(max(at, moment), stretch.until)
             number, first, last = (int(row[name]) for name in ("a", "f", "l"))
             size, rested = D(row["q"]), bool(row["m"])
             found.append(Trade(number, first, last, price, size, at, rested))
@@ -407,8 +411,11 @@ def give_up(
 
 def note_look(run: Path, stretch: Stretch, reason: str, at: int) -> None:
     line = {"coin": stretch.coin, "after": stretch.after, "at": at, "reason": reason}
-    with (run / days.CHECK / days.LOOKS).open("a", encoding="utf-8") as out:
-        out.write(days.dumps(line) + "\n")
+    path = run / days.CHECK / days.LOOKS
+    old = path.read_bytes() if path.is_file() else b""
+    cut = "\n" if old and not old.endswith(b"\n") else ""  # by a power cut
+    with path.open("a", encoding="utf-8") as out:
+        out.write(cut + days.dumps(line) + "\n")
 
 
 def settle_all(

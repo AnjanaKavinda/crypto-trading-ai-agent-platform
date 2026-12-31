@@ -30,6 +30,7 @@ HEAVY_SHARE = D("0.90")
 A_MINUTES = 60
 EXTENSION = D("0.25")
 SWING = 42
+LEAST_STEP = Decimal("0.00000001")  # no price step is smaller
 FRESH = 900  # 4h candles, 150 days: the lead-in, and a fresh start
 SMALLEST_RISE = D("0.04")
 ZONE_FAR, ZONE_NEAR = D("0.886"), D("0.705")
@@ -414,8 +415,10 @@ class Rules:
     def last_close(self) -> Decimal | None:
         return self.minutes[-1].close if self.minutes else None
 
-    def minute(self, new: Minute, tick: Decimal) -> list[Signal | Lost]:
-        """One finished minute. Decides with it and everything before it."""
+    def minute(self, new: Minute, tick: Decimal | None) -> list[Signal | Lost]:
+        """One finished minute. Decides with it and everything before it. ``tick`` is
+        ``None`` while the exchange's order rules are not known: then nothing starts
+        and nothing that had started goes on."""
         self._roll_day(new)
         # A first test uses the candles completed by its start, a turn and the
         # descriptions those completed by its end.
@@ -429,10 +432,11 @@ class Rules:
         self.minutes.append(new)
         if new.filled:
             self.last_filled = new.start
-        if not self._allowed(new.start):
+        if tick is None or not self._allowed(new.start):
             self.breaks.clear()
             self.tests.clear()
-            self._first_breach(new, tick, allowed=False)
+            # any lower price is at least one price step lower
+            self._first_breach(new, tick or LEAST_STEP, allowed=False)
             found: list[Signal | Lost] = []
         else:
             found = self._breaks(new, tick) + self._second_tests(new, tick)

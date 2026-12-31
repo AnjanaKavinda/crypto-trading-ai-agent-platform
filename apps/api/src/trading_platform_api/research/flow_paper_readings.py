@@ -114,8 +114,9 @@ READINGS = (
     " stand up to 60 seconds after its hour. The one day and the 60 seconds are the"
     " builder's numbers.",
     "38. The public trades of a repair are Binance's daily file of grouped trades,"
-    " whole UTC days, with its checksum. For a stretch over midnight both files must"
-    " be sound before the one test. 'Not offered' needs the clear answer that there"
+    " whole UTC days, with its checksum. For a stretch over midnight, or within a"
+    " second of it, both files must be sound before the one test. The trades join if"
+    " no number is missing; their times are held between the two saved trades. 'Not offered' needs the clear answer that there"
     " is no such file, after the end of the 7th UTC day after the lost one; a file"
     " found on a later look is still used.",
     "39. A raw file that a day's check had already named as lost for good is one"
@@ -124,4 +125,10 @@ READINGS = (
     "40. Whether the live program had a replacement candle at D is 'yes' if it"
     " found the signal itself or logged all of them by D, 'no' if it logged one"
     " later, and otherwise 'not known'.",
+    "41. If the exchange's order rules were not asked for on the day before S, the"
+    " record still begins at S. Until the first order rules have been asked for, no"
+    " signal is formed and no entry is made; that time is listed as a data gap, 'order"
+    " rules not known'. From the moment they were asked for, they are used, until the"
+    " next ones. The record names this once, with that time. Nothing is decided"
+    " afterwards for the time before.",
 )

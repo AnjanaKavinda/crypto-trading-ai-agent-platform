@@ -381,7 +381,11 @@ class Follower:
         self.engine, self.public = engine, public
         since = day if engine.clock is None else engine.clock
         self.payments = deque(p for p in public.funding[coin] if p.at >= since)
-        self.rules = deque(r for r in public.rules[coin] if r[0] >= since)
+        # an engine without a clock takes older ones too: they are known already
+        self.rules = deque(
+            r for r in public.rules[coin] if r[0] >= since or engine.clock is None
+        )
+        self.rules_since: int | None = None  # set if the first ones came here
         self.facts: list[Fact] = []
         self.minutes: list[dict[str, Any]] = []
         self.kept = Kept(coin)
@@ -437,7 +441,10 @@ class Follower:
         self.second = self.second or _next_second(at)
         self._seconds(at)
         while self.rules and self.rules[0][0] <= at:
-            engine.take(self.rules.popleft()[1])
+            asked, rules = self.rules.popleft()
+            if engine.order_rules is None:
+                self.rules_since = asked
+            engine.take(rules)
         while self.payments and self.payments[0].at <= at:
             self.facts += engine.take(self.payments.popleft())
         given = False
@@ -536,9 +543,6 @@ def fresh(settings: Settings, lead: Mapping[str, Any], public: Public) -> Carrie
                 engine.take(_candle(row))
             for row in lead["btc_closes"]:
                 engine.take(BtcClose(row["day"], D(row["close"])))
-            if not public.rules[coin]:
-                raise ReadOnlyError("NOT_READY: no order rules of the lead-in days")
-            engine.take(public.rules[coin][0][1])
     except (KeyError, TypeError, ValueError, ArithmeticError):
         raise ReadOnlyError("WRONG_FILE: the lead-in file is not whole") from None
     nothing = {coin: dict.fromkeys(PARTS, 0) for coin in COINS}
@@ -668,6 +672,9 @@ def replay(
             "holes": holes,
             "candles_4h_not_given": public.not_given,
             "payment_interval_not_certain": public.interval_not_certain,
+            "first_order_rules_at": {
+                coin: follower.rules_since for coin, follower in followers.items()
+            },
         },
         carried,
     )
@@ -1218,13 +1225,19 @@ def table_until(day: int, settings: Settings, done: bool) -> int | None:
 def _waiting(run: Path, holes: Sequence[Fact]) -> list[dict[str, Any]]:
     """Each lost stretch that still waits, with the last look for its repair."""
     path = run / CHECK / LOOKS
-    lines = path.read_text("utf-8").splitlines() if path.is_file() else []
-    last = {(x["coin"], x["after"]): x for x in map(json.loads, lines)}
+    lines = path.read_bytes().splitlines() if path.is_file() else []
+    last: dict[tuple[str, int], Mapping[str, Any]] = {}
+    for line in lines:
+        try:
+            one = json.loads(line)
+            last[one["coin"], one["after"]] = one
+        except (ValueError, KeyError, TypeError):
+            continue  # a line that the power cut
     found: dict[tuple[str, int], dict[str, Any]] = {}
     for hole in holes:
         place = hole["coin"], hole["after"]
         look = last.get(place, {})
-        one = found.setdefault(
+        shown = found.setdefault(
             place,
             {
                 "coin": hole["coin"],
@@ -1235,9 +1248,26 @@ def _waiting(run: Path, holes: Sequence[Fact]) -> list[dict[str, Any]]:
                 "reason": look.get("reason"),
             },
         )
-        if hole["id"] not in one["signals"]:
-            one["signals"].append(hole["id"])
+        if hole["id"] not in shown["signals"]:
+            shown["signals"].append(hole["id"])
     return list(found.values())
+
+
+def _without_rules(run: Path, settings: Settings) -> list[dict[str, Any]]:
+    """The time from the start on in which the exchange's order rules had not been
+    asked for yet: a data gap without signals. ``until`` is null while it lasts."""
+    folders = day_folders(run)
+    if not folders or start_of(folders[-1].name) < settings.start:
+        return []
+    first: dict[str, int] = {}
+    for folder in folders:
+        said = read_manifest(folder, ())[0]["health"]["first_order_rules_at"]
+        first |= {coin: at for coin, at in said.items() if at is not None}
+    return [
+        {"coin": coin, "since": settings.start, "until": first.get(coin)}
+        for coin in COINS
+        if first.get(coin, settings.start + 1) > settings.start
+    ]
 
 
 def _keep_raw(run: Path, holes: Sequence[Fact]) -> None:
@@ -1278,6 +1308,7 @@ def write_now(run: Path, source: Source, settings: Settings) -> dict[str, Any]:
         "missing_data": missing,
         "payment_interval_not_certain": _uncertain(run),
         "repairs_waiting": _waiting(run, open_holes),
+        "order_rules_not_known": _without_rules(run, settings),
         "signals": [],
         "live_only": [],
         "monthly_table": None,
