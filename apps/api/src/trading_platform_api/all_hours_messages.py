@@ -183,7 +183,9 @@ class AllHours:
                 assert one.body is not None
                 nowhere = words.taken_nowhere(one.body)
                 lines = words.answer_lines(one.body, exact)
-                return Half(words.begins(one.body), lines, [key24(one)], nowhere)
+                # These lines say what counts now, so a correction is told with them.
+                closed = [key24(x) for x in (one, *self._of(name, CORRECTED))]
+                return Half(words.begins(one.body), lines, closed, nowhere)
         except Exception as exc:  # noqa: BLE001 - its type alone is told
             LOGGER.warning("all_hours_message_failed %s", type(exc).__name__)
         entry = texts.parse(name.split(":", 3)[3]) + CANDLE
@@ -235,8 +237,10 @@ class AllHours:
             if key24(one) not in self.over and self.shares(one.signal_id)
         ]
         asked = {key24(one) for one in mine} | {HELD + key24(one) for one in mine}
+        # ANSWER24 also when it is over: a correction needs the time it was told.
+        stages = ("NEW", "ENTERED", "NOT_TAKEN", "ENDED", "ANSWER24")
         for name in {one.signal_id for one in mine}:
-            asked |= {key(name, s) for s in ("NEW", "ENTERED", "NOT_TAKEN", "ENDED")}
+            asked |= {key(name, stage) for stage in stages}
         done = await self._done(sorted(asked))
         hidden = await self.papers._hidden(last)
         old: list[Message] = []
@@ -354,6 +358,8 @@ class AllHours:
             if how == "evening":
                 line = f"- {texts.at(one.body['signal_at'])} {texts.name(one.body)}: "
                 await self.papers._hold(key24(one), f"{line}{words.TITLE}", now)
+            else:  # written down: after a restart it is not found "afterwards"
+                await self.papers.dispatch.record(key24(one), "ABANDONED", now, "OFF")
             return "OVER"
         await self.papers._send(key24(one), words.answer_text(one.body, paper), now)
         return "OVER"

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api import paper_messages as papers
 from trading_platform_api import paper_texts as texts
 from trading_platform_api.research import all_hours_paper as ah
+from trading_platform_api.research import all_hours_rounds as rounds
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research.all_hours_record import SENTENCES
 from trading_platform_api.research.all_hours_shown import HELD_BACK
@@ -193,6 +195,95 @@ def test_what_is_a_day_old_comes_as_one_number(folder, place, whole) -> None:
     own = [o for o in said if "worked out afterwards" in o]
     assert len(own) == 1 and "see the screen" in own[0]
     assert step(phone, whole, now, 3) == []
+
+
+@pytest.mark.parametrize("paper_over", [True, False])
+def test_with_off_a_restart_tells_nothing_and_a_correction_still_comes(
+    folder, place, whole, paper_over: bool
+) -> None:
+    name, one = next(
+        (n, a) for n, a in names(whole, night=True) if a.taken and a.key[3] > made.S
+    )
+
+    def left(answer: ah.Answer) -> ah.Answer:
+        if answer.key != one.key or not answer.taken:
+            return answer
+        return replace(answer, trade=None, what="a trade was open")
+
+    nowhere = replace(
+        whole,
+        accounts={
+            account: replace(x, answers=[left(a) for a in x.answers])
+            for account, x in whole.accounts.items()
+        },
+    )
+    close, coin = one.key[3], one.key[1]
+    phone = phone_at(close - HOUR_MS, BOTH | {papers.NOT_TAKEN_ENV: "off"})
+
+    def about(state: ah.State, now: int, minutes: int = 2, **more: Any) -> list[str]:
+        for other in made.hand(state, now)["open"]:
+            if other not in notes.read_marks(place):
+                note(place, other)
+        made.write(folder, state, now, **more)
+        said = step(phone, state, now, minutes)
+        closed = f"Closed {texts.at(rec._iso_ms(close))}"
+        return [o for o in said if coin in o.splitlines()[1] and closed in o]
+
+    # The round of the close was late, so no NEW came; and then no account took it.
+    row = (f"paper:{name}:ANSWER24", "ABANDONED")
+    assert not about(nowhere, close + HALF, 12)
+    assert phone.table.rows[row][2] == "OFF"
+    if paper_over:  # the running record's half was closed before
+        moment = at(close + HALF)
+        phone.table.rows[f"paper:{name}:NOT_TAKEN", "ABANDONED"] = (moment, None, "")
+    phone.start()
+    assert not about(nowhere, close + 2 * DAY_MS)
+    assert phone.table.rows[row][2] == "OFF"  # not in a message on late ones
+    first = {
+        key: [(made.S, answer)]
+        for key, answer in rounds.answers_of(nowhere).items()
+        if key[1:] == (name, rounds.ENTRY)
+    }
+    said = about(whole, close + 2 * DAY_MS + HALF, first=first)
+    # Else the running record's own answer carries it.
+    (fixed,) = said
+    assert ("CORRECTION: " in fixed) is paper_over
+    assert "24-hour record: taken in A" in fixed
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_a_correction_comes_later_also_when_the_phone_kept_running(
+    folder, place, whole, restart: bool
+) -> None:
+    name, one = next(
+        (n, a) for n, a in names(whole, night=True) if a.taken and a.key[3] > made.S
+    )
+    left = replace(one, trade=None, what="a trade was open")
+    answers = [left if a.key == one.key else a for a in whole.accounts["A"].answers]
+    before = replace(
+        whole,
+        accounts=whole.accounts | {"A": replace(whole.accounts["A"], answers=answers)},
+    )
+    close = one.key[3]
+    phone = phone_at(close - HOUR_MS)
+
+    def said(state: ah.State, now: int, **more: Any) -> list[str]:
+        for other in made.hand(state, now)["open"]:
+            if other not in notes.read_marks(place):
+                note(place, other)
+        made.write(folder, state, now, **more)
+        return [o for o in step(phone, state, now) if "CORRECTION: " in o]
+
+    step_one = close + HOUR_MS
+    assert not said(before, close) + said(before, step_one)
+    assert f"paper:{name}:ANSWER24" in {k for k, _ in phone.table.rows}
+    if restart:
+        phone.start()
+    key = ("A", name, rounds.ENTRY)
+    first = {key: [(made.S, rounds.answers_of(before)[key])]}
+    (fixed,) = said(whole, step_one + HOUR_MS, first=first)
+    assert "24-hour record: taken in A" in fixed
+    assert not said(whole, step_one + 2 * HOUR_MS, first=first)  # once
 
 
 # ---- what must stay hidden -----------------------------------------------------------------

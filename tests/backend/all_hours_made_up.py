@@ -80,7 +80,8 @@ def write(
     answers: dict[Any, Any] = {}
     for key, one in rounds.answers_of(there).items():
         entry = rec._parse(signals[key[1]]["entry_at"])
-        told = [(entry + QUARTER + 60_000, one)]
+        # An answer that a recount changed comes with this round.
+        told = [(now if key in first else entry + QUARTER + 60_000, one)]
         answers[key] = [*first.get(key, []), *told]
     program: Any = SimpleNamespace(
         state=there,
