@@ -1721,7 +1721,7 @@ validate must run again.
 
 - **The rule, unchanged.** `research/vt_paper_record.py` replays the study's own book (`vt_trend.run_set`, VT-EMA): BTCUSDT and ETHUSDT perpetuals, long while EMA20 > EMA50 of daily closes and short while below, 50% of the book x min(1, 0.10 / yearly volatility) per coin, trades at 00:00 UTC on a direction change and every Monday, 5 bps fee and 3 bps slippage a side, funding as settled, the study's liquidation check. The rule digest (`eee18b5a…`, trial-ledger row 28) and the protocol digest are pinned; a changed digest refuses to compute. Daily closes start 2019-12-01, as in the study (the EMA depends on it).
 - **Daily check.** `daily-check` fetches, validates and stores the files in `research-data/vt-ema-paper-record/um-futures/` (`--vt-record-data`): 1d klines from 2019-12-01, and 1h klines, 1h marks and funding from 2026-12-28. It builds the record's own margin file `vt-margin-tiers.json` from F-VT's margin file (`--vt-margin-tiers`, default `research-data/futures/if1-margin-tiers.json`; `owner-answer:vt-record-margin-dates`, issuecomment-8114694998): the same BTCUSDT and ETHUSDT tier-1 values, effective 2026-12-28 to 2028-01-01 (end exclusive), with a provenance block naming the source file, its sha256 and that answer. The source file is not changed and does not need to cover dates from 2026-12-28. If it is missing or has no tier-1 row for BTCUSDT or ETHUSDT, the check says so and writes nothing. From 2028-01-01 the record shows `DATA_FAULT` (margin tier unavailable) until the values are looked at anew. It also writes `first-run.json` once. If `TRADING_PLATFORM_FUTURES_RESEARCH_HOST_DIR` points elsewhere, pass `--vt-record-data <that folder>/vt-ema-paper-record`.
-- **API.** `GET /api/research/vt-ema-paper-record` (read-only, local research mode) computes the record from those files on each read: per coin the position (long, short, flat), its size, the date and price of the present direction's entry, the open result after costs and funding; for the book the total result after costs since the start beside holding both coins long at the same volatility (the study's benchmark), the largest fall, the next review date, the last data update and any stop; one row per day.
+- **API.** `GET /api/research/vt-ema-paper-record` (read-only, local research mode) computes the record from those files on each read: per coin the position (long, short, flat), its size, the date and price of the present direction's entry, the open result after costs and funding; for the book the total result after costs since the start beside holding both coins long at the same volatility (the study's benchmark), the largest fall, the next review date, the last data update and any stop; one row per day. Beside the record's figures each coin has `page` for its full signal page: EMA20 and EMA50 of the newest daily close, the next daily close at which they would be equal (`turning_price`), yearly volatility, the rule's part of the account, the next reset, costs, event risk of the next 12 hours, and the finished positions. The record and its file for the daily check do not have it. Gold (S4) in `GET /api/research/practice-signals` has the same `page` without the last ones, and the funding of an open signal so far (`gold_signal_page.py`).
 - **Present fields and the direction now.** Each coin's position, size and open result are under `at_last_daily_close`: the book at the last daily close covered, before the rule's signal at that close is applied. `direction_now` gives the rule's direction in force since the last 00:00 UTC (from the study's own `signals` on closed daily candles), the time it applies from, whether it differs from the figures, and the target share of the book (set at the start, each Monday and on a change). It is given from the first morning, 2026-12-28. When the daily close before the last 00:00 is missing it says "data missing"; on a change day `status_reason` says the figures follow after the next close.
 - **Days.** Days whose close came before the first daily run are marked "computed later from closed candles". The record ends at the last 00:00 UTC that every file covers; later days are "data missing", never guessed. A gap inside the record (for example a held hour without a mark) is `DATA_FAULT`: the figures stop at the day before it until the operator repairs the files.
 - **Stops (final).** A 25% fall from the highest daily value; any liquidation; the owner's word or a data fault that cannot be repaired, each added to `RECORDED_STOPS` by a reviewed PR. A restart needs a new text.
@@ -1752,7 +1752,9 @@ validate must run again.
 - **Reviews:** a report after 12 months, for information only. The one judgement after 24 months (above zero in total and in at least 4 of 7 coins, score at least 1.0, 1.5x costs) is a counted trial; it is not computed by this version.
 - **For the screen.** `GET /api/research/hand-paper-record/desk` (read-only; the approved `paper-record-screen-design`, issuecomment-8149765277). Code: `research/hand_record_desk.py`, `hand_signal_check.py`. The record, its files and its own answer are unchanged.
   - **`record`:** the whole answer above, as it is. Beside it: a short `reason_code`; `finished_trades` and `open_trades` one by one with their stop prices; `safety_stop` in USDT.
-  - **`signals_not_taken`** (`owner-answer:practice-signals-lists-panel`, issuecomment-8220575912): every signal the record left out, up to its last day end, newest first: `signal_id`, `member_key`, `coin`, `side`, `signal_at`, `reason`. They are the ones counted in `main_result.group.skipped`. No price, plan or result, on purpose. `null` when the trades cannot be worked out. Later ones are in `today.signals`.
+  - **`signals_not_taken`** (`owner-answer:practice-signals-lists-panel`, issuecomment-8220575912): every signal the record left out, up to its last day end, newest first: `signal_id`, `member_key`, `coin`, `side`, `signal_at`, `reason`. They are the ones counted in `main_result.group.skipped`. No result, on purpose. `null` when the trades cannot be worked out. Later ones are in `today.signals`.
+  - **`page`** (`owner-answer:full-signal-pages`, issuecomment-8231644724; `research/signal_page_fields.py`): on every trade and signal, for its full page. It holds the close of the signal's candle; the rule's own values at it (T1 EMA20, EMA50, ATR; R2 the day's average, distance in ATR, slope of EMA200; T3 ADX before and now, +DI, -DI); the trend-and-volume mark (T1 and T3 only); costs in percent of the position and of the risk, and in USDT for a trade that was taken (`costs_usdt`; while it is open the way out is counted at the entry price, because a cost that moved with the last price would show how a hidden trade is doing); the practice signals' levels known at the signal; and event risk. The values are read from the rule itself while it runs, so there is no second copy of a rule. Yesterday's POC, VAH and VAL stand under `not_known`: the record keeps no 1-minute candles. Event risk is `NOT_KNOWN` when the event calendar was read after the signal. A signal not taken also has an entry (its own close) and stop "for information", never a result.
+  - **Hidden until the note:** while a trade in a coin is open and its note is not saved, `page` of a later signal in that coin that was not taken holds only `AFTER_YOUR_NOTE` and the trade that waits. Its price would show how that trade is doing. If the notes cannot be saved or read, every open trade counts as waiting.
   - **`today`:** the signals since the record's last day end. The API works them out by itself after each full hour from 03:00 to 16:00 UTC (08:30 to 21:30 Colombo) and 30 minutes later, with the record's own code, from the record's stored candles and the newer copies the chart refresh keeps (`TRADING_PLATFORM_FUTURES_REFRESH`). It makes no request of its own and writes nothing.
   - **Estimated or exact:** until the entry candle has closed (`exact_at`), a signal is `WAITING_FOR_ENTRY` and its estimates stand under `about` alone, as if the last price stood still; `likely_reason` says that the record would probably leave it out. `entry_price`, `stop_price`, `size_usdt` and `risk_usdt` are exact or null.
   - **Never "no signals" without a check:** `status` is `CHECKED`, `CHECKING` (under 10 minutes after a close), `NOT_CHECKED` with the reason, `ENDED` or `OFF`. A 15m or 1h candle missing after the record's last stored one gives `NOT_CHECKED` with the coin and the time. Each check is a process of its own with a time limit.
@@ -2955,6 +2957,33 @@ Step 5, layer 1, of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) (
 - **It refuses** every row from 2025 on, a changed text, file or list, and a second run into the same folder.
 - **Output,** in `research-output/t1-ideas-old-years-v1`: `t1-ideas-result.md` and `.json`; for each account every trade, signal and day (`.csv.gz`); the decisions of 2b at day 10; and the ranking at each moment and the 1,000 random totals. How the text was read stands in the report (`broad_t1_ideas_study.READINGS`).
 
+## What happened inside winning and losing trades (`trade-anatomy`, Lane R)
+
+[`trade-anatomy-v1`](data/broad-signal-trade-anatomy.md), issue 4 ([approval of the text](data/broad-signal-trade-anatomy-approval.md), [approval to build](data/broad-signal-trade-anatomy-build-approval.md), made-up data only). For every trade of T1 and of the shared book (U1, B3, C1) from 2020-07 to 2024-12 it measures the path between entry and exit. It tests no change, gives no pass word, counts no trial and opens nothing from 2025 on.
+
+```powershell
+# The self-check on synthetic data alone. Opens no data file; can be repeated.
+.venv\Scripts\python -m trading_platform_api.research trade-anatomy --stage self-check
+# The one run. It needs the owner's own yes to this command, recorded on #516. That yes
+# names the remaking of the missing all-hours lists and fields.
+.venv\Scripts\python -m trading_platform_api.research trade-anatomy --stage run `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00 `
+  --rules <the stored binance-usdm-rules.json> `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d `
+  --seven-lists <the folder all-weather-plan-v2 of the hand table> `
+  --t1-six-lists <the folder t1-check-coins-v1 of the T1 read> `
+  --book-six-lists <the folder all-weather-plan-v2-layer-1 of the book's read> `
+  --run-approval <address of the owner's yes on #516>
+```
+
+- **Eight lists:** T1 and the book, on the seven design and the six check coins, each in the hand view and in the all-hours view with the older sizing. The hand lists are the saved ones. The all-hours lists are made again by the unchanged old programs: on the seven coins no list survives, so they are only an "aggregate-checked reconstruction"; on the six the saved list lacks the entry price, exit price and quantity, which are "reconstructed, not verified".
+- **The checks come before any path:** every figure of the old reports by year, coin, market and day, every field of every saved trade, and every result once more from the candles, costs and funding. If one fails, that account and view alone is "not available". Without both T1 accounts in the hand view no direction can advance.
+- **It is refused before a price file is opened** if a folder or list is wrong, a text or an old program has changed, or the output folder has a report. If an old list is lost for good, `--go-on-without-lists` runs the others.
+- **The values are observed profit:** a price seen at a candle's close is not a sale at that price. Missing rows are never read as "no": each share stands there for certain and with everything that could still fit.
+- **The four lines** say whether a later text is worth writing, and nothing more.
+- **Output,** in `research-output/trade-anatomy-v1`: `trade-anatomy-result.md` and `.json`, the tables (`anatomy-tables.csv`, `anatomy-hours.csv`), every trade's path and the remade lists (`.csv.gz`). How the text was read stands in the report (`broad_anatomy_report.READINGS`); three readings marked (*) are to be named in the run question.
+
 ## Unchanged T1 on 2025 and 2026, once (`t1-new-years`, Lane R)
 
 [`t1-new-years-v1`](data/broad-signal-t1-new-years.md), issue 3 ([approval of the text](data/broad-signal-t1-new-years-approval.md), [approval to build](data/broad-signal-t1-new-years-build-approval.md)), with [readings note 1](data/broad-signal-t1-new-years-readings.md) on missing input ([approval](data/broad-signal-t1-new-years-readings-approval.md)). T1 on 4h exactly as in its two reads on the old years, on 2025-01-01 to 2026-11-30, all 13 coins, in two accounts of 1,000 USDT: seven design coins and six check coins. No changed version rides along, because none came through the old years. One counted trial. Paper research only.
@@ -3079,7 +3108,52 @@ The folder is `research-data/t1-10-against-30-paper`. It holds `freeze.json`, `s
 | `decided` | null, or `{"day", "by"}` |
 | `result_usdt` | only if the owner chose money figures before the freeze: `{"10 days": "0.00", "30 days": "0.00"}` |
 
-A `ran_at` older than about 26 hours means that the step did not run. How the text was read stands in every report (`broad_t1_paper.READINGS`).
+A `ran_at` older than about 26 hours means that the step did not run. The daily check says so if it gets the folder: `daily-check --t1-paper-data <folder>`. It shows the record's own daily line, reads the status file only, and reports a problem when the step did not run, when the record is `BEHIND`, or when a file is missing or cannot be read. The place is a setting of the operator, because the record has its own checkout. The backup's setting is `--t1-10-against-30-paper` ([backup](../operations/windows-docker-local-backup.md)). How the text was read stands in every report (`broad_t1_paper.READINGS`).
+
+## Three order-flow strategies on paper (`order-flow-paper-v1`, Lane R)
+
+[`order-flow-paper-v1`](data/order-flow-paper-v1.md), issue 3 ([approval of the rules](data/order-flow-paper-v1-approval.md), [approval to build](data/order-flow-paper-v1-build-approval.md), made-up data only). OF1, OF2 and OF3 on BTC and ETH, live market, new days only. A record without a verdict: no pass word, no counted trial, no order, no key.
+
+**The rules are written once** and used by the live program and by the daily check, so a difference between the two can only come from different messages:
+
+| Module in `research/` | What it does |
+|---|---|
+| `flow_paper_events.py`, `flow_paper_feed.py` | the recorder's raw messages of one coin as one ordered list of events; every lost number is a gap |
+| `flow_paper_book.py` | the book as far as it is known, the 0.10% band, the price of a size |
+| `flow_paper_rules.py` | minutes, OF1 to OF3 on both sides, the order-flow flags |
+| `flow_paper_trades.py` | entries at 2, 30, 60 and 120 seconds, the close and the wide stop, size, costs, ends |
+| `flow_paper_engine.py` | takes one event at a time and answers with facts; saves and loads its whole state |
+
+They read no clock, no file and no network, and never see a later event.
+
+### The daily check and the commands (`order-flow-paper`)
+
+```powershell
+# The self-check on made-up data alone. Opens no market file; can be repeated.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage self-check
+# 1. Once: is the 0.10% band known at 1,296 of 1,440 minute ends? If not, OF3 does not start.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage band-check --raw <raw copy> --yes <yes.json>
+# 2. The 14 days with counts only. After a technical fault again, with --fault "<what broke>" and the same yes.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage rehearsal --yes <yes.json>
+# 3. Opens no market file. Post the printed sha256 on #516.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage freeze --yes <yes.json>
+# 4. Before S. Post S, E and the printed sha256 on #516 before S.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage start --freeze-sha256 <as posted> --yes <yes.json>
+# 5. Every day, after the raw files are copied; in the rehearsal and in the record.
+#    In the record it then looks after the repairs and, at the end, the final table.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage day --raw <raw copy> --start-sha256 <as printed>
+# Only if the owner ends the record early.
+.venv\Scripts\python -m trading_platform_api.research order-flow-paper --stage stop --start-sha256 <as printed> --yes <yes.json>
+```
+
+- **Each step but `day` needs the owner's own yes:** a comment on #516, saved whole with `gh api`, that begins with `<!-- owner-answer:order-flow-paper-v1-<stage> -->`. It must name: for `freeze` `order-flow-paper-v1`; for `start` the sha256 of the freeze record, the words "daily public files", and **exactly one of "repairs are tried, always" or "no repairs"**, for the whole record; for `stop` the sha256 of the start record. That the words are the owner's, a person checks.
+- **The freeze refuses** without the band check, the 14 checked days of the rehearsal, and the same rule files as in both. [Readings note 1](data/order-flow-paper-v1-readings-note-1.md) and [its approval](data/order-flow-paper-v1-readings-note-1-approval.md) are pinned beside the text.
+- **Protected days** (raw days 14 to 23 December 2026 and 4 to 10 January 2027, the pilot's free days) are never opened, also not as the two days before a start. The start moves to the next free day.
+- **The check itself asks the network for nothing.** It reads the local copy of the recorder's raw days, each file checked by sha256, and the live program's `exchange/<day>.json` (order rules, payments, 4h candles, BTC's close); it waits if that file, or a regular payment in it, is missing. A 4h candle that the exchange did not give is marked there; OF2 is then silent until it comes, or until 900 candles stand after it. **The live program must run on the day before the first day,** or the time until it has asked for the exchange's order rules is a data gap without signals. A missing or damaged raw file stops it; if it is lost for good, `--lost <name>` makes its hours a named data fault. It carries its state from day to day, does every archived day that is due, and stops at the first that is not there yet.
+- **A day's folder never changes:** `check/<day>/` holds the facts (`rows.jsonl`), the minute figures, the trades and book states around every signal, entry and end, the state, the accounts, once a month the comparison (`month.json`), and `manifest.json` with the sha256 of each, of the raw files and of the day before. **It must be backed up; it is the record.** A repair has its own folder `check/repair-...`, the final table `check/final-table/`. `check/now.json` is what the desk reads, and is made anew each time.
+- **Repairs, if the owner chose them,** are the only download of this program: Binance's daily file of grouped trades of the lost day with its checksum (`data.binance.vision`, no key). The first sound file is read once and that answer is final. Not published yet, damaged or no network: no attempt, the accounts wait, and `check/repair-looks.jsonl` says why. "There is no such file" after 7 whole days, or trades that do not join: the accounts end at the lost stretch.
+- **`check/keep-raw.json` lists the raw days that nobody may delete yet,** because a repair needs the recorder's own book. If they are gone, the repair waits until they are restored from the backup.
+- **How the text is read** stands in `flow_paper_readings.READINGS`, and later in the freeze record.
 
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 

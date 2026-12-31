@@ -223,6 +223,10 @@ the one-time marks are found by the program.
   file that may hold a secret was left out.
 - **A missing file is named every night.** If it is meant to be gone, run `make` once by
   hand with `--accept-missing`.
+- **The record `t1-10-against-30-paper-v1`** runs from a checkout of its own. Once it is
+  frozen, add `"--t1-10-against-30-paper", "<its folder>"` to `$records`. The nightly
+  command works without it too, but then the record is not saved. Once named, its folder
+  must be there. `record.lock` is left out.
 - **Its own log:** never write these lines into the database backup's log. The daily
   check reads them with `--records-log` and reports the two backups apart.
 - **Nothing is deleted** by the command, neither records nor older files.

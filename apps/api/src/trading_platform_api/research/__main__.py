@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from trading_platform_api.research import (
+    broad_anatomy_study,
     broad_check_coins,
     broad_confirm,
     broad_counts,
@@ -46,6 +47,7 @@ from trading_platform_api.research import (
     design_coin,
     execution_costs,
     execution_counts,
+    flow_paper_record,
     hand_paper_record,
     l2_pilot0,
     l2_pilot1,
@@ -398,6 +400,13 @@ def _parser() -> argparse.ArgumentParser:
         help="Folder of hand-paper-record-v1 (freeze.json from hand-record-freeze; "
         "um-futures/ inside); the check runs only once freeze.json exists.",
     )
+    check.add_argument(
+        "--t1-paper-data",
+        default=None,
+        type=Path,
+        help="Folder of t1-10-against-30-paper-v1, in its own checkout (freeze.json "
+        "inside). Only its status file is read. Not given: no line.",
+    )
 
     check.add_argument(
         "--backup-dir",
@@ -700,8 +709,10 @@ def _parser() -> argparse.ArgumentParser:
     broad_check_coins.add_command(commands)
     broad_t1_check.add_command(commands)
     broad_t1_ideas_study.add_command(commands)
+    broad_anatomy_study.add_command(commands)
     broad_t1_new_years.add_command(commands)
     broad_t1_paper_record.add_command(commands)
+    flow_paper_record.add_command(commands)
     hand_paper_record.add_command(commands)
     broad_extra.add_command(commands)
     broad_counts.add_command(commands)
@@ -1054,10 +1065,14 @@ def main(argv: list[str] | None = None) -> int:
         return broad_t1_check.run_command(args)
     if args.command == "t1-ideas-old-years":
         return broad_t1_ideas_study.run_command(args)
+    if args.command == "trade-anatomy":
+        return broad_anatomy_study.run_command(args)
     if args.command == "t1-new-years":
         return broad_t1_new_years.run_command(args)
     if args.command == "t1-paper":
         return broad_t1_paper_record.run_command(args)
+    if args.command == "order-flow-paper":
+        return flow_paper_record.run_command(args)
     if args.command == "confirmation-study":
         return broad_confirm.run_command(args)
     if args.command == "broad-sealed":
@@ -1140,6 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
             vt_record_data=args.vt_record_data,
             vt_margin_tiers=args.vt_margin_tiers,
             hand_record_data=args.hand_record_data,
+            t1_paper_data=args.t1_paper_data,
             recorder_pull=recorder_pull,
             recorder_archive=(
                 None

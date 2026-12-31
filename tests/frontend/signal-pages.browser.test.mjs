@@ -47,7 +47,7 @@ const detail = (item) => (item.setup === "S4" ? item : { ...item, plan: { ...ite
 async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL" } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 1000 } });
   page.setDefaultTimeout(15_000);
-  const api = { paper, vt, futures, save };
+  const api = { paper, vt, futures, save, wait: null, change: (body) => body };
   const errors = [];
   const posts = [];
   const reads = [];
@@ -59,7 +59,7 @@ async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, wid
   }, JSON.stringify({ filter: { show } }));
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
   await page.routeWebSocket(/.*/, () => {});
-  await page.route(`${API}/**`, (route) => {
+  await page.route(`${API}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
@@ -74,7 +74,8 @@ async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, wid
     if (at === "practice-signals") return json(practicePages());
     if (at.startsWith("practice-signals/")) return json({ authority: AUTHORITY, signal: detail(practicePages().items.find((one) => at.endsWith(one.signal_id))) });
     const coin = /futures\/([A-Z]+USDT)$/.exec(url.pathname)?.[1];
-    if (coin && api.futures) { reads.push(`${coin} ${url.searchParams.get("interval")}`); return json(futuresBody(coin, url.searchParams.get("interval"), coin === "BTCUSDT" ? moved : {})); }
+    if (coin) await api.wait;
+    if (coin && api.futures) { reads.push(`${coin} ${url.searchParams.get("interval")}`); return json(api.change(futuresBody(coin, url.searchParams.get("interval"), coin === "BTCUSDT" ? moved : {}))); }
     if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
     if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
     return json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
@@ -245,6 +246,79 @@ test("the entry time comes while the list still says waiting: the page, its butt
     assert.equal(await button(page, K.xrp).isDisabled(), true);
     await page.waitForFunction(() => !document.querySelector("#paper-chart-bar, .paper-plan"));
     assert.match(await page.locator(`.ps-card[data-signal-id="${K.xrp}"]`).textContent(), /Result hidden until you mark it.*Your mark is needed.*Other lists: after your note/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// Every text the chart's place shows from now on, in order.
+const place = (page) => page.locator(".ps-detail [data-part=chart]");
+const watch = (page) => page.evaluate(() => {
+  window.said = [];
+  const look = () => { const text = document.querySelector(".ps-detail .ps-chart-place")?.textContent; if (text && window.said.at(-1) !== text) window.said.push(text); };
+  new MutationObserver(look).observe(document.querySelector("#practice-signals"), { childList: true, subtree: true });
+});
+const gate = (api) => { let open; api.wait = new Promise((done) => { open = done; }); return open; };
+const READING = "Reading the candles…";
+const OFF = "The chart is not available now. Try again.Try again";
+
+test("a slow answer (SYNTHETIC): every page says that the candles are being read, never that there is no chart; a hidden trade the same up and down", async () => {
+  const seen = await Promise.all([["47111.5", "4.32", 0.03], ["44390.5", "-3.87", -0.03]].map(async ([last_price, open_result_after_entry_cost_usdt, after]) => {
+    const { page, api, errors } = await openPanel({ paper: paperPages((b) => Object.assign(b.open_trades[2], { last_price, open_result_after_entry_cost_usdt })), moved: { from: Date.parse("2027-01-11T11:00:00Z"), after } });
+    try {
+      const hidden = [];
+      await watch(page);
+      // One page after the other: also with the candles of another coin already read.
+      for (const key of ["vt:BTCUSDT", K.sol, K.btc, K.ada, P(7)]) {
+        const answer = gate(api);
+        await page.locator(`.ps-card[data-signal-id="${key}"]`).click();
+        await page.locator(".ps-side-col [data-part=times]").waitFor();
+        assert.equal(await place(page).textContent(), READING, key);
+        if (key === K.btc) hidden.push(await place(page).evaluate((node) => node.outerHTML), await html(page));
+        answer();
+        await page.locator(".ps-detail svg.ps-page-chart").waitFor();
+        await back(page);
+      }
+      assert.deepEqual(await page.evaluate(() => [...new Set(window.said)]), [READING]);
+      assert.deepEqual(errors, []);
+      return hidden;
+    } finally { await page.close(); }
+  }));
+  assert.equal(seen[0][0], seen[1][0]);
+  assert.equal(seen[0][1] === seen[1][1], true);
+});
+
+test("a failed answer (SYNTHETIC): 'not available' only after it, 'being read' again during 'Try again'; data without the signal's candle say so", async () => {
+  const { page, api, errors } = await openPanel({ futures: false });
+  try {
+    await watch(page);
+    const said = () => page.evaluate(() => window.said);
+    const again = page.locator(".ps-detail .ps-chart-place button");
+    const fail = gate(api);
+    await page.locator(`.ps-card[data-signal-id="${K.ada}"]`).click();
+    await page.locator(".ps-side-col [data-part=times]").waitFor();
+    assert.deepEqual(await said(), [READING]);
+    fail();
+    await again.waitFor();
+    assert.deepEqual(await said(), [READING, OFF]);
+    // The same page opened again after the failure: it is being read again.
+    await back(page);
+    const second = gate(api);
+    await page.locator(`.ps-card[data-signal-id="${K.ada}"]`).click();
+    await place(page).filter({ hasText: READING }).waitFor();
+    second();
+    await again.waitFor();
+    const third = gate(api);
+    await again.click();
+    await place(page).filter({ hasText: READING }).waitFor();
+    assert.equal(await again.count(), 0);
+    api.futures = true;
+    api.change = (body) => ({ ...body, perp_candles: body.perp_candles.slice(-3) });
+    third();
+    await again.waitFor();
+    assert.equal(await place(page).textContent(), "The candle of this signal is not in these data.Try again");
+    api.change = (body) => body;
+    await again.click();
+    await page.locator(".ps-detail svg.ps-page-chart").waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

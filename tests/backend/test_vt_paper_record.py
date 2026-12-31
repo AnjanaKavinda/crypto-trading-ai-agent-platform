@@ -377,7 +377,10 @@ def test_daily_check_stores_the_files_and_the_api_reads_them(
     assert body["label"] == rec.LABEL
     assert body["status"] == "RECORDING"
     assert body["computed_through"] == "2027-01-02T00:00:00Z"
-    assert body == result.evidence | {"as_of": body["as_of"]}
+    # ``page`` is beside the record: without it the answer is the daily check's.
+    assert all(one["page"]["ema20"] for one in body["coins"])
+    alone = [{k: v for k, v in c.items() if k != "page"} for c in body["coins"]]
+    assert body | {"coins": alone} == result.evidence | {"as_of": body["as_of"]}
 
 
 def test_api_without_files_answers_data_missing_with_the_label(
