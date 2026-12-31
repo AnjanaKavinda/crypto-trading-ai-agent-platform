@@ -207,6 +207,7 @@ def entered_text(
     others: Sequence[str] | None,
     count: int,
     note: bool,
+    record: str = "The record",
 ) -> str:
     """The record took it. ``first``: what went wrong with the first message, or None
     when it reached Telegram before the planned entry."""
@@ -215,7 +216,7 @@ def entered_text(
         f"ENTERED: {name(one)}",
         _closed(one, found),
         first,
-        f"The record took this trade at {clock(one['entry_at'])}. The figures are exact",
+        f"{record} took this trade at {clock(one['entry_at'])}. The figures are exact",
         hide or _figures(one, ""),
         None
         if hide or costs is None
@@ -247,13 +248,15 @@ def not_taken_text(
     told: bool,
     hide: str | None,
     others: Sequence[str] | None,
+    title: str = "NOT TAKEN",
+    record: str = "The record",
 ) -> str:
     """The record did not take it. ``told``: a first message was sent before."""
     return message(
-        f"NOT TAKEN: {name(one)}",
+        f"{title}: {name(one)}",
         _closed(one, found),
         first,
-        f"The record did not take it: {reason(one['reason'])}",
+        f"{record} did not take it: {reason(one['reason'])}",
         hide or _information(page),
         None if told or hide else _evidence(page),
         None if told else event_line(page["event_risk"]),

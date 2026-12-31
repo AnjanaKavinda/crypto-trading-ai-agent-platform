@@ -15,7 +15,7 @@ from trading_platform_api.lineage.archive_storage import (
 NOW = datetime(2026, 12, 29, 17, 35, tzinfo=UTC)
 KEY = ClientSideEncryption("synthetic", {"synthetic": b"s" * 32})
 MARKS = "synthetic-reads"
-OPTIONAL = {"hand-paper-marks", "order-flow-paper-v1", MARKS}
+OPTIONAL = {name for name, may in backup.RECORDS.items() if may} | {MARKS}
 
 
 def no_wait(_: float) -> None:

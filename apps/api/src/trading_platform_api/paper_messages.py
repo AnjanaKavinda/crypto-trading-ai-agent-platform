@@ -18,6 +18,8 @@ runs and the other messages stay as they are.
   sent. The first mark of ``paper`` divides the owner's notes (``hand_paper_marks``).
 - **Late stays late.** ``NEW`` is sent only before the planned entry. A signal found
   later, or whose first message failed or came after the entry, says so in the next one.
+- ``all-hours`` adds ``all-hours-paper-record-v1`` to the messages of ``paper``: one
+  message a signal for both records (``all_hours_messages``).
 - What may not be shown while a paper trade waits for the owner's note: ``paper_texts``.
 
 No order path, no size advice, nothing is ever read from the phone.
@@ -39,8 +41,9 @@ from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api import paper_looks as looks
 from trading_platform_api import paper_texts as texts
 from trading_platform_api import vt_paper_record_api as vt_api
+from trading_platform_api.all_hours_messages import AllHours
+from trading_platform_api.all_hours_texts import joined
 from trading_platform_api.gold_freshness import GOLD_FIELDS
-from trading_platform_api.hand_signal_check import HandSignalChecker
 from trading_platform_api.notifications import (
     EARNED_STAGES,
     EVENING,
@@ -58,8 +61,8 @@ LISTS_ENV = "TELEGRAM_SIGNAL_LISTS"
 NOT_TAKEN_ENV = "TELEGRAM_NOT_TAKEN"
 QUIET_ENV = "TELEGRAM_QUIET_HOURS_UTC"
 EVENING_ENV = "TELEGRAM_EVENING_SUMMARY_UTC"
-PAPER, VT, GOLD_LIST = "paper", "vt-ema", "gold"
-LISTS = (PAPER, VT, GOLD_LIST)
+PAPER, VT, GOLD_LIST, ALL_HOURS = "paper", "vt-ema", "gold", "all-hours"
+LISTS = (PAPER, VT, GOLD_LIST, ALL_HOURS)
 STEP_SECONDS = 15.0
 RETRY = timedelta(minutes=1)
 RECORD_EVERY = timedelta(minutes=10)
@@ -98,6 +101,9 @@ def choices(env: Mapping[str, str]) -> Choices:
     named = [one.strip() for one in env.get(LISTS_ENV, "").split(",") if one.strip()]
     if set(named) - set(LISTS):
         problems.append("SIGNAL_LIST_UNKNOWN")
+    if ALL_HOURS in named and PAPER not in named:  # they share their messages
+        problems.append("ALL_HOURS_NEEDS_PAPER")
+        named = [one for one in named if one != ALL_HOURS]
     not_taken = env.get(NOT_TAKEN_ENV, "").strip() or "each"
     if not_taken not in ("each", "evening", "off"):
         problems.append("NOT_TAKEN_INVALID")
@@ -230,6 +236,8 @@ class PaperMessages:
         self.record_at = self.gold_at = datetime.min.replace(tzinfo=UTC)
         self.record_seen: tuple[Any, datetime] | None = None  # new files, since when
         self.evening_done: str | None = None
+        self.all_hours = AllHours(self)
+        self.first_found: dict[str, datetime] = {}  # of answers that wait for the other
 
     # -- the loop -----------------------------------------------------------------------
 
@@ -245,6 +253,8 @@ class PaperMessages:
         parts: list[tuple[str, Callable[[], Awaitable[None]]]] = []
         if {PAPER, VT} & set(self.chosen.lists):
             parts.append((PAPER, self._paper))
+        if ALL_HOURS in self.chosen.lists:
+            parts.append((ALL_HOURS, self._own_of_all_hours))
         if VT in self.chosen.lists:
             parts.append((VT, self._vt))
             parts.append(("vt-ema-record", self._vt_record))
@@ -379,14 +389,24 @@ class PaperMessages:
         if source is None or source.last is self.seen:
             return
         last, found = source.last, source.checked_at or self.clock()
+        if ALL_HOURS in self.chosen.lists:
+            await self.all_hours.refresh()  # with this check's protected trades
+        waits = False
         if PAPER in self.chosen.lists:
-            await self._tell(last, found, self.marks.on[PAPER])
+            waits = await self._tell(last, found, self.marks.on[PAPER])
             await self._correct(last)
-        self.seen = last
+        if not waits:
+            self.seen = last
+
+    async def _own_of_all_hours(self) -> None:
+        await self.all_hours.refresh()
+        await self.all_hours.send_own()
 
     async def _tell(
-        self, last: Mapping[str, Any], found: datetime, since: datetime
-    ) -> None:
+        self, last: Mapping[str, Any], checked_at: datetime, since: datetime
+    ) -> bool:
+        """True: a message still waits for the 24-hour record's half."""
+        found, both, waits = checked_at, self.all_hours, False
         hidden, others = await self._hidden(last), await self._others(last)
         ended, pages = last["results"], last.get("pages") or {}
         count = len(ended)
@@ -405,13 +425,13 @@ class PaperMessages:
         ]
         names = [one["signal_id"] for one in signals]
         names += [one["signal_id"] for one, _ in over]
-        stages = ("NEW", "ENTERED", "NOT_TAKEN", "ENDED")
+        stages = ("NEW", "ENTERED", "NOT_TAKEN", "ENDED", "ANSWER24")
         done = await self.dispatch.times(
             [_key(name, stage) for name in names for stage in stages]
         )
         for name in [name for name in self.problems if name.startswith("signal ")]:
             del self.problems[name]
-        late_ones: list[tuple[str, str, str]] = []
+        late_ones: list[tuple[list[str], str, str]] = []
         for one in sorted(signals, key=lambda one: one["signal_at"]):
             name = one["signal_id"]
             stage = {"WAITING_FOR_ENTRY": "NEW"}.get(one["state"], one["state"])
@@ -419,6 +439,15 @@ class PaperMessages:
             if key in done:
                 continue
             how = "each" if first is not None else self.chosen.not_taken
+            found, shared, half = checked_at, both.shares(name), None
+            if shared and stage != "NEW":
+                found = self.first_found.setdefault(key, checked_at)
+                half = both.answer(name, one if stage == "ENTERED" else None)
+                if half is None:
+                    waits = True
+                    continue
+                if not half.taken_nowhere:  # taken there, or not to be seen
+                    how = "each"
             if stage == "NOT_TAKEN" and how == "off":
                 continue
             if stage == "NEW" and not self._still_new(one):
@@ -429,6 +458,9 @@ class PaperMessages:
                 one: Mapping[str, Any] = one,
                 name: str = name,
                 stage: str = stage,
+                found: datetime = found,
+                shared: bool = shared,
+                half: Any = half,
                 told: bool = first is not None,
                 trouble: str | None = trouble,
             ) -> list[str]:
@@ -440,17 +472,27 @@ class PaperMessages:
                 page = pages[name]
                 if stage == "NOT_TAKEN":
                     more |= {"first": trouble, "told": told}
-                    return [
-                        texts.not_taken_text(one, page, **more),
-                        texts.not_taken_line(one),
-                    ]
+                    if shared:
+                        more |= {"title": "ANSWER", "record": "The Paper record"}
+                    text = texts.not_taken_text(one, page, **more)
+                    if half is not None:
+                        text = joined(text, half.first, half.lines)
+                    return [text, texts.not_taken_line(one)]
                 more |= {"count": count, "note": hidden.noted(name)}
                 if stage == "ENTERED":
-                    return [texts.entered_text(one, page, first=trouble, **more)]
-                return [
+                    if shared:
+                        more["record"] = "The Paper record"
+                    text = texts.entered_text(one, page, first=trouble, **more)
+                    return [
+                        text if half is None else joined(text, half.first, half.lines)
+                    ]
+                both_new = [
                     texts.new_text(one, page, late=late, **more)
                     for late in (False, True)
                 ]
+                if shared:
+                    both_new = [joined(text, "", both.new(name)) for text in both_new]
+                return both_new
 
             said = self._words(name, words)
             if said is None:
@@ -458,19 +500,24 @@ class PaperMessages:
             if stage == "NEW":
                 late = (texts.parse(one["entry_at"]), said[1])
                 await self._send(key, said[0], found, late=late)
-            elif stage == "ENTERED":
-                await self._send(key, said[0], found)
+                continue
+            covers = [] if half is None else half.covers
+            seen = half is None or half.taken_nowhere
+            if stage == "ENTERED":
+                await self._send(key, said[0], found, covers=covers)
             elif how == "evening":
-                await self._hold(key, said[1], found)
-            elif first is None and trouble is not None:
-                late_ones.append((key, said[0], said[1]))
+                await self._hold(key, said[1], found, covers)
+            elif first is None and trouble is not None and seen:
+                late_ones.append(([key, *covers], said[0], said[1]))
             else:
-                await self._send(key, said[0], found)
+                await self._send(key, said[0], found, covers=covers)
+            self.first_found.pop(key, None)
+        found = checked_at
         if len(late_ones) < TOGETHER:
-            for key, text, _ in late_ones:
-                await self._send(key, text, found)
+            for (key, *covers), text, _ in late_ones:
+                await self._send(key, text, found, covers=covers)
         else:
-            keys = [key for key, _, _ in late_ones]
+            keys = [key for names, _, _ in late_ones for key in names]
             digest = hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest()
             text = texts.not_taken_together([line for _, _, line in late_ones], found)
             await self._send(f"{PAPER}-late:{digest}", text, found, covers=keys)
@@ -478,28 +525,39 @@ class PaperMessages:
             name = one["signal_id"]
             if _key(name, "ENDED") in done:
                 continue
-            first = done.get(_key(name, "ENTERED"))
+            firsts = [done.get(_key(name, s)) or {} for s in ("ENTERED", "ANSWER24")]
+            other = None
+            if both.shares(name):
+                hide = hidden.open_in(one["coin"]) is not None
+                other = both.end(name, texts.parse(end["exit_at"]), hide)
+                if other is None:
+                    waits = True
+                    continue
 
             def closing(
                 one: Mapping[str, Any] = one,
                 end: Mapping[str, Any] = end,
-                told: bool = bool(first and _accepted(first)),
+                other: Any = other,
+                told: bool = any(map(_accepted, firsts)),
             ) -> list[str]:
                 none = "No message on its entry reached Telegram before"
+                text = texts.ended_text(
+                    one,
+                    end,
+                    found=found,
+                    first=None if told else none,
+                    hide=hidden.open_in(one["coin"]),
+                    count=count,
+                )
                 return [
-                    texts.ended_text(
-                        one,
-                        end,
-                        found=found,
-                        first=None if told else none,
-                        hide=hidden.open_in(one["coin"]),
-                        count=count,
-                    )
+                    text if other is None else joined(text, other.first, other.lines)
                 ]
 
             said = self._words(name, closing)
             if said is not None:
-                await self._send(_key(name, "ENDED"), said[0], found)
+                covers = [] if other is None else other.covers
+                await self._send(_key(name, "ENDED"), said[0], found, covers=covers)
+        return waits
 
     def _words(self, name: str, make: Callable[[], list[str]]) -> list[str] | None:
         """A signal whose message cannot be made costs only its own message; the next
@@ -517,10 +575,17 @@ class PaperMessages:
             return False
         return one["about"] is not None or self.chosen.not_taken == "each"
 
-    async def _hold(self, key: str, line: str, found: datetime) -> None:
+    async def _hold(
+        self, key: str, line: str, found: datetime, covers: Sequence[str] = ()
+    ) -> None:
         """Written down for the evening message, not sent."""
         await self.dispatch.claim(
-            key, "CLAIMED", line, self.clock(), detail=f"found {_iso(found)}"
+            key,
+            "CLAIMED",
+            line,
+            self.clock(),
+            covers=covers,
+            detail=f"found {_iso(found)}",
         )
         await self.dispatch.record(key, "ABANDONED", self.clock(), HELD)
 
@@ -727,7 +792,8 @@ class PaperMessages:
                 self.evening_done = day
                 return
         rows = await self.dispatch.since(due - timedelta(days=1))
-        counts = {name: [0, 0] for name in self.chosen.lists}
+        # The 24-hour record has no messages apart from the paper record's.
+        counts = {name: [0, 0] for name in self.chosen.lists if name != ALL_HOURS}
         held = []
         for key, events in rows.items():
             name = key.split(":", 1)[0].removesuffix("-late")
@@ -736,11 +802,14 @@ class PaperMessages:
                 counts[name][1] += bool({"FAILED", "REPEAT_FAILED"} & events.keys())
                 if (events.get("CLAIMED") or "").startswith("- "):
                     held.append(str(events["CLAIMED"]))
+        titles = {}
+        if ALL_HOURS in self.chosen.lists:
+            titles[PAPER] = "paper, with the 24-hour record"
         last = self._last()
         text = texts.evening_text(
             due,
             now if now >= due + GRACE else None,
-            {name: (sent, failed) for name, (sent, failed) in counts.items()},
+            {titles.get(name, name): (n[0], n[1]) for name, n in counts.items()},
             None if last is None else last["candles_to"],
             sorted(self.problems),
             held if self.chosen.not_taken == "evening" else None,
@@ -851,17 +920,13 @@ def attach_paper_messages(app: Any, chosen: Choices) -> None:
         not chosen.lists and chosen.evening is None and not chosen.problems
     ):
         return
-    page, night, loop = state.hand_signal_checker, None, state.practice_loop
-    if page is not None:
-        night = HandSignalChecker(
-            page.root, page.refreshed, timetable=desk.wanted_all_hours
-        )
+    page, loop = state.hand_signal_checker, state.practice_loop
     state.paper_messages = notifier.papers = PaperMessages(
         notifier,
         chosen,
         state.list_marks,
         page=page,
-        night=night,
+        night=state.night_signal_checker,
         practice=None if loop is None else loop.store,
         root=None if page is None else page.root,
         refreshed=None if page is None else page.refreshed,

@@ -414,6 +414,13 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="Folder of order-flow-paper-v1; one line, only once start.json exists.",
     )
+    check.add_argument(
+        "--all-hours-data",
+        default=Path("research-data/all-hours-paper-record-v1"),
+        type=Path,
+        help="Folder of all-hours-paper-record-v1; one line, only once start.json "
+        "exists. Only its status file is read.",
+    )
 
     check.add_argument(
         "--backup-dir",
@@ -1167,6 +1174,7 @@ def main(argv: list[str] | None = None) -> int:
             hand_record_data=args.hand_record_data,
             t1_paper_data=args.t1_paper_data,
             order_flow_data=args.order_flow_data,
+            all_hours_data=args.all_hours_data,
             recorder_pull=recorder_pull,
             recorder_archive=(
                 None

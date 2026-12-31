@@ -273,6 +273,7 @@ def run_daily_check(
     hand_record_data: Path | None = None,
     t1_paper_data: Path | None = None,
     order_flow_data: Path | None = None,
+    all_hours_data: Path | None = None,
     backup: Callable[[], CheckResult] | None = None,
     record_files: Callable[[], CheckResult] | None = None,
 ) -> list[CheckResult]:
@@ -360,6 +361,9 @@ def run_daily_check(
     if order_flow_data is not None and (order_flow_data / "start.json").is_file():
         # order-flow-paper-v1 (#516): only once the owner's start is recorded.
         results.append(order_flow_check(as_of, order_flow_data))
+    if all_hours_data is not None and (all_hours_data / "start.json").is_file():
+        # all-hours-paper-record-v1 (#516): the same.
+        results.append(all_hours_check(as_of, all_hours_data))
     if desk_futures is not None:
         # #675: the desk's Futures research data, once a day, per symbol.
         results.extend(
@@ -875,6 +879,46 @@ def order_flow_check(now: datetime, root: Path) -> CheckResult:
     except (OSError, ValueError, LookupError, TypeError, OverflowError) as exc:
         return CheckResult(name, False, f"its files do not read ({type(exc).__name__})")
     return CheckResult(name, not problems, "; ".join([*said, *problems]))
+
+
+def all_hours_check(now: datetime, root: Path) -> CheckResult:
+    """One line on ``all-hours-paper-record-v1`` (#516): does its program run, and has it
+    every price? From ``status.json`` alone, which holds no result and no number of
+    trades. A program that refuses to run leaves the file as it was, so its age counts."""
+    name = "all-hours-paper-record-v1 (T1, R2 and T3 on paper at all hours)"
+    try:
+        path = root / "status.json"
+        if not path.is_file():
+            return CheckResult(name, False, "started, but its program has not run yet")
+        said = json.loads(path.read_text("utf-8"))
+        status, ran_at = str(said["status"]), datetime.fromisoformat(said["ran_at"])
+        parts = [f"{status}, last run {ran_at:%Y-%m-%d %H:%M} UTC"]
+        if said.get("last_round"):
+            parts.append(f"counted to {said['last_round']}")
+        if status in ("ENDED", "STOPPED"):
+            return CheckResult(name, True, "; ".join(parts))
+        problems = []
+        if status.startswith(("REFUSED", "ROUND_FAILED")):
+            problems.append("its program does not go on")
+        if now - ran_at > timedelta(minutes=45):
+            problems.append("its program is not running")
+        if said.get("last_round"):
+            behind = now - datetime.fromisoformat(said["last_round"])
+            if behind > timedelta(minutes=75):
+                problems.append("its last round is too old")
+        if said.get("fetch_failed"):
+            problems.append(f"not fetched: {', '.join(said['fetch_failed'])}")
+        waiting = said.get("not_in_yet") or {}
+        if waiting:
+            each = ", ".join(f"{what}: {count}" for what, count in waiting.items())
+            parts.append(f"prices or payments not in yet: {each}")
+        if said.get("provisional_from"):
+            parts.append(f"provisional from {said['provisional_from']}")
+        if abs(said.get("clock_ahead_ms") or 0) > 60_000:
+            problems.append("this computer's clock is more than 60 seconds off")
+    except (OSError, ValueError, LookupError, TypeError) as exc:
+        return CheckResult(name, False, f"its files do not read ({type(exc).__name__})")
+    return CheckResult(name, not problems, "; ".join([*parts, *problems]))
 
 
 def signal_engine_checks(

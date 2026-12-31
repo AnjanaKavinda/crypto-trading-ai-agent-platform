@@ -336,6 +336,7 @@ def test_report_and_cli_exit_code(tmp_path: Path, monkeypatch):
         "t1_paper_data": None,
         # order-flow-paper-v1 (#516): no line until its start.json is there.
         "order_flow_data": Path("research-data/order-flow-paper-v1"),
+        "all_hours_data": Path("research-data/all-hours-paper-record-v1"),
         "recorder_pull": None,  # #699: runs only when RECORDER_SSH_* are configured
         "recorder_archive": None,  # also needs RECORDER_RAW_ARCHIVE_DIR
     }
