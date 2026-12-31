@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from trading_platform_api.research import (
+    broad_anatomy_study,
     broad_check_coins,
     broad_confirm,
     broad_counts,
@@ -700,6 +701,7 @@ def _parser() -> argparse.ArgumentParser:
     broad_check_coins.add_command(commands)
     broad_t1_check.add_command(commands)
     broad_t1_ideas_study.add_command(commands)
+    broad_anatomy_study.add_command(commands)
     broad_t1_new_years.add_command(commands)
     broad_t1_paper_record.add_command(commands)
     hand_paper_record.add_command(commands)
@@ -1054,6 +1056,8 @@ def main(argv: list[str] | None = None) -> int:
         return broad_t1_check.run_command(args)
     if args.command == "t1-ideas-old-years":
         return broad_t1_ideas_study.run_command(args)
+    if args.command == "trade-anatomy":
+        return broad_anatomy_study.run_command(args)
     if args.command == "t1-new-years":
         return broad_t1_new_years.run_command(args)
     if args.command == "t1-paper":

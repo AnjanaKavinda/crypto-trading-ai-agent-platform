@@ -2955,6 +2955,33 @@ Step 5, layer 1, of [`all-weather-plan-v2`](data/broad-signal-hand-plan-v2.md) (
 - **It refuses** every row from 2025 on, a changed text, file or list, and a second run into the same folder.
 - **Output,** in `research-output/t1-ideas-old-years-v1`: `t1-ideas-result.md` and `.json`; for each account every trade, signal and day (`.csv.gz`); the decisions of 2b at day 10; and the ranking at each moment and the 1,000 random totals. How the text was read stands in the report (`broad_t1_ideas_study.READINGS`).
 
+## What happened inside winning and losing trades (`trade-anatomy`, Lane R)
+
+[`trade-anatomy-v1`](data/broad-signal-trade-anatomy.md), issue 4 ([approval of the text](data/broad-signal-trade-anatomy-approval.md), [approval to build](data/broad-signal-trade-anatomy-build-approval.md), made-up data only). For every trade of T1 and of the shared book (U1, B3, C1) from 2020-07 to 2024-12 it measures the path between entry and exit. It tests no change, gives no pass word, counts no trial and opens nothing from 2025 on.
+
+```powershell
+# The self-check on synthetic data alone. Opens no data file; can be repeated.
+.venv\Scripts\python -m trading_platform_api.research trade-anatomy --stage self-check
+# The one run. It needs the owner's own yes to this command, recorded on #516. That yes
+# names the remaking of the missing all-hours lists and fields.
+.venv\Scripts\python -m trading_platform_api.research trade-anatomy --stage run `
+  --data <the if1-study data folder> --files <its broad-signal-files.json> `
+  --files-sha256 6aad24169a4293a8a6bf5568bb374c659e20effd8c1e71d310da3b01fe891d00 `
+  --rules <the stored binance-usdm-rules.json> `
+  --rules-sha256 afc613328b758003f6f3b27338f75c028cf89f31ccab56232e4f2017ceca5b0d `
+  --seven-lists <the folder all-weather-plan-v2 of the hand table> `
+  --t1-six-lists <the folder t1-check-coins-v1 of the T1 read> `
+  --book-six-lists <the folder all-weather-plan-v2-layer-1 of the book's read> `
+  --run-approval <address of the owner's yes on #516>
+```
+
+- **Eight lists:** T1 and the book, on the seven design and the six check coins, each in the hand view and in the all-hours view with the older sizing. The hand lists are the saved ones. The all-hours lists are made again by the unchanged old programs: on the seven coins no list survives, so they are only an "aggregate-checked reconstruction"; on the six the saved list lacks the entry price, exit price and quantity, which are "reconstructed, not verified".
+- **The checks come before any path:** every figure of the old reports by year, coin, market and day, every field of every saved trade, and every result once more from the candles, costs and funding. If one fails, that account and view alone is "not available". Without both T1 accounts in the hand view no direction can advance.
+- **It is refused before a price file is opened** if a folder or list is wrong, a text or an old program has changed, or the output folder has a report. If an old list is lost for good, `--go-on-without-lists` runs the others.
+- **The values are observed profit:** a price seen at a candle's close is not a sale at that price. Missing rows are never read as "no": each share stands there for certain and with everything that could still fit.
+- **The four lines** say whether a later text is worth writing, and nothing more.
+- **Output,** in `research-output/trade-anatomy-v1`: `trade-anatomy-result.md` and `.json`, the tables (`anatomy-tables.csv`, `anatomy-hours.csv`), every trade's path and the remade lists (`.csv.gz`). How the text was read stands in the report (`broad_anatomy_report.READINGS`); three readings marked (*) are to be named in the run question.
+
 ## Unchanged T1 on 2025 and 2026, once (`t1-new-years`, Lane R)
 
 [`t1-new-years-v1`](data/broad-signal-t1-new-years.md), issue 3 ([approval of the text](data/broad-signal-t1-new-years-approval.md), [approval to build](data/broad-signal-t1-new-years-build-approval.md)), with [readings note 1](data/broad-signal-t1-new-years-readings.md) on missing input ([approval](data/broad-signal-t1-new-years-readings-approval.md)). T1 on 4h exactly as in its two reads on the old years, on 2025-01-01 to 2026-11-30, all 13 coins, in two accounts of 1,000 USDT: seven design coins and six check coins. No changed version rides along, because none came through the old years. One counted trial. Paper research only.
