@@ -307,6 +307,7 @@ class MoreLess:
 
     differences: dict[Key, Decimal]
     parts: dict[str, Decimal]  # "both", "only D", "only C"; they add up to ``whole``
+    counts: dict[str, int]  # the signals in each part, also where they come to zero
     largest: tuple[tuple[Key, Decimal], ...]  # up to five, positive ones only
     waiting: tuple[Key, ...]  # a trade of either is still open, or unresolved at E
 
@@ -331,6 +332,7 @@ def more_less(d: Account, c: Account, part: Window) -> MoreLess:
         raise ReadOnlyError("NOT_THE_SAME_SIGNALS: the two accounts heard others")
     differences: dict[Key, Decimal] = {}
     sums, waiting = {"both": ZERO, "only D": ZERO, "only C": ZERO}, []
+    counts = dict.fromkeys(sums, 0)
     for key, more in ours.items():
         less = theirs[key]
         taken = [t for t in (more, less) if t is not None]
@@ -341,9 +343,11 @@ def more_less(d: Account, c: Account, part: Window) -> MoreLess:
             continue
         value = (more.net() if more else ZERO) - (less.net() if less else ZERO)
         differences[key] = value
-        sums["both" if len(taken) == 2 else "only D" if more else "only C"] += value
+        name = "both" if len(taken) == 2 else "only D" if more else "only C"
+        sums[name] += value
+        counts[name] += 1
     best = sorted(
         ((key, value) for key, value in differences.items() if value > 0),
         key=lambda one: (-one[1], one[0][3], one[0]),
     )
-    return MoreLess(differences, sums, tuple(best[:BEST]), tuple(waiting))
+    return MoreLess(differences, sums, counts, tuple(best[:BEST]), tuple(waiting))
