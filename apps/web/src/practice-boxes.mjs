@@ -11,15 +11,14 @@
 // everywhere else.
 import { isActive, outcomeText, starsView } from "./practice-signals.mjs";
 
-const CHAR = 6.4; // px per character of the 10.5px mono label font
+export const CHAR = 6.4; // px per character of the 10.5px mono label font
 const SVG_NS = "http://www.w3.org/2000/svg";
 let clipCount = 0;
 
-// `g`: { svgNode, clipUrl, priceY(price), xOfTime(ms) -> x|null, plotRight, textRight,
-// spacing, timeframeMs, width, height, paneHeight, onOpen(id), legendRects }.
-// `legendRects`: the status texts over the chart's top; a badge under one moves below it. `under`: the chart's layer below its canvas.
-export function drawPracticeBoxes(svg, under, signals, g) {
-  // The under layer: an SVG of the overlay's size, clipped to the price pane.
+// The under layer: an SVG of the overlay's size, clipped to the price pane, on the chart's own background colour
+// (the canvas above it is see-through while boxes are drawn). One for the practice boxes and a paper signal together:
+// a second background would cover the zones of the first.
+export function underLayer(svg, under, g) {
   const below = svg.ownerDocument.createElementNS(SVG_NS, "svg");
   below.setAttribute("class", "practice-under");
   below.setAttribute("width", String(g.width));
@@ -27,11 +26,34 @@ export function drawPracticeBoxes(svg, under, signals, g) {
   const clipId = `practice-under-clip-${clipCount += 1}`;
   const clip = g.svgNode("clipPath", { id: clipId });
   clip.append(g.svgNode("rect", { x: 0, y: 0, width: g.plotRight, height: g.paneHeight }));
-  // The chart's own background colour: the canvas above it is see-through while boxes are drawn.
   below.append(clip, g.svgNode("rect", { x: 0, y: 0, width: g.width, height: g.height, class: "practice-under-bg" }));
   const zones = g.svgNode("g", { class: "practice-zones", "clip-path": `url(#${clipId})` });
   below.append(zones);
   under?.append(below);
+  return zones;
+}
+// One badge, for a practice and a paper signal. `open`: what a click, Enter or Space does; null: nothing to press.
+export const BADGE_HEIGHT = 18;
+export function badgeNode(svgNode, { x, y, width, content, tip, attributes, open }) {
+  const badge = svgNode("g", attributes);
+  const title = svgNode("title");
+  title.textContent = tip;
+  badge.append(title, svgNode("rect", { x, y, width, height: BADGE_HEIGHT, rx: 4, class: "practice-badge-bg" }));
+  const label = svgNode("text", { x: x + 6, y: y + 13, class: "practice-badge-text" });
+  label.textContent = content;
+  badge.append(label);
+  if (!open) return badge;
+  const openIt = (event) => { event.preventDefault(); event.stopPropagation(); open(); };
+  badge.addEventListener("click", openIt);
+  badge.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") openIt(event); });
+  return badge;
+}
+
+// `g`: { svgNode, clipUrl, priceY(price), xOfTime(ms) -> x|null, plotRight, textRight,
+// spacing, timeframeMs, width, height, paneHeight, onOpen(id), legendRects }.
+// `legendRects`: the status texts over the chart's top; a badge under one moves below it. `under`: the chart's layer below its canvas.
+export function drawPracticeBoxes(svg, under, signals, g) {
+  const zones = underLayer(svg, under, g);
   const group = g.svgNode("g", { class: "practice-boxes", "clip-path": g.clipUrl });
   const badges = [];
   let drawn = 0;
@@ -102,17 +124,10 @@ export function drawPracticeBoxes(svg, under, signals, g) {
       if (moved + 18 <= g.paneHeight) by = moved;
     }
     badges.push({ x: bx, y: by, w: badgeWidth });
-    const badge = g.svgNode("g", { class: `practice-badge${active ? "" : " is-closed"}`, "data-signal-id": signal.signal_id, role: "button", tabindex: "0", "aria-label": `Open practice signal ${signal.setup} ${signal.side} ${signal.coin} ${signal.timeframe}` });
-    const title = g.svgNode("title");
     const numbers = [`entry ${plan.entry ?? "—"}`, `stop ${plan.stop ?? "—"}`, `target ${plan.target ?? plan.target_text ?? "—"}${plan.reward_to_risk ? ` (+${plan.reward_to_risk}R)` : ""}`].join(" · ");
-    title.textContent = `${signal.setup} ${signal.setup_name} · ${numbers} · ${signal.label} · practice signal, not an order`;
-    badge.append(title, g.svgNode("rect", { x: bx, y: by, width: badgeWidth, height: 18, rx: 4, class: "practice-badge-bg" }));
-    const label = g.svgNode("text", { x: bx + 6, y: by + 13, class: "practice-badge-text" });
-    label.textContent = content;
-    badge.append(label);
-    const openIt = (event) => { event.preventDefault(); event.stopPropagation(); g.onOpen(signal.signal_id); };
-    badge.addEventListener("click", openIt);
-    badge.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") openIt(event); });
+    const badge = badgeNode(g.svgNode, { x: bx, y: by, width: badgeWidth, content, tip: `${signal.setup} ${signal.setup_name} · ${numbers} · ${signal.label} · practice signal, not an order`,
+      attributes: { class: `practice-badge${active ? "" : " is-closed"}`, "data-signal-id": signal.signal_id, role: "button", tabindex: "0", "aria-label": `Open practice signal ${signal.setup} ${signal.side} ${signal.coin} ${signal.timeframe}` },
+      open: () => g.onOpen(signal.signal_id) });
     group.append(badge);
     drawn += 1;
   }

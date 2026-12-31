@@ -10,7 +10,7 @@ export const TIP_WIDTH = 280;
 const LINE_REACH = 4.5; // px either side of a level line (its hit stroke is 9 px wide)
 const EDGE = 4;
 // Items whose <title> becomes our tip. Everything else keeps its own title.
-export const TIP_ITEMS = ".smc-overlay .hint-hit, .smc-overlay text.key-level, .smc-overlay g.wyckoff-tag, .practice-badge, text.signal-level-label, text.signal-profile-label, .stacked-zone-edge";
+export const TIP_ITEMS = ".smc-overlay .hint-hit, .smc-overlay text.key-level, .smc-overlay g.wyckoff-tag, .practice-badge, .paper-badge, text.signal-level-label, text.signal-profile-label, .stacked-zone-edge";
 
 export function adoptTips(svg) {
   for (const node of svg.querySelectorAll(TIP_ITEMS)) {

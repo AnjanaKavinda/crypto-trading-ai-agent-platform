@@ -81,6 +81,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
   // value but drop the in-pane name box (the legend names them), and edge
   // markers sit left of the strip, so neither covers the other.
   let ladderStrip = 0;
+  // #516: a paper signal on a phone's width asks for the same (model.bareTags): its own names stand there.
+  const noNames = () => ladderStrip > 0 || Boolean(model?.bareTags);
   // #644 K6: overlays follow the price scale too (axis drag, wheel, autoscale),
   // not only the time range: a cheap per-frame check of the price mapping
   // redraws them when it changed.
@@ -124,6 +126,9 @@ export function createDeskChart(target, { document = globalThis.document, compac
   // The right strip in pixels (DOM ladder, volume profile) the chart reserves.
   let appliedStrip = null;
   let appliedClear = false;
+  // #516: how many decimals the price scale writes (model.priceDecimals); null: the library's own, as before.
+  let appliedDecimals = null;
+  const priceFormat = (places) => (places === null ? { type: "price", precision: 2, minMove: 0.01 } : { type: "price", precision: places, minMove: Number((10 ** -places).toFixed(places)) });
   // #516 "Show on chart": the range asked for, until the user moves or zooms the chart.
   let focused = null;
   const touched = () => { userInput = Date.now(); pendingFit = false; autoFit = false; followFit = false; focused = null; };
@@ -292,7 +297,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       const outside = value !== null && (value > high || value < low);
       // A hidden tag hides its title too (no name without a value on the axis).
       const tagShown = value !== null && !outside;
-      api.applyOptions({ lastValueVisible: tagShown, title: tagShown && !ladderStrip ? item.axisTitle : "" });
+      api.applyOptions({ lastValueVisible: tagShown, title: tagShown && !noNames() ? item.axisTitle : "" });
       if (outside) tags.push({ title: item.axisTitle, value, above: value > high, color: item.color });
     }
     if (host.priceLinesOf === main) {
@@ -303,7 +308,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
         if (line.axisLabel === false) { line.applyOptions({ axisLabelVisible: false, title: "" }); continue; }
         const outside = options.price > high || options.price < low;
         const title = line.axisTitle ?? options.title;
-        line.applyOptions({ axisLabelVisible: !outside, title: ladderStrip ? "" : title });
+        line.applyOptions({ axisLabelVisible: !outside, title: noNames() ? "" : title });
         if (outside) tags.push({ title, value: options.price, above: options.price > high, color: options.color });
       }
     }
@@ -337,6 +342,10 @@ export function createDeskChart(target, { document = globalThis.document, compac
       if (rebuilt) { build(next); appliedStrip = (next.rightStrip ?? 0) + RIGHT_GAP_PX; appliedClear = Boolean(next.transparent || next.clearBackground); }
       // #516 practice boxes: a see-through background (the layer under the
       // canvas paints the same colour) without a rebuild, so the zoom stays.
+      const decimals = next.priceDecimals ?? null;
+      const newDecimals = decimals !== (rebuilt ? null : appliedDecimals);
+      appliedDecimals = decimals;
+      if (newDecimals) main?.applyOptions({ priceFormat: priceFormat(decimals) });
       const clear = Boolean(next.transparent || next.clearBackground);
       if (!rebuilt && clear !== appliedClear) {
         appliedClear = clear;
@@ -364,7 +373,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
         if (host.priceLinesOf === main) for (const line of host.priceLines ?? []) main.removePriceLine(line);
         host.priceLinesOf = main;
         host.priceLines = (next.priceLines ?? []).map((line) => Object.assign(main.createPriceLine({
-          price: line.price, color: line.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: line.axisLabel !== false, title: ladderStrip || line.axisLabel === false ? "" : line.title,
+          price: line.price, color: line.color, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: line.axisLabel !== false, title: noNames() || line.axisLabel === false ? "" : line.title,
         }), { axisTitle: line.title, axisLabel: line.axisLabel }));
       }
       // Overlays (price pane) and sub-pane series; created once per structure.
@@ -392,6 +401,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
         } else {
           api.applyOptions({ color: item.color, ...(item.type === "histogram" ? {} : { lineWidth: item.width ?? 2, ...(item.axisTitle ? { title: item.axisTitle } : {}) }) });
         }
+        if (item.pane === 0 && !item.percent && item.type !== "histogram" && (newDecimals || (decimals !== null && api.options().priceFormat?.precision !== decimals))) api.applyOptions({ priceFormat: priceFormat(decimals) });
         api.setData(item.data);
       }
       // Pane sizes as stretch factors: the price pane gets its height, each
@@ -418,6 +428,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       target.dataset.engine = `${ENGINE.name} ${ENGINE.version}`;
       // The price scale (the axis's own mapping) for overlays, readers and tests.
       target.priceToY = (price) => host.helpers().priceY(price);
+      target.priceText = (price) => main?.priceFormatter().format(price) ?? null; // as the axis writes it
       // #516 chart views (tests): where a candle index sits on the time axis.
       target.indexToX = (index) => host.helpers().xOfIndex(index);
       requestAnimationFrame?.(() => { if (pendingFit && root.clientWidth > 0) { pendingFit = false; applyFit(); } if (focused && !focused.placed) applyFocus(); redrawOverlay(); host.layoutPanes(); onLayout(); });

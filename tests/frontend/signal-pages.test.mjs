@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { allItems, paperCard, withNotes } from "../../apps/web/src/signal-lists.mjs";
 import { cardCells, cardExtras, chartNote, chartPlan, chartView, practicePrice, price, readCandles, signalPage, strengthOf } from "../../apps/web/src/signal-pages.mjs";
-import { spread } from "../../apps/web/src/signal-page-view.mjs";
+import { spread } from "../../apps/web/src/paper-signal-chart.mjs";
 import { BTC, K, NOW, P, paperBody, practiceBody, vtBody } from "./signal-lists-fixture.mjs";
 import { note } from "./paper-record-fixture.mjs";
 import { AFTER, futuresBody, information, KINDS, LATER, NOT_SCORED, paperPages, practicePages, strength, vtPages } from "./signal-pages-fixture.mjs";
@@ -16,7 +16,7 @@ function world({ paper = paperPages(), vt = vtPages(), practice = practicePages(
   const page = (key, now = at) => {
     const item = items.find((one) => one.key === key);
     const candles = readCandles(futuresBody(item.coin, item.timeframe, { count, ...moved }));
-    return { item, status: item.list === "paper" ? paperCard(item, desk) : null, view: signalPage(item, { items, complete: true, desk, vt, settings, now, candles }), chart: chartView(item, items, candles, 40), plan: chartPlan(item, items), card: [cardCells(item, items), cardExtras(item, items, true)] };
+    return { item, status: item.list === "paper" ? paperCard(item, desk) : null, view: signalPage(item, { items, complete: true, desk, vt, settings, now, candles }), chart: chartView(item, items, candles, 40, now), plan: chartPlan(item, items, now), card: [cardCells(item, items), cardExtras(item, items, true)] };
   };
   return { items, page };
 }
@@ -63,7 +63,7 @@ test("a hidden trade, up or down: the same page, card and chart; the chart ends 
     const { view, chart, plan, card } = page(K.btc);
     assert.equal(plan, null);
     assert.equal(view.show, false);
-    assert.deepEqual([chart.hidden, chart.own, chart.marks.length], [true, chart.candles.length - 1, 0]);
+    assert.deepEqual([chart.hidden, chart.own, chart.shape.badge, chart.shape.zone, chart.shape.exit, chart.to], [true, chart.candles.length - 1, null, null, null, null]);
     assert.ok(chart.candles.every((one) => one.at + 3_600_000 <= from));
     return said([view, chart, card, page(LOCKED), items.filter((one) => one.list === "paper")]);
   });
@@ -85,7 +85,7 @@ test("a signal not taken after a hidden trade in its coin carries nothing, with 
   const marked = (b) => { b.open_trades[2].mark = note(true, true, "2027-01-11T11:20:00Z"); b.signals_not_taken.at(-1).page = { status: "SHOWN", values: {}, costs: null, for_information: open }; };
   const after = world({ paper: paperPages(marked) }).page(LOCKED);
   assert.deepEqual([after.view.show, after.view.amber, after.view.locked], [true, null, null]);
-  assert.ok(after.chart.lines.every((line) => line.dashed));
+  assert.deepEqual([after.chart.shape.dashed, after.chart.shape.zone, after.chart.shape.badge.words[1]], [true, null, "not taken"]);
   // Notes OFF: every open trade counts as hidden, also one with a note.
   const off = world({ paper: paperPages((b) => { marked(b); b.marks.status = "OFF"; }) });
   assert.deepEqual([off.page(K.btc).view.show, off.page(K.ada).view.show, off.page(LOCKED).view.show], [false, false, false]);
@@ -200,7 +200,7 @@ test("the average curves: from 250 candles on, only the visible part, never past
   // The API sends no figure: it is said so, though the curve is there.
   const none = world({ vt: vtBody() });
   const vt = none.page("vt:BTCUSDT");
-  assert.deepEqual([vt.chart.curves.length, vt.chart.lines.some((one) => /EMA/.test(one.name))], [2, false]);
+  assert.deepEqual([vt.chart.curves.length, vt.chart.shape.averages.map((one) => one.text)], [2, ["EMA20", "EMA50"]], "without a figure only the name");
   assert.match(chartNote(vt.item, null).join(" "), /EMA20 and EMA50: not sent yet/);
   assert.match(said(vt.view), /EMA20 and EMA50 not sent yet/);
 });
