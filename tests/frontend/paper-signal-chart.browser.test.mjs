@@ -284,7 +284,7 @@ test("a practice signal is the same with a paper signal beside it, attribute by 
   } finally { await off.page.close(); }
 });
 
-test("Key levels 'All' with a level at the entry price: one name, both lines; its name is back after 'Remove from chart'. The purple line goes and comes", async () => {
+test("Key levels 'All' with a level at the entry price: its name is not written, every line stays; its name is back after 'Remove from chart'. The purple line goes and comes", async () => {
   const world = walkWorld();
   const day = Math.floor(NOW / 864e5) * 864e5;
   const entry = world.vt.coins[1].at_last_daily_close.entry_price;
@@ -292,19 +292,22 @@ test("Key levels 'All' with a level at the entry price: one name, both lines; it
   const { page, errors } = await openPanel({ ...world, chartShow: "50", keyLevels: { notice: "SYNTHETIC", authority: AUTHORITY, label: "Key levels (signal engine)", note: "SYNTHETIC", rules_version: "practice-signals-v1", as_of: "2027-01-12T03:00:00Z",
     items: [{ coin: "ETHUSDT", status: "CURRENT", reason: null, levels: [level("prior_day_high", String(Number(entry) + 0.4)), level("prior_day_low", "2290"), level("prior_day_poc", "2291")], left_out: [], today_forming: null }] } });
   const purple = () => page.evaluate(() => document.querySelector("#chart-container").chartModel.overlays.filter((one) => one.key.includes("futures-mark")).length);
-  const levels = () => page.evaluate(() => { const boxes = (what) => [...document.querySelectorAll(`#chart-container ${what}`)].map((node) => { const r = node.getBBox(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }); return { names: boxes(".smc-overlay text.key-level"), lines: document.querySelectorAll("#chart-container .smc-overlay line.hint-line").length, own: boxes(".paper-plan-label, #chart-container .paper-badge") }; });
+  const levels = () => page.evaluate(() => { const boxes = (what) => [...document.querySelectorAll(`#chart-container ${what}`)].map((node) => { const r = node.getBBox(); return { level: node.getAttribute("class").match(/key-level-(high|low|poc)/)?.[1], x: r.x, y: r.y, w: r.width, h: r.height }; }); return { names: boxes(".smc-overlay text.key-level"), lines: document.querySelectorAll("#chart-container .smc-overlay line.hint-line").length, own: boxes(".paper-plan-label, #chart-container .paper-badge") }; });
   try {
     await show(page, VT);
     await page.locator("#chart-container .smc-overlay line.hint-line").first().waitFor({ state: "attached" });
     await page.waitForTimeout(350);
     const with_ = await levels();
     assert.equal(with_.lines, 3, "every line stays");
-    assert.equal(with_.names.length, 1, "the name at the entry and the second of two close ones are not written");
-    for (const [at, a] of with_.names.entries()) for (const b of [...with_.own, ...with_.names.slice(at + 1)]) assert.equal(hit(a, b), false);
+    // Whether both close names fit depends on the machine's font; the rule does not.
+    const written = (one) => one.names.map((name) => name.level);
+    assert.equal(written(with_).includes("high"), false, "the name at the entry is not written");
+    assert.ok(written(with_).some((name) => ["low", "poc"].includes(name)), "at least one of the two close names is written");
+    for (const [at, a] of with_.names.entries()) for (const b of [...with_.own, ...with_.names.slice(at + 1)]) assert.equal(hit(a, b), false, "no name touches another name or the signal's own");
     assert.equal(await purple(), 0);
     const removed = async () => { await bar(page).locator("button").click(); await page.waitForFunction(() => !document.querySelector("#paper-chart-bar, .paper-plan")); await page.waitForTimeout(350); };
     await removed();
-    assert.deepEqual([(await levels()).names.length > with_.names.length, await purple()], [true, 1]);
+    assert.deepEqual([written(await levels()).includes("high"), await purple()], [true, 1], "the name at the entry is back");
     await show(page, VT);
     assert.equal(await purple(), 0);
     // Another coin: everything of the signal is gone, the purple line is there.

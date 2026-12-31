@@ -13,6 +13,7 @@ import test from "node:test";
 import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
 import { chartModel } from "./chart-model.mjs";
+import { PRICE_DECIMALS } from "../../apps/web/src/signal-pages.mjs";
 
 const require = createRequire(new URL("../../apps/web/package.json", import.meta.url));
 const { chromium } = require("playwright");
@@ -208,7 +209,7 @@ test("M6 (was X1): live view on: indicators continue over the live candles (disp
     }));
     assert.deepEqual(after.slice(0, before.length), before, "values on the research candles unchanged");
     assert.equal(after.at(-1).time, legend.bars.at(-1), "EMA reaches the live candle");
-    assert.equal(Number(legend.text.replace(/,/g, "")).toFixed(2), Number(after.at(-1).value).toFixed(2), "the legend shows the live value (as its axis tag)");
+    assert.equal(legend.text.replace(/,/g, ""), Number(after.at(-1).value).toFixed(PRICE_DECIMALS.BTCUSDT), "the legend shows the live value with the coin's own decimals (as its axis tag)");
     assert.deepEqual(legend.notes, ["incl. live candles — display only"], "labelled once");
     assert.equal(legend.earlier, 0, "no 'last research candle' note where a value exists");
     assert.match(legend.at, /· latest$/, "the legend's candle is the live latest one");
