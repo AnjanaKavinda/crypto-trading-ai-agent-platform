@@ -94,6 +94,29 @@ READINGS = (
     " candle closed, with its whole result; only the month is that of its exit.",
     '7. "Is marked with the date" (section 4): every day\'s end at or below 75% is kept;'
     " shown are the first day of each such stretch and its number of days.",
+    '8. "The round of its own close ran" (note 1, reading 5): the exchange\'s'
+    " answers of that round are saved, also if the questions about one coin failed."
+    " A signal that is saved only later is then late, not rebuilt.",
+    '9. "Away from the exchange\'s at that round" (note 1, reading 5; 60 seconds):'
+    " the difference and what its measuring can be off, together. Unknown goes"
+    " before the other three marks; that its own round never ran is kept beside"
+    " every mark, and such a signal is never sent as new.",
+    '10. "Asked for again for 7† days" (note 1, reading 13): from the exchange\'s'
+    " first answer that holds a later candle but not this one. A candle after which"
+    " nothing has come yet is waited for: about 8 minutes in its round (this"
+    " program's own number), then the record goes on with the last known price,"
+    " provisional, and asks again in every round.",
+    '11. "A coin that ends" (section 4) follows the running record\'s fault rules.'
+    " If one is taken off the exchange, the last known price stands, no new entry,"
+    " and its open trades stay open. They are unresolved at E, never valued with a"
+    " later price and never set to zero, and every comparison they touch stays"
+    " incomplete.",
+    '12. "After the 7 days the state is final" (note 1, reading 13), for payments:'
+    " due at the times that the exchange lists for the coin. One that is still"
+    " missing after 7 days is never taken as zero in silence: the trades open over"
+    " it are named. One that the exchange gives more than one second beside its full"
+    " hour (the running record's own limit) is not used and not moved: it is kept with"
+    " its time and rate, its regular time stays missing, and both are named.",
 )
 TEXTS = {
     "broad-signal-all-hours.md": (
@@ -508,6 +531,26 @@ def plans_of(members: Mapping[str, Member]) -> list[Plan]:
     ]
 
 
+def heard_by(
+    rows: Mapping[str, rec.CoinRows], frozen: rec.Frozen, start: int, end: int
+) -> tuple[Tools, dict[str, Member]]:
+    """The prices up to ``end`` and what each rule said, for entries from S to before
+    ``end``."""
+    own = replace(frozen, start=start, warm_up_from=start - rec.WARM_UP_DAYS * DAY_MS)
+    market = rec.build_market(rows, own, end, hand=True)
+    tools = Tools(market, frozen.minimums)
+    tools.end = end  # also when the newest candles of all coins are missing
+    books, _ = rec.books_of(own)
+    heard = rec._heard(market, books, end)
+    members = {}
+    for book in books:
+        leg = book.legs[0]
+        members[book.key] = rec.hand_member(book, heard[leg.code, leg.timeframe])
+        if rec._spec(members[book.key].column) != dict(frozen.columns[book.key]):
+            raise ReadOnlyError(f"NOT_AS_FROZEN: {book.key} has another hold")
+    return tools, members
+
+
 def state_of(
     rows: Mapping[str, rec.CoinRows],
     frozen: rec.Frozen,
@@ -521,19 +564,9 @@ def state_of(
     end = min(end, last)
     if start % DAY_MS or last % DAY_MS or end % QUARTER or end <= start:
         raise ReadOnlyError("WRONG_TIMES: S and E are midnights, the end a 15m close")
-    own = replace(frozen, start=start, warm_up_from=start - rec.WARM_UP_DAYS * DAY_MS)
-    closed = {coin: closed_by(rows[coin], end) for coin in rec.COINS}
-    market = rec.build_market(closed, own, end, hand=True)
-    tools = Tools(market, frozen.minimums)
-    tools.end = end  # also when the newest candles of all coins are missing
-    books, _ = rec.books_of(own)
-    heard = rec._heard(market, books, end)
-    members = {}
-    for book in books:
-        leg = book.legs[0]
-        members[book.key] = rec.hand_member(book, heard[leg.code, leg.timeframe])
-        if rec._spec(members[book.key].column) != dict(frozen.columns[book.key]):
-            raise ReadOnlyError(f"NOT_AS_FROZEN: {book.key} has another hold")
+    tools, members = heard_by(
+        {coin: closed_by(rows[coin], end) for coin in rec.COINS}, frozen, start, end
+    )
     views = {clock: ClockView(tools, clock) for clock in (ALL_HOURS, HIS_HOURS)}
     accounts = {
         plan.key: account_of(views[plan.clock], plan, start, last)

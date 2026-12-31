@@ -3192,11 +3192,23 @@ They read no clock, no file and no network, and never see a later event.
 | C | T1 alone, 10-day limit | all |
 | D | T1 alone, 30-day limit | all |
 
-**Built so far: the accounts and their comparison.** The fetch, the rounds, the time marks, the freeze and the start follow, and then the filter for hidden results. Until that filter is there, no screen and no message may use these figures. There is no command yet; nothing is run, frozen or started.
+**Built so far: the accounts and their comparison; the fetch, the rounds, the time marks, the freeze, the start and the stop.** The filter for hidden results follows. Until it is there, no screen and no message may use these figures. Nothing is run, frozen or started; each needs the owner's own yes.
 
 - **`all_hours_paper.py`:** `state_of` counts all four accounts again from the start S up to a finished 15m candle. It reads no file, no clock and no network. Size, costs, funding and stops are those of `broad_hand.HandView`, and with his hours it gives the same trades and the same reasons (a test compares them). New are the clock, the last entry before the end E (in C and D 30 days before it, for both), "no new trades" after a day's end at zero or below, the 75% mark as a warning, and the flag "above the owner's own money". What is still open at E is `unresolved` and never counted as zero.
 - **`all_hours_compare.py`:** `rows_of` puts every signal in one row of A against B, books results by the trade's exit, and refuses if an account does not add up. `more_less` compares D with C signal by signal. `windows` gives the UTC months; after an account takes no new trades, `parts` splits the signals by their close, and a trade keeps its part with its whole result.
-- **How the texts are read** where they leave a point open stands in `all_hours_paper.READINGS` (seven points, each with the sentence it makes exact). The owner sees them with the freeze question.
+- **`all_hours_data.py`:** the record's own journal and its fetch. Every step is one line of `days/<UTC day>.jsonl`, on disk before the next step; a line is only added and names the sha256 of the one before, back to the start record. A day that is over is packed. The record asks Binance's public `klines` (15m, 1h), `fundingRate`, `fundingInfo` (the hours between payments) and `time` itself, only for what it does not hold. A payment more than one second beside its full hour is not used and not moved: its regular time stays open and is named. A candle that is missing is asked for again for 7 days; one that comes after them is logged and not used. A coin that is taken off the exchange keeps its last known price; its open trades are unresolved at E.
+- **`all_hours_rounds.py`:** two rounds an hour. A round saves new signals from the rules alone, with "about" figures, then their marks (in time, late, rebuilt, unknown), then the figures each rule looked at, and then counts all four accounts again from S. The accounts' exact answers come in the round after the entry candle, about 31 minutes after the close. A mark is written once. If a late candle changes an answer, the new one counts and the first one stays beside it. On two made-up years a round took about 20 seconds and 640 MB.
+- **`all_hours_record.py`:** freeze, start, stop, and the program that runs all day (`python -m trading_platform_api.research.all_hours_record`, for a service of its own). It does nothing unless `TRADING_PLATFORM_ALL_HOURS_PAPER=enabled` and its folder holds the start record. It proves its code by one hash over the research package and the five files outside it that it uses, because an image holds no git: after the freeze it runs from the image built at the frozen commit, and any other code is refused. `status.json` is for the daily check and holds no figure in USDT and no number of trades or signals; if the program refuses to go on it says `REFUSED` and why, and `ran_at` no longer moves.
+
+| Step, each with its own yes on #516 | Command, from the repository's folder |
+|---|---|
+| Freeze (opens no price) | `python -m trading_platform_api.research all-hours-paper --stage freeze --yes <comment.json> --hand-freeze-sha256 <of the running record>` |
+| Start, before the midnight S | `… --stage start --yes <comment.json> --freeze-sha256 <as posted>`; copies the 150 days before S once |
+| Stop early | `… --stage stop --yes <comment.json> --start-sha256 <as posted>`; what was taken stays |
+
+The comment for a step begins with `<!-- owner-answer:all-hours-paper-record-v1-freeze -->` (or `-start`, `-stop`) and names the sha256 that the command is given.
+
+- **How the texts are read** where they leave a point open stands in `all_hours_paper.READINGS` (twelve points, each with the sentence it makes exact). The owner sees them with the freeze question.
 - **The difference between A and B is not the profit of the night trades.** "Displaced by a night trade" is said only where A's own reason and the trades it held at that moment show it.
 - **Holds, costs and the exchange's minimums** come from the running record's freeze record, for all 24 months.
 
