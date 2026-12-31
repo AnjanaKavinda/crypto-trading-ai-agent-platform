@@ -20,6 +20,10 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 from starlette.types import ASGIApp
 
+from trading_platform_api.all_hours_desk_api import (
+    attach_all_hours,
+    create_all_hours_record_router,
+)
 from trading_platform_api.config import AppSettings, load_app_settings
 from trading_platform_api.desk_cache import attach_desk_warmer
 from trading_platform_api.docker_local import (
@@ -272,6 +276,7 @@ def create_app(
                 getattr(started.state, "desk_warmer", None),
                 getattr(started.state, "fear_greed_recorder", None),
                 getattr(started.state, "hand_signal_checker", None),
+                getattr(started.state, "night_watch", None),
                 getattr(started.state, "list_marks", None),
                 getattr(started.state, "paper_messages", None),
             )
@@ -398,6 +403,7 @@ def create_app(
             app.state.signal_scheduler.notifier = app.state.notifier
             if loop is not None:
                 loop.notifier = app.state.notifier
+    attach_all_hours(app)
     attach_paper_messages(app, chosen)
     if allowed_origin is not None:
         app.add_middleware(
@@ -434,6 +440,7 @@ def create_app(
     app.include_router(create_hand_paper_record_router())
     app.include_router(create_hand_paper_record_desk_router())
     app.include_router(create_order_flow_paper_router())
+    app.include_router(create_all_hours_record_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(

@@ -48,6 +48,7 @@ RECORDS = {
     "fear-greed-own-record": False,
     "hand-paper-marks": True,
     "order-flow-paper-v1": True,
+    "all-hours-paper-record-v1": True,
 }
 # Records whose folder the operator names once they are there (one lives in a checkout of
 # its own). Not named: not saved, and not missed. Named: it must be there.
@@ -55,9 +56,8 @@ WHEN_NAMED = ("t1-10-against-30-paper",)
 # order-flow-paper-v1 writes one folder a day that never changes and holds the trades and
 # book around each signal (some MB a day). Each is in the backups of the KEEP_DAYS newest
 # such folders, so every day stands in several files; the rest is saved every night.
-LATER = {
-    "order-flow-paper-v1"
-}  # named from its start on; the nightly step runs without
+# Named from their start on; the nightly step runs without.
+LATER = {"order-flow-paper-v1", "all-hours-paper-record-v1"}
 DATED = {"order-flow-paper-v1": "check"}
 KEEP_DAYS = 3
 FORMAT = "record-files-backup-v1"

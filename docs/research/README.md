@@ -933,6 +933,8 @@ default.** They need the candle-close scheduler above to be enabled.
     from it later, one **CORRECTION** follows. NEW and ENTERED never carry a result or a
     sum, only the number of finished trades. Between 22:00 and 08:30 Colombo a second
     check of the same kind looks; the record takes no trade then, and the message says so.
+  - **`all-hours`**, only together with `paper`: the 24-hour record `all-hours-paper-record-v1`
+    joins the messages of `paper`, one message a signal for both (see its own section).
   - **`vt-ema`** and **`gold`**: a first look some minutes after 05:30 Colombo, by the
     records' own rules. The daily check decides. VT-EMA's ENTERED and ENDED come from its
     record, about a day later. A gold signal whose first look was sent is not sent again
@@ -3235,7 +3237,7 @@ They read no clock, no file and no network, and never see a later event.
 | C | T1 alone, 10-day limit | all |
 | D | T1 alone, 30-day limit | all |
 
-**Built: the accounts and their comparison; the fetch, the rounds, the time marks, the freeze, the start and the stop; the filter for hidden results.** The API, the messages and the service lines are Lane E's part and follow. Nothing is run, frozen or started; each needs the owner's own yes.
+**Built: the accounts and their comparison; the fetch, the rounds, the time marks, the freeze, the start and the stop; the filter for hidden results.** The API, the messages and the service lines stand below, under "On the desk and the phone". Nothing is run, frozen or started; each needs the owner's own yes.
 
 - **`all_hours_paper.py`:** `state_of` counts all four accounts again from the start S up to a finished 15m candle. It reads no file, no clock and no network. Size, costs, funding and stops are those of `broad_hand.HandView`, and with his hours it gives the same trades and the same reasons (a test compares them). New are the clock, the last entry before the end E (in C and D 30 days before it, for both), "no new trades" after a day's end at zero or below, the 75% mark as a warning, and the flag "above the owner's own money". What is still open at E is `unresolved` and never counted as zero.
 - **`all_hours_compare.py`:** `rows_of` puts every signal in one row of A against B, books results by the trade's exit, and refuses if an account does not add up. `more_less` compares D with C signal by signal. `windows` gives the UTC months; after an account takes no new trades, `parts` splits the signals by their close, and a trade keeps its part with its whole result.
@@ -3256,6 +3258,20 @@ The comment for a step begins with `<!-- owner-answer:all-hours-paper-record-v1-
 - **How the texts are read** where they leave a point open stands in `all_hours_paper.READINGS` (twelve points, each with the sentence it makes exact). The owner sees them with the freeze question.
 - **The difference between A and B is not the profit of the night trades.** "Displaced by a night trade" is said only where A's own reason and the trades it held at that moment show it.
 - **Holds, costs and the exchange's minimums** come from the running record's freeze record, for all 24 months.
+
+### On the desk and the phone (`all-hours-paper-record-v1`, Lane E)
+
+Built on made-up data only, **off by default**. The freeze, the start, the switch-on of the messages and the first run each need their own yes.
+
+- **Service:** `all-hours-paper` in `compose.yaml` (Compose profile `all-hours-paper`, not in the normal stack). It does nothing until `TRADING_PLATFORM_ALL_HOURS_PAPER=enabled` **and** its folder holds the start record. Folder: `TRADING_PLATFORM_ALL_HOURS_PAPER_HOST_DIR` (`research-data/all-hours-paper-record-v1`); the image's user has to be able to write there. Build its image once, from the commit of the freeze record, and start it with `--no-build`: any other code is refused.
+- **API** (local research mode, reads only): `GET /api/research/all-hours-paper-record` gives `status`, `program` (last run, last and next round, `stands_still` after 45 minutes without a run), `head`, `accounts`, `months`, `d_less_c` and the `signals` of the last 45 days; `GET /api/research/all-hours-paper-record/signals?month=2027-03` gives those of one month. It looks for the folder under the Futures research root. `status` is the program's own (`NOT_STARTED`, `RECORDING`, `ENDED`, …), or `NOT_COUNTED`, `UNREADABLE`, or `NOT_CHECKED`: until the API has checked the running record once after its start, it is not known which trades wait for a note, and no figure is served.
+- **Hidden results:** everything goes through `research/all_hours_shown.py` with the running record's open trades without a note, from the API's newest check. If the notes cannot be read, every open trade counts. At the hours at which the Paper record page's own check stands still, a second one runs while this record is on. `counted.json.gz` is never served or logged, and an error is told by its type alone.
+- **Four times a signal** (`times`), never mixed: saved by the program; first given to the desk (`all-hours-on-desk.jsonl` beside the owner's notes, only added to); accepted by Telegram (`telegram_known` false: the database did not answer); seen by him before the entry, from his own note alone (`YES`, `NO`, `NOT_KNOWN`). `months` counts them too.
+- **Messages:** `all-hours` in `TELEGRAM_SIGNAL_LISTS`, only together with `paper`. **One message a signal for both records:** NEW once, also at night; one answer that says what each record did, and why; one ENDED for each different exit time. A message waits for the other record: an answer until 25 minutes after the planned entry, an end until 75 minutes after the exit. What is still missing is named, and comes later by itself. If a recount turns "taken" into "not taken" or back, one CORRECTION follows.
+  - A message that must be held back is remembered without its text, and stands in no list, count or evening message. When it may go out later it begins with "Held back until it could be shown". No end is told in a coin in which a paper trade waits for a note.
+  - What was worked out more than 24 hours late comes as one message with the number of signals.
+  - `TELEGRAM_NOT_TAKEN` counts only for signals that every account can be seen to have left out.
+- **07:40 daily check:** one line once the start record is there (`--all-hours-data`), from `status.json` alone: a program that refuses, fails or has not run for 45 minutes is a fault. **Nightly record files backup:** `--all-hours-paper-record-v1 <folder>`, from the start on.
 
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
