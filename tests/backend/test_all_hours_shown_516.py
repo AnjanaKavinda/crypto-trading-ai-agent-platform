@@ -221,6 +221,8 @@ def test_with_nothing_protected_everything_is_there(
     more = one.more_less()["value"][0]
     assert more["whole_usdt"] == rec._usdt(whole_.whole)
     assert more["not_counted_yet"] == len(whole_.waiting)
+    assert more["signals"] == {"whole": len(whole_.differences), **whole_.counts}
+    assert more["signals"]["whole"] == sum(whole_.counts.values()) > 0
     assert not any(m.held for m in one.messages())
     names = [m.name for m in one.messages()]
     assert len(names) == len(set(names))
@@ -301,6 +303,23 @@ def test_what_becomes_of_the_hidden_trade_changes_no_byte(
         held.add(sum(m.held for m in one.messages()))
     assert len(texts) == 1
     assert len(held) > 1  # the worlds do differ
+
+
+@pytest.mark.parametrize("kind", ["rise", "fall"])
+def test_the_counts_of_d_less_c_are_hidden_with_its_figures(
+    tmp_path: Path, whole: ah.State, kind: str
+) -> None:
+    trade = of(next(k for k in protected_in(whole, 12) if k[0] == "t1-4h"))
+    counted_ = saved(tmp_path, other_ends(whole, trade.entry, trade.coin, kind))
+    # Without the protection they stand there, and they are not those of before.
+    before = compare.more_less(whole.accounts["D"], whole.accounts["C"], (S, whole.end))
+    block = Shown(counted_, Known((), END)).more_less()["value"][0]
+    assert block["signals"] != {"whole": len(before.differences), **before.counts}
+    hidden = Shown(counted_, Known((trade,), END))
+    assert hidden.more_less() == {"value": None, "reason": AFTER}
+    # Nor anywhere else, under this or another name.
+    text = everything(hidden)
+    assert '"only D"' not in text and '"only C"' not in text
 
 
 def edited(

@@ -419,6 +419,9 @@ class Shown:
                     ],
                     "without_the_largest_usdt": _usdt(one.without_the_largest),
                     "parts_usdt": {name: _usdt(x) for name, x in one.parts.items()},
+                    # Only in here, where they are hidden with the figures: a count that
+                    # moves would show that a trade has ended.
+                    "signals": {"whole": len(one.differences), **one.counts},
                     "not_counted_yet": len(one.waiting),
                     "provisional": one.provisional,
                 }

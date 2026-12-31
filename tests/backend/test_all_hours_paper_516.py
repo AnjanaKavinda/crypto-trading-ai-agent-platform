@@ -618,6 +618,12 @@ def test_more_less_adds_up_and_takes_out_positive_ones_only(whole: ah.State) -> 
     found = compare.more_less(d, c, (S, whole.end))
     assert abs(sum(found.parts.values()) - found.whole) < D("1e-15")
     ours, theirs = d.trades, c.trades
+    assert found.counts == {
+        "both": len([k for k in found.differences if k in ours and k in theirs]),
+        "only D": len([k for k in found.differences if k not in theirs]),
+        "only C": len([k for k in found.differences if k not in ours]),
+    }
+    assert found.counts["both"] and found.counts["only C"]
     for key, value in found.differences.items():
         zero = D(0)
         mine = ours[key].net() if key in ours else zero
