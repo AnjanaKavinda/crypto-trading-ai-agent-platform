@@ -239,6 +239,12 @@ def wanted_cut(now: datetime) -> int:
     )
 
 
+def wanted_all_hours(now: datetime) -> int:
+    """The same for the phone's messages: every full and half hour of the day."""
+    at = rec._ms(now)
+    return at - at % (2 * QUARTER)
+
+
 def next_signal(now: datetime) -> int:
     """The next full hour at which a signal can come that he could take."""
     at = rec._ms(now)
@@ -346,6 +352,13 @@ def check(
             for t in trades
             if t.is_open
         ],
+        # For the phone only (``paper_messages``): the screen's answer leaves it out.
+        "results": {
+            signal_id(keys[t.member], t.coin, t.side, t.now): _exit(t)
+            | {"result_usdt": rec._usdt(t.net())}
+            for t in trades
+            if not t.is_open
+        },
     }
     days = rec.hand_series(trades, STRESS, frozen.start, rec._floor_day(cut))
     if rec.stop_day(rec._shares(days)) is not None or any(

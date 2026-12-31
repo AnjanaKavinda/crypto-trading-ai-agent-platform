@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from trading_platform_api.research import (
+    all_hours_record,
     broad_anatomy_study,
     broad_check_coins,
     broad_confirm,
@@ -407,6 +408,12 @@ def _parser() -> argparse.ArgumentParser:
         help="Folder of t1-10-against-30-paper-v1, in its own checkout (freeze.json "
         "inside). Only its status file is read. Not given: no line.",
     )
+    check.add_argument(
+        "--order-flow-data",
+        default=Path("research-data/order-flow-paper-v1"),
+        type=Path,
+        help="Folder of order-flow-paper-v1; one line, only once start.json exists.",
+    )
 
     check.add_argument(
         "--backup-dir",
@@ -713,6 +720,7 @@ def _parser() -> argparse.ArgumentParser:
     broad_t1_new_years.add_command(commands)
     broad_t1_paper_record.add_command(commands)
     flow_paper_record.add_command(commands)
+    all_hours_record.add_command(commands)
     hand_paper_record.add_command(commands)
     broad_extra.add_command(commands)
     broad_counts.add_command(commands)
@@ -1073,6 +1081,8 @@ def main(argv: list[str] | None = None) -> int:
         return broad_t1_paper_record.run_command(args)
     if args.command == "order-flow-paper":
         return flow_paper_record.run_command(args)
+    if args.command == "all-hours-paper":
+        return all_hours_record.run_command(args)
     if args.command == "confirmation-study":
         return broad_confirm.run_command(args)
     if args.command == "broad-sealed":
@@ -1156,6 +1166,7 @@ def main(argv: list[str] | None = None) -> int:
             vt_margin_tiers=args.vt_margin_tiers,
             hand_record_data=args.hand_record_data,
             t1_paper_data=args.t1_paper_data,
+            order_flow_data=args.order_flow_data,
             recorder_pull=recorder_pull,
             recorder_archive=(
                 None

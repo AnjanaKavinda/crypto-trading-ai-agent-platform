@@ -140,12 +140,14 @@ class HandSignalChecker:
         work: Work | None = None,
         time_limit: float = TIME_LIMIT_SECONDS,
         marks: Path | None = None,
+        timetable: Callable[[datetime], int] = desk.wanted_cut,
     ) -> None:
         self.root, self.refreshed = root, refreshed
         self.clock, self.sleep = clock, sleep
         self.work = work or self._process
         self.time_limit = time_limit
         self.marks = marks
+        self.timetable = timetable
         self.lock = asyncio.Lock()  # one check at a time
         self.before: dict[str, Any] = {}  # the signals of the last kept line
         self.last: dict[str, Any] | None = None
@@ -189,7 +191,7 @@ class HandSignalChecker:
 
     async def _step(self) -> bool:
         now = self.clock()
-        wanted = desk.wanted_cut(now)
+        wanted = self.timetable(now)
         if self.checked is not None and self.checked >= wanted:
             return False
         if self.retry_at is not None and now < self.retry_at:
@@ -224,7 +226,7 @@ class HandSignalChecker:
         except (CheckFailed, OSError, ValueError) as exc:
             return str(exc) if isinstance(exc, CheckFailed) else type(exc).__name__
         self.last, self.checked_at = found, self.clock()
-        self.checked = desk.wanted_cut(now)
+        self.checked = self.timetable(now)
         self.problem = self.retry_at = None
         await asyncio.to_thread(self._keep, found, _iso(self.checked_at))
         return None

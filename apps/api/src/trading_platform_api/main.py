@@ -47,6 +47,8 @@ from trading_platform_api.notifications import (
     TelegramTransport,
     telegram_config,
 )
+from trading_platform_api.order_flow_paper_api import create_order_flow_paper_router
+from trading_platform_api.paper_messages import attach_paper_messages, choices
 from trading_platform_api.persistence import (
     create_async_engine_instance,
     create_async_session_factory,
@@ -270,6 +272,8 @@ def create_app(
                 getattr(started.state, "desk_warmer", None),
                 getattr(started.state, "fear_greed_recorder", None),
                 getattr(started.state, "hand_signal_checker", None),
+                getattr(started.state, "list_marks", None),
+                getattr(started.state, "paper_messages", None),
             )
             if service is not None
         ]
@@ -364,6 +368,10 @@ def create_app(
     # #690: one-way Telegram notifications, off by default; they ride on the
     # candle-close scheduler and never change what the API does without them.
     app.state.notifier = None
+    app.state.dispatch_store = (
+        DispatchStore(session_factory) if session_factory is not None else None
+    )
+    chosen = choices(os.environ)
     telegram, app.state.notifications_disabled_reason = telegram_config(os.environ)
     if telegram is not None:
         if app.state.signal_scheduler is None or session_factory is None:
@@ -376,7 +384,7 @@ def create_app(
             app.state.notifier = Notifier(
                 telegram,
                 TelegramTransport(telegram),
-                DispatchStore(session_factory),
+                app.state.dispatch_store,
                 app.state.signal_store,
                 origin=allowed_origin,
                 scheduler=app.state.signal_scheduler,
@@ -385,10 +393,12 @@ def create_app(
                 else PracticeAlerts(loop.store, stars, lambda: s4_items(app.state)),
                 practice_off=practice_off,
                 gold=lambda now: gold_freshness(app.state.signal_store, now),
+                quiet=None if chosen.quiet is None else chosen.is_quiet,
             )
             app.state.signal_scheduler.notifier = app.state.notifier
             if loop is not None:
                 loop.notifier = app.state.notifier
+    attach_paper_messages(app, chosen)
     if allowed_origin is not None:
         app.add_middleware(
             CORSMiddleware,
@@ -423,6 +433,7 @@ def create_app(
     app.include_router(create_vt_paper_record_router())
     app.include_router(create_hand_paper_record_router())
     app.include_router(create_hand_paper_record_desk_router())
+    app.include_router(create_order_flow_paper_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(

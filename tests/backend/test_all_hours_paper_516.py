@@ -671,7 +671,7 @@ def test_the_readings_quote_the_approved_texts() -> None:
     text = " ".join(
         (folder / name).read_text("utf-8").replace("*", "") for name in ah.TEXTS
     )
-    assert [one.split(".")[0] for one in ah.READINGS] == [str(k) for k in range(1, 8)]
+    assert [one.split(".")[0] for one in ah.READINGS] == [str(k) for k in range(1, 13)]
     for one in ah.READINGS:
         quoted = one.split('"')[1]
         assert quoted[1:] in " ".join(text.split()), quoted
