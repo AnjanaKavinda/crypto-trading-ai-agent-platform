@@ -35,7 +35,7 @@ from trading_platform_api.research.broad_trades import (
     STRESS,
     in_owner_hours,
 )
-from trading_platform_api.research.event_calendar import EventCalendar
+from trading_platform_api.research.event_calendar import Calendars
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.report import StudyError
 from trading_platform_api.research.signal_page_fields import at_signals
@@ -150,7 +150,7 @@ def additions(
     rows: Mapping[str, rec.CoinRows] | None,
     frozen: rec.Frozen | None,
     body: Mapping[str, Any],
-    calendar: EventCalendar | None = None,
+    calendars: Calendars = (),
 ) -> dict[str, Any]:
     """The record's trades one by one, for exactly the days of its answer ``body``."""
     if rows is None or frozen is None or body["computed_through"] is None:
@@ -215,7 +215,7 @@ def additions(
             run,
             rows,
             _named((keys[one.member], one) for one in run.group.outcomes),
-            calendar,
+            calendars,
             trades,
         ),
     }
@@ -313,7 +313,7 @@ def check(
     newer: Mapping[str, Newer],
     frozen: rec.Frozen,
     now: datetime,
-    calendar: EventCalendar | None = None,
+    calendars: Calendars = (),
 ) -> dict[str, Any]:
     """Every signal since the record's last day end, up to the last closed 15m candle."""
     since = max(frozen.start, min(rec.covered_end(one) for one in stored.values()))
@@ -384,7 +384,7 @@ def check(
             for t in trades
             if not t.is_open and t.out >= since
         ],
-        "pages": at_signals(run, rows, _named([*asked, *more]), calendar, trades),
+        "pages": at_signals(run, rows, _named([*asked, *more]), calendars, trades),
     }
 
 

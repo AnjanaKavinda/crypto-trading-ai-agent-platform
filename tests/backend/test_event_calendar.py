@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -57,6 +57,28 @@ def _encode(records: list[dict]) -> bytes:
 
 
 # --- the committed calendar --------------------------------------------------
+
+
+# The sha256 of every calendar that was ever in use. Add a new one; never take one out:
+# old signals are read by the file that counted then.
+EVERY_CALENDAR = {
+    "2a88ac67580a86dd7f8e9fc021f595a75ec4ae628fe31af1c44025c852475cdd",  # pragma: allowlist secret
+}
+
+
+def test_every_calendar_that_was_in_use_is_kept_with_the_day_it_counts_from():
+    days = [day for day, _ in event_calendar.IN_USE]
+    read = [load_calendar(path) for _, path in event_calendar.IN_USE]
+    assert days == sorted(set(days))
+    assert event_calendar.IN_USE[-1][1] == event_calendar.CALENDAR_PATH
+    assert {one.sha256 for one in read} == EVERY_CALENDAR
+    assert all(one.retrieved_at[:10] < day for one, day in zip(read, days, strict=True))
+    first, now = event_calendar.calendars_in_use()[0], datetime(2027, 1, 5, tzinfo=UTC)
+    second = (now, first[1])
+    at = event_calendar.calendar_at
+    assert at((first, second), now) is second[1]
+    assert at((first,), first[0]) is first[1]
+    assert at((first,), first[0] - timedelta(seconds=1)) is None
 
 
 def test_committed_calendar_validates_and_matches_the_sources():

@@ -74,6 +74,7 @@ def _page(
         ),
         "costs": fields.costs_a_side(p.taker_fee + p.slippage_majors),
         "finished_positions": None if finished is None else finished[symbol],
+        "strength": fields.NOT_SCORED,
     }
     try:
         closes = {} if coins is None else coins[symbol].daily_closes
