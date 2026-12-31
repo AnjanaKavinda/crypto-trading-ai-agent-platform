@@ -229,15 +229,17 @@ def change_of(account: Account, window: Window, part: Window | None = None) -> C
     return whole if part is None else change(_of(account, part))
 
 
-def rows_of(
-    a: Account,
-    b: Account,
-    window: Window,
-    part: Window | None = None,
-) -> Pair:
-    """A beside B in one stretch, for the signals of ``part`` (``None``: all).
-    What is still open at E, in either account, leaves the comparison incomplete."""
-    pair, part = {"A": a, "B": b}, part or (a.start, a.end)
+@dataclass
+class Table:
+    """The five rows of a stretch, for the signals of a part."""
+
+    rows: dict[str, dict[str, Row]]  # member key or ALL -> the rows
+    only_b: list[OnlyB]
+    charges: dict[str, Charges]
+
+
+def table_of(a: Account, b: Account, window: Window, part: Window) -> Table:
+    pair = {"A": a, "B": b}
     ours, theirs = ({one.key: one for one in x.answers} for x in (a, b))
     if ours.keys() != theirs.keys():
         raise ReadOnlyError("NOT_THE_SAME_SIGNALS: the two accounts heard others")
@@ -271,12 +273,25 @@ def rows_of(
                 row = rows[member][names[key]]
                 row.ended[name] += 1
                 row.net[name] += trade.net()
+    return Table(rows, only_b, charges)
+
+
+def rows_of(
+    a: Account,
+    b: Account,
+    window: Window,
+    part: Window | None = None,
+) -> Pair:
+    """A beside B in one stretch, for the signals of ``part`` (``None``: all).
+    What is still open at E, in either account, leaves the comparison incomplete."""
+    pair, part = {"A": a, "B": b}, part or (a.start, a.end)
+    table = table_of(a, b, window, part)
     return Pair(
         window=window,
         part=part,
-        rows=rows,
-        only_b=only_b,
-        charges=charges,
+        rows=table.rows,
+        only_b=table.only_b,
+        charges=table.charges,
         changes={name: change_of(one, window, part) for name, one in pair.items()},
         falls={name: one.largest_fall(window[1]) for name, one in pair.items()},
         unresolved=tuple(sorted({*a.unresolved, *b.unresolved})),
