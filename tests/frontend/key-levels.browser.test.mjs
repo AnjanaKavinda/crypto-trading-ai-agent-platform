@@ -180,7 +180,7 @@ test("off until turned on; on: All, every served level drawn as served with prio
     const drawn = await drawnLevels(page);
     assert.equal(drawn.menu, "Key levels: All");
     assert.ok(levelReads.every((query) => query === "?coin=BTCUSDT"), levelReads.join(","));
-    assert.ok(drawn.labels.some((text) => text === "PDH prior-day high 128.50 · trigger · target"), drawn.labels.join(" | "));
+    assert.ok(drawn.labels.some((text) => text === "PDH prior-day high 128.5 · trigger · target"), drawn.labels.join(" | "));
     assert.ok(drawn.labels.every((text) => /prior-day|prior-week|48-hour|today forming/.test(text)));
     assert.ok(drawn.lines.some(([cls]) => cls === "key-level-prior_week key-level-low"), "the far prior-week low line is drawn (it runs off the pane by default)");
     const today = drawn.lines.filter(([cls]) => cls.includes("key-level-today"));

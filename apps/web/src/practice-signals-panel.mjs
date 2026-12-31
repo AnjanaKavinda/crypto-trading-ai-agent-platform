@@ -245,7 +245,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function showPaper(key) {
     const items = everything();
     const item = items.find((one) => one.key === key);
-    const plan = item && showOnChart ? chartPlan(item, items) : null;
+    const plan = item && showOnChart ? chartPlan(item, items, now()) : null;
     if (!plan) return;
     onChart = key;
     showOnChart(plan);
@@ -765,7 +765,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     // Asked again at every draw: "off" only when the last read of these very candles failed; before and during a read "loading".
     const own = `${item.coin}|${item.timeframe}`;
     if (!view.locked && candles.key !== own) queueMicrotask(() => { if (candles.key !== own) void loadCandles(); }); // a page that opens by itself, as after a note
-    const chart = { get state() { return context.candles ? "ready" : candles.key === own && candles.state === "off" ? "off" : "loading"; }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room), notes: chartNote(item, candles.asOf) };
+    const chart = { get state() { return context.candles ? "ready" : candles.key === own && candles.state === "off" ? "off" : "loading"; }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room, now()), notes: chartNote(item, candles.asOf) };
     const actions = { showButton: paperButton(item, items, "ps-show-chart ps-show-chart-detail"), retry: () => { void loadCandles(); }, toRecord,
       toDecision: () => document.getElementById("of-tab-decision")?.click(), toMark: (key) => openPaper(key),
       answer: (name, value) => { const mine = notes.draft(item.raw.signal_id); if (mine.busy) return; mine[name] = value; mine.message = null; render(); },
@@ -1256,8 +1256,19 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     setSettings: (next) => { save({ ...settings, ...next }); renderMenu(); if (settings.boxes) start(); },
     selected: () => state.selected,
     // #516 full signal pages: the paper signal to draw on the Single chart, asked anew at every drawing. null: none, or not allowed now.
-    chartPlan: () => { const items = onChart ? everything() : []; const item = items.find((one) => one.key === onChart); return item ? chartPlan(item, items) : null; },
+    chartPlan: () => { const items = onChart ? everything() : []; const item = items.find((one) => one.key === onChart); return item ? chartPlan(item, items, now()) : null; },
     removeFromChart: () => { onChart = null; onChange(); },
+    // The badge of a paper signal on the Single chart opens its page; gold's page is that of its signal.
+    openPaper(key) {
+      const item = everything().find((one) => one.key === key);
+      if (!item) return;
+      if (item.list === "practice") { this.open(key); return; }
+      document.getElementById("of-tab-practice")?.click();
+      const { filter } = settings;
+      if (!fits(item, filter)) save({ ...settings, filter: { ...filter, show: "ALL", list: chosenLists(filter.list).includes(item.list) && [item.strategy, item.list, ""].includes(filter.list) ? filter.list : "" } });
+      openPaper(key);
+      document.getElementById("of-research")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    },
     open: (id) => {
       document.getElementById("of-tab-practice")?.click();
       // A closed signal opened from the chart is listed, not hidden by "Active".

@@ -1,93 +1,17 @@
 // #516 full signal pages in the browser. Every answer and candle is SYNTHETIC and routed; no network.
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { mkdir, readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { createRequire } from "node:module";
-import { extname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdir } from "node:fs/promises";
 import test from "node:test";
-import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { AUTHORITY, BTC, K, NOW, P } from "./signal-lists-fixture.mjs";
 import { note } from "./paper-record-fixture.mjs";
 import { futuresBody, information, KINDS, LATER, NOT_SCORED, paperPage, paperPages, practicePages, strength, vtPages } from "./signal-pages-fixture.mjs";
-import { createSnapshot } from "./spot-fixture.mjs";
+import { openPanel, start, stop } from "./signal-pages-browser.mjs";
 
-const { chromium } = createRequire(new URL("../../apps/web/package.json", import.meta.url))("playwright");
-const root = fileURLToPath(new URL("../../apps/web", import.meta.url));
-const API = "http://127.0.0.1:8000";
 const SHOTS = process.env.SIGNAL_PAGES_SHOTS; // a folder: pictures are written there
 const LOCKED = `paper:${LATER.signal_id}`;
-let server;
-let origin;
-let browser;
-test.before(async () => {
-  if (SHOTS) await mkdir(SHOTS, { recursive: true });
-  server = createServer(async (request, response) => {
-    try {
-      const raw = new URL(request.url, "http://localhost").pathname;
-      const path = resolve(root, `.${raw === "/" ? "/index.html" : raw}`);
-      const body = await readFile(path);
-      response.writeHead(200, { "Content-Type": { ".html": "text/html", ".mjs": "application/javascript", ".css": "text/css" }[extname(path)] ?? "application/octet-stream" });
-      response.end(body);
-    } catch { response.writeHead(404); response.end(); }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  origin = `http://127.0.0.1:${server.address().port}`;
-  browser = quietAutoRefresh(await chromium.launch({ headless: true }));
-});
-test.after(async () => { await browser?.close(); server?.close(); });
+test.before(async () => { if (SHOTS) await mkdir(SHOTS, { recursive: true }); await start(); });
+test.after(stop);
 
-// SYNTHETIC full detail of the practice signal P(2), with long prices.
-const detail = (item) => (item.setup === "S4" ? item : { ...item, plan: { ...item.plan, entry: "180.123456", stop: "177.5", target: "185.25", levels_in_the_way: [{ name: "prior_day_high", price: "183.987654" }] },
-  inputs: { candles: futuresBody(item.coin, item.timeframe).perp_candles.filter((one) => Date.parse(one.close_time) < Date.parse(item.candle_close_time)).slice(-60) },
-  words: { what_is_happening: "SYNTHETIC words.", entry: "SYNTHETIC", stop: "SYNTHETIC", target: "SYNTHETIC", cancelled_if: "SYNTHETIC" }, strength: { parts: {} }, sizing: null });
-
-async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null } = {}) {
-  const page = await browser.newPage({ viewport: { width, height: 1000 } });
-  page.setDefaultTimeout(15_000);
-  const api = { paper, vt, futures, save, wait: null, change: (body) => body };
-  const errors = [];
-  const posts = [];
-  const reads = [];
-  await page.clock.install({ time: NOW });
-  page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript((filter) => {
-    localStorage.setItem("spot-research.desk-market.v1", "futures");
-    localStorage.setItem("spot-research.practice-signals.v1", filter);
-  }, JSON.stringify({ filter: { show } }));
-  if (keyLevels) await page.addInitScript(() => localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: ["key-levels"], volume: false, signals: false })));
-  await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
-  await page.routeWebSocket(/.*/, () => {});
-  await page.route(`${API}/**`, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
-    const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers, body: JSON.stringify(body) });
-    const at = url.pathname.replace("/api/research/", "");
-    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-    if (request.method() === "POST") { posts.push([at, request.postDataJSON()]); return json(...api.save(request.postDataJSON())); }
-    if (at === "hand-paper-record/desk") return json(api.paper);
-    if (at === "vt-ema-paper-record") return json(api.vt);
-    if (at === "practice-signals/watching") return json({ authority: AUTHORITY, label: "SYNTHETIC", note: "", as_of: "2027-01-12T08:00:00Z", stale: false, unavailable: {}, items: [] });
-    if (at === "practice-signals/track-record") return json({ authority: AUTHORITY, by_setup: [], by_stars: [], notes: [] });
-    if (at === "practice-signals") return json(practicePages());
-    if (at === "practice-signals/levels") return keyLevels ? json(keyLevels) : json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
-    if (at.startsWith("practice-signals/")) return json({ authority: AUTHORITY, signal: detail(practicePages().items.find((one) => at.endsWith(one.signal_id))) });
-    const coin = /futures\/([A-Z]+USDT)$/.exec(url.pathname)?.[1];
-    if (coin) await api.wait;
-    if (coin && api.futures) { reads.push(`${coin} ${url.searchParams.get("interval")}`); return json(api.change(futuresBody(coin, url.searchParams.get("interval"), coin === "BTCUSDT" ? moved : {}))); }
-    if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
-    if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
-    return json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
-  });
-  await page.goto(`${origin}/#charts`);
-  await page.locator("#practice-signals .ps-grid").waitFor({ state: "attached" });
-  await page.locator("#of-tab-practice").click();
-  await page.waitForFunction(() => { const line = document.querySelector("[data-control=practice-count]"); return line && !/being read/.test(line.textContent); });
-  return { page, api, errors, posts, reads };
-}
 const panel = (page) => page.locator("#practice-signals");
 const button = (page, key) => page.locator(`#practice-signals .ps-cards .ps-show-chart[data-show-chart="${key}"]`);
 async function open(page, key) {
@@ -223,15 +147,15 @@ test("'Show on chart' draws the signal on the Single chart with its bar; it goes
   try {
     await button(page, "vt:BTCUSDT").click();
     await page.locator("#paper-chart-bar").waitFor();
-    assert.match(await page.locator("#paper-chart-bar").textContent(), /^Shown from VT-EMA: LONG, 28 Dec, 05:30/);
-    await page.waitForFunction(() => document.querySelectorAll("#chart-container .paper-plan-label").length >= 4);
+    assert.match(await page.locator("#paper-chart-bar").textContent(), /^VT-EMA: LONG since 28 Dec, 05:30 \(Colombo\), open for 15 days/);
+    await page.waitForFunction(() => document.querySelectorAll("#chart-container .paper-plan-label").length >= 3);
     const own = await page.locator(".paper-plan-own").evaluate((node) => [Number(node.getAttribute("y")), Number(node.getAttribute("height"))]);
     assert.ok(own[0] > 30 && own[1] > 8 && own[1] < 200, `the signal's own candle is outlined: ${own}`);
     if (SHOTS) await page.locator(".chart-card").screenshot({ path: `${SHOTS}/on-chart.png` });
     await page.locator("#paper-chart-bar button").click();
     await page.waitForFunction(() => !document.querySelector("#paper-chart-bar, .paper-plan"));
     await button(page, K.xrp).click();
-    await page.waitForFunction(() => /T1: LONG, 12 Jan, 13:30/.test(document.querySelector("#paper-chart-bar")?.textContent));
+    await page.waitForFunction(() => /T1: LONG, waiting for the entry at 12 Jan, 13:45/.test(document.querySelector("#paper-chart-bar")?.textContent));
     // The entry has come, without a note: nothing of it stays on the chart.
     api.paper = paperPages((b) => Object.assign(b.today.signals[0], { state: "ENTERED", entry_price: "2.437", stop_price: "2.364", size_usdt: "166.00", risk_usdt: "4.97" }));
     await page.clock.runFor(76_000);
@@ -252,11 +176,11 @@ test("a turning price three times the price (SYNTHETIC): the candles keep their 
     await bar(page).waitFor();
     await page.locator("#chart-container .paper-plan-label").first().waitFor();
     await page.waitForTimeout(500);
-    assert.match(await bar(page).textContent(), /dragged or ordered\.turns 136,800\.0 is far outside this picture\.Remove from chart/);
+    assert.match(await bar(page).textContent(), /Grey area: the time it is open\. It turns if a daily close is above 136,800\.0\. That is 200% up from the last close, outside this picture\.Remove from chart/);
     const shown = await height(page);
     if (SHOTS) await page.locator("#single-chart-card, .chart-card").first().screenshot({ path: `${SHOTS}/on-chart-vt-far.png`, style: "header,.desk-header{display:none}" });
     // The entry counts for the scale: it is in the picture.
-    const entry = await page.evaluate(() => { const c = document.querySelector("#chart-container"); const line = c.querySelector(".paper-plan .ps-mc-entry"); return [Number(line.getAttribute("y1")), Number(c.querySelector('clipPath[id^="price-pane-clip"] rect').getAttribute("height"))]; });
+    const entry = await page.evaluate(() => { const c = document.querySelector("#chart-container"); const line = c.querySelector(".chart-under .paper-box .practice-box-entry"); return [Number(line.getAttribute("y1")), Number(c.querySelector('clipPath[id^="price-pane-clip"] rect').getAttribute("height"))]; });
     assert.ok(entry[0] > 0 && entry[0] < entry[1], String(entry));
     await bar(page).locator("button").click();
     await page.waitForFunction(() => !document.querySelector("#paper-chart-bar, .paper-plan"));
@@ -269,14 +193,14 @@ test("a turning price three times the price (SYNTHETIC): the candles keep their 
 });
 
 test("a turning price inside the picture (SYNTHETIC) is drawn and counts for the scale, without the sentence; the prices of a trade that becomes hidden leave the scale", async () => {
-  const { page, api, errors } = await openPanel({ vt: turning("46900") });
+  const { page, api, errors } = await openPanel({ vt: turning("46350") });
   try {
     await button(page, "vt:BTCUSDT").click();
     await page.locator("#chart-container .paper-plan .ps-mc-turns").waitFor({ state: "attached" });
     await page.waitForTimeout(500);
-    const [y, high] = await page.evaluate(() => { const c = document.querySelector("#chart-container"); return [c.priceToY(46_900), Number(c.querySelector('clipPath[id^="price-pane-clip"] rect').getAttribute("height"))]; });
+    const [y, high] = await page.evaluate(() => { const c = document.querySelector("#chart-container"); return [c.priceToY(46_350), Number(c.querySelector('clipPath[id^="price-pane-clip"] rect').getAttribute("height"))]; });
     assert.ok(y > 0 && y < high, `${y} of ${high}`);
-    assert.doesNotMatch(await bar(page).textContent(), /far outside/);
+    assert.doesNotMatch(await bar(page).textContent(), /outside this picture/);
     // A trade with its note and a stop far above: it stretches the scale only while it is on the chart.
     const sol = (more) => paperPages((b) => Object.assign(b.open_trades.find((row) => `paper:${row.signal_id}` === K.sol), { entry_price: "180", stop_price: "260" }, more));
     api.paper = sol({});

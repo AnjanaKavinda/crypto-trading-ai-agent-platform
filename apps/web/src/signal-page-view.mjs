@@ -1,42 +1,11 @@
 // The full page of a paper signal, drawn from signalPage() (#516). It shows what it is
 // given and works out nothing about a signal: what is hidden is not in the view, so it
 // cannot reach the page in a text, a colour, a tooltip or the drawn chart.
-import { NOT_IN_DATA, NO_CHART, farText, isFar } from "./signal-pages.mjs";
+import { drawPaperSignal, picture, tenth } from "./paper-signal-chart.mjs";
+import { NOT_IN_DATA, NO_CHART } from "./signal-pages.mjs";
 
 const TONES = { win: "ps-result-win", loss: "ps-result-loss", warn: "ps-warn", muted: "ps-muted" };
 export const NARROW = 700;
-
-// Labels at the right, never on top of each other: their y positions, highest first.
-export function spread(places, gap) {
-  const order = places.map((y, index) => ({ y, index })).sort((a, b) => a.y - b.y);
-  order.forEach((one, at) => { if (at && one.y < order[at - 1].y + gap) one.y = order[at - 1].y + gap; });
-  const out = [];
-  for (const { y, index } of order) out[index] = y;
-  return out;
-}
-
-// A paper signal's plan on the Single chart: display only, nothing can be dragged or ordered.
-export function drawPaperPlan(root, plan, { svgNode, clipUrl, priceY, xOfTime, ownRange, right, spacing }) {
-  const group = svgNode("g", { class: "paper-plan", "clip-path": clipUrl, "data-paper-signal": plan.key });
-  const start = xOfTime(plan.own);
-  const from = start ?? 0;
-  const shown = plan.lines.map((line) => ({ line, y: priceY(line.value) })).filter(({ y }) => Number.isFinite(y));
-  const places = spread(shown.map(({ y }) => y - 4), 13);
-  shown.forEach(({ line, y }, index) => {
-    const text = svgNode("text", { x: right - 6, y: places[index], "text-anchor": "end", class: `paper-plan-label ps-mc-${line.className}-label` });
-    text.textContent = line.text;
-    group.append(svgNode("line", { x1: from, x2: right, y1: y, y2: y, class: `ps-mc-${line.className}${line.dashed ? " is-dashed" : ""}` }), text);
-  });
-  if (start !== null && ownRange) { const [top, bottom] = ownRange.map((one) => priceY(one)); group.append(svgNode("rect", { x: start - spacing / 2, width: spacing, y: top - 3, height: Math.max(1, bottom - top) + 6, class: "paper-plan-own" })); }
-  for (const mark of plan.marks) {
-    const [x, y] = [xOfTime(mark.at), priceY(mark.value)];
-    if (x === null || !Number.isFinite(y)) continue;
-    const text = svgNode("text", { x: x - 8, y: y + 4, "text-anchor": "end", class: "paper-plan-label ps-mc-mark-label" });
-    text.textContent = mark.name;
-    group.append(svgNode("circle", { cx: x, cy: y, r: 4, class: "ps-mc-mark" }), text);
-  }
-  root.append(group);
-}
 
 // Lit, dark, "?" or dashed squares; `spoken` is what a screen reader says for all of them.
 export function pointSquares(el, squares, spoken) {
@@ -190,49 +159,30 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       holder.replaceChildren(place);
       return;
     }
-    const pad = 16;
+    const [above, pad] = [view.shape.badge ? 38 : 16, 16]; // room for the badge over the highest candle
     const candles = view.candles.map((one) => ({ open: Number(one.open), high: Number(one.high), low: Number(one.low), close: Number(one.close) }));
     const top = Math.max(...candles.map((one) => one.high));
     const low = Math.min(...candles.map((one) => one.low));
-    const far = (line) => isFar(line, top, low);
-    const lines = view.lines.filter((line) => !far(line));
-    const curves = view.curves ?? [];
-    const curved = curves.flatMap((curve) => curve.parts.flat().map((point) => point.value));
-    const spare = (top - low) / 2; // a curve may widen the picture only this far
-    const hi = Math.max(top, ...lines.map((line) => line.value), Math.min(top + spare, Math.max(top, ...curved)));
-    const lo = Math.min(low, ...lines.map((line) => line.value), Math.max(low - spare, Math.min(low, ...curved)));
-    const y = (price) => pad + (hi - price) / (hi - lo || 1) * (H - 2 * pad);
+    const { hi, lo, turns } = picture({ top, low, levels: view.shape.levels, curved: view.curves.flatMap((curve) => curve.parts.flat().map((point) => point.value)) });
+    const y = (price) => tenth(above + (hi - price) / (hi - lo || 1) * (H - above - pad));
     const blank = view.hidden ? Math.max(84, (right - 10) * 0.16) : 0;
     const step = Math.min(24, (right - 10 - blank) / (candles.length + (view.hidden ? 0.5 : 2)));
-    const x = (index) => right - blank - (candles.length + (view.hidden ? 0.5 : 2) - index) * step + step / 2;
+    const x = (index) => tenth(right - blank - (candles.length + (view.hidden ? 0.5 : 2) - index) * step + step / 2);
     const root = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "ps-minichart ps-page-chart", role: "img", "aria-label": `${chart.label}: candles around the signal${view.hidden ? ", up to the signal’s candle. Newer ones are hidden until your note." : ""}` });
+    const zones = svg("g", { class: "paper-zones" });
+    root.append(zones);
     candles.forEach((one, index) => {
       const up = one.close >= one.open;
       root.append(svg("line", { x1: x(index), x2: x(index), y1: y(one.high), y2: y(one.low), class: up ? "ps-mc-up" : "ps-mc-down" }),
-        svg("rect", { x: x(index) - step * 0.35, width: step * 0.7, y: Math.min(y(one.open), y(one.close)), height: Math.max(1, Math.abs(y(one.open) - y(one.close))), class: `${up ? "ps-mc-up-body" : "ps-mc-down-body"}${index === view.own ? " ps-mc-own" : ""}` }));
+        svg("rect", { x: tenth(x(index) - step * 0.35), width: tenth(step * 0.7), y: Math.min(y(one.open), y(one.close)), height: tenth(Math.max(1, Math.abs(y(one.open) - y(one.close)))), class: `${up ? "ps-mc-up-body" : "ps-mc-down-body"}` }));
     });
-    for (const { className, parts } of curves) for (const points of parts) root.append(svg("polyline", { points: points.map((point) => `${x(point.at).toFixed(1)},${y(point.value).toFixed(1)}`).join(" "), class: `ps-mc-curve ps-mc-${className}` }));
     if (view.hidden) {
-      root.append(svg("rect", { x: right - blank + 4, y: pad - 6, width: blank - 8, height: H - 2 * pad + 12, class: "ps-mc-hidden" }));
+      root.append(svg("rect", { x: tenth(right - blank + 4), y: pad - 6, width: tenth(blank - 8), height: H - 2 * pad + 12, class: "ps-mc-hidden" }));
       ["hidden until", "your note"].forEach((text, at) => { const node = svg("text", { x: right - blank / 2, y: H / 2 + at * 14, "text-anchor": "middle", class: "ps-mc-hidden-label" }); node.textContent = text; root.append(node); });
     }
-    const places = spread(lines.map((line) => y(line.value) + 4), 13);
-    const over = Math.max(0, ...places.map((place) => place - (H - 4)));
-    lines.forEach((line, index) => {
-      root.append(svg("line", { x1: 10, x2: right, y1: y(line.value), y2: y(line.value), class: `ps-mc-${line.className}${line.dashed ? " is-dashed" : ""}` }));
-      const text = svg("text", { x: right + 6, y: places[index] - over, class: `ps-mc-${line.className}-label` });
-      text.textContent = line.text;
-      const title = svg("title");
-      title.textContent = `${line.name} ${line.title}`;
-      text.append(title);
-      root.append(text);
-    });
-    for (const mark of view.marks) {
-      const text = svg("text", { x: x(mark.at), y: y(mark.value) - 8, "text-anchor": "middle", class: "ps-mc-mark-label" });
-      text.textContent = mark.name;
-      root.append(svg("circle", { cx: x(mark.at), cy: y(mark.value), r: 3.5, class: "ps-mc-mark" }), text);
-    }
-    const outside = view.lines.filter(far).map(farText);
+    drawPaperSignal({ zones, over: root }, view.shape, { svgNode: svg, xOf: x, yOf: y, left: 10, right, labels: { x: right + 6, right: W }, top: 4, bottom: H - 4, hi, lo, turns, spacing: step, last: candles.length - 1,
+      candles: candles.map(({ high, low: least }, at) => ({ at, high, low: least })), curves: view.curves, own: view.own, from: view.shape.badge ? view.from : null, to: view.to, short: true, narrow });
+    const outside = view.turn && !turns ? [view.turn] : [];
     holder.replaceChildren(root, ...[...chart.notes, ...(view.note ? [view.note] : []), ...outside].map((one) => el("p", one, "ps-muted ps-mc-note")));
   }
   return { middle, side };
