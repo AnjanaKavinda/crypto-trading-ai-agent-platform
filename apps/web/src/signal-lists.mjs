@@ -77,14 +77,15 @@ export function withNotes(desk, saved = new Map()) {
     today: { ...desk.today, signals: Array.isArray(desk.today.signals) ? desk.today.signals.map(add) : desk.today.signals } };
 }
 // One row per signal_id; what the record itself says comes before the check since then.
-export function paperItems(desk) {
+// `due`: it still says "waiting", but its entry time has come (or `now` is not given): it may be a trade already.
+export function paperItems(desk, now) {
   if (!desk) return [];
   const found = new Map();
   const add = (row, kind, result = null) => {
     if (typeof row?.signal_id !== "string" || found.has(row.signal_id)) return;
     found.set(row.signal_id, { key: `paper:${row.signal_id}`, list: "paper", strategy: rule(row.member_key).code, coin: row.coin,
       timeframe: String(row.member_key ?? "").split("-").at(-1), at: ms(row.signal_at), kind, result,
-      active: ["waiting", "entered", "open"].includes(kind), raw: row });
+      active: ["waiting", "entered", "open"].includes(kind), due: kind === "waiting" && !(ms(row.entry_at) > now), raw: row });
   };
   for (const row of list(desk.finished_trades?.trades)) add(row, "finished", resultOf(row.result_after_costs_1_5x_usdt));
   for (const row of openTrades(desk) ?? []) add(row, row.exit ? "ended" : "open");
@@ -109,14 +110,15 @@ export function paperCard(item, desk) {
   const { raw, kind } = item;
   const needed = ["waiting", "entered", "open"].includes(kind) && !raw.mark;
   let status;
-  if (kind === "waiting") {
+  if (kind === "waiting" && !item.due) {
     status = [say(`Waiting for the entry, ${clock(ms(raw.entry_at))}`, "warn")];
     if (raw.likely_reason) status.push(say(`· will probably not be taken: ${lower(reasonText(raw.likely_reason))}`));
   } else if (needed) status = [say("Result hidden until you mark it", "warn")];
   else if (kind === "open") {
     const value = raw.open_result_after_entry_cost_usdt;
     status = isDecimal(value) ? [say(signed(value, " USDT").text, toneOf(value)), say(soFar(desk))] : [say("Result so far not known")];
-  } else if (kind === "entered") status = [say(`Entered · ${RESULT_COMES}`)];
+  } else if (kind === "waiting") status = [say(`The entry time ${clock(ms(raw.entry_at))} has passed, not checked yet`, "warn")];
+  else if (kind === "entered") status = [say(`Entered · ${RESULT_COMES}`)];
   else if (kind === "ended") status = [say(`${raw.exit ? `${endingText(raw.exit.exit_reason)}, ${endedAt(raw.exit)}` : "Ended"} · ${RESULT_COMES}`)];
   else if (kind === "finished") {
     const value = raw.result_after_costs_1_5x_usdt;
@@ -152,9 +154,9 @@ export function vtCard(item, body) {
 }
 
 // ---------- the list ----------
-// `sources`: { practice, paper, vt }, each the API's answer or null.
-export const allItems = ({ practice, paper, vt }) => [
-  ...listItems(practice, "ALL").map(practiceItem), ...paperItems(paper), ...vtItems(vt),
+// `sources`: { practice, paper, vt }, each the API's answer or null, and `now`.
+export const allItems = ({ practice, paper, vt, now }) => [
+  ...listItems(practice, "ALL").map(practiceItem), ...paperItems(paper, now), ...vtItems(vt),
 ];
 export function fits(item, filter) {
   const { show, list: choice, coin, timeframe, minStars } = filter;

@@ -78,7 +78,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const notes = paperNotes({ fetcher, render: () => render(),
     markedNow: (id) => { const desk = extra.paper.body; return [...(desk?.open_trades ?? []), ...(desk?.today?.signals ?? []), ...(desk?.finished_trades?.trades ?? [])].find((row) => row.signal_id === id && row.mark)?.mark ?? null; },
     readNewly: async () => { await extra.paper.reading; await loadExtra("paper"); return !extra.paper.error; } });
-  const sources = () => ({ practice: state.body, paper: withNotes(extra.paper.body, notes.saved), vt: extra.vt.body });
+  const sources = () => ({ practice: state.body, paper: withNotes(extra.paper.body, notes.saved), vt: extra.vt.body, now: now() });
   // All lists without a filter: what is hidden, and "Other lists", never depend on a filter.
   const everything = () => allItems({ ...sources(), practice: groupSource() ?? state.body });
   const complete = () => Boolean(state.body && extra.paper.body && extra.vt.body) && !extra.paper.error && !extra.vt.error;
@@ -515,6 +515,12 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const TONES = { win: "ps-result-win", loss: "ps-result-loss", warn: "ps-warn", muted: "ps-muted" };
   const part = ({ text, tone }) => el(["win", "loss", "strong"].includes(tone) ? "b" : "span", text, TONES[tone] ?? null);
 
+  function groupLine(id) {
+    const { groups, conflicts } = grouping();
+    const text = groupTag(id, groups, conflicts);
+    return el("span", `Group / conflict: ${text}`, `ps-card-group${text === "—" ? " ps-muted" : ""}`, { "data-group": text });
+  }
+
   // A paper signal, and gold (S4): its list, its rule and what may be shown of it. No stars, no decision.
   function listCard(item, items, whole) {
     const gold = isGold(item);
@@ -539,7 +545,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (view.needed) box.append(el("span", "Your mark is needed", "ps-warn"));
     if (view.note) box.append(el("span", view.note, "ps-warn"));
     if (gold && item.raw.decision) box.append(el("span", `My decision: ${choiceText(item.raw.decision.choice)}`, "ps-card-decision"));
-    box.append(el("span", more.others, `ps-card-group${more.others.endsWith("—") ? " ps-muted" : ""}`, { "data-control": "other-lists" }));
+    if (gold) box.append(groupLine(item.key));
+    else box.append(el("span", more.others, `ps-card-group${more.others.endsWith("—") ? " ps-muted" : ""}`, { "data-control": "other-lists" }));
     box.addEventListener("click", () => (chosen ? deselect() : gold ? open(item.key) : openPaper(item.key)));
     return box;
   }
@@ -563,7 +570,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     { const line = v2Line(item); if (line) box.append(line); }
     { const line = breakEvenLine(item); if (line) box.append(line); }
     if (item.decision) box.append(el("span", `My decision: ${choiceText(item.decision.choice)}`, "ps-card-decision"));
-    { const { groups, conflicts } = grouping(); const tag = groupTag(item.signal_id, groups, conflicts); box.append(el("span", `Group / conflict: ${tag}`, `ps-card-group${tag === "—" ? " ps-muted" : ""}`, { "data-group": tag })); }
+    box.append(groupLine(item.signal_id));
     box.addEventListener("click", () => (item.signal_id === state.selected ? deselect() : open(item.signal_id)));
     return box;
   }
@@ -638,7 +645,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const updatedAt = state.body?.engine?.updated_at;
     const have = sources();
     const coins = coinsOf(have).length;
-    const read = Object.values(have).filter(Boolean).length;
+    const read = Object.keys(LISTS).filter((name) => have[name]).length;
     const meta = el("span", flow.body && read ? `${read + 1} of 4 lists`.replace("4 of 4", "4") + ` · ${coins} coins` : read ? `${read} of 3 lists`.replace("3 of 3", "3") + ` · ${coins} coins` : "", "ps-muted");
     if (updatedAt) meta.append(" · updated ", when(updatedAt), " (Colombo)");
     head.append(el("h3", "Signals", "ps-title"), meta);
@@ -1355,8 +1362,20 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const lastClose = nextClose(now() - AFTER_CLOSE_MS, 15) - 15 * 60_000 + AFTER_CLOSE_MS;
     if (lastRead === null || lastRead < lastClose) void refresh(true);
   });
+  // An entry time that has come hides its signal at once, not only at the next read.
+  const waiting = () => everything().filter((item) => item.kind === "waiting" && !item.due).map((item) => item.key);
+  let waited = [];
+  const entryCame = () => {
+    const still = waiting();
+    const came = waited.some((key) => !still.includes(key));
+    waited = still;
+    if (!came) return;
+    paint(true);
+    if (onChart) onChange();
+  };
   const timer = setInterval(() => {
     tick();
+    entryCame();
     if (started && onScreen() && now() - extra.paper.at >= PAPER_EVERY_MS) void loadExtra("paper");
   }, TICK_MS);
   const flowTimer = setInterval(() => {

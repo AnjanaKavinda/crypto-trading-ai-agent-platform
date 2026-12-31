@@ -134,6 +134,7 @@ export function flowView({ el, pages }) {
       node.append(bar, names);
     }
     if (view.result) { const said = el("p", view.result.text, "ps-flow-said"); if (view.result.value) said.append(el("b", view.result.value, TONES[view.result.tone] ?? null)); node.append(said); }
+    if (view.note) node.append(el("p", view.note, "ps-muted"));
     return node;
   }
   const block = (className, attrs, ...children) => { const node = el("div", null, className, attrs); node.append(...children); return node; };

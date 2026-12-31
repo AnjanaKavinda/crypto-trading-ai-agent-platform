@@ -5,7 +5,7 @@ import { feedView, flowBox, flowCard, flowChart, flowEmpty, flowItems, flowMarks
 import { readCandles } from "../../apps/web/src/signal-pages.mjs";
 import { fits } from "../../apps/web/src/signal-lists.mjs";
 import { NOW } from "./signal-lists-fixture.mjs";
-import { feed, flowBody, flowSignal, keyOf, open, priceMoved, STATES, withPage } from "./order-flow-fixture.mjs";
+import { ended, feed, flowBody, flowSignal, keyOf, open, priceMoved, STATES, withPage } from "./order-flow-fixture.mjs";
 import { futuresBody } from "./signal-pages-fixture.mjs";
 
 const body = flowBody();
@@ -161,4 +161,57 @@ test("the two requests: the answer is checked, and a refused Seen gives the API'
   for (const [status, code] of [[409, "ALREADY_SEEN"], [409, "TOO_LATE_FOR_SEEN"], [404, "UNKNOWN_SIGNAL"], [503, "SEEN_OFF"], [503, "NOT_SAVED"]]) assert.deepEqual(await saveSeen(reply(status, { code, detail: `SYNTHETIC ${code}` }), "a"), { problem: `SYNTHETIC ${code}` });
   assert.ok((await saveSeen(async () => { throw new Error("off"); }, "a")).problem);
   assert.ok(flowItems({ signals: [flowSignal("x", { close: open("1") }), { id: 4 }] }).length === 1);
+});
+
+test("the levels: all not known just after a signal, then all twelve; the reason is said once", () => {
+  const names = ["prior_day_high", "prior_day_low", "prior_day_poc", "prior_day_vah", "prior_day_val", "prior_week_high", "prior_week_low", "prior_week_poc", "prior_week_vah", "prior_week_val", "hours48_high", "hours48_low"];
+  const event_risk = { status: "KNOWN", high_impact_ahead: false, hours: 12, event: null, reason: null };
+  const sent = (levels) => page("open", {}, flowBody((b) => { b.signals.find((one) => one.id.endsWith("-open")).page = { levels, event_risk }; })).levels;
+  const early = sent({ values: {}, not_known: Object.fromEntries(names.map((name) => [name, "CANDLES_MISSING"])) });
+  assert.equal(early.missing.length, 1);
+  assert.equal(early.missing[0][0].split(", ").length, 12);
+  assert.equal(early.missing[0][1], "not known: candles are missing");
+  const later = sent({ values: Object.fromEntries(names.map((name, at) => [name, String(45_700 + at)])), not_known: {} });
+  assert.deepEqual([later.missing, later.rows.length - early.rows.length], [[], 12]);
+});
+
+test("an assumed exit cost is a small note at its own trade, live and final", () => {
+  const at = NOW - 3_600_000;
+  const run = (final) => flowBody(() => {}, [flowSignal("a", { minutes: 300, close: (() => { const one = ended("1.20", "target", at, final); (one.final ?? one.about).exit_cost_assumed = true; return one; })(), wide: ended("0.40", "time", at, final) })]);
+  for (const body of [run(null), run("1.20")]) {
+    assert.deepEqual(card("a", {}, body).marks, ["exit cost assumed"]);
+    assert.deepEqual(page("a", {}, body).stops.map((one) => one.note), ["exit cost assumed", null]);
+    assert.match(page("a", {}, body).faster.rows[0].cells[1].text, /, exit cost assumed$/);
+    assert.doesNotMatch(page("a", {}, body).faster.rows[0].cells[2].text, /assumed/);
+  }
+  assert.deepEqual(card("open").marks, []);
+});
+
+test("a time that is not known any more is said so: never 'found by the check' or 'never published'", () => {
+  const body = flowBody((b) => { const one = b.signals.find((row) => row.id.endsWith("-late")); Object.assign(one, { alert: "time not known" }); Object.assign(one.times, { decided: null, published: null }); });
+  assert.equal(card("late", {}, body).late, "You could not have taken this one. It is not known when it was published.");
+  const times = (view) => ["Decided", "Published"].map((name) => view.times.rows.find((one) => one.name === name).value.text);
+  assert.deepEqual(times(page("late", {}, body)), ["not known", "not known"]);
+  assert.deepEqual(times(page("found")), ["found by the check", "never"]);
+});
+
+test("the last check belongs to an earlier run: no final figure, and the check has not run yet", () => {
+  const body = flowBody((b) => { Object.assign(b, { last_check: null, missing_data: null }); for (const one of b.signals) { Object.assign(one, { final: null, outcome: null }); for (const trade of one.trades) trade.final = null; } });
+  assert.deepEqual(lines("final", {}, body).map((one) => one[1]), ["about −4.99", "about +0.14"]);
+  assert.deepEqual(said("final", {}, body), ["After costs.", "Final after the morning check."]);
+  assert.match(page("final", {}, body).line, /ended, about/);
+  assert.deepEqual([item("final", flowItems(body)).result, flowEmpty(body, [], "mine", NOW).title], [null, "Nothing is shown here."]);
+  assert.match(flowBox(body, { now: NOW, items: [] }).lines.map((one) => one.title).join(), /The morning check has not run yet/);
+});
+
+test("stopped: ended from that time on, while open trades still run on and are followed", () => {
+  const box = (change, list) => { const body = flowBody((b) => { Object.assign(b, { status: "ENDED", stopped_at: NOW - 3_600_000, until: NOW + 86_400_000 }); change?.(b); }); return flowBox(body, { now: NOW, items: list }); };
+  const running = box(null, items);
+  assert.deepEqual([running.feed, running.state, running.lines[0].title], [true, "ok", "This list has ended."]);
+  assert.match(running.lines[0].text, /^On 12 Jan, 12:37 \(Colombo\)\. No new signals\. Open trades still end by their rules\./);
+  assert.match(box((b) => { b.feed.state = "LOST"; b.feed.since = NOW - 60_000; }, items).lines[1].title, /^Live feed lost since /);
+  const over = box(null, items.filter((one) => !one.active));
+  assert.deepEqual([over.feed, over.lines.length], [false, 1]);
+  assert.doesNotMatch(over.lines[0].text, /Open trades/);
+  assert.equal(flowBox(flowBody((b) => { b.stopped_at = null; }), { now: NOW, items }).title, "live feed: trades and order book OK");
 });

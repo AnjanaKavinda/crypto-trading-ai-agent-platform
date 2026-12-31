@@ -2,6 +2,7 @@
 // signals panel (#516): VT-EMA, T1, R2, T3, signals not taken, and gold (S4).
 // Pure: no DOM, no network. Nothing is guessed: a value the API does not send reads
 // "not sent yet". What a hidden trade must not show never enters a view:
+// - a trade whose entry time has come counts as open, also while the list still says "waiting";
 // - an open trade without the owner's note comes from openTrades(), which has removed
 //   its last price and result, and its chart is cut at the signal's candle;
 // - a signal not taken that came after such a trade, in the same coin, carries no price.
@@ -72,7 +73,7 @@ const NO_TURN = "no price above zero can turn it at the next close";
 
 // ---------- hidden trades ----------
 export const isGold = (item) => item.list === "practice" && isS4(item.raw);
-export const isHidden = (item) => item.list === "paper" && ["open", "entered"].includes(item.kind) && !item.raw.mark;
+export const isHidden = (item) => item.list === "paper" && (["open", "entered"].includes(item.kind) || item.due === true) && !item.raw.mark;
 const hiddenOthers = (item, items) => items.filter((one) => one.coin === item.coin && one.key !== item.key && isHidden(one));
 // A signal not taken, later than a hidden trade in its coin: its price would show how that trade is doing.
 // The API says so itself in "page"; the screen also looks, so that a missing "page" opens nothing.
@@ -94,14 +95,18 @@ export function amberLine(item, items) {
 // ---------- the same coin in other lists: the direction only ----------
 const codeOf = (item) => (item.list === "vt" ? "VT-EMA" : item.strategy);
 const othersOf = (item, items) => items.filter((one) => one.active && one.coin === item.coin && one.strategy !== item.strategy);
+// How the other lists do ends or turns with the price: while the note is missing, they are not named here.
+const othersWait = (item, items) => isHidden(item) || isLocked(item, items);
 const against = (item, one) => upper(item.raw.side) !== upper(one.raw.side);
 // `complete`: every list could be read.
 export function otherLists(item, items, complete = true) {
+  if (othersWait(item, items)) return `Other lists: ${AFTER_NOTE}`;
   const others = othersOf(item, items);
   if (!others.length) return `Other lists: ${complete ? "—" : "not known now"}`;
-  return `Other lists: ${others.map((one) => `${codeOf(one)} ${upper(one.raw.side)}, ${against(item, one) ? "against this one" : "the same way"}`).join(" · ")}`;
+  return `Other lists: ${others.map((one) => `${codeOf(one)} ${upper(one.raw.side)}, ${against(item, one) ? "against" : "with"} this one`).join("; ")}`;
 }
 function othersBox(item, items, complete) {
+  if (othersWait(item, items)) return { said: [`Other lists: ${AFTER_NOTE}.`], note: "Only the direction is compared. The lists are never added together." };
   const others = othersOf(item, items);
   const said = others.map((one) => `${codeOf(one)}${one.list === "paper" ? " in the Paper record" : ""} is ${upper(one.raw.side)} on ${one.timeframe}: ${against(item, one) ? "against" : "the same way as"} this one.${isHidden(one) ? " It needs your mark." : ""}`);
   if (!others.length) said.push(complete ? `No other list has a signal in ${coinName(item.coin)} now.` : "Not known now: not every list could be read.");
@@ -118,8 +123,9 @@ export function cardExtras(item, items, complete) {
   const cost = locked ? `cost: ${AFTER_NOTE}` : !isDecimal(value) ? `cost: ${figures.gap}` : plain ? `cost ${figure(value)}% for in and out` : `cost ${figure(value)}% of the risk`;
   const others = otherLists(item, items, complete);
   if (item.list === "vt") return { cost, others, label: "Paper record — not proven", line: "No stop and no target. It ends when the trend turns." };
-  if (item.list === "paper") return { cost, others, label: "Lead — nothing passed", line: item.kind === "not-taken" ? "Not taken by the record. No result." : "Followed on paper only. No target price." };
-  return { cost, others, label: null, line: null }; // gold keeps its own label and words
+  if (item.kind === "not-taken") return { cost, others, label: "Not taken by the record", line: null }; // the reason stands beside it
+  if (item.list === "paper") return { cost, others, label: "Lead — nothing passed", line: "Followed on paper only. No target price." };
+  return { cost, others: null, label: null, line: null }; // gold keeps its own label, words and "Group / conflict"
 }
 // The four figures of a card: [name, { text, title }, class].
 export function cardCells(item, items) {
@@ -373,7 +379,7 @@ function tradeBox(item, desk, vt) {
   const sizeRow = row("Size", `${size.text} USDT`);
   const lossRow = row("Loss at the stop, before costs", isDecimal(from.risk_usdt) ? `${risk.text.startsWith("about") ? "about " : ""}${lost(figure(from.risk_usdt))} USDT` : "—", "loss");
   const entryRow = row("Entry", dayClock(ms(raw.entry_at)));
-  if (kind === "waiting") return { title, rows: [entryRow, sizeRow, lossRow, row("Result", "comes after the entry")], lines: [line(`Exact figures come when the entry candle has closed, at ${clock(ms(raw.exact_at))}.`), ...(raw.likely_reason ? [line(`It will probably not be taken: ${lower(reasonText(raw.likely_reason))}.`, "warn")] : [])] };
+  if (kind === "waiting" && !item.due) return { title, rows: [entryRow, sizeRow, lossRow, row("Result", "comes after the entry")], lines: [line(`Exact figures come when the entry candle has closed, at ${clock(ms(raw.exact_at))}.`), ...(raw.likely_reason ? [line(`It will probably not be taken: ${lower(reasonText(raw.likely_reason))}.`, "warn")] : [])] };
   if (isHidden(item)) return { title, rows: [entryRow, sizeRow, lossRow], lines: [line("Result and last price are hidden until you save your note.", "warn")] };
   if (kind === "open") {
     const value = raw.open_result_after_entry_cost_usdt;
@@ -398,10 +404,10 @@ function answerBox(item, desk, now) {
   const card = cardOf(raw, desk, now);
   if (item.kind === "finished" && !raw.mark) return { title: "Your note", kind: "none", lines: [line("The trade ended without your note.", "plain", "No mark.")] };
   if (raw.mark?.counts === false) return { title: "Your note", kind: "saved", lines: [line(`The trade had already ended. ${ANSWERS(raw.mark)}`, "plain", "Note kept, but it counts as “No mark”.")] };
-  if (raw.mark) return { title: "Your note", kind: "saved", lines: [line(ANSWERS(raw.mark), "plain", "Saved."), line(`It cannot be changed.${item.kind === "waiting" ? ` The entry comes at ${clock(ms(raw.entry_at))}.` : ""}`)] };
+  if (raw.mark) return { title: "Your note", kind: "saved", lines: [line(ANSWERS(raw.mark), "plain", "Saved."), line(`It cannot be changed.${item.kind === "waiting" && !item.due ? ` The entry comes at ${clock(ms(raw.entry_at))}.` : ""}`)] };
   if (card.kind === "ask") {
     return { title: "Your note", beside: "· before you see the result", kind: "ask", id: raw.signal_id,
-      lines: [line(`${item.kind === "waiting" ? "You can answer now, before the entry." : "The result, the last price and the newer candles open after it."} Once saved, it cannot be changed. It is the same note as in the Paper record: save it here or there.`)] };
+      lines: [line(`${item.kind === "waiting" && !item.due ? "You can answer now, before the entry." : "The result, the last price and the newer candles open after it."} Once saved, it cannot be changed. It is the same note as in the Paper record: save it here or there.`)] };
   }
   return { title: "Your note", kind: "none", lines: [line(card.text ?? "A note cannot be saved now.", card.kind === "blocked" ? "warn" : "plain", card.kind === "blocked" ? null : card.title)] };
 }
@@ -475,6 +481,7 @@ function sizeByStop(from, costPercent, settings) {
   return share > 0n ? ((account * risk) / SCALE) * SCALE / share : null;
 }
 const money = (value) => figure(fixed(value, 2));
+const moved = (value) => signed(fixed(value, 2), " USDT").text;
 const times = (value, account) => row("Position ÷ account", `${fixed(ratio(value, account), 2)}× (${value > account ? "needs leverage" : "no leverage needed"})`);
 function sizeBox(item, items, settings) {
   const { raw, coin } = item;
@@ -493,12 +500,14 @@ function sizeBox(item, items, settings) {
     const size = sizeByRule(item, settings);
     const last = typed(figures.lastClose);
     const turns = typed(figures.turns);
+    // From the last price to the price at which it turns: a gain when that lies on the good side.
+    const move = size !== null && turns && last ? (upper(raw.side) === "SHORT" ? -1n : 1n) * ((size * ratio(turns - last, last)) / SCALE) : null;
     const against = (percent) => (size === null ? NOT_SENT : `−${money((size * percent) / 100n)} USDT`);
     return { title: "If I take it: size by this rule", inputs: "account",
       rows: size === null ? [row("Position by the rule", NOT_SENT)] : [row("Position by the rule", `${money(size)} USDT${last ? ` · ${fixed(ratio(size, last), 4)} ${base}` : ""}`), row("Part of the account, as held now", `${fixed(ratio(size, account) * 100n, 1)}%`),
         row("Part if it were set now", figures.partNow ? `${figure(figures.partNow)}%` : figures.gap),
         row("If price goes 5% against it", against(5n), "loss"), row("If price goes 10% against it", against(10n), "loss"),
-        row(`If it goes to “turns”, from the last price${last ? ` (${price(coin, figures.lastClose).text}, ${dayClock(figures.closeAt)})` : ""}`, turns && last ? `−${money((size * abs(ratio(turns - last, last))) / SCALE)} USDT` : turnsText(item, figures).text, turns ? "loss" : undefined), times(size, account)],
+        row(`If it goes to “turns”, from the last price${last ? ` (${price(coin, figures.lastClose).text}, ${dayClock(figures.closeAt)})` : ""}`, move !== null ? moved(move) : turnsText(item, figures).text === "none" ? "One daily close cannot turn it now." : turnsText(item, figures).text, move > 0n ? "win" : move < 0n ? "loss" : undefined), times(size, account)],
       lines: [line(`Size = 50% of the account × (10 ÷ ${figures.volatility ? `${figure(figures.volatility)}), where ${figure(figures.volatility)}% is how much price moves in a year now` : `how much price moves in a year, in %; ${figures.gap})`}. It is set on a Monday or when the direction changes, not in between. A stop size cannot be worked out, because the rule has no stop. The exchange’s smallest order can be larger than this size. The platform never places orders.`)] };
   }
   const { from } = planOf(item, items, "");
@@ -562,6 +571,35 @@ export function chartPlan(item, items) {
     marks: [...(isEntered(item) && isDecimal(from.entry_price) ? [{ name: "in", at: inAt(item), value: Number(from.entry_price) }] : []),
       ...(item.kind === "finished" && isDecimal(item.raw.exit_price) ? [{ name: "out", at: outAt(item, false), value: Number(item.raw.exit_price) }] : [])] };
 }
+// The averages as curves through the candles, worked out here, for display only: no text, check or label uses them.
+// `allowed`: only candles this page may use. `first` to `last`: the part that is drawn.
+const LEAD_IN = 250;
+export function curvesOf(item, allowed, first, last) {
+  const key = item.list === "paper" ? item.raw.member_key : "daily";
+  const rows = allowed.slice(0, last);
+  const none = (note) => ({ curves: [], note: `No curve of the average is drawn: ${note}.` });
+  const done = (curves) => ({ curves, note: "Curves are drawn from public candles, for display only." });
+  if (["daily", "t1-4h"].includes(key)) {
+    if (rows.length < LEAD_IN) return none(`it needs at least ${LEAD_IN} candles, and ${rows.length} are there`);
+    const ema = (days) => { let value = null; return rows.map((one) => { const close = Number(one.close); value = value === null ? close : value + (close - value) * 2 / (days + 1); return value; }); };
+    return done([["fast", 20], ["slow", 50]].map(([className, days]) => ({ className, parts: [ema(days).slice(first).map((value, at) => ({ at, value }))] })));
+  }
+  if (key !== "r2-1h") return { curves: [], note: null };
+  // The day's average price, by volume: new at 00:00 UTC. A day whose first candle or a volume is missing has none.
+  const parts = [];
+  let day = null;
+  rows.forEach((one, index) => {
+    const start = Math.floor(one.at / DAY) * DAY;
+    if (day?.start !== start) { day = { start, good: one.at === start, money: 0, volume: 0, points: [] }; parts.push(day.points); }
+    day.good &&= isDecimal(one.volume) && (!day.points.length || rows[index - 1].at + STEP["1h"] === one.at);
+    if (!day.good) return;
+    day.money += (Number(one.high) + Number(one.low) + Number(one.close)) / 3 * Number(one.volume);
+    day.volume += Number(one.volume);
+    if (index >= first && day.volume > 0) day.points.push({ at: index - first, value: day.money / day.volume });
+  });
+  const drawn = parts.filter((points) => points.length);
+  return drawn.length ? done([{ className: "fast", parts: drawn }]) : none("candles or volumes of the day are missing");
+}
 // Everything the drawing needs. `room`: how many candles fit. null: it cannot be drawn.
 export function chartView(item, items, candles, room) {
   const allowed = allowedCandles(item, items, candles);
@@ -579,7 +617,7 @@ export function chartView(item, items, candles, room) {
   const lines = planLines(item, items);
   const entered = isEntered(item) ? holds(inAt(item)) : -1;
   const mark = (name, at, value) => (at >= first && at < last && isDecimal(value) ? [{ name, at: at - first, value: Number(value) }] : []);
-  return { candles: allowed.slice(first, last), own: own - first, hidden, lines,
+  return { candles: allowed.slice(first, last), own: own - first, hidden, lines, ...curvesOf(item, allowed, first, last),
     marks: [...mark("in", entered, from.entry_price), ...(item.kind === "finished" ? mark("out", ended, raw.exit_price) : [])] };
 }
 export function chartNote(item, asOf) {
@@ -588,7 +626,7 @@ export function chartNote(item, asOf) {
   const when = item.list === "paper" ? "at the signal" : "at the last daily close";
   const own = `Outlined: the ${item.list === "paper" ? "signal’s candle" : "candle at which it started"}.`;
   return [isHidden(item) ? `${own} Newer candles are left out on purpose: they would show the result before your note.`
-    : `${own} Futures research data${asOf ? ` as of ${dayClock(ms(asOf))} (Colombo)` : ""}, not live: display only, not evidence.`, ...(averages && (item.active || item.list === "paper") ? [there ? `${averages}: the level ${when}, as sent. No line through the older candles is drawn.` : `${averages}: ${gap}.`] : [])];
+    : `${own} Futures research data${asOf ? ` as of ${dayClock(ms(asOf))} (Colombo)` : ""}, not live: display only, not evidence.`, ...(averages && (item.active || item.list === "paper") ? [there ? `${averages}: the level ${when}, as sent.` : `${averages}: ${gap}.`] : [])];
 }
 
 // ---------- the page ----------
@@ -605,7 +643,7 @@ export function signalPage(item, context) {
   const days = Math.max(0, Math.floor((now - item.at) / DAY));
   const locked = isLocked(item, items);
   const { code, name } = plain ? { code: item.list === "vt" ? "VT-EMA" : raw.setup, name: item.list === "vt" ? "Daily trend" : raw.setup_name } : rule(raw.member_key);
-  const words = { waiting: `waiting for the entry at ${clock(ms(raw.entry_at))}`, entered: "entered", open: "entered", ended: "ended, result not in yet", finished: "closed", "not-taken": "not taken" }[kind];
+  const words = { waiting: item.due ? `the entry time ${clock(ms(raw.entry_at))} has passed, not checked yet` : `waiting for the entry at ${clock(ms(raw.entry_at))}`, entered: "entered", open: "entered", ended: "ended, result not in yet", finished: "closed", "not-taken": "not taken" }[kind];
   const result = kind === "finished" && isDecimal(raw.result_after_costs_1_5x_usdt) ? ` · ${signed(raw.result_after_costs_1_5x_usdt, " USDT").text} after costs · ${lower(endingText(raw.exit_reason))}` : "";
   const waits = (item.list === "vt" || (item.active && item.list === "paper")) && ms((item.list === "vt" ? vt : desk.record).computed_through) < midnight(now) && now < midnight(now) + 2 * HOUR + 600_000;
   const turned = item.list === "vt" && raw.now?.differs_from_figures === true

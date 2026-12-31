@@ -232,6 +232,43 @@ test("'Show on chart' draws the signal on the Single chart with its bar; it goes
   } finally { await page.close(); }
 });
 
+test("the entry time comes while the list still says waiting: the page, its button and the Single chart close by themselves", async () => {
+  const { page, errors } = await openPanel();
+  try {
+    await button(page, K.xrp).click();
+    await page.locator("#paper-chart-bar").waitFor();
+    await open(page, K.xrp);
+    assert.equal(await page.locator(".ps-detail .ps-mc-hidden").count(), 0);
+    await page.clock.runFor(8 * 60_000 + 20_000); // 08:15:20 UTC; the answers stay the same
+    await page.locator(".ps-detail .ps-mc-hidden").waitFor();
+    assert.equal(await page.locator(".ps-show-chart-detail").isDisabled(), true);
+    assert.equal(await button(page, K.xrp).isDisabled(), true);
+    await page.waitForFunction(() => !document.querySelector("#paper-chart-bar, .paper-plan"));
+    assert.match(await page.locator(`.ps-card[data-signal-id="${K.xrp}"]`).textContent(), /Result hidden until you mark it.*Your mark is needed.*Other lists: after your note/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("the average curves are drawn with their note; gold's card keeps 'Group / conflict' and has no 'Other lists'", async () => {
+  const { page, errors } = await openPanel();
+  try {
+    assert.deepEqual(await page.locator(`.ps-card[data-signal-id="${P(7)}"]`).evaluate((node) => [/Group \/ conflict: /.test(node.textContent), /Other lists/.test(node.textContent)]), [true, false]);
+    assert.match(await page.locator(`.ps-card[data-signal-id="${K.busy}"]`).textContent(), /Not taken by the recordNot taken, signal 11 Jan, 13:30\. This rule already had a trade in this coin/);
+    for (const [key, count] of [["vt:BTCUSDT", 2], [K.sol, 2], [K.ada, 0], [P(7), 2]]) {
+      await open(page, key);
+      assert.equal(await page.locator(".ps-detail polyline.ps-mc-curve").count(), count, key);
+      assert.equal(/Curves are drawn from public candles, for display only\./.test(await page.locator(".ps-detail [data-part=chart]").textContent()), count > 0, key);
+      await shot(page, `curves-${key.replaceAll(":", "-")}`);
+      await back(page);
+    }
+    await open(page, K.btc);
+    const inside = await page.locator(".ps-detail svg.ps-page-chart").evaluate((node) => { const box = node.querySelector(".ps-mc-hidden").getBBox(); return [...node.querySelectorAll(".ps-mc-curve")].map((one) => { const own = one.getBBox(); return own.x + own.width <= box.x; }); });
+    assert.ok(inside.length > 0 && inside.every(Boolean));
+    await shot(page, "curves-r2-hidden");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("a practice signal at 390 px and 1440 px: its page as before, tables in their own box, readable chart, short prices with the full value in the tooltip", async () => {
   await Promise.all([390, 1440].map(async (width) => {
     const { page, errors } = await openPanel({ width });
