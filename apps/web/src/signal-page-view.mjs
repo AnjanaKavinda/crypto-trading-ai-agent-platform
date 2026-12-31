@@ -38,6 +38,21 @@ export function drawPaperPlan(root, plan, { svgNode, clipUrl, priceY, xOfTime, o
   root.append(group);
 }
 
+// Lit, dark, "?" or dashed squares; `spoken` is what a screen reader says for all of them.
+export function pointSquares(el, squares, spoken) {
+  const box = el("span", null, "ps-points", { role: "img", "aria-label": spoken });
+  for (const one of squares) box.append(el("span", one === "unknown" ? "?" : null, `ps-point is-${one}`));
+  return box;
+}
+// At the right of the coin's line on a card; null: nothing there.
+export function cardStrength(el, view) {
+  if (!view || view.state === "not-sent") return null;
+  if (view.state !== "scored") return el("span", view.beside, view.state === "after-note" ? "ps-card-points ps-points-wait" : "ps-card-points ps-stars-none");
+  const box = el("span", null, "ps-card-points", { title: view.tip });
+  box.append(pointSquares(el, view.squares, view.spoken), el("span", view.text, "ps-muted", { "aria-hidden": "true" }));
+  return box;
+}
+
 // `narrow`: true while the panel is a phone's width.
 export function pageView({ el, svg, narrow: isNarrow = () => false }) {
   const value = (tag, { text, title }, className) => el(tag, text, className, title && title !== text ? { title } : {});
@@ -50,6 +65,20 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
     node.append(head, ...more);
     return node;
   };
+  function strengthBox(view) {
+    const node = el("section", null, "ps-box ps-page-box", { "data-part": "strength", "aria-label": view.title });
+    const head = el("div", null, "ps-head");
+    head.append(el("h4", view.title));
+    if (view.squares) head.append(pointSquares(el, view.squares, view.spoken), el("b", view.text, null, { "aria-hidden": "true" }));
+    head.append(el("span", null, "ps-grow"), el("span", view.beside, view.state === "after-note" ? "ps-points-wait" : "ps-muted"));
+    node.append(head, el("p", view.note, "ps-muted"));
+    for (const { key, name, squares, spoken, text } of view.rows) {
+      const line = el("div", null, "ps-point-line", { "data-point": key });
+      line.append(el("span", name), squares.length ? pointSquares(el, squares, spoken) : el("span"), el("span", text, "ps-muted"));
+      node.append(line);
+    }
+    return node;
+  }
   const rows = (list) => {
     const dl = el("dl", null, "ps-sizing-rows");
     for (const { name, value: said, tone } of list) dl.append(el("dt", name), value("dd", said, TONES[tone]));
@@ -140,7 +169,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       }
       form.push(fields);
     }
-    return [box(trade, "trade", rows(trade.rows), ...trade.lines.map(words)), note, box(checks, "checks", el("p", checks.note, "ps-muted"), ...list),
+    return [...(view.strength ? [strengthBox(view.strength)] : []), box(trade, "trade", rows(trade.rows), ...trade.lines.map(words)), note, box(checks, "checks", el("p", checks.note, "ps-muted"), ...list),
       box(size, "size", ...(size.first ? [el("p", size.first)] : []), ...form, ...(size.rows.length ? [rows(size.rows)] : []), ...size.lines.map(words)), box(times, "times", rows(times.rows)),
       box({ title: "The same coin in other lists" }, "others", ...others.said.map((one) => el("p", one)), el("p", others.note, "ps-muted"))];
   }

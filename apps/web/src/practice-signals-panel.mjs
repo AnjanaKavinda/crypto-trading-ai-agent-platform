@@ -11,8 +11,8 @@ import {
   LISTS, OLDER_PRACTICE, SHOWS, STRATEGY_CHOICES, VT_LABEL, allItems, chosenLists, coinsOf, countLine, failedNotice, fits, noTradeYet, notTakenLine,
   paperCard, paperNotices, practiceEnd, practiceItem, shownItems, vtCard, vtNotices, withNotes,
 } from "./signal-lists.mjs";
-import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, practicePrice, readCandles, signalPage } from "./signal-pages.mjs";
-import { NARROW, pageView } from "./signal-page-view.mjs";
+import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, practicePrice, readCandles, signalPage, strengthOf } from "./signal-pages.mjs";
+import { NARROW, cardStrength, pageView } from "./signal-page-view.mjs";
 import { LABEL } from "./paper-record-state.mjs";
 import { paperNotes, readRecord } from "./paper-record.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
@@ -464,7 +464,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return el("span", `Group / conflict: ${text}`, `ps-card-group${text === "—" ? " ps-muted" : ""}`, { "data-group": text });
   }
 
-  // A paper signal, and gold (S4): its list, its rule and what may be shown of it. No stars, no decision.
+  // A paper signal, and gold (S4): its list, its rule and what may be shown of it. Points, but no stars and no decision.
   function listCard(item, items, whole) {
     const gold = isGold(item);
     const chosen = item.key === (gold ? state.selected : pick);
@@ -475,6 +475,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const head = el("span", null, "ps-card-head");
     head.append(el("b", `${item.coin} PERP`), el("span", item.timeframe, "ps-muted"), el("span", side.toUpperCase(), `ps-side ps-side-${side}`));
     if (gold) head.append(el("span", null, "ps-grow"), el("span", "not scored", "ps-stars-none", { title: item.raw.stars_note ?? "No stars" }));
+    else { const points = cardStrength(el, strengthOf(item, items)); if (points) head.append(el("span", null, "ps-grow"), points); }
     const names = STRATEGY_CHOICES.flatMap(([, ...choices]) => choices);
     box.append(head, setupLine(item.list, names.find(([value]) => value === item.strategy)?.[1] ?? item.strategy));
     const grid = el("span", null, "ps-card-grid");

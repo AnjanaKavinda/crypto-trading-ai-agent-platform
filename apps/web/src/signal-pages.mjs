@@ -7,7 +7,7 @@
 //   its last price and result, and its chart is cut at the signal's candle;
 // - a signal not taken that came after such a trade, in the same coin, carries no price.
 import { candleVolumeProfile } from "./chart-series.mjs";
-import { isS4 } from "./practice-signals.mjs";
+import { PART_NAMES, isS4 } from "./practice-signals.mjs";
 import {
   ANSWERS, OUTSIDE, between, cardOf, clock, coinName, day, dayClock, endingText, figure, isDecimal, ms, reasonText, rule, signed,
 } from "./paper-record-state.mjs";
@@ -117,6 +117,33 @@ function othersBox(item, items, complete) {
   if (!others.length) said.push(complete ? `No other list has a signal in ${coinName(item.coin)} now.` : "Not known now: not every list could be read.");
   if (!item.active && item.kind !== "not-taken") said.push("This trade has ended.");
   return { said, note: "Only the direction is compared. The lists are never added together." };
+}
+
+// ---------- signal strength: three quality checks, as sent (form B) ----------
+// Nothing is added up here: "2 of 3" is what the API says. It is part of no rule and of no practice star or count.
+// null: this list has none (order flow). A hidden trade shows its points: they were fixed before its entry.
+const PARTS = ["costs", "level", "trend", "event_risk", "order_flow"];
+const whole = (value) => Number.isInteger(value) && value >= 0;
+// The squares of one part: lit for its points; dark, "?" or dashed by its state.
+function squaresOf(part) {
+  if (!isObject(part) || !whole(part.max)) return [];
+  const other = { YES: "off", NO: "off", DOES_NOT_COUNT: "na" }[part.state] ?? "unknown";
+  return Array.from({ length: part.max }, (_, at) => (part.state === "YES" && at < part.points ? "on" : other));
+}
+const SPOKEN = { DOES_NOT_COUNT: "does not count", YES: null, NO: null };
+export function strengthOf(item, items) {
+  if (!["vt", "paper"].includes(item.list) && !isGold(item)) return null;
+  const title = "Signal strength";
+  if (isLocked(item, items)) return { title, state: "after-note", beside: AFTER_NOTE, note: "The points open after your note on the older trade in this coin.", rows: [] };
+  const sent = pageOf(item)?.strength;
+  if (sent?.status === "NOT_SCORED") return { title, state: "not-scored", beside: "not scored", note: "This rule has no stop and no price level. The points cannot be counted, so none are shown.", rows: [] };
+  if (sent?.status !== "SCORED" || !whole(sent.points) || !whole(sent.out_of) || sent.points > sent.out_of || !isObject(sent.parts)) return { title, state: "not-sent", beside: NOT_SENT, note: "The program does not send the points yet.", rows: [] };
+  const unknown = Math.min(sent.out_of - sent.points, PARTS.flatMap((name) => squaresOf(sent.parts[name])).filter((one) => one === "unknown").length);
+  const text = `${sent.points} of ${sent.out_of}`;
+  return { title, state: "scored", beside: "no stars", text, spoken: `${text} points`, tip: `${text} points: quality checks, not a win chance`,
+    squares: Array.from({ length: sent.out_of }, (_, at) => (at < sent.points ? "on" : at < sent.out_of - unknown ? "off" : "unknown")),
+    note: "Points count quality checks. They are not a win chance. They are not part of this rule and change nothing in the record.",
+    rows: PARTS.map((key) => { const part = sent.parts[key]; const squares = squaresOf(part); return { key, name: PART_NAMES[key], squares, spoken: !squares.length ? null : part.state in SPOKEN ? SPOKEN[part.state] ?? `${part.points} of ${part.max} points` : "not known", text: text0(part?.reason) ?? NOT_SENT }; }) };
 }
 
 // ---------- the added card lines ----------
@@ -655,7 +682,7 @@ export function signalPage(item, context) {
     mark: locked ? tradeToMark(item, items) : null,
     locked: locked ? { title: "The chart opens after your note.", text: `You have an open ${coinName(item.coin)} trade in the Paper record without a note. This signal came later: its price would show how that trade is doing.` } : null,
     happening: happening(item), plan: planBox(item, items), levels: levelsBox(item, items, more), volume: volumeBox(item, items, context.candles),
-    trade: tradeBox(item, desk, vt), answer: answerBox(item, desk, now), checks: checksBox(item, items), size: sizeBox(item, items, settings),
+    strength: strengthOf(item, items), trade: tradeBox(item, desk, vt), answer: answerBox(item, desk, now), checks: checksBox(item, items), size: sizeBox(item, items, settings),
     times: timesBox(item, now, vt, more), others: othersBox(item, items, context.complete), toRecord: item.list === "paper",
   };
 }

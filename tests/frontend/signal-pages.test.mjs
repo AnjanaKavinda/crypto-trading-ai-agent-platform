@@ -2,11 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { allItems, paperCard, withNotes } from "../../apps/web/src/signal-lists.mjs";
-import { cardCells, cardExtras, chartNote, chartPlan, chartView, practicePrice, price, readCandles, signalPage } from "../../apps/web/src/signal-pages.mjs";
+import { cardCells, cardExtras, chartNote, chartPlan, chartView, practicePrice, price, readCandles, signalPage, strengthOf } from "../../apps/web/src/signal-pages.mjs";
 import { spread } from "../../apps/web/src/signal-page-view.mjs";
 import { BTC, K, NOW, P, paperBody, practiceBody, vtBody } from "./signal-lists-fixture.mjs";
 import { note } from "./paper-record-fixture.mjs";
-import { AFTER, futuresBody, information, KINDS, LATER, paperPages, practicePages, vtPages } from "./signal-pages-fixture.mjs";
+import { AFTER, futuresBody, information, KINDS, LATER, NOT_SCORED, paperPages, practicePages, strength, vtPages } from "./signal-pages-fixture.mjs";
 
 const LOCKED = `paper:${LATER.signal_id}`;
 const settings = { account: "1000", risk: "1" };
@@ -203,4 +203,25 @@ test("the average curves: from 250 candles on, only the visible part, never past
   assert.deepEqual([vt.chart.curves.length, vt.chart.lines.some((one) => /EMA/.test(one.name))], [2, false]);
   assert.match(chartNote(vt.item, null).join(" "), /EMA20 and EMA50: not sent yet/);
   assert.match(said(vt.view), /EMA20 and EMA50 not sent yet/);
+});
+
+test("signal strength: only what is sent, each state its square; anything else is 'not sent yet', never 0", () => {
+  const item = (page, more = {}) => ({ key: "paper:x", list: "paper", kind: "open", coin: "SOLUSDT", at: 1, raw: { mark: {}, page }, ...more });
+  const of = (sent, more) => { const one = item({ status: "SHOWN", strength: sent }, more); return strengthOf(one, [one]); };
+  assert.deepEqual(of(strength(0, { costs: ["NOT_KNOWN", 0, 1, "a"], event_risk: ["NO", 0, 1, "b"] })).squares, ["off", "off", "unknown"]);
+  assert.deepEqual(of(strength(3)).squares, ["on", "on", "on"], "the number sent is shown, not one added up here");
+  const lines = of(strength(1, { costs: ["YES", 1, 1, "a"], event_risk: ["NOT_KNOWN", 0, 1, "b"] })).rows;
+  assert.deepEqual(lines.map((row) => [row.key, row.squares.join(), row.spoken]), [["costs", "on", "1 of 1 points"], ["level", "na,na", "does not count"], ["trend", "off", "0 of 1 points"], ["event_risk", "unknown", "not known"], ["order_flow", "na,na", "does not count"]]);
+  for (const sent of [undefined, null, {}, { status: "NEW" }, { ...strength(2), points: null }, { ...strength(2), out_of: null }, { ...strength(2), parts: null }]) {
+    const view = of(sent);
+    assert.deepEqual([view.state, view.beside, view.rows.length, view.squares], ["not-sent", "not sent yet", 0, undefined]);
+    assert.doesNotMatch(said(view), /\d/);
+  }
+  assert.equal(strengthOf(item(null), []).state, "not-sent");
+  assert.equal(of(NOT_SCORED, { list: "vt" }).state, "not-scored");
+  assert.equal(of(strength(2), { list: "flow" }), null, "order flow: nothing");
+  // The screen's own look at a later signal not taken: no points, also when they were sent.
+  const hidden = item(null, { key: "paper:old", raw: {} });
+  const later = item({ status: "SHOWN", strength: strength(2) }, { kind: "not-taken", at: 2 });
+  assert.deepEqual(Object.keys(strengthOf(later, [hidden, later])), ["title", "state", "beside", "note", "rows"]);
 });
