@@ -35,7 +35,7 @@ from trading_platform_api import hand_paper_record_api as own
 from trading_platform_api.hand_signal_check import OFF
 from trading_platform_api.research import hand_paper_record as record
 from trading_platform_api.research import hand_record_desk as desk
-from trading_platform_api.research.event_calendar import calendar_or_none
+from trading_platform_api.research.event_calendar import calendars_in_use
 
 # The last additions, for one state of the files and one day covered.
 _CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -60,7 +60,7 @@ def _additions(body: dict[str, Any]) -> dict[str, Any]:
     if found is None:
         frozen = record.read_freeze((folder / record.FREEZE_FILE).read_bytes())
         found = desk.additions(
-            record.load_inputs(folder), frozen, body, calendar_or_none()
+            record.load_inputs(folder), frozen, body, calendars_in_use()
         )
         _CACHE.clear()
         _CACHE[key] = found

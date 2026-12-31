@@ -35,6 +35,12 @@ from typing import Any
 
 CALENDAR_PATH = Path(__file__).with_name("data") / "event-calendar-v1.jsonl"
 CALENDAR_VERSION = "event-calendar-v1"
+# Every calendar that was ever in use, oldest first, with the UTC day it counts from.
+# A look back at a past moment uses the one that counted then, so a new file never
+# changes what an old signal showed. A new file: keep the old one beside it under a
+# name with its day, point its line here to it, and add the new file with a day on
+# which the program will already run with it.
+IN_USE: tuple[tuple[str, Path], ...] = (("2026-12-16", CALENDAR_PATH),)
 
 EVENT_TYPES = frozenset({"cpi", "nfp", "ppi", "fomc_decision", "fomc_press"})
 IMPACTS = frozenset({"high", "medium"})
@@ -290,6 +296,26 @@ def parse_calendar(content: bytes) -> EventCalendar:
 
 def load_calendar(path: Path = CALENDAR_PATH) -> EventCalendar:
     return parse_calendar(path.read_bytes())
+
+
+Calendars = tuple[tuple[datetime, EventCalendar], ...]
+
+
+def calendars_in_use() -> Calendars:
+    """``IN_USE``, read. Empty if one of them cannot be read: then a look back says "not
+    known", and never takes another file's answer."""
+    try:
+        return tuple(
+            (datetime.fromisoformat(day).replace(tzinfo=UTC), load_calendar(path))
+            for day, path in IN_USE
+        )
+    except (OSError, EventCalendarError):
+        return ()
+
+
+def calendar_at(calendars: Calendars, moment: datetime) -> EventCalendar | None:
+    """The calendar that counted at ``moment``. None: there was none yet."""
+    return next((one for since, one in reversed(calendars) if since <= moment), None)
 
 
 def calendar_or_none() -> EventCalendar | None:

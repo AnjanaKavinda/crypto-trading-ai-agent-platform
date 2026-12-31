@@ -64,14 +64,16 @@ def cut_rows(rows, at: int) -> dict[str, rec.CoinRows]:
     return {coin: desk.closed_by(one, at) for coin, one in rows.items()}
 
 
-def checked(rows, at: int, now: datetime | None = None) -> dict[str, Any]:
+def checked(
+    rows, at: int, now: datetime | None = None, calendars: Any = ()
+) -> dict[str, Any]:
     """The check at ``at``: the record's files of that morning, then newer candles."""
     stored = cut_rows(rows, at - at % DAY_MS + 2 * HOUR_MS)
     newer = {
         coin: desk.Newer(one.quarters[-1500:], one.hours[-1500:], one.funding)
         for coin, one in cut_rows(rows, at).items()
     }
-    return desk.check(stored, newer, FROZEN, now or moment(at))
+    return desk.check(stored, newer, FROZEN, now or moment(at), calendars)
 
 
 def closes_with_a_signal(later: rec.HandRun) -> list[int]:

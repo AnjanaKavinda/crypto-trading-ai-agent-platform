@@ -131,6 +131,7 @@ def with_pages(items: list[dict[str, Any]], now: datetime) -> list[dict[str, Any
     more = {
         "costs": fields.costs_a_side(gold.FEE + gold.SLIPPAGE),
         "event_risk": fields.event_risk(calendar_or_none(), now),
+        "strength": fields.NOT_SCORED,
     }
 
     def of(one: dict[str, Any]) -> dict[str, str | None]:
