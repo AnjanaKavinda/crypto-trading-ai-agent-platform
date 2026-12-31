@@ -922,6 +922,45 @@ default.** They need the candle-close scheduler above to be enabled.
   - Each event is sent once, also across restarts. After a crash while sending, that
     message comes once more, marked "(possible repeat)".
 
+- **The paper lists** (`owner-answer` in issuecomment-8246155254 on #516), all 24 hours,
+  only those that `TELEGRAM_SIGNAL_LISTS` names. Empty: none, and every message above
+  stays as it is. They only read the records and never delay a check, a record or the API.
+  - **`paper`** (T1, R2 and T3 of `hand-paper-record-v1`): **NEW** some minutes after the
+    close, with "about" figures, costs, signal points, event risk and the other open
+    signals in the coin. The record has not decided yet. Half an hour after the close a
+    second message says **ENTERED** with the exact figures, or **NOT TAKEN** and why.
+    **ENDED** gives the result after 1.5 times the costs. If the daily record differs
+    from it later, one **CORRECTION** follows. NEW and ENTERED never carry a result or a
+    sum, only the number of finished trades. Between 22:00 and 08:30 Colombo a second
+    check of the same kind looks; the record takes no trade then, and the message says so.
+  - **`vt-ema`** and **`gold`**: a first look some minutes after 05:30 Colombo, by the
+    records' own rules. The daily check decides. VT-EMA's ENTERED and ENDED come from its
+    record, about a day later. A gold signal whose first look was sent is not sent again
+    as an earned signal.
+  - **Figures after your note.** While an open paper trade waits for your note, a later
+    signal, an end or a VT-EMA message in the same coin shows no price, no figure made
+    from one and no signal points. The same when the notes cannot be read.
+  - **Late stays late.** NEW is sent only before the planned entry. A signal found later,
+    or whose first message failed or came after the entry, says LATE in its next message.
+    Three or more late signals that were not taken come together.
+  - **Times.** The line of a message in `notification_dispatches` holds when the signal was
+    found (`detail`) and saved; the line `SENT` when Telegram accepted it. Accepted does
+    not mean seen.
+  - **Switch-on.** The API writes when a list is switched on or off into the same table
+    (`mark:<list>:on:<time>`). Only signals after the last switch-on are sent. The first
+    mark of `paper` divides your notes: `marks.phone_messages` in the Paper record's
+    answer has the finished trades by note `before` and `after` it (`status`: `NEVER_ON`,
+    `ON_SINCE`, `NOT_KNOWN`).
+  - `TELEGRAM_NOT_TAKEN`: signals the record did not take: `each` (one message each),
+    `evening` (only in the evening message) or `off`. After a NEW message the answer
+    always comes.
+  - `TELEGRAM_QUIET_HOURS_UTC`, for example `17:30-00:30`: every message in these hours
+    arrives without a sound. None is dropped.
+  - `TELEGRAM_EVENING_SUMMARY_UTC`, for example `17:00` (22:30 Colombo): a second sign that
+    the PC and the API run, with the number of messages sent and failed.
+  - A setting that cannot be read turns only its own part off. `notifications.paper_lists`
+    in the status of step 7 says which, and what does not work now.
+
 **Safety.** The bot never reads messages and has no commands: nothing on the
 phone can place, approve or change anything. There are no exchange keys, and
 live trading stays disabled. The token is never logged, printed, stored or
@@ -954,6 +993,10 @@ re-sent.
    TELEGRAM_CHAT_ID=<your chat id>
    TELEGRAM_DAILY_SUMMARY_UTC=03:00
    TELEGRAM_PRACTICE_MIN_STARS=
+   TELEGRAM_SIGNAL_LISTS=
+   TELEGRAM_NOT_TAKEN=each
+   TELEGRAM_QUIET_HOURS_UTC=
+   TELEGRAM_EVENING_SUMMARY_UTC=
    ```
 
 5. Restart the stack: `docker compose up -d`.
@@ -1763,7 +1806,7 @@ validate must run again.
   - **Files:** `marks.jsonl` (one line a note) and `checks.jsonl` (what each check showed) in `research-data/hand-paper-marks`, only ever added to. Not in the database; the nightly record files backup takes the folder along (`--hand-paper-marks`).
   - **Before it saves**, the API checks again if a newer 15m candle has closed. Refused, with nothing stored: `ALREADY_MARKED`, `TRADE_ENDED`, `SIGNAL_NOT_TAKEN`, `RECORD_ENDED`, `UNKNOWN_SIGNAL`, and `NOT_CHECKED` when the prices are too old to know.
   - **`mark`** on each trade and signal, with `counts`. A note counts only if it was saved before the trade ended. A stop's time is the start of its 15m candle, so a note saved inside that candle is kept but reads `ended_before_saved`, and the trade counts under "No mark".
-  - **`marks.summary`:** the finished trades by note (seen and would take, seen and would not take, missed, no mark, all). **`marks.without_trade`:** notes on signals that are no trade in the record, with the reason.
+  - **`marks.summary`:** the finished trades by note (seen and would take, seen and would not take, missed, no mark, all). **`marks.phone_messages`:** the same apart for signals before and after the phone messages were first switched on. **`marks.without_trade`:** notes on signals that are no trade in the record, with the reason.
 - **Not done here:** the 24-month judgement, the record's ledger row (at the start) and the app panel (Lane U, after a design the owner has seen).
 
 ### Live order-flow paper signals (`order-flow-paper-v1`): live program and desk

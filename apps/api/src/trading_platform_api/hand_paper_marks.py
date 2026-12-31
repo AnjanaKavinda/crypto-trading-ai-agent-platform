@@ -271,8 +271,32 @@ def pages(
     }
 
 
+def by_phone(
+    finished: Sequence[Mapping[str, Any]] | None, phone: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The same sums apart for the signals before and after the phone messages were
+    first switched on: from then on he can see a signal sooner, so the notes do not mean
+    the same. ``phone``: ``status`` ON_SINCE, NEVER_ON or NOT_KNOWN, and ``since``."""
+    since = phone["since"]
+    if finished is None or since is None:
+        return dict(phone) | {"before": None, "after": None}
+    parts: dict[bool, list[Mapping[str, Any]]] = {False: [], True: []}
+    for one in finished:
+        parts[_time_of(one["signal_id"]) >= rec._parse(since)].append(one)
+    return dict(phone) | {
+        "before": summary(parts[False]),
+        "after": summary(parts[True]),
+    }
+
+
+NEVER_ON = {"status": "NEVER_ON", "since": None}
+
+
 def beside(
-    answer: Mapping[str, Any], last: Mapping[str, Any] | None, place: Path | None
+    answer: Mapping[str, Any],
+    last: Mapping[str, Any] | None,
+    place: Path | None,
+    phone: Mapping[str, Any] = NEVER_ON,
 ) -> dict[str, Any]:
     """The screen's answer with the notes: ``mark`` and ``can_mark`` on each trade and
     signal, and ``marks``. Notes that cannot be read are never shown as "no mark".
@@ -322,6 +346,9 @@ def beside(
             "summary": summary(finished)
             if status == "ON" and held is not None
             else None,
+            "phone_messages": by_phone(
+                finished if status == "ON" and held is not None else None, phone
+            ),
             "without_trade": [
                 {"signal_id": name}
                 | (shown(mark, None, _why_none(mark, held is not None, through)) or {})
