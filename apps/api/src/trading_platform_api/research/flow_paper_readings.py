@@ -82,7 +82,8 @@ READINGS = (
     "29. Note 1, C4: the comparison is made on the first of each month over"
     " everything known before it and once at the end of the record, not again in"
     " between, also not after a repair. The final table stands apart: it is made"
-    " when every trade has ended or is unresolved for good and no repair is open.",
+    " when every trade has ended or is unresolved for good, no repair is open and all"
+    " funding payments have been checked. No day is checked without its payments.",
     "30. One of OF3's four combinations shows figures only if the whole comparison may"
     " and the combination itself has 40 trades. OF2's tests each follow the rule of 100"
     " and 40 alone.",
@@ -107,9 +108,11 @@ READINGS = (
     " correctly without it at least 24 hours after the day's end. The 24 hours are"
     " the builder's number.",
     "37. If the payments of a day show other hours than the known interval"
-    " explains, or the interval was asked for more than a day after the day's end,"
-    " the day is listed as 'payment interval not certain'. A payment may stand up to"
-    " 60 seconds after its hour; the 60 seconds are the builder's number.",
+    " explains, the day is listed as 'payment interval not certain'. The same if the"
+    " interval was asked for more than a day after the day's end; then only 00:00,"
+    " 08:00 and 16:00 UTC are demanded. The comparison counts such days. A payment may"
+    " stand up to 60 seconds after its hour. The one day and the 60 seconds are the"
+    " builder's numbers.",
     "38. The public trades of a repair are Binance's daily file of grouped trades,"
     " whole UTC days, with its checksum. For a stretch over midnight both files must"
     " be sound before the one test. 'Not offered' needs the clear answer that there"

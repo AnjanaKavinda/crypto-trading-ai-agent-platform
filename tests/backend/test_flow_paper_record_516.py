@@ -574,6 +574,7 @@ def test_the_final_table_waits_for_the_last_repair(copy: World) -> None:
     said_last = done(Exchange({FILE: good}))[-1]
     assert "final table" in said_last
     table_now = now_of(copy)["monthly_table"]
+    assert table_now["days_with_payment_interval_not_certain"] == 0
     assert table_now["final"] and table_now["until"] == START + 2 * DAY
     row = next(
         r for r in table_now["rows"]
@@ -832,6 +833,11 @@ def test_a_stop_ends_signals_and_entries_and_then_the_record(
     made = made_up_world()
     run = tmp_path / "run"
     shutil.copytree(made.run / "exchange", run / "exchange")
+    for day in (START - DAY, START):  # both were asked too late; one is of the record
+        path = run / "exchange" / f"{days.name_of(day)}.json"
+        body = json.loads(path.read_text())
+        body["funding_interval_asked_at"] = day + 2 * DAY + 1
+        path.write_text(json.dumps(body))
     end = START + 4 * HOUR + 4 * MINUTE  # one minute after OF1's D
     settings = days.Settings(START, end)
     source = days.Source(made.root)
@@ -852,6 +858,7 @@ def test_a_stop_ends_signals_and_entries_and_then_the_record(
     assert days.is_done(days.carried_from(last))
     shown = json.loads((last / "month.json").read_text())
     assert shown["until"] == START + DAY and shown["part_month"]
+    assert shown["days_with_payment_interval_not_certain"] == 1
     with pytest.raises(ReadOnlyError, match="RECORD_OVER"):
         days.check_day(run, source, settings, COMMIT, "s" * 64)
 

@@ -75,6 +75,7 @@ HOUR = 60 * MINUTE
 FORMAT = "order-flow-paper-check-day-v1"
 CHECK, EXCHANGE, LIVE = "check", "exchange", "live"
 FINAL = "final-table"  # in CHECK
+UNCERTAIN_DAYS = "days_with_payment_interval_not_certain"
 KEEP_RAW = "keep-raw.json"  # in CHECK: raw days that nobody may delete yet
 LOOKS = "repair-looks.jsonl"  # in CHECK: each look for a repair that gave no answer
 LEAD_IN = "lead-in-{}.json"  # the first day of the record
@@ -1063,6 +1064,8 @@ def check_day(
                 everything, until, settings.start, settings.with_of3,
                 whole_month(until, settings.start),
             )  # fmt: skip
+            today = {name} if public.interval_not_certain else set()
+            shown[UNCERTAIN_DAYS] = _uncertain_days(run, settings.start, until, today)
             files[MONTH] = (json.dumps(shown, indent=1) + "\n").encode()
     folder = run / CHECK / name
     write_folder(
@@ -1140,6 +1143,21 @@ def raw_days(since: int, until: int) -> range:
     return range(since - since % DAY - DAY, until + 1, DAY)
 
 
+def _uncertain(run: Path) -> list[dict[str, str]]:
+    word = "payment_interval_not_certain"
+    return [
+        {"day": folder.name, "coin": coin}
+        for folder in day_folders(run)
+        for coin in read_manifest(folder, ())[0]["health"][word]
+    ]
+
+
+def _uncertain_days(run: Path, start: int, until: int, today: set[str]) -> int:
+    """How many days of a table had payment times that nobody could make certain."""
+    found = today | {one["day"] for one in _uncertain(run)}
+    return sum(start <= start_of(name) < until for name in found)
+
+
 def write_final(run: Path, settings: Settings, code_commit: str, record: str) -> bool:
     """The final table: every trade has its end or is unresolved for good, and every
     day's payments were there, because no day is checked without them."""
@@ -1156,6 +1174,7 @@ def write_final(run: Path, settings: Settings, code_commit: str, record: str) ->
         facts, until, settings.start, settings.with_of3,
         whole_month(until, settings.start),
     )  # fmt: skip
+    shown[UNCERTAIN_DAYS] = _uncertain_days(run, settings.start, until, set())
     accounts = ledgers.accounts(facts, settings.with_of3)
     files = {
         MONTH: (json.dumps(shown | {"final": True}, indent=1) + "\n").encode(),
@@ -1252,17 +1271,12 @@ def write_now(run: Path, source: Source, settings: Settings) -> dict[str, Any]:
                         "raw_files_lost": len(manifest["raw_files_lost"]),
                     }
                 )
-    uncertain = [
-        {"day": f.name, "coin": coin}
-        for f in folders
-        for coin in read_manifest(f, ())[0]["health"]["payment_interval_not_certain"]
-    ]
     open_holes = unsettled(facts)
     body: dict[str, Any] = {
         "run": run_name(settings),
         "last_check": folders[-1].name if folders else None,
         "missing_data": missing,
-        "payment_interval_not_certain": uncertain,
+        "payment_interval_not_certain": _uncertain(run),
         "repairs_waiting": _waiting(run, open_holes),
         "signals": [],
         "live_only": [],
