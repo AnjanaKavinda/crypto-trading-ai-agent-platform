@@ -10,7 +10,7 @@ import { cardCells } from "../../apps/web/src/signal-pages.mjs";
 import { ABOUT, BUSY, K, left, NIGHT, noTradeBody, NOW, P, paperBody, PRACTICE, practiceBody, signal, TABLE, vtBody } from "./signal-lists-fixture.mjs";
 
 const filter = (more = {}) => ({ show: "ALL", list: "", coin: "", timeframe: "", minStars: 0, ...more });
-const all = () => allItems({ practice: practiceBody(), paper: paperBody(), vt: vtBody() });
+const all = () => allItems({ practice: practiceBody(), paper: paperBody(), vt: vtBody(), now: NOW });
 const keys = (more) => shownItems(all(), filter(more)).map((item) => item.key);
 const cells = (item) => cardCells(item, [item]).map(([, value]) => value.text);
 const text = (card) => card.status.map((one) => one.text).join(" ");
@@ -32,10 +32,10 @@ test("win, loss and zero come from the exact text; no result is never a zero", (
   const end = practiceEnd(practiceItem(PRACTICE[4]));
   assert.deepEqual([end.result, end.tone, end.more], ["0.00R after costs", null, " · no win, no loss"]);
   const unknown = paperBody((b) => { b.finished_trades.trades[0].result_after_costs_1_5x_usdt = null; });
-  const item = paperItems(unknown).find((one) => one.key === K.bnb);
+  const item = paperItems(unknown, NOW).find((one) => one.key === K.bnb);
   assert.equal(item.result, null);
   assert.match(text(paperCard(item, unknown)), /^Result not known/);
-  assert.equal(cells(paperItems(paperBody((b) => { b.today.signals[0].about = null; })).find((one) => one.key === K.xrp))[0], "—");
+  assert.equal(cells(paperItems(paperBody((b) => { b.today.signals[0].about = null; }), NOW).find((one) => one.key === K.xrp))[0], "—");
 });
 
 test("strategy, coin, timeframe and stars: stars never remove a paper signal, S4 stays", () => {
@@ -52,25 +52,25 @@ test("strategy, coin, timeframe and stars: stars never remove a paper signal, S4
 test("a hidden trade says nothing of its price or result, up or down; with a note it shows the result so far", () => {
   const views = [["45390.5", "-0.87"], ["47111.5", "4.32"]].map(([price, result]) => {
     const body = paperBody((b) => Object.assign(b.open_trades[2], { last_price: price, open_result_after_entry_cost_usdt: result }));
-    const item = paperItems(body).find((one) => one.key === K.btc);
-    return JSON.stringify([paperItems(body), paperCard(item, body), cells(item)]);
+    const item = paperItems(body, NOW).find((one) => one.key === K.btc);
+    return JSON.stringify([paperItems(body, NOW), paperCard(item, body), cells(item)]);
   });
   assert.equal(views[0], views[1]);
   assert.doesNotMatch(views[0], /45390|47111|-0\.87|4\.32/);
   const body = paperBody();
-  const card = (key) => paperCard(paperItems(body).find((one) => one.key === key), body);
+  const card = (key) => paperCard(paperItems(body, NOW).find((one) => one.key === key), body);
   assert.deepEqual([text(card(K.btc)), card(K.btc).needed], ["Result hidden until you mark it", true]);
   assert.deepEqual([text(card(K.entered)), card(K.entered).needed], ["Result hidden until you mark it", true]);
-  assert.deepEqual([text(card(K.xrp)), cells(paperItems(body).find((one) => one.key === K.xrp))[0]], ["Waiting for the entry, 13:45", `≈${ABOUT.entry_price}0`]);
+  assert.deepEqual([text(card(K.xrp)), cells(paperItems(body, NOW).find((one) => one.key === K.xrp))[0]], ["Waiting for the entry, 13:45", `≈${ABOUT.entry_price}0`]);
   assert.deepEqual([text(card(K.ada)), card(K.ada).needed], ["+0.97 USDT so far, up to 05:30", false]);
   assert.equal(text(card(K.ended)), "Stop was hit, between 12:45 and 13:00 · result comes after the update at 07:40");
 });
 
 test("not taken: once per signal_id, no result; null and missing are 'not known', never 'none'", () => {
   const both = paperBody((b) => { b.today.signals.push(signal("NOT_TAKEN", BUSY)); });
-  assert.equal(paperItems(both).filter((item) => item.key === K.busy).length, 1);
+  assert.equal(paperItems(both, NOW).filter((item) => item.key === K.busy).length, 1);
   assert.deepEqual(notTakenLine(both), { text: "Paper record: 2 signals were not taken.", button: "Show them" });
-  const item = paperItems(both).find((one) => one.key === K.busy);
+  const item = paperItems(both, NOW).find((one) => one.key === K.busy);
   assert.deepEqual([cells(item), text(paperCard(item, both))], [["not sent yet", "not sent yet", "–", "–"], "Not taken, signal 11 Jan, 13:30. This rule already had a trade in this coin. No result."]);
   for (const value of [null, undefined]) {
     const body = paperBody((b) => { b.signals_not_taken = value; });

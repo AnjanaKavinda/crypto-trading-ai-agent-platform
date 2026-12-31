@@ -1761,6 +1761,7 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 .ps-mc-fast { stroke: #60a5fa; stroke-width: 1; } .ps-mc-fast-label { fill: #93c5fd; }
 .ps-mc-slow { stroke: #a78bfa; stroke-width: 1; } .ps-mc-slow-label { fill: #c4b5fd; }
 .ps-minichart .is-dashed, .paper-plan .is-dashed { stroke-dasharray: 6 4; }
+.ps-mc-curve { fill: none; }
 .ps-mc-hidden { fill: none; stroke: #f59e0b; stroke-dasharray: 4 4; } .ps-mc-hidden-label { fill: #fbbf24; }
 .ps-mc-mark { fill: #e2e8f0; stroke: #070b12; stroke-width: 1; } .ps-mc-mark-label { fill: #e2e8f0; }
 .ps-check { display: grid; grid-template-columns: 92px 16px minmax(0, 1fr); gap: .45rem; padding: .3rem 0; border-bottom: 1px solid #111a28; }

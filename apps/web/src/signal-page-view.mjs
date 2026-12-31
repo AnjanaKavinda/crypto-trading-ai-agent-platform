@@ -167,8 +167,11 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
     // A turning price far from the candles would press them flat: it is named below, not drawn.
     const far = (line) => line.className === "turns" && (line.value > top + (top - low) || line.value < low - (top - low));
     const lines = view.lines.filter((line) => !far(line));
-    const hi = Math.max(top, ...lines.map((line) => line.value));
-    const lo = Math.min(low, ...lines.map((line) => line.value));
+    const curves = view.curves ?? [];
+    const curved = curves.flatMap((curve) => curve.parts.flat().map((point) => point.value));
+    const spare = (top - low) / 2; // a curve may widen the picture only this far
+    const hi = Math.max(top, ...lines.map((line) => line.value), Math.min(top + spare, Math.max(top, ...curved)));
+    const lo = Math.min(low, ...lines.map((line) => line.value), Math.max(low - spare, Math.min(low, ...curved)));
     const y = (price) => pad + (hi - price) / (hi - lo || 1) * (H - 2 * pad);
     const blank = view.hidden ? Math.max(84, (right - 10) * 0.16) : 0;
     const step = Math.min(24, (right - 10 - blank) / (candles.length + (view.hidden ? 0.5 : 2)));
@@ -179,6 +182,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       root.append(svg("line", { x1: x(index), x2: x(index), y1: y(one.high), y2: y(one.low), class: up ? "ps-mc-up" : "ps-mc-down" }),
         svg("rect", { x: x(index) - step * 0.35, width: step * 0.7, y: Math.min(y(one.open), y(one.close)), height: Math.max(1, Math.abs(y(one.open) - y(one.close))), class: `${up ? "ps-mc-up-body" : "ps-mc-down-body"}${index === view.own ? " ps-mc-own" : ""}` }));
     });
+    for (const { className, parts } of curves) for (const points of parts) root.append(svg("polyline", { points: points.map((point) => `${x(point.at).toFixed(1)},${y(point.value).toFixed(1)}`).join(" "), class: `ps-mc-curve ps-mc-${className}` }));
     if (view.hidden) {
       root.append(svg("rect", { x: right - blank + 4, y: pad - 6, width: blank - 8, height: H - 2 * pad + 12, class: "ps-mc-hidden" }));
       ["hidden until", "your note"].forEach((text, at) => { const node = svg("text", { x: right - blank / 2, y: H / 2 + at * 14, "text-anchor": "middle", class: "ps-mc-hidden-label" }); node.textContent = text; root.append(node); });
@@ -200,7 +204,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       root.append(svg("circle", { cx: x(mark.at), cy: y(mark.value), r: 3.5, class: "ps-mc-mark" }), text);
     }
     const outside = view.lines.filter(far).map((line) => `${line.text} is far outside this picture.`);
-    holder.replaceChildren(root, ...[...chart.notes, ...outside].map((one) => el("p", one, "ps-muted ps-mc-note")));
+    holder.replaceChildren(root, ...[...chart.notes, ...(view.note ? [view.note] : []), ...outside].map((one) => el("p", one, "ps-muted ps-mc-note")));
   }
   return { middle, side };
 }
