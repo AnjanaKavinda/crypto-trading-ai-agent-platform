@@ -10,7 +10,7 @@ import test from "node:test";
 import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { AUTHORITY, BTC, K, NOW, P } from "./signal-lists-fixture.mjs";
 import { note } from "./paper-record-fixture.mjs";
-import { futuresBody, information, KINDS, LATER, paperPage, paperPages, practicePages, vtPages } from "./signal-pages-fixture.mjs";
+import { futuresBody, information, KINDS, LATER, NOT_SCORED, paperPage, paperPages, practicePages, strength, vtPages } from "./signal-pages-fixture.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
 
 const { chromium } = createRequire(new URL("../../apps/web/package.json", import.meta.url))("playwright");
@@ -98,7 +98,7 @@ async function open(page, key) {
 const back = (page) => page.locator("[data-control=practice-back]").click();
 const html = (page) => panel(page).evaluate((node) => node.outerHTML);
 const shot = async (page, name) => { if (SHOTS) await page.locator(".ps-grid").screenshot({ path: `${SHOTS}/${name}.png`, style: "header,.desk-header{visibility:hidden}" }); };
-const PARTS = ["chart", "levels", "volume", "trade", "answer", "checks", "size", "times", "others"];
+const PARTS = ["chart", "levels", "volume", "strength", "trade", "answer", "checks", "size", "times", "others"];
 
 for (const width of [1920, 1440, 390]) {
   test(`${width} px: every kind of page has every part, each card its button, and nothing moves sideways`, async () => {
@@ -150,6 +150,11 @@ test("a hidden trade, up and down: list, page and page source are the same, and 
   }));
   for (const view of Object.keys(seen[0])) assert.equal(seen[0][view] === seen[1][view], true, view);
   assert.doesNotMatch(Object.values(seen[0]).join(), /47,?111\.5|44,?390\.5|(?<![\d.])(4\.32|3\.87)(?!\d)/);
+  // The points of the hidden trade are there; those of the later signal are nowhere.
+  assert.match(seen[0].page, /data-part="strength"[\s\S]*2 of 3/);
+  const locked = seen[0].locked.slice(seen[0].locked.indexOf("ps-detail"));
+  assert.match(locked, /The points open after your note on the older trade in this coin\./);
+  assert.doesNotMatch(locked, /ps-point |of 3|quality checks/);
   // The signal not taken after it: none of its own values anywhere.
   assert.doesNotMatch(seen[0].locked.slice(seen[0].locked.indexOf("ps-detail")), /45,?600|47,?424/);
 });
@@ -445,3 +450,45 @@ test("a practice signal at 390 px and 1440 px: its page as before, tables in the
     } finally { await page.close(); }
   }));
 });
+
+// ---------- signal strength (form B) ----------
+const cardPoints = (page, key) => page.locator(`.ps-card[data-signal-id="${key}"] .ps-card-head`).evaluate((head) => { const node = head.querySelector(".ps-card-points, .ps-stars-none"); return node && { text: node.textContent, title: node.title, spoken: node.querySelector("[role=img]")?.getAttribute("aria-label") ?? null, last: head.lastElementChild === node, squares: [...node.querySelectorAll(".ps-point")].map((one) => one.className.split("is-")[1]).join(" "), stars: head.querySelectorAll(".ps-stars").length }; });
+const strengthBox = (page) => page.locator(".ps-side-col [data-part=strength]").evaluate((box) => { const squares = (node) => [...node.querySelectorAll(".ps-point")].map((one) => one.className.split("is-")[1]).join(" "); const head = box.querySelector(".ps-head");
+  return { first: box.parentElement.firstElementChild === box, head: head.textContent, squares: squares(head), spoken: head.querySelector("[role=img]")?.getAttribute("aria-label") ?? null, note: box.querySelector("p").textContent, lines: [...box.querySelectorAll(".ps-point-line")].map((line) => [line.firstElementChild.textContent, squares(line), line.lastElementChild.textContent]) }; });
+for (const width of [1440, 390]) {
+  test(`${width} px: signal strength (SYNTHETIC) in every case, on the page and on the card, without sideways scrolling`, async () => {
+    const open_ = strength(1, { trend: ["NOT_KNOWN", 0, 1, "Not known: SYNTHETIC"], costs: ["NO", 0, 1, "SYNTHETIC: stop 1.3% away: costs 12.4% of the risk (point: at most 5%). Practice signals stop at 10%"] });
+    const { page, errors } = await openPanel({ width, paper: paperPages((b) => {
+      for (const row of [...b.open_trades, ...b.finished_trades.trades]) { if (row.signal_id === K.ada.slice(6)) row.page.strength = open_; if (row.signal_id === K.eth.slice(6)) delete row.page.strength; }
+    }) });
+    try {
+      const line = (name, squares, text) => [name, squares, text];
+      const none = [line("Level", "na na", "Does not count here: SYNTHETIC level"), line("Order flow", "na na", "Does not count here: SYNTHETIC order flow")];
+      const note = "Points count quality checks. They are not a win chance. They are not part of this rule and change nothing in the record.";
+      const scored = (text, squares, lines) => ({ first: true, head: `Signal strength${squares.replace(/unknown/g, "?").replace(/on|off| /g, "")}${text}no stars`, squares, spoken: `${text} points`, note, lines });
+      const empty = (beside, said) => ({ first: true, head: `Signal strength${beside}`, squares: "", spoken: null, note: said, lines: [] });
+      const two = scored("2 of 3", "on on off", [line("Costs", "on", "SYNTHETIC: stop 6.7% away"), none[0], line("Trend (4h / 1D)", "off", "SYNTHETIC: trading against it"), line("Event risk", "on", "SYNTHETIC: no high-impact event"), none[1]]);
+      const one = scored("1 of 3", "on off unknown", [line("Costs", "off", open_.parts.costs.reason), none[0], line("Trend (4h / 1D)", "unknown", "Not known: SYNTHETIC"), line("Event risk", "on", "SYNTHETIC: no high-impact event"), none[1]]);
+      const quiet = empty("not scored", "This rule has no stop and no price level. The points cannot be counted, so none are shown.");
+      const card = (text, squares) => ({ text: squares.includes("unknown") ? `?${text}` : text, title: `${text} points: quality checks, not a win chance`, spoken: `${text} points`, last: true, squares, stars: 0 });
+      const word = (text) => ({ text, title: "", spoken: null, last: true, squares: "", stars: 0 });
+      for (const [key, box, right] of [
+        [K.sol, two, card("2 of 3", "on on off")], [K.btc, two, card("2 of 3", "on on off")], [K.xrp, two, card("2 of 3", "on on off")], [K.busy, two, card("2 of 3", "on on off")], [K.ada, one, card("1 of 3", "on off unknown")],
+        [K.eth, empty("not sent yet", "The program does not send the points yet."), null], [LOCKED, empty("after your note", "The points open after your note on the older trade in this coin."), word("after your note")],
+        ["vt:BTCUSDT", quiet, word("not scored")], [KINDS[1][1], quiet, word("not scored")], [P(7), quiet, null], [P(8), quiet, null],
+      ]) {
+        const at = await cardPoints(page, key);
+        if ([P(7), P(8)].includes(key)) assert.deepEqual([at.text, at.last], ["not scored", true], key); else assert.deepEqual(at, right, key);
+        await open(page, key);
+        assert.deepEqual(await strengthBox(page), box, key);
+        assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#practice-signals, .ps-card, .ps-page-box")].filter((node) => node.scrollWidth > node.clientWidth + 1 || node.getBoundingClientRect().right > innerWidth + 1).map((node) => node.className)), [], key);
+        if (SHOTS && [K.ada, K.sol].includes(key)) await page.locator(".ps-side-col [data-part=strength]").screenshot({ path: `${SHOTS}/strength-${width}-${key === K.ada ? "one" : "two"}.png`, style: "header,.desk-header{visibility:hidden}" });
+        if (SHOTS && key === K.ada) await page.locator(`.ps-card[data-signal-id="${key}"]`).screenshot({ path: `${SHOTS}/strength-card-${width}.png`, style: "header,.desk-header{visibility:hidden}" });
+        await back(page);
+      }
+      assert.equal(await page.locator(`.ps-card[data-signal-id="${P(2)}"] :is(.ps-point, .ps-card-points)`).count(), 0, "a practice card has its stars only");
+      assert.equal(await page.locator(`.ps-card[data-signal-id="${P(2)}"] .ps-stars`).count(), 1);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}

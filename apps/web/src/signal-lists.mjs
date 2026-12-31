@@ -129,7 +129,8 @@ const finishedOf = (coin) => (Array.isArray(coin?.page?.finished_positions) ? co
 export function vtItems(body) {
   return [...presentVt(body), ...list(body?.coins).flatMap((one) => (finishedOf(one) ?? []).map((row) => ({
     key: `vt:${one.symbol}:${row.closed_at}`, list: "vt", strategy: "VT", coin: one.symbol, timeframe: "1d", at: ms(row.opened_at), kind: "finished", active: false, result: resultOf(row.result_usdt),
-    raw: { ...row, entry_date: row.opened_at, entry_price: row.average_entry_price } })))];
+    // The rule is never scored, also for a position that has ended: the coin's own word on it goes along.
+    raw: { ...row, entry_date: row.opened_at, entry_price: row.average_entry_price, ...(one.page.strength ? { page: { strength: one.page.strength } } : {}) } })))];
 }
 function presentVt(body) {
   return list(body?.coins).filter((one) => ["long", "short"].includes(one.at_last_daily_close?.position)).map((one) => ({
