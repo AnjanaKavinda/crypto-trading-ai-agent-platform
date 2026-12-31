@@ -48,12 +48,15 @@ RECORDS = {
     "fear-greed-own-record": False,
     "hand-paper-marks": True,
 }
+# Records whose folder the operator names once they are there (one lives in a checkout of
+# its own). Not named: not saved, and not missed. Named: it must be there.
+WHEN_NAMED = ("t1-10-against-30-paper",)
 FORMAT = "record-files-backup-v1"
 MANIFEST = "manifest.json"
 LIMIT_BYTES = 300 * 10**6  # far above the records; a wrong folder stops here
 TRIES, WAIT_SECONDS = 5, 2.0
 _NAME = re.compile(r"records-(\d{4})(\d{2})(\d{2})T\d{6}Z\.zip")
-_UNFINISHED = re.compile(r".*\.(part|tmp|pulling|replaced)", re.IGNORECASE)
+_UNFINISHED = re.compile(r".*\.(part|tmp|pulling|replaced|lock)", re.IGNORECASE)
 _SECRET = re.compile(r"(.*\.)?env(\..*)?|.*\.(pem|key|pfx)|pg_service\.conf", re.I)
 
 
@@ -346,7 +349,7 @@ def open_into(backup: Backup, target: Path, forbidden: Sequence[Path]) -> int:
     if _is_link(target):
         raise RecordFilesError("The target must not be a link.")
     target = target.resolve()
-    named = {*RECORDS, "own-record"}
+    named = {*RECORDS, *WHEN_NAMED, "own-record"}
     for place in (path.expanduser().resolve() for path in forbidden):
         if target == place or place in target.parents or target in place.parents:
             raise RecordFilesError("The target is too near the originals or backups.")
@@ -404,6 +407,10 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument(
                 f"--{name}", type=Path, required=needed, help="the record's folder"
             )
+        for name in WHEN_NAMED:
+            command.add_argument(
+                f"--{name}", type=Path, help="the record's folder, once it is there"
+            )
     for command in (check, open_):
         command.add_argument("file", type=Path)
         command.add_argument("--name", help="the original name, if it was renamed")
@@ -416,7 +423,7 @@ def _run(arguments: argparse.Namespace) -> int:
     marks = marks_folders()
     folders = {
         name: path
-        for name in RECORDS
+        for name in (*RECORDS, *WHEN_NAMED)
         if (path := getattr(arguments, name.replace("-", "_"), None)) is not None
     } | marks
     if arguments.command == "make":

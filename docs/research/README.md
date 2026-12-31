@@ -3108,7 +3108,7 @@ The folder is `research-data/t1-10-against-30-paper`. It holds `freeze.json`, `s
 | `decided` | null, or `{"day", "by"}` |
 | `result_usdt` | only if the owner chose money figures before the freeze: `{"10 days": "0.00", "30 days": "0.00"}` |
 
-A `ran_at` older than about 26 hours means that the step did not run. How the text was read stands in every report (`broad_t1_paper.READINGS`).
+A `ran_at` older than about 26 hours means that the step did not run. The daily check says so if it gets the folder: `daily-check --t1-paper-data <folder>`. It shows the record's own daily line, reads the status file only, and reports a problem when the step did not run, when the record is `BEHIND`, or when a file is missing or cannot be read. The place is a setting of the operator, because the record has its own checkout. The backup's setting is `--t1-10-against-30-paper` ([backup](../operations/windows-docker-local-backup.md)). How the text was read stands in every report (`broad_t1_paper.READINGS`).
 
 ## Three order-flow strategies on paper (`order-flow-paper-v1`, Lane R)
 

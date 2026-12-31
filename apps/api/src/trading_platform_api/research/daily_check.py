@@ -271,6 +271,7 @@ def run_daily_check(
     vt_record_data: Path | None = None,
     vt_margin_tiers: Path | None = None,
     hand_record_data: Path | None = None,
+    t1_paper_data: Path | None = None,
     backup: Callable[[], CheckResult] | None = None,
     record_files: Callable[[], CheckResult] | None = None,
 ) -> list[CheckResult]:
@@ -353,6 +354,8 @@ def run_daily_check(
     ):
         # hand-paper-record-v1 (#516): only once its freeze record exists.
         results.append(hand_record_check(as_of, hand_record_data, futures_fetch))
+    if t1_paper_data is not None:
+        results.append(t1_paper_check(as_of, t1_paper_data))
     if desk_futures is not None:
         # #675: the desk's Futures research data, once a day, per symbol.
         results.extend(
@@ -693,6 +696,41 @@ def vt_record_check(
     return CheckResult(name, ready, detail, record)
 
 
+def t1_paper_check(now: datetime, folder: Path) -> CheckResult:
+    """The status line of ``t1-10-against-30-paper-v1``. The record runs by itself, from
+    its own checkout at its frozen commit: this only reads the status file it leaves,
+    and says when its daily step did not run. Nothing is fetched, reckoned or written."""
+    from trading_platform_api.research import broad_t1_paper_record as t1_paper
+
+    name = f"{t1_paper.STUDY} (paper record, simulated)"
+    try:
+        if not (folder / t1_paper.FREEZE).is_file():
+            return CheckResult(name, False, "no freeze record in the folder given")
+        if not (folder / t1_paper.START).is_file():
+            return CheckResult(name, True, "frozen, not started")
+        if not (folder / t1_paper.STATUS).is_file():
+            return CheckResult(name, False, "started, but its daily step never ran")
+        status = json.loads((folder / t1_paper.STATUS).read_bytes())
+        if status["record_id"] != t1_paper.STUDY:
+            return CheckResult(name, False, "the status file is of another record")
+        said = t1_paper.line_of(status).removeprefix(f"{t1_paper.STUDY}: ")
+        old = now - datetime.fromisoformat(status["ran_at"])
+        state = status["status"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        # An OSError's own text names the folder.
+        return CheckResult(name, False, f"not readable ({type(exc).__name__})")
+    problems = []
+    if state not in ("DECIDED", "DISCONTINUED"):
+        if old > T1_PAPER_MAX_AGE:
+            hours = old / timedelta(hours=1)
+            problems.append(f"its daily step last ran {hours:.0f} hours ago")
+        if old < -timedelta(minutes=5):
+            problems.append("its last run is dated in the future")
+        if state == "BEHIND":
+            problems.append("an open gap or a failed fetch holds it up")
+    return CheckResult(name, not problems, "; ".join([*problems, said]))
+
+
 def hand_record_check(
     now: datetime, root: Path, futures_fetch: Callable[..., dict[str, str]]
 ) -> CheckResult:
@@ -1024,6 +1062,7 @@ def write_report(
     return path
 
 
+T1_PAPER_MAX_AGE = timedelta(hours=26)  # its step runs once a day
 BACKUP_MAX_AGE = timedelta(hours=24)
 # The backup program refuses a file above 1 GiB; warn well before that.
 BACKUP_WARN_BYTES = 800 * 10**6

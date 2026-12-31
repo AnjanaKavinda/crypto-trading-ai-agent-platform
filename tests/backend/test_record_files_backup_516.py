@@ -253,6 +253,34 @@ def test_the_command_uses_the_backup_settings_and_names_no_folder(
     assert str(tmp_path) not in said.out + said.err
 
 
+def test_a_record_in_its_own_checkout_is_saved_once_it_is_named(
+    place, tmp_path: Path, monkeypatch, capsys
+):
+    folders, root = place
+    name = "t1-10-against-30-paper"
+    monkeypatch.setattr(backup, "marks_folders", lambda: {MARKS: folders[MARKS]})
+    monkeypatch.setattr(backup, "load_settings", lambda config: (root, KEY))
+    options = ["--config", "x", "make"]
+    options += [f"--{one}={folders[one]}" for one in backup.RECORDS]
+    assert backup.main(options) == 0  # the nightly job as it is today
+    assert name not in capsys.readouterr().out
+    for path in root.rglob("records-*.zip"):
+        path.unlink()
+    own = tmp_path / "another checkout" / name
+    (own / "runs").mkdir(parents=True)
+    for part in ("freeze.json", "start.json", "status.json", "runs/000000.json.gz"):
+        (own / part).write_bytes(b"synthetic\n")
+    (own / "record.lock").write_bytes(b"")
+    assert backup.main([*options, f"--{name}={own}"]) == 0
+    said = capsys.readouterr().out
+    assert f"{name}: 4 file(s)" in said and str(tmp_path) not in said
+    [path] = root.rglob("records-*.zip")
+    saved = backup.read_backup(path, KEY).files
+    assert f"{name}/runs/000000.json.gz" in saved and f"{name}/record.lock" not in saved
+    path.unlink()
+    assert backup.main([*options, f"--{name}={tmp_path / 'typo'}"]) == 3
+
+
 def test_the_marks_folders_are_those_of_the_three_programs():
     folders = backup.marks_folders()
     assert len(folders) == 3
