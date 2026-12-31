@@ -216,6 +216,7 @@ def additions(
             rows,
             _named((keys[one.member], one) for one in run.group.outcomes),
             calendar,
+            trades,
         ),
     }
 
@@ -383,7 +384,7 @@ def check(
             for t in trades
             if not t.is_open and t.out >= since
         ],
-        "pages": at_signals(run, rows, _named([*asked, *more]), calendar),
+        "pages": at_signals(run, rows, _named([*asked, *more]), calendar, trades),
     }
 
 

@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -212,7 +213,8 @@ def test_nothing_after_a_signal_changes_what_was_known_at_it(rows, more) -> None
     def early(pages: dict[str, Any]) -> dict[str, Any]:
         """Taken or not can hang on a later exit in one candle: only what was known."""
         return {
-            name: page | {"for_information": None, "costs": None, "event_risk": None}
+            name: page
+            | dict.fromkeys(("for_information", "costs", "costs_usdt", "event_risk"))
             for name, page in pages.items()
             if rec._parse(page["known_at"]) <= cut
         }
@@ -222,6 +224,64 @@ def test_nothing_after_a_signal_changes_what_was_known_at_it(rows, more) -> None
     assert day["pages"]
     for name, page in day["pages"].items():
         assert early({name: page}) == early({name: more["pages"][name]})
+
+
+def test_costs_in_usdt_are_the_trades_own_and_none_without_a_trade(more, later) -> None:
+    """Counted again: 0.05% fee and the coin's slippage, on the value going in and on the
+    value coming out."""
+    ended = more["finished_trades"]["trades"]
+    assert ended and more["open_trades"] and more["signals_not_taken"]
+    for one in (*ended, *more["open_trades"]):
+        costs = more["pages"][one["signal_id"]]["costs_usdt"]
+        rate = fields.engine.cost_a_side(one["coin"])
+        size, is_open = D(one["size_usdt"]), "exit_price" not in one
+        out = size if is_open else size * D(one["exit_price"]) / D(one["entry_price"])
+        assert abs(D(costs["in"]) - rate * size) < D("0.0002")
+        assert abs(D(costs["out"]) - rate * out) < D("0.0002")
+        assert costs["out_is_about"] is is_open and not costs["funding_included"]
+        trip = D(costs["in"]) + D(costs["out"])
+        assert abs(D(costs["round_trip"]) - trip) <= D("0.0001")
+        assert abs(D(costs["counted_round_trip"]) - D("1.5") * trip) <= D("0.0002")
+    for one in more["signals_not_taken"]:
+        assert more["pages"][one["signal_id"]]["costs_usdt"] is None
+
+
+def test_the_costs_of_an_open_trade_do_not_move_with_the_price(
+    rows, more, tmp_path: Path
+) -> None:
+    """The last hours of the record made 2% higher and 2% lower (SYNTHETIC): the open
+    trades' whole pages are equal, on the record's rows and as the screen gets them."""
+    last = at_day(DAYS, 0)
+    entered = max(rec._parse(one["entry_at"]) for one in more["open_trades"])
+    cut = entered + QUARTER
+    assert cut < rec._ms(last)
+    found = {}
+    for factor in ("1.02", "0.98"):
+
+        def moved(row: Any, factor: str = factor) -> Any:
+            if int(row[0]) < cut:
+                return row
+            return (row[0], *(str(D(v) * D(factor)) for v in row[1:5]), row[5])
+
+        changed = {
+            coin: replace(one, quarters=[moved(r) for r in one.quarters])
+            for coin, one in rows.items()
+        }
+        body = rec.paper_record(changed, FROZEN, as_of=at_day(DAYS, 40))
+        again = desk.additions(changed, FROZEN, body, CALENDAR)
+        answer = screen(again, body, tmp_path)
+        found[factor] = {
+            one["signal_id"]: (one["page"], one["open_result_after_entry_cost_usdt"])
+            for one in answer["open_trades"]
+            if one["mark"] is None
+        }
+    up, down = found["1.02"], found["0.98"]
+    both = set(up) & set(down)
+    assert both
+    for name in both:
+        assert up[name][0]["status"] == "SHOWN" and up[name][0] == down[name][0]
+        assert up[name][0]["costs_usdt"]["out_is_about"]
+    assert any(up[name][1] != down[name][1] for name in both)  # the price did move
 
 
 # ---- hidden until the owner's note --------------------------------------------------------
@@ -499,7 +559,7 @@ def test_the_vt_page_is_of_the_newest_close_and_says_when_it_is_not_in() -> None
 # ---- gold ----------------------------------------------------------------------------------
 
 
-def test_funding_of_an_open_gold_signal_is_the_records_own_replay() -> None:
+def test_result_and_funding_of_an_open_gold_signal_are_the_records_own_replay() -> None:
     """SYNTHETIC: falling, then rising daily closes, flat marks, one settlement a day."""
     made, price = [], D(4000)
     for i, candle in enumerate(flat(140)):
@@ -513,15 +573,21 @@ def test_funding_of_an_open_gold_signal_is_the_records_own_replay() -> None:
     marks = {h: gold_rule.Mark(D(4000), D(4000)) for h in hours}
     rates = {h: D("0.0001") for h in hours if h.hour == 8}
     held = len(candles) - at - 1
-    paid = gold_signal_page.funding_paid(candles, marks, rates, closed)
+    found = gold_signal_page.so_far(candles, marks, rates, closed)
+    assert found is not None
+    result, paid = found
     entry = candles[at + 1].open * (1 + gold_rule.SLIPPAGE)
     expected = -held * D("0.01") * D(4000) * (1 - gold_rule.FEE) / entry
-    assert paid is not None and abs(paid - expected) < D("0.000001")
+    assert abs(paid - expected) < D("0.000001")
+    # Counted again: bought at the next open, sold at the last close, both costs, funding.
+    fee, slip = 1 - gold_rule.FEE, 1 - gold_rule.SLIPPAGE
+    sold = candles[-1].close * slip * fee * fee / entry
+    assert abs(result - ((sold - 1) * 100 + expected)) < D("0.000001")
     # No closed day yet, and a signal that is not the rule's: not known.
     first = candles[: at + 1]
-    assert gold_signal_page.funding_paid(first, marks, rates, closed) is None
+    assert gold_signal_page.so_far(first, marks, rates, closed) is None
     before = closed - timedelta(days=1)
-    assert gold_signal_page.funding_paid(candles, marks, rates, before) is None
+    assert gold_signal_page.so_far(candles, marks, rates, before) is None
 
 
 def test_gold_without_files_still_has_its_costs_and_says_why(
@@ -540,5 +606,45 @@ def test_gold_without_files_still_has_its_costs_and_says_why(
     assert row["page"]["problem"] == "Gold's daily candles cannot be read now."
     assert row["page"]["ema20"] is None
     assert row["page"]["funding_while_open_percent"] is None
+    assert row["page"]["result_so_far_percent"] is None
     assert row["page"]["costs"]["round_trip_percent"] == "0.2"
     assert {k: v for k, v in row.items() if k != "page"} == item
+
+
+@pytest.mark.parametrize("apart", [8, 4])
+@pytest.mark.parametrize("late", [False, True])
+def test_golds_result_is_not_known_while_the_last_funding_is_not_in(
+    monkeypatch: pytest.MonkeyPatch, late: bool, apart: int
+) -> None:
+    """SYNTHETIC closes and rates in place of the stored files, settled every 8 or 4
+    hours as the file says."""
+    made, price = [], D(4000)
+    for i, candle in enumerate(flat(140)):
+        price += D(-10) if i < 80 else D(30)
+        made.append(replace(candle, open=price, high=price, low=price, close=price))
+    candles = tuple(made)
+    buys = gold_rule.STRATEGY.signals(candles).enter_long
+    at = next(i for i, buy in enumerate(buys) if buy)
+    since = (candles[at].open_time + timedelta(days=1)).isoformat()
+    hours = [candles[0].open_time + timedelta(hours=h) for h in range(140 * 24)]
+    rates = {h: D("0.0001") for h in hours if h.hour % apart == 0}
+    if late:
+        rates.pop(max(rates))
+    marks = {h: gold_rule.Mark(D(4000), D(4000)) for h in hours}
+    for name, value in (
+        ("candles_from", candles),
+        ("marks_from", marks),
+        ("settlements_from", rates),
+    ):
+        monkeypatch.setattr(gold_rule, name, lambda _, value=value: value)
+    monkeypatch.setattr(
+        "trading_platform_api.futures_api.load_dataset",
+        lambda *_: SimpleNamespace(interval=f"{apart}h"),
+    )
+    end = candles[-1].open_time + timedelta(days=1, hours=1)
+    page, held = gold_signal_page._work_out(Path("."), end, (since,))
+    assert page["problem"] is None and page["last_close"] is not None
+    assert (set(held) == set()) if late else (set(held) == {since})
+    if not late:
+        result, funding = held[since]
+        assert D(result) > 0 > D(funding)
