@@ -1,7 +1,7 @@
 // The full page of a paper signal, drawn from signalPage() (#516). It shows what it is
 // given and works out nothing about a signal: what is hidden is not in the view, so it
 // cannot reach the page in a text, a colour, a tooltip or the drawn chart.
-import { NO_CHART } from "./signal-pages.mjs";
+import { NOT_IN_DATA, NO_CHART } from "./signal-pages.mjs";
 
 const TONES = { win: "ps-result-win", loss: "ps-result-loss", warn: "ps-warn", muted: "ps-muted" };
 export const NARROW = 700;
@@ -152,11 +152,12 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
     const H = narrow ? 230 : 300;
     const gutter = narrow ? 112 : 140;
     const right = W - gutter;
-    const view = chart.state === "ready" ? chart.view(Math.max(12, Math.floor((right - 10) / (narrow ? 8 : 9)) - (narrow ? 6 : 3))) : null;
+    const { state } = chart;
+    const view = state === "ready" ? chart.view(Math.max(12, Math.floor((right - 10) / (narrow ? 8 : 9)) - (narrow ? 6 : 3))) : null;
     if (!view) {
-      const place = el("div", null, "ps-chart-place", { "data-state": chart.state === "loading" ? "loading" : "chart-off" });
-      place.append(el("span", chart.state === "loading" ? "Reading the candles…" : NO_CHART));
-      if (chart.state !== "loading") { const again = el("button", "Try again", null, { type: "button", "data-focus": "chart-again" }); again.addEventListener("click", retry); place.append(again); }
+      const place = el("div", null, "ps-chart-place", { "data-state": state === "loading" ? "loading" : "chart-off" });
+      place.append(el("span", { loading: "Reading the candles…", ready: NOT_IN_DATA }[state] ?? NO_CHART));
+      if (state !== "loading") { const again = el("button", "Try again", null, { type: "button", "data-focus": "chart-again" }); again.addEventListener("click", retry); place.append(again); }
       holder.replaceChildren(place);
       return;
     }
