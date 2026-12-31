@@ -225,3 +225,32 @@ test("signal strength: only what is sent, each state its square; anything else i
   const later = item({ status: "SHOWN", strength: strength(2) }, { kind: "not-taken", at: 2 });
   assert.deepEqual(Object.keys(strengthOf(later, [hidden, later])), ["title", "state", "beside", "note", "rows"]);
 });
+
+test("costs in USDT and gold's result so far (SYNTHETIC): the figure sent, 'not sent yet' without it, never 0; every other row as before", () => {
+  const sent = { in: "0.0933", out: "0.0911", out_is_about: true, round_trip: "0.1844", counted_round_trip: "0.2932", funding_included: false };
+  const rows = (key, costs_usdt, more = () => {}) => world({ paper: paperPages((b) => { for (const row of [...b.open_trades, ...b.finished_trades.trades, ...b.today.signals, ...b.signals_not_taken]) if (costs_usdt !== undefined && row.page) row.page.costs_usdt = costs_usdt; more(b); }) }).page(key).view.trade.rows.map(({ name, value, tone }) => [name, value.text, tone]);
+  const cost = (list) => list.filter(([name]) => /^(Entry cost|Costs, at)/.test(name));
+  assert.deepEqual(cost(rows(K.sol, sent)), [["Entry cost, counted already", "−0.14 USDT", undefined]]);
+  assert.deepEqual(cost(rows(K.ada, { ...sent, in: "0.10" })), [["Entry cost, counted already", "−0.15 USDT", undefined]]);
+  assert.deepEqual(cost(rows(K.eth, sent)), [["Costs, at 1.5 times", "−0.29 USDT", undefined]]);
+  for (const missing of [undefined, null, {}, { in: null, counted_round_trip: null }]) {
+    assert.deepEqual([cost(rows(K.sol, missing)), cost(rows(K.eth, missing))], [[["Entry cost, counted already", "not sent yet", undefined]], [["Costs, at 1.5 times", "not sent yet", undefined]]]);
+  }
+  const others = (list) => list.filter(([name]) => !/^(Entry cost|Costs, at)/.test(name));
+  for (const key of [K.sol, K.ada, K.eth]) assert.deepEqual(others(rows(key, sent)), others(rows(key, undefined)), key);
+  // No cost in USDT where no note is, nor before the entry, just after it, just ended or not taken.
+  for (const key of [K.btc, K.xrp, K.entered, K.ended, K.busy, LOCKED, K.zero]) {
+    const one = world({ paper: paperPages((b) => { for (const row of [...b.open_trades, ...b.finished_trades.trades, ...b.today.signals, ...b.signals_not_taken]) if (row.page) row.page.costs_usdt = sent; }) }).page(key);
+    assert.deepEqual(cost(one.view.trade.rows.map(({ name }) => [name])), [], key);
+    assert.doesNotMatch(said([one.view, one.card, one.chart, one.plan, one.status]), /0\.0933|0\.0911|0\.1844|0\.2932|−0\.14 USDT|−0\.29 USDT/, key);
+  }
+  const gold = (change) => { const practice = practicePages(); change(practice.items.find((one) => one.signal_id === P(7)).page); return world({ practice }).page(P(7)).view.trade.rows.map(({ name, value, tone }) => [name, value.text, tone]); };
+  const name = "Since the entry, after costs";
+  const before = gold(() => {});
+  for (const [value, text, tone] of [["1.84", "+1.84%", "win"], ["-0.5", "−0.50%", "loss"], ["-1.236", "−1.24%", "loss"], ["0.00", "0.00%", undefined], [null, "none yet, or not known", undefined]]) {
+    const list = gold((page) => { page.result_so_far_percent = value; });
+    assert.deepEqual(list.find((one) => one[0] === name), [name, text, tone]);
+    assert.deepEqual(list.filter((one) => one[0] !== name), before.filter((one) => one[0] !== name), "funding and price as before");
+  }
+  assert.deepEqual(before.find((one) => one[0] === name), [name, "not sent yet", undefined]);
+});

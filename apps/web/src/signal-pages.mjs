@@ -375,6 +375,13 @@ const midnight = (now) => Math.floor(now / DAY) * DAY; // 05:30 in Colombo: the 
 // 07:40 in Colombo is 02:10 UTC.
 const nextFigures = (now) => { const today = midnight(now) + 2 * HOUR + 600_000; return today > now ? today : today + DAY; };
 
+// Costs in USDT, always with a minus, two decimals: `name` of what the API sends, times `half` / 2 (the record counts 1.5 times).
+// Asked only for an open or a finished trade with its note: without one the API sends them all the same.
+function costRow(title, item, name, half = 2n) {
+  const costs = pageOf(item)?.costs_usdt;
+  const sent = isObject(costs) && isDecimal(costs[name]) ? abs(exactSigned(costs[name])) : null;
+  return row(title, sent === null ? NOT_SENT : `−${figure(fixed((sent * half) / 2n, 2))} USDT`);
+}
 function tradeBox(item, desk, vt) {
   const { raw, kind, coin } = item;
   if (item.list === "vt" && kind === "finished") {
@@ -391,7 +398,7 @@ function tradeBox(item, desk, vt) {
   if (isGold(item)) {
     const percent = raw.outcome?.net_return_percent;
     const figures = ruleFigures(item);
-    return { title: "This signal so far", rows: item.active ? [row(`Price at the daily close${Number.isFinite(figures.closeAt) ? ` of ${dayClock(figures.closeAt)}` : ""}`, figures.lastClose ? price(coin, figures.lastClose) : figures.gap), row("Since the entry, after costs", NOT_SENT),
+    return { title: "This signal so far", rows: item.active ? [row(`Price at the daily close${Number.isFinite(figures.closeAt) ? ` of ${dayClock(figures.closeAt)}` : ""}`, figures.lastClose ? price(coin, figures.lastClose) : figures.gap), sinceEntry(item),
       figures.funding ? row("Funding while open", signed(figures.funding, "%").text, toneOf(figures.funding)) : row("Funding while open", figures.sent ? "none yet, or not known" : NOT_SENT)]
       : [isDecimal(percent) ? row("Result after costs", signed(percent, "%").text, toneOf(percent)) : row("Result after costs", "not known"), row("Ended", dayClock(ms(raw.outcome?.at)))],
     lines: item.active ? [line("The outcome is counted when the rule ends it.")] : [] };
@@ -408,16 +415,26 @@ function tradeBox(item, desk, vt) {
   if (kind === "open") {
     const value = raw.open_result_after_entry_cost_usdt;
     return { title, rows: [isDecimal(value) ? row(`Result so far, up to ${clock(ms(desk.record.computed_through))}`, usdt(value), toneOf(value)) : row("Result so far", "not known"), row("Price then", price(coin, raw.last_price)),
-      row("In multiples of the risk", multiple(value, raw.risk_usdt)), sizeRow, row("Entry cost, counted already", NOT_SENT), lossRow], lines: [line("The figures move once a day, at 07:40. The exit cost comes when it ends.")] };
+      row("In multiples of the risk", multiple(value, raw.risk_usdt)), sizeRow, costRow("Entry cost, counted already", item, "in", 3n), lossRow], lines: [line("The figures move once a day, at 07:40. The exit cost comes when it ends.")] };
   }
   if (kind === "finished") {
     const value = raw.result_after_costs_1_5x_usdt;
     const held = (ms(raw.exit_at) - ms(raw.entry_at)) / DAY;
     return { title, rows: [amountRow("Result after costs", value), row("In multiples of the risk", multiple(value, raw.risk_usdt)), row("Exit price", price(coin, raw.exit_price)), row("Ended", `${day(ms(raw.exit_at))}, ${exitAt(raw)}`),
-      row("Held", Number.isFinite(held) ? `${held.toFixed(1)} days` : "not known"), sizeRow, row("Costs, at 1.5 times", NOT_SENT)], lines: [] };
+      row("Held", Number.isFinite(held) ? `${held.toFixed(1)} days` : "not known"), sizeRow, ...(raw.mark ? [costRow("Costs, at 1.5 times", item, "counted_round_trip")] : [])], lines: [] };
   }
   return { title, rows: [entryRow, sizeRow, lossRow, row("Result", RESULT_COMES)], lines: [] };
 }
+
+// Gold, still open: funding is in this figure already. The key missing: not sent; null: the API does not know it.
+function sinceEntry(item) {
+  const page = pageOf(item);
+  const value = page?.result_so_far_percent;
+  const name = "Since the entry, after costs";
+  if (isDecimal(value)) return row(name, signed(signedFixed(value), "%").text, toneOf(value));
+  return row(name, value === null ? "none yet, or not known" : NOT_SENT);
+}
+const signedFixed = (value) => fixed(exactSigned(value), 2);
 
 // What the owner is asked: "ask" has the two questions; the rest is said in words.
 function answerBox(item, desk, now) {
