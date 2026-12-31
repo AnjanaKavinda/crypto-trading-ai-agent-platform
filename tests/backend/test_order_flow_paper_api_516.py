@@ -527,10 +527,16 @@ def test_what_the_check_waits_for_and_its_replacement_candles_are_named(place) -
         "replacement_candles_in_averages": 3,
         "live_had_replacement_candles": "no",
     }
-    more = {"payment_interval_not_certain": uncertain, "repairs_waiting": [waits]}
+    no_rules = [{"coin": "BTCUSDT", "since": 1, "until": None}]
+    more = {
+        "payment_interval_not_certain": uncertain,
+        "order_rules_not_known": no_rules,
+        "repairs_waiting": [waits],
+    }
     body = place(signal(), check={"signals": [checked(**used)], **more})
     assert body["repairs_waiting"] == [waits]
     assert body["payment_interval_not_certain"] == uncertain
+    assert body["order_rules_not_known"] == no_rules
     [one] = body["signals"]
     assert one["replacement_candles"] == {
         "among_the_42": [7],
