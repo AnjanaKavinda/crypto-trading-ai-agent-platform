@@ -124,7 +124,22 @@ export function createDeskChart(target, { document = globalThis.document, compac
   // The right strip in pixels (DOM ladder, volume profile) the chart reserves.
   let appliedStrip = null;
   let appliedClear = false;
-  const touched = () => { userInput = Date.now(); pendingFit = false; autoFit = false; followFit = false; };
+  // #516 "Show on chart": the range asked for, until the user moves or zooms the chart.
+  let focused = null;
+  const touched = () => { userInput = Date.now(); pendingFit = false; autoFit = false; followFit = false; focused = null; };
+  // Every candle from its first one on, with the right strip left free as in applyFit.
+  const applyFocus = () => {
+    if (!chart || !model?.bars?.length) return;
+    const count = model.bars.length;
+    const from = Math.max(0, model.bars.findIndex((bar) => bar.time >= focused.range.from));
+    const plot = chart.timeScale().width();
+    focused.placed = plot > 0; // a chart just built has no width yet: placed on its next frame
+    const strip = (model.rightStrip ?? 0) + RIGHT_GAP_PX;
+    syncing = true;
+    chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: from - 0.5 + (count - from) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0)) });
+    syncing = false;
+    redrawOverlay();
+  };
   const applyFit = ({ all = false } = {}) => {
     if (!chart || !model?.bars?.length || root.clientWidth <= 0) return;
     const count = model.bars.length;
@@ -184,8 +199,10 @@ export function createDeskChart(target, { document = globalThis.document, compac
     // (model.autoscalePrices); without them it is the series' own scale, unchanged.
     main?.applyOptions({ autoscaleInfoProvider: (original) => {
       const info = original();
-      const extra = (model?.autoscalePrices ?? []).filter(Number.isFinite);
-      if (!info?.priceRange || !extra.length) return info;
+      if (!info?.priceRange) return info;
+      const wanted = model?.autoscalePrices ?? [];
+      const extra = (typeof wanted === "function" ? wanted(info.priceRange) : wanted).filter(Number.isFinite);
+      if (!extra.length) return info;
       return { ...info, priceRange: { minValue: Math.min(info.priceRange.minValue, ...extra), maxValue: Math.max(info.priceRange.maxValue, ...extra) } };
     } });
     chart.subscribeCrosshairMove((param) => {
@@ -316,6 +333,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       const previous = chart ? chart.timeScale().getVisibleLogicalRange() ?? lastLogical : null;
       const previousBars = model?.bars ?? [];
       const rebuilt = !chart || next.structure !== structure;
+      if (!next.keepRange) focused = null; // another coin, venue or timeframe
       if (rebuilt) { build(next); appliedStrip = (next.rightStrip ?? 0) + RIGHT_GAP_PX; appliedClear = Boolean(next.transparent || next.clearBackground); }
       // #516 practice boxes: a see-through background (the layer under the
       // canvas paints the same colour) without a rebuild, so the zoom stays.
@@ -332,6 +350,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
         appliedStrip = strip;
         chart.timeScale().applyOptions({ rightOffsetPixels: strip });
         if (previous) chart.timeScale().setVisibleLogicalRange(previous);
+        if (focused) focused.placed = false;
       }
       model = next;
       stage.style.height = `${next.height}px`;
@@ -385,6 +404,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
         if (next.keepRange && previous) chart.timeScale().setVisibleLogicalRange(previous);
         else { pendingFit = true; autoFit = true; followFit = Boolean(next.refitOnNewBars); fewerBars = null; applyFit(); }
       } else if (next.refitOnNewBars && followFit && (previousBars.length !== next.bars.length || previousBars.at(-1)?.time !== next.bars.at(-1)?.time)) applyFit();
+      if (focused && (rebuilt || !focused.placed)) applyFocus(); // the strip changed: the same candles, left of it
       // A test- and assistive-tech-readable summary of what is drawn.
       target.chartModel = {
         engine: ENGINE,
@@ -400,7 +420,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
       target.priceToY = (price) => host.helpers().priceY(price);
       // #516 chart views (tests): where a candle index sits on the time axis.
       target.indexToX = (index) => host.helpers().xOfIndex(index);
-      requestAnimationFrame?.(() => { if (pendingFit && root.clientWidth > 0) { pendingFit = false; applyFit(); } redrawOverlay(); host.layoutPanes(); onLayout(); });
+      requestAnimationFrame?.(() => { if (pendingFit && root.clientWidth > 0) { pendingFit = false; applyFit(); } if (focused && !focused.placed) applyFocus(); redrawOverlay(); host.layoutPanes(); onLayout(); });
       redrawOverlay();
       return rebuilt;
     },
@@ -475,14 +495,20 @@ export function createDeskChart(target, { document = globalThis.document, compac
     },
     clearCrosshair() { chart?.clearCrosshairPosition(); },
     // "Show on chart" (owner, 2026-12-19): a range the owner asked for, kept like a
-    // zoom of their own (no pending or resize fit puts the whole history back).
+    // zoom of their own (no pending or resize fit puts the whole history back). It runs to
+    // the newest candle, which ends left of the right strip.
     focusRange(range) {
       if (!chart || !range) return;
       pendingFit = false;
       autoFit = false;
       followFit = false;
-      host.setVisibleRange(range);
+      focused = { range, placed: false };
+      target.dataset.syncedFrom = String(range.from);
+      applyFocus();
+      requestAnimationFrame?.(() => { if (focused && !focused.placed) applyFocus(); });
     },
+    // When the user last moved or zoomed the chart.
+    get touchedAt() { return userInput; },
     setVisibleRange(range) {
       if (!chart || !range) return;
       syncing = true;

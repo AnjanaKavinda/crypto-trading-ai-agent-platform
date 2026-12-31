@@ -1,7 +1,7 @@
 // The full page of a paper signal, drawn from signalPage() (#516). It shows what it is
 // given and works out nothing about a signal: what is hidden is not in the view, so it
 // cannot reach the page in a text, a colour, a tooltip or the drawn chart.
-import { NOT_IN_DATA, NO_CHART } from "./signal-pages.mjs";
+import { NOT_IN_DATA, NO_CHART, farText, isFar } from "./signal-pages.mjs";
 
 const TONES = { win: "ps-result-win", loss: "ps-result-loss", warn: "ps-warn", muted: "ps-muted" };
 export const NARROW = 700;
@@ -165,8 +165,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
     const candles = view.candles.map((one) => ({ open: Number(one.open), high: Number(one.high), low: Number(one.low), close: Number(one.close) }));
     const top = Math.max(...candles.map((one) => one.high));
     const low = Math.min(...candles.map((one) => one.low));
-    // A turning price far from the candles would press them flat: it is named below, not drawn.
-    const far = (line) => line.className === "turns" && (line.value > top + (top - low) || line.value < low - (top - low));
+    const far = (line) => isFar(line, top, low);
     const lines = view.lines.filter((line) => !far(line));
     const curves = view.curves ?? [];
     const curved = curves.flatMap((curve) => curve.parts.flat().map((point) => point.value));
@@ -204,7 +203,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       text.textContent = mark.name;
       root.append(svg("circle", { cx: x(mark.at), cy: y(mark.value), r: 3.5, class: "ps-mc-mark" }), text);
     }
-    const outside = view.lines.filter(far).map((line) => `${line.text} is far outside this picture.`);
+    const outside = view.lines.filter(far).map(farText);
     holder.replaceChildren(root, ...[...chart.notes, ...(view.note ? [view.note] : []), ...outside].map((one) => el("p", one, "ps-muted ps-mc-note")));
   }
   return { middle, side };

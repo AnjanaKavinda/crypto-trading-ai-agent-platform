@@ -113,6 +113,7 @@ import { plainReading } from "./plain-reading.mjs";
 import { boxOnChart, drawSignalBox } from "./signal-box.mjs";
 import { drawEventMarkers, mountEvents } from "./events-panel.mjs";
 import { chartSignals, practiceApi, PracticeError } from "./practice-signals.mjs";
+import { farText, isFar } from "./signal-pages.mjs";
 import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLabelsClearOfBox, keyLevelsView, loadKeyLevels, placeCloseLabels, presetText, saveKeyLevels } from "./key-levels.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
 import { drawPaperPlan } from "./signal-page-view.mjs";
@@ -1001,7 +1002,19 @@ function showPaperBar(plan) {
   const off = element("button", "Remove from chart ×");
   off.type = "button";
   off.addEventListener("click", () => practice?.removeFromChart());
-  bar.replaceChildren(element("b", plan.title), element("span", "Its own candle is outlined. The lines are only shown: nothing can be dragged or ordered."), off);
+  bar.replaceChildren(element("b", plan.title), element("span", "Its own candle is outlined. The lines are only shown: nothing can be dragged or ordered."), element("span", bar.dataset.far ?? "", "paper-chart-far"), off);
+}
+// The bar's words on a turning price that does not count for the scale, for the candles on screen now.
+function showPaperFar(plan, { bars, range }) {
+  const bar = $("#paper-chart-bar");
+  const seen = bars.slice(Math.max(0, Math.floor(range.from)), Math.max(0, Math.ceil(range.to)) + 1);
+  if (!bar || !seen.length) return;
+  const top = Math.max(...seen.map((one) => one.high ?? one.value).filter(Number.isFinite));
+  const low = Math.min(...seen.map((one) => one.low ?? one.value).filter(Number.isFinite));
+  const text = plan.lines.filter((line) => isFar(line, top, low)).map(farText).join(" ");
+  if (bar.dataset.far === text) return;
+  bar.dataset.far = text;
+  bar.querySelector(".paper-chart-far").textContent = text;
 }
 
 function renderMarkerControls(snapshot, preferences, timeframe, { onSignals, onStrategy, onTimeframe }) {
@@ -1745,6 +1758,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   ctx.lastSnapshot = viewKey;
   // "Show on chart": the signal's target and stop stay inside the Auto scale on its own chart.
   if (main && ctx.focusPrices && ctx.focusPrices.key !== `${futures ? snapshot.symbol : ""}|${snapshot.timeframe}`) ctx.focusPrices = null;
+  // A paper signal's prices go with it: taken off the chart, or closed because its trade became hidden.
+  if (main && ctx.focusPrices?.paper && practice?.chartPlan?.()?.key !== ctx.focusPrices.paper) ctx.focusPrices = null;
+  const paperTurns = main && ctx.focusPrices?.paper ? (paperPlan?.lines ?? []).filter((line) => line.className === "turns") : [];
+  const scalePrices = main ? [...(ctx.focusPrices?.prices ?? []), ...signalScalePrices, ...(ctx.display?.scaleIndicators ? keyLevelPrices : [])] : null;
   const panesHeight = paneModels.reduce((sum, pane) => sum + (pane.collapsed ? COLLAPSED_PANE : PANE_HEIGHT), 0);
   const priceHeight = layoutState.fullscreen && main
     ? Math.max(280, window.innerHeight - 230 - panesHeight)
@@ -1764,7 +1781,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     transparent: Boolean(ctx.transparent), secondsVisible: Boolean(ctx.secondsVisible),
     // The boxes' zones sit under the canvas: a see-through background while any is drawn (the layer paints the same colour).
     clearBackground: practiceShown.length > 0,
-    autoscalePrices: main ? [...(ctx.focusPrices?.prices ?? []), ...signalScalePrices, ...(ctx.display?.scaleIndicators ? keyLevelPrices : [])] : null,
+    autoscalePrices: paperTurns.length ? ({ maxValue, minValue }) => [...scalePrices, ...paperTurns.filter((line) => !isFar(line, maxValue, minValue)).map((line) => line.value)] : scalePrices,
     // Indicator overlays in the Auto scale: the main chart follows its setting (default off); every other chart as before.
     overlaysInScale: main && !footprintLayer ? Boolean(ctx.display?.scaleIndicators) : true,
     keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip,
@@ -1775,7 +1792,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   });
   // "Show on chart" (owner, 2026-12-19): switching coin, timeframe and boxes redraws a few
   // times; for a few seconds after the click the signal's range is applied after each redraw.
-  if (main && ctx.focus && Date.now() < ctx.focus.until) host.focusRange(ctx.focus.range);
+  if (main && ctx.focus && Date.now() < ctx.focus.until && host.touchedAt < ctx.focus.at) host.focusRange(ctx.focus.range);
   if (ladderShown) {
     if (!ctx.ladder || ctx.ladder.host !== host) {
       ctx.ladder?.destroy();
@@ -2038,6 +2055,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         const own = allCandles[openIndex.get(paperPlan.own)]?.values;
         drawPaperPlan(svg, paperPlan, { svgNode, ownRange: own ? [own.high.numeric, own.low.numeric] : null, clipUrl, priceY: g.priceY, spacing: g.spacing, right: width - rightStrip - axisTagGap,
           xOfTime: (time) => { const index = openIndex.get(Math.floor(time / timeframeMs) * timeframeMs); return index === undefined ? null : xOfIndex(index); } });
+        showPaperFar(paperPlan, g);
+        // The key-level labels make room for the signal's own, as for a practice box.
+        const named = [...svg.querySelectorAll(".paper-plan-label")].map((label) => { const at = label.getBBox(); return { getAttribute: (name) => at[name] }; });
+        keyLabelsClearOfBox(named, svg.querySelectorAll(".smc-overlay text.hint-label.key-level"));
       }
       if (events) {
         const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };
@@ -2810,8 +2831,10 @@ export async function mountCharts({ desk }) {
     const first = Date.parse(futuresState.source.candles[0]?.open_time ?? "") / 1000;
     const range = focusWindow({ signalOpen: open, firstOpen: first, lastOpen: last, step, bars: showBars(MAIN_CHART.show) });
     if (!range) return;
-    MAIN_CHART.focusPrices = { key: `${signal.coin}|${signal.timeframe}`, prices: [signal.plan?.target, signal.plan?.stop, signal.plan?.entry].map(Number).filter((value) => Number.isFinite(value) && value > 0) };
-    MAIN_CHART.focus = { range, until: Date.now() + 3000 };
+    // A paper signal (it has its own lines): its turning price is weighed against the candles at every drawing.
+    const turns = signal.lines?.some((line) => line.className === "turns");
+    MAIN_CHART.focusPrices = { key: `${signal.coin}|${signal.timeframe}`, paper: signal.lines ? signal.key : null, prices: [turns ? null : signal.plan?.target, signal.plan?.stop, signal.plan?.entry].map(Number).filter((value) => Number.isFinite(value) && value > 0) };
+    MAIN_CHART.focus = { range, at: Date.now(), until: Date.now() + 3000 };
     redrawChart();
     MAIN_CHART.host?.focusRange(range);
     // The chart card's top just below the sticky desk header.
