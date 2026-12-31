@@ -13,6 +13,10 @@ before and after the phone messages were first switched on). ``page`` on a trade
 needs (``research/signal_page_fields.py``); for a signal that was not taken it waits for
 the owner's note on an open trade in the same coin (``hand_paper_marks.pages``).
 
+For the live result that the screen works out itself: ``funding_so_far_usdt`` on an open
+trade once its note is saved, and ``protected_coins`` for every list
+(``hand_paper_marks.protected``).
+
 ``POST /api/research/hand-paper-record/marks`` saves one note: ``signal_id``,
 ``seen_in_time``, ``would_take``. The server sets the time and first checks that the
 trade has not ended. A second note, an unknown signal and an ended trade are refused.
@@ -34,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api import hand_paper_record_api as own
+from trading_platform_api.all_hours_desk_api import newest, read_notes
 from trading_platform_api.hand_signal_check import OFF
 from trading_platform_api.paper_messages import first_switch_on
 from trading_platform_api.research import hand_paper_record as record
@@ -91,7 +96,9 @@ def desk_answer(
     checker: Any,
     off: str | None,
     phone: Mapping[str, Any] = notes.NEVER_ON,
+    night: Any = None,
 ) -> dict[str, Any]:
+    """``night``: the second check, for the hours at which ``checker`` stands still."""
     body = own.record_answer(now)
     folder = own._root()
     files_there = folder is not None and (folder / "um-futures").is_dir()
@@ -119,7 +126,10 @@ def desk_answer(
         if compared and last is not None
         else None,
     }
-    return notes.beside(answer, last, notes.folder(), phone)
+    place = notes.folder()
+    return notes.beside(answer, last, place, phone) | notes.protected(
+        newest((checker, night)), read_notes(place), now
+    )
 
 
 def _said(status: int, code: str, detail: str, **more: Any) -> JSONResponse:
@@ -229,6 +239,7 @@ def create_hand_paper_record_desk_router() -> APIRouter:
             state.hand_signal_checker,
             state.hand_signal_check_disabled_reason,
             await phone_since(state),
+            state.night_signal_checker,
         )
         return JSONResponse(content, headers=_HEADERS)
 

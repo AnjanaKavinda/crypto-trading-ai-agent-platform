@@ -58,6 +58,9 @@ from trading_platform_api.research.all_hours_shown import (
 from trading_platform_api.research.broad_data import DAY_MS
 from trading_platform_api.research.broad_trades import ENTRY_DELAY
 from trading_platform_api.research.read_only_report import ReadOnlyError
+from trading_platform_api.research.signal_page_fields import (
+    _costs_usdt as costs_usdt,
+)
 
 LOGGER = logging.getLogger(__name__)
 FOLDER = ah.RECORD_ID
@@ -174,8 +177,20 @@ class View:
             return self._made[name]
 
     def signals(self) -> list[Json]:
-        found: list[Json] = self._once("signals", self.shown.signals)
-        return found
+        """With the costs of each open trade that may be shown, for the live result."""
+
+        def make() -> list[Json]:
+            found = self.shown.signals()
+            for row in found:
+                for name, one in row["accounts"].items():
+                    if one["state"] == "OPEN":
+                        account = self.shown.counted.accounts[name]
+                        trade = account.trades[key_of(row["signal_id"])]
+                        one["costs_usdt"] = costs_usdt(trade)
+            return found
+
+        made: list[Json] = self._once("signals", make)
+        return made
 
     def messages(self) -> list[Message]:
         found: list[Message] = self._once("messages", self.shown.messages)

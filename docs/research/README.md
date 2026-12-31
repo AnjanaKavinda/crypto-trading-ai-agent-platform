@@ -1809,6 +1809,7 @@ validate must run again.
   - **Before it saves**, the API checks again if a newer 15m candle has closed. Refused, with nothing stored: `ALREADY_MARKED`, `TRADE_ENDED`, `SIGNAL_NOT_TAKEN`, `RECORD_ENDED`, `UNKNOWN_SIGNAL`, and `NOT_CHECKED` when the prices are too old to know.
   - **`mark`** on each trade and signal, with `counts`. A note counts only if it was saved before the trade ended. A stop's time is the start of its 15m candle, so a note saved inside that candle is kept but reads `ended_before_saved`, and the trade counts under "No mark".
   - **`marks.summary`:** the finished trades by note (seen and would take, seen and would not take, missed, no mark, all). **`marks.phone_messages`:** the same apart for signals before and after the phone messages were first switched on. **`marks.without_trade`:** notes on signals that are no trade in the record, with the reason.
+  - **For the live result of open trades** (the screen works it out, on the coin of the chart only; it is never saved): an open trade has `funding_so_far_usdt` (below zero: cost) and `funding_counted_to`, the last payment in it (null with 0.00 when none came since the entry); both null until its note is saved. `protected_coins` names the coins in which **no list** may show a live result: from the planned entry on of a signal without a note until its trade has ended. It is `"all"` when the notes are off or cannot be read, or when an entry could have come that no check has seen. `protected_next` names coins that are protected from a coming entry on (`coin`, `from`). From `protected_good_until` on, the screen itself treats an answer it still holds as `"all"`.
 - **Not done here:** the 24-month judgement, the record's ledger row (at the start) and the app panel (Lane U, after a design the owner has seen).
 
 ### Live order-flow paper signals (`order-flow-paper-v1`): live program and desk
@@ -3271,6 +3272,7 @@ Built on made-up data only, **off by default**. The freeze, the start, the switc
   - A message that must be held back is remembered without its text, and stands in no list, count or evening message. When it may go out later it begins with "Held back until it could be shown". No end is told in a coin in which a paper trade waits for a note.
   - What was worked out more than 24 hours late comes as one message with the number of signals.
   - `TELEGRAM_NOT_TAKEN` counts only for signals that every account can be seen to have left out.
+- **For the live result** (worked out by the screen, never saved): an account's open trade that may be shown has `costs_usdt` and `time_limit_at`; `head.counted_to` says how far the record has looked. A trade that is held back has no figure, only its coin in `head.held_back_coins`.
 - **07:40 daily check:** one line once the start record is there (`--all-hours-data`), from `status.json` alone: a program that refuses, fails or has not run for 45 minutes is a fault. **Nightly record files backup:** `--all-hours-paper-record-v1 <folder>`, from the start on.
 
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
