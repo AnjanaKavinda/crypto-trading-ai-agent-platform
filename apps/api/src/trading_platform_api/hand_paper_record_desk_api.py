@@ -8,7 +8,8 @@ each, the safety stop in USDT, and ``today``: the signals since the record's las
 the record do not agree; the record counts.
 
 ``mark`` on a trade or signal is the owner's own note (``hand_paper_marks``), and
-``marks`` the finished trades by note. ``page`` on a trade or signal is what its full page
+``marks`` the finished trades by note (``phone_messages``: the same apart for signals
+before and after the phone messages were first switched on). ``page`` on a trade or signal is what its full page
 needs (``research/signal_page_fields.py``); for a signal that was not taken it waits for
 the owner's note on an open trade in the same coin (``hand_paper_marks.pages``).
 
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api import hand_paper_record_api as own
 from trading_platform_api.hand_signal_check import OFF
+from trading_platform_api.paper_messages import first_switch_on
 from trading_platform_api.research import hand_paper_record as record
 from trading_platform_api.research import hand_record_desk as desk
 from trading_platform_api.research.event_calendar import calendars_in_use
@@ -67,7 +70,26 @@ def _additions(body: dict[str, Any]) -> dict[str, Any]:
     return found
 
 
-def desk_answer(now: datetime, checker: Any, off: str | None) -> dict[str, Any]:
+async def phone_since(state: Any) -> dict[str, Any]:
+    """When the phone messages of the paper record were first switched on."""
+    store = getattr(state, "dispatch_store", None)
+    if store is None:
+        return dict(notes.NEVER_ON)
+    try:
+        at = await first_switch_on(store)
+    except Exception:  # noqa: BLE001 - said in the answer; the page is still served
+        return {"status": "NOT_KNOWN", "since": None}
+    if at is None:
+        return dict(notes.NEVER_ON)
+    return {"status": "ON_SINCE", "since": notes.iso(at)}
+
+
+def desk_answer(
+    now: datetime,
+    checker: Any,
+    off: str | None,
+    phone: Mapping[str, Any] = notes.NEVER_ON,
+) -> dict[str, Any]:
     body = own.record_answer(now)
     folder = own._root()
     files_there = folder is not None and (folder / "um-futures").is_dir()
@@ -95,7 +117,7 @@ def desk_answer(now: datetime, checker: Any, off: str | None) -> dict[str, Any]:
         if compared and last is not None
         else None,
     }
-    return notes.beside(answer, last, notes.folder())
+    return notes.beside(answer, last, notes.folder(), phone)
 
 
 def _said(status: int, code: str, detail: str, **more: Any) -> JSONResponse:
@@ -204,6 +226,7 @@ def create_hand_paper_record_desk_router() -> APIRouter:
             datetime.now(UTC),
             state.hand_signal_checker,
             state.hand_signal_check_disabled_reason,
+            await phone_since(state),
         )
         return JSONResponse(content, headers=_HEADERS)
 
