@@ -557,10 +557,10 @@ def test_the_notes_before_and_after_the_switch_on_stand_apart() -> None:
         }
 
     some = [trade(NOON - timedelta(days=1), "1.00"), trade(NOON, "-2.00")]
-    found = notes.by_phone(some, {"status": "ON_SINCE", "since": iso(NOON)})
+    found = notes.apart(some, {"status": "ON_SINCE", "since": iso(NOON)})
     assert found["before"]["all"] == {"count": 1, notes.RESULT: "1.00"}
     assert found["after"]["no_mark"] == {"count": 1, notes.RESULT: "-2.00"}
-    assert notes.by_phone(some, notes.NEVER_ON)["before"] is None
+    assert notes.apart(some, notes.NEVER_ON)["before"] is None
 
 
 # ---- VT-EMA and gold ---------------------------------------------------------------------------

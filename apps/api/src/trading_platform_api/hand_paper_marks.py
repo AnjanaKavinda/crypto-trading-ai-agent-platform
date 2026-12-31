@@ -1,12 +1,14 @@
 """The owner's own notes on the paper record's signals (#516,
 ``owner-answer:paper-record-screen-notes-and-about-figures``).
 
-Two files in one folder of their own, apart from the record, only ever added to:
+Files in one folder of their own, apart from the record, only ever added to:
 
 - ``marks.jsonl``: one line a note (did he see the signal in time, would he take it),
   with the server's time and what the screen showed then. One note a signal, fixed.
 - ``checks.jsonl``: what each good signal check showed, so that a later difference from
   the record can be looked up: every new or changed signal, and those no longer shown.
+- ``new-cards.json``: since when the note cards show their reasons, written once by
+  ``python -m trading_platform_api.hand_paper_marks new-cards-are-live``.
 
 A note never changes the record and is not an order. A note counts only when it was
 saved before its trade ended. A stop's time is the start of the 15m candle that reached
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -30,7 +33,7 @@ from trading_platform_api.research.broad_trades import ENTRY_DELAY
 from trading_platform_api.research.report import StudyError
 
 FOLDER_ENV = "TRADING_PLATFORM_HAND_PAPER_MARKS_DIR"
-MARKS, CHECKS = "marks.jsonl", "checks.jsonl"
+MARKS, CHECKS, CARDS = "marks.jsonl", "checks.jsonl", "new-cards.json"
 FIGURES = ("entry_price", "stop_price", "size_usdt", "risk_usdt", "about")
 RESULT = "result_after_costs_1_5x_usdt"
 _LOCK = threading.Lock()  # one writer at a time
@@ -113,6 +116,40 @@ def save(place: Path, mark: dict[str, Any]) -> None:
 def keep_check(place: Path, line: Mapping[str, Any]) -> None:
     with _LOCK:
         _append(place / CHECKS, line)
+
+
+NEVER_ON: dict[str, Any] = {"status": "NEVER_ON", "since": None}
+NOT_KNOWN: dict[str, Any] = {"status": "NOT_KNOWN", "since": None}
+
+
+def cards_since(place: Path) -> dict[str, Any]:
+    """Since when the cards show their reasons. A file that does not read is told."""
+    try:
+        since = str(json.loads((place / CARDS).read_bytes())["since"])
+        rec._parse(since)
+    except FileNotFoundError:
+        return dict(NEVER_ON)
+    except (OSError, ValueError, LookupError, TypeError, StudyError):
+        return dict(NOT_KNOWN)
+    return {"status": "ON_SINCE", "since": since}
+
+
+def cards_are_live(place: Path, now: datetime) -> str:
+    """Written once, with the time of this moment, and never changed. The file gets its
+    name only when it is whole, so a failed write leaves the day still to be set."""
+    path, since = place / CARDS, iso(now)
+    if path.exists():
+        raise FileExistsError(CARDS)
+    part = path.with_suffix(".tmp")
+    try:
+        with part.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"since": since}) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
+    return since
 
 
 def shown_line(
@@ -313,25 +350,23 @@ def protected(
     }
 
 
-def by_phone(
-    finished: Sequence[Mapping[str, Any]] | None, phone: Mapping[str, Any]
+def apart(
+    finished: Sequence[Mapping[str, Any]] | None, change: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The same sums apart for the signals before and after the phone messages were
-    first switched on: from then on he can see a signal sooner, so the notes do not mean
-    the same. ``phone``: ``status`` ON_SINCE, NEVER_ON or NOT_KNOWN, and ``since``."""
-    since = phone["since"]
+    """The same sums apart for the signals before and after a change, because the notes do
+    not mean the same: with the phone messages he can see a signal sooner, with the new
+    cards he decides knowing more. ``change``: ``status`` ON_SINCE, NEVER_ON or
+    NOT_KNOWN, and ``since``."""
+    since = change["since"]
     if finished is None or since is None:
-        return dict(phone) | {"before": None, "after": None}
+        return dict(change) | {"before": None, "after": None}
     parts: dict[bool, list[Mapping[str, Any]]] = {False: [], True: []}
     for one in finished:
         parts[_time_of(one["signal_id"]) >= rec._parse(since)].append(one)
-    return dict(phone) | {
+    return dict(change) | {
         "before": summary(parts[False]),
         "after": summary(parts[True]),
     }
-
-
-NEVER_ON = {"status": "NEVER_ON", "since": None}
 
 
 def beside(
@@ -388,6 +423,8 @@ def beside(
     ]
     signals = [held_open(s) if s["state"] == "ENTERED" else s for s in signals]
     known = {one["signal_id"] for one in (*finished, *still, *signals)}
+    noted = finished if status == "ON" and held is not None else None
+    cards = NOT_KNOWN if place is None or status == "OFF" else cards_since(place)
     through = answer["record"]["computed_through"]
     return dict(answer) | {
         "finished_trades": None if held is None else held | {"trades": finished},
@@ -396,12 +433,9 @@ def beside(
         "marks": {
             "status": status,
             "saved": len(notes) if status == "ON" else None,
-            "summary": summary(finished)
-            if status == "ON" and held is not None
-            else None,
-            "phone_messages": by_phone(
-                finished if status == "ON" and held is not None else None, phone
-            ),
+            "summary": None if noted is None else summary(noted),
+            "phone_messages": apart(noted, phone),
+            "with_reasons": apart(noted, cards),
             "without_trade": [
                 {"signal_id": name}
                 | (shown(mark, None, _why_none(mark, held is not None, through)) or {})
@@ -423,3 +457,25 @@ def _why_none(mark: Mapping[str, Any], readable: bool, through: str | None) -> s
 
 def iso(moment: datetime) -> str:
     return rec._iso_ms(rec._ms(moment) // 1000 * 1000)
+
+
+def main(argv: Sequence[str]) -> int:
+    """For the operator, once, on the day the screen with the new cards goes live."""
+    place = folder()
+    if list(argv) != ["new-cards-are-live"] or place is None or not place.is_dir():
+        print("Nothing written: wrong words, or the notes are not set up here.")
+        return 2
+    try:
+        since = cards_are_live(place, datetime.now(UTC))
+    except FileExistsError:
+        print(f"Nothing written: it was set before. {json.dumps(cards_since(place))}")
+        return 1
+    except OSError as exc:
+        print(f"Nothing written: {type(exc).__name__}. It can be run again.")
+        return 1
+    print(f"Written once: signals from {since} on count as seen with the new cards.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
