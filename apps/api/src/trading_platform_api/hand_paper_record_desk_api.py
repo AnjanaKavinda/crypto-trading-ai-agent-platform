@@ -8,8 +8,10 @@ each, the safety stop in USDT, and ``today``: the signals since the record's las
 the record do not agree; the record counts.
 
 ``mark`` on a trade or signal is the owner's own note (``hand_paper_marks``), and
-``marks`` the finished trades by note (``phone_messages``: the same apart for signals
-before and after the phone messages were first switched on). ``page`` on a trade or signal is what its full page
+``marks`` the finished trades by note (``phone_messages`` and ``with_reasons``: the same
+apart for signals before and after the phone messages were first switched on, and before
+and after the note cards show their reasons). ``rule_sentences_on_old_years``: the fixed
+sentence on each rule's old result, word for word. ``page`` on a trade or signal is what its full page
 needs (``research/signal_page_fields.py``); for a signal that was not taken it waits for
 the owner's note on an open trade in the same coin (``hand_paper_marks.pages``).
 
@@ -43,12 +45,14 @@ from trading_platform_api.hand_signal_check import OFF
 from trading_platform_api.paper_messages import first_switch_on
 from trading_platform_api.research import hand_paper_record as record
 from trading_platform_api.research import hand_record_desk as desk
+from trading_platform_api.research.all_hours_record import SENTENCES
 from trading_platform_api.research.event_calendar import calendars_in_use
 
 # The last additions, for one state of the files and one day covered.
 _CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _HEADERS = {"Cache-Control": "no-store"}
 PHONE_LIMIT_SECONDS = 2.0
+RULES = ("T1", "R2", "T3")  # the record's own three
 _LONGEST = 1024  # bytes of a note's request
 
 
@@ -85,7 +89,7 @@ async def phone_since(state: Any) -> dict[str, Any]:
         # The page needs no database for anything else, so it does not wait for one.
         at = await asyncio.wait_for(first_switch_on(store), PHONE_LIMIT_SECONDS)
     except Exception:  # noqa: BLE001 - said in the answer; the page is still served
-        return {"status": "NOT_KNOWN", "since": None}
+        return dict(notes.NOT_KNOWN)
     if at is None:
         return dict(notes.NEVER_ON)
     return {"status": "ON_SINCE", "since": notes.iso(at)}
@@ -119,6 +123,7 @@ def desk_answer(
         "label": record.LABEL,
         "record": body,
         "reason_code": code,
+        "rule_sentences_on_old_years": {rule: SENTENCES[rule] for rule in RULES},
         **more,
         "trades_problem": problem,
         "today": OFF | {"reason": off} if checker is None else checker.answer(now),

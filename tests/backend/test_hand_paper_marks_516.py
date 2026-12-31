@@ -372,7 +372,17 @@ def test_a_late_note_counts_as_no_mark_and_the_summary_adds_up(tmp_path: Path) -
         name("G"): "not_in_record",
         name("H", day=2): "not_known_yet",
     }
+    # Apart by the day the note cards show their reasons: by the signal's own time.
+    cards = body["marks"]["with_reasons"]
+    assert cards == notes.NEVER_ON | {"before": None, "after": None}
+    trades[4]["signal_id"] = name("E", hour=9)
+    assert notes.cards_are_live(tmp_path, moment(rec._parse("2027-03-01T08:59:00Z")))
+    cards = notes.beside(answer, last, tmp_path)["marks"]["with_reasons"]
+    assert (cards["status"], cards["since"]) == ("ON_SINCE", "2027-03-01T09:00:00Z")
+    assert (cards["before"]["all"]["count"], cards["after"]["all"]["count"]) == (4, 1)
+    assert cards["after"]["no_mark"] == {"count": 1, notes.RESULT: "-4.00"}
     off = notes.beside(answer, last, None)
+    assert off["marks"]["with_reasons"]["status"] == "NOT_KNOWN"
     assert off["marks"]["status"] == "OFF" and off["marks"]["summary"] is None
     # Once the record has ended there are no new notes.
     assert notes.find(last | {"ended": True}, name("A"))[0] == "RECORD_ENDED"
@@ -393,3 +403,48 @@ def test_the_stack_has_one_more_writable_folder_and_takes_the_note(
         )
         assert inside.status_code == 503 and inside.json()["code"] == "NOTES_OFF"
         assert api.post(f"{PATH}/marks", json=good, headers=secret).status_code == 421
+
+
+def test_the_day_of_the_new_cards_is_written_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    monkeypatch.delenv(notes.FOLDER_ENV, raising=False)
+    assert notes.main(["new-cards-are-live"]) == 2
+    monkeypatch.setenv(notes.FOLDER_ENV, str(tmp_path))
+    assert notes.main([]) == 2 and not list(tmp_path.iterdir())
+    assert notes.main(["new-cards-are-live"]) == 0
+    first = (tmp_path / notes.CARDS).read_bytes()
+    assert notes.main(["new-cards-are-live"]) == 1
+    assert (tmp_path / notes.CARDS).read_bytes() == first
+    assert notes.cards_since(tmp_path)["status"] == "ON_SINCE"
+    assert str(tmp_path) not in capsys.readouterr().out
+    for damaged in ("", "[]", "{}", '{"since": 5}', '{"since": "5 January"}'):
+        (tmp_path / notes.CARDS).write_text(damaged)
+        assert notes.cards_since(tmp_path) == notes.NOT_KNOWN
+
+
+def test_a_failed_write_of_the_day_leaves_nothing_and_can_be_repeated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    monkeypatch.setenv(notes.FOLDER_ENV, str(tmp_path))
+
+    def full(handle: int) -> None:
+        raise OSError(28, "No space left on device", str(tmp_path))
+
+    with monkeypatch.context() as broken:
+        broken.setattr(notes.os, "fsync", full)
+        assert notes.main(["new-cards-are-live"]) == 1
+    assert not list(tmp_path.iterdir())
+    assert str(tmp_path) not in capsys.readouterr().out
+    (tmp_path / "new-cards.tmp").write_text("{")  # the container stopped half-way
+    assert notes.cards_since(tmp_path) == notes.NEVER_ON
+    assert notes.main(["new-cards-are-live"]) == 0
+    assert [one.name for one in tmp_path.iterdir()] == [notes.CARDS]
+
+
+def test_the_old_results_are_the_fixed_sentences(app: Desk) -> None:
+    from trading_platform_api.research import all_hours_record as record24
+
+    said = app.api.get(f"{PATH}/desk").json()["rule_sentences_on_old_years"]
+    assert said == {rule: record24.SENTENCES[rule] for rule in ("T1", "R2", "T3")}
+    assert all(text.endswith("Not proven.") for text in said.values())
