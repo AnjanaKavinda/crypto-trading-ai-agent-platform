@@ -11,11 +11,19 @@ export const tenth = (value) => Math.round(value * 10) / 10;
 let clips = 0;
 const LINE = 13; // px between two labels at the right
 
+// Lines a plan may have besides its entry and stop (order flow: the targets and the wide stop): { value, text, title, className, dashed }.
+const extraOf = (levels) => levels.more ?? [];
+// The long names of such a plan stand over their prices on a phone's Single chart: the candles keep room.
+const stacked = (levels, narrow) => narrow && extraOf(levels).length > 0;
+const halves = (text) => [text.slice(0, text.lastIndexOf(" ")), text.slice(text.lastIndexOf(" "))];
+// How many letters the names at the right need.
+export const labelLetters = (texts, levels, narrow) => Math.max(0, ...(stacked(levels, narrow) ? texts.flatMap(halves) : texts).map((text) => text.length));
+
 // The height of the picture. The candles in view decide it, with the entry and the stop; the turning price only when it
-// is near (isFar); the averages, all together, widen it by at most a quarter of the candles' range on each side.
+// is near (isFar); further lines of the plan always; the averages, all together, widen it by at most a quarter of the candles' range on each side.
 export function picture({ top, low, levels, curved = [] }) {
   const turns = levels.turns && !isFar(levels.turns.value, top, low) ? levels.turns.value : null;
-  const always = [levels.entry?.value, levels.stop?.value, turns].filter(Number.isFinite);
+  const always = [levels.entry?.value, levels.stop?.value, turns, ...extraOf(levels).map((one) => one.value)].filter(Number.isFinite);
   const spare = (top - low) / 4;
   return { turns: turns !== null, hi: Math.max(top, ...always, Math.min(top + spare, Math.max(top, ...curved))), lo: Math.min(low, ...always, Math.max(low - spare, Math.min(low, ...curved))) };
 }
@@ -74,10 +82,10 @@ export function drawPaperSignal(layers, shape, g) {
   const box = svgNode("g", { class: `paper-box${shape.quiet && !shape.dashed ? " is-closed" : ""}`, "data-paper-signal": g.key ?? "" });
   if (seen && shape.zone === "time") node(layers.zones, "rect", { x: start, width: tenth(finish - start), y: g.top, height: g.bottom - g.top, class: "paper-box-time-zone" });
   if (seen && shape.zone === "stop") node(box, "rect", { x: start, width: tenth(finish - start), y: Math.min(yOf(entry.value), yOf(stop.value)), height: tenth(Math.max(1, Math.abs(yOf(entry.value) - yOf(stop.value)))), class: "practice-box-stop-zone" });
-  const dash = shape.dashed ? " is-dashed" : "";
-  for (const [level, name] of [[stop, "stop"], [entry, "entry"]]) {
+  const more = extraOf(shape.levels);
+  for (const [level, name] of [...more.map((one) => [one, one.className]), [stop, "stop"], [entry, "entry"]]) {
     if (!seen || !level) continue;
-    node(box, "line", { x1: start, x2: finish, y1: yOf(level.value), y2: yOf(level.value), class: `practice-box-${name}${dash}` });
+    node(box, "line", { x1: start, x2: finish, y1: yOf(level.value), y2: yOf(level.value), class: `practice-box-${name}${shape.dashed || level.dashed ? " is-dashed" : ""}` });
     block(start, finish, yOf(level.value) - 1, yOf(level.value) + 1);
   }
   layers.zones.append(box);
@@ -90,6 +98,7 @@ export function drawPaperSignal(layers, shape, g) {
   const label = (y, text, className, title = null) => labels.push({ y, text, className, title });
   if (entry) label(yOf(entry.value), entry.text, "entry", entry.title);
   if (stop) label(yOf(stop.value), stop.text, "stop", stop.title);
+  for (const one of more) label(yOf(one.value), one.text, one.className, one.title);
   if (g.turns) label(yOf(turns.value), turns.text, "turns", turns.title);
   for (const { className, parts } of g.curves) {
     const names = shape.averages.find((one) => one.className === className);
@@ -114,16 +123,18 @@ export function drawPaperSignal(layers, shape, g) {
     node(layers.over, "rect", { ...frame, class: "paper-plan-own" });
     block(frame.x, frame.x + frame.width, frame.y, frame.y + frame.height);
   }
-  const places = spread(labels.map(({ y }) => y + 4), LINE, Math.max(g.top, g.labels.top ?? 0) + 11, g.bottom - 3);
+  const under = stacked(shape.levels, g.narrow && !g.short) ? 11 : 0;
+  const places = spread(labels.map(({ y }) => y + 4 - under / 2), LINE + under, Math.max(g.top, g.labels.top ?? 0) + 11, g.bottom - 3 - under);
   labels.forEach(({ text, className, title }, index) => {
-    const name = node(layers.over, "text", { x: tenth(g.labels.x), y: tenth(places[index]), class: `paper-plan-label ps-mc-${className}-label` }, text);
+    const name = node(layers.over, "text", { x: tenth(g.labels.x), y: tenth(places[index]), class: `paper-plan-label ps-mc-${className}-label` }, under ? halves(text)[0] : text);
+    if (under) node(name, "tspan", { x: tenth(g.labels.x), dy: under }, halves(text)[1]);
     if (title) node(name, "title", {}, `${className} ${title}`); // the full value, as sent
-    block(g.labels.x, g.labels.x + text.length * CHAR, places[index] - 10, places[index] + 3);
+    block(g.labels.x, g.labels.x + labelLetters([text], shape.levels, under > 0) * CHAR, places[index] - 10, places[index] + 3 + under);
   });
 
   // ---------- the two points and the badge ----------
   if (!shape.badge || !entry || (!older && !seen)) return;
-  if (seen && g.to !== null && xOf(g.to) <= g.right) {
+  if (seen && !shape.noExit && g.to !== null && xOf(g.to) <= g.right) {
     const y = Math.max(ceiling, Math.min(ground, yOf(shape.exit ?? entry.value)));
     node(layers.over, "circle", { cx: finish, cy: y, r: 3.5, class: "ps-mc-mark paper-exit" });
     block(finish - 4, finish + 4, y - 4, y + 4);

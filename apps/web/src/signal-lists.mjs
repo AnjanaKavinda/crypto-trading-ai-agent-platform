@@ -5,6 +5,7 @@
 // from openTrades(), which has already removed its last price and result: nothing
 // here can show, count, colour or order by them.
 import { PRACTICE_SETUPS, endReason, isActive, listItems, outcomeText, statusText } from "./practice-signals.mjs";
+import { FLOW_NAMES } from "./order-flow-words.mjs";
 import {
   OUTSIDE, RULES, between, clock, dayClock, dayWord, endingText, isDecimal, ms, openTrades, reasonText, rule, signed, statusView,
 } from "./paper-record-state.mjs";
@@ -13,6 +14,7 @@ export const LISTS = Object.freeze({
   practice: { tag: "Practice", count: "practice", title: "Practice signals" },
   paper: { tag: "Paper record", count: "paper record", title: "Paper record" },
   vt: { tag: "VT-EMA paper record", count: "VT-EMA", title: "VT-EMA" },
+  flow: { tag: "Order flow", count: "order flow", title: "Order flow" },
 });
 export const VT_LABEL = "Paper record — not proven";
 const VT_NAME = "Daily trend";
@@ -22,6 +24,7 @@ export const STRATEGY_CHOICES = Object.freeze([
   ["Practice signals", ["practice", "All practice signals"], ...PRACTICE_SETUPS.map((key) => [key, `${key} · ${SETUP_NAMES[key]}`])],
   ["Paper record", ["paper", "All of the paper record"], ...Object.values(RULES).map(({ code, name }) => [code, `${code} · ${name}`])],
   ["VT-EMA paper record", ["VT", `VT-EMA · ${VT_NAME}`]],
+  ["Order flow (research, paper)", ["flow", "All order-flow signals"], ...Object.entries(FLOW_NAMES).map(([code, name]) => [code, `${code} · ${name}`])],
 ]);
 export const SHOWS = Object.freeze([["ACTIVE", "Active"], ["CLOSED", "Closed"], ["WIN", "Win"], ["LOSS", "Loss"], ["ALL", "All"]]);
 const RESULT_COMES = "result comes after the update at 07:40";
@@ -32,10 +35,12 @@ const lower = (text) => text.charAt(0).toLowerCase() + text.slice(1);
 const many = (count, one, more) => `${count} ${count === 1 ? one : more}`;
 const upper = (side) => String(side ?? "").toUpperCase();
 
-// Which lists a choice shows.
+export const isFlowChoice = (choice) => choice === "flow" || choice in FLOW_NAMES;
+// Which lists a choice shows. "All" names the three lists; the order-flow list is added by the panel, once it is there.
 export function chosenLists(choice) {
   if (!choice) return ["practice", "paper", "vt"];
   if (choice === "practice" || PRACTICE_SETUPS.includes(choice)) return ["practice"];
+  if (isFlowChoice(choice)) return ["flow"];
   return choice === "VT" ? ["vt"] : ["paper"];
 }
 

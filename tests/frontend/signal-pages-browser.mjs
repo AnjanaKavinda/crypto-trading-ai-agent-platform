@@ -39,11 +39,12 @@ const detail = (item) => (item.setup === "S4" ? item : { ...item, plan: { ...ite
   inputs: { candles: futuresBody(item.coin, item.timeframe).perp_candles.filter((one) => Date.parse(one.close_time) < Date.parse(item.candle_close_time)).slice(-60) },
   words: { what_is_happening: "SYNTHETIC words.", entry: "SYNTHETIC", stop: "SYNTHETIC", target: "SYNTHETIC", cancelled_if: "SYNTHETIC" }, strength: { parts: {} }, sizing: null });
 
+// `flow`: the order-flow list's answer (null: not started); `filter`: more of the panel's filter; `visible`: the chart's indicators.
 // `candles`: (coin, interval) -> body, in place of the usual wave; `chartShow`: the Show choice; `boxes`: practice boxes on; `now`: the page's time.
-export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000 } = {}) {
+export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15_000);
-  const api = { paper, vt, futures, save, wait: null, change: (body) => body };
+  const api = { paper, vt, flow, futures, save, wait: null, change: (body) => body };
   const errors = [];
   const posts = [];
   const reads = [];
@@ -52,8 +53,9 @@ export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = 
   await page.addInitScript((filter) => {
     localStorage.setItem("spot-research.desk-market.v1", "futures");
     localStorage.setItem("spot-research.practice-signals.v1", filter);
-  }, JSON.stringify({ filter: { show }, ...(boxes ? { boxes: true } : {}) }));
+  }, JSON.stringify({ filter: { show, ...filter }, ...(boxes ? { boxes: true } : {}) }));
   if (chartShow) await page.addInitScript((value) => localStorage.setItem("spot-research.chart-show.v1", value), chartShow);
+  if (visible) await page.addInitScript((names) => localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: names, volume: false, signals: false })), visible);
   if (keyLevels) await page.addInitScript(() => localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: ["key-levels"], volume: false, signals: false })));
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
   await page.routeWebSocket(/.*/, () => {});
@@ -67,6 +69,8 @@ export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = 
     if (request.method() === "POST") { posts.push([at, request.postDataJSON()]); return json(...api.save(request.postDataJSON())); }
     if (at === "hand-paper-record/desk") return json(api.paper);
     if (at === "vt-ema-paper-record") return json(api.vt);
+    if (at === "readiness" && api.flow) return json({ served_intervals: { spot: ["15m", "1h", "4h", "1d"] } });
+    if (at === "order-flow-paper" && api.flow) return json({ ...api.flow, feed: { ...api.flow.feed, as_of: await page.evaluate(() => Date.now()).catch(() => now) } });
     if (at === "practice-signals/watching") return json({ authority: AUTHORITY, label: "SYNTHETIC", note: "", as_of: "2027-01-12T08:00:00Z", stale: false, unavailable: {}, items: [] });
     if (at === "practice-signals/track-record") return json({ authority: AUTHORITY, by_setup: [], by_stars: [], notes: [] });
     if (at === "practice-signals") return json(practice);
