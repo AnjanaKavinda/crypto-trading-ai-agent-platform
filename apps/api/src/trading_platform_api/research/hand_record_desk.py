@@ -9,7 +9,9 @@ answer, and nothing here is an order:
   ones, by the record's own code (``hand_replay``) with the frozen holds and minimums.
 
 The record alone counts. ``differences`` names every trade on which a check and the
-record do not agree.
+record do not agree. Both parts have ``pages``: what the full signal page needs, by
+signal (``signal_page_fields``). It stands apart from the rows, so that the kept lines of
+``hand_paper_marks`` stay as they are.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from trading_platform_api.research.broad_data import DAY_MS, QUARTER
 from trading_platform_api.research.broad_hand import (
     TRADED,
     HandTrade,
+    Outcome,
     first_inside,
 )
 from trading_platform_api.research.broad_trades import (
@@ -32,8 +35,10 @@ from trading_platform_api.research.broad_trades import (
     STRESS,
     in_owner_hours,
 )
+from trading_platform_api.research.event_calendar import EventCalendar
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.report import StudyError
+from trading_platform_api.research.signal_page_fields import at_signals
 
 D = Decimal
 PRICE = D("0.00000001")
@@ -48,6 +53,15 @@ class NotChecked(StudyError):
 def signal_id(member_key: str, coin: str, side: int, signal_at: int) -> str:
     """The same for the check and the record, whenever it is worked out."""
     return f"{member_key}:{coin}:{_side(side)}:{rec._iso_ms(signal_at)}"
+
+
+def _named(
+    signals: Iterable[tuple[str, Outcome]],
+) -> dict[str, tuple[str, Outcome]]:
+    return {
+        signal_id(key, one.enter.coin, one.enter.side, one.now): (key, one)
+        for key, one in signals
+    }
 
 
 def _side(side: int) -> str:
@@ -114,8 +128,9 @@ def reason_code(body: Mapping[str, Any], *, files_there: bool) -> str | None:
 
 
 def _not_taken(run: rec.HandRun, keys: Mapping[str, str]) -> list[dict[str, Any]]:
-    """Each signal the record counts under ``skipped``, newest first. No price, plan or
-    result, on purpose: what it "would have made" is never worked out."""
+    """Each signal the record counts under ``skipped``, newest first. No result, on
+    purpose: what it "would have made" is never worked out. Its values, entry and stop
+    "for information" stand in ``pages``."""
     return [
         {
             "signal_id": signal_id(
@@ -135,6 +150,7 @@ def additions(
     rows: Mapping[str, rec.CoinRows] | None,
     frozen: rec.Frozen | None,
     body: Mapping[str, Any],
+    calendar: EventCalendar | None = None,
 ) -> dict[str, Any]:
     """The record's trades one by one, for exactly the days of its answer ``body``."""
     if rows is None or frozen is None or body["computed_through"] is None:
@@ -143,6 +159,7 @@ def additions(
             "open_trades": None,
             "signals_not_taken": None,
             "safety_stop": None,
+            "pages": {},
         }
     end = rec._parse(body["computed_through"])
     run = rec.hand_replay(rows, frozen, end)
@@ -194,6 +211,12 @@ def additions(
             "highest_value_usdt": rec._usdt(highest),
             "stop_value_usdt": rec._usdt(rec.STOP_LEVEL * highest),
         },
+        "pages": at_signals(
+            run,
+            rows,
+            _named((keys[one.member], one) for one in run.group.outcomes),
+            calendar,
+        ),
     }
 
 
@@ -289,6 +312,7 @@ def check(
     newer: Mapping[str, Newer],
     frozen: rec.Frozen,
     now: datetime,
+    calendar: EventCalendar | None = None,
 ) -> dict[str, Any]:
     """Every signal since the record's last day end, up to the last closed 15m candle."""
     since = max(frozen.start, min(rec.covered_end(one) for one in stored.values()))
@@ -327,12 +351,19 @@ def check(
         frozen.start < rec._ms(datetime.fromisoformat(f"{day}T00:00:00+00:00")) <= cut
         for day, _ in rec.DISCONTINUED
     ):
-        return found | {"ended": True, "open": [], "signals": [], "exits": []}
+        return found | {
+            "ended": True,
+            "open": [],
+            "signals": [],
+            "exits": [],
+            "pages": {},
+        }
     made = {(t.member, t.now, t.coin, t.side): t for t in trades}
-    signals = []
+    signals, asked = [], []
     for said in run.group.outcomes:
         if said.now < since:
             continue
+        asked.append((keys[said.member], said))
         key, enter = keys[said.member], said.enter
         trade = made.get((said.member, said.now, enter.coin, enter.side))
         base = _signal(key, enter.coin, enter.side, said.now)
@@ -342,7 +373,8 @@ def check(
         else:
             base |= {"state": "NOT_TAKEN", "reason": said.what}
         signals.append(base)
-    signals += _waiting(rows, frozen, cut)
+    waiting, more = _waiting(rows, frozen, cut)
+    signals += waiting
     return found | {
         "ended": False,
         "signals": signals,
@@ -351,6 +383,7 @@ def check(
             for t in trades
             if not t.is_open and t.out >= since
         ],
+        "pages": at_signals(run, rows, _named([*asked, *more]), calendar),
     }
 
 
@@ -387,21 +420,21 @@ def _flat(rows: rec.CoinRows, cut: int, end: int) -> rec.CoinRows:
 
 def _waiting(
     rows: Mapping[str, rec.CoinRows], frozen: rec.Frozen, cut: int
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[tuple[str, Outcome]]]:
     """Signals whose entry candle has not closed. Whether the record takes one, and at
     what price, is only known then. Until then "about": the record's own code as if the
     price stood still until the entry."""
     now = cut - cut % HOUR_MS
     entry = now + ENTRY_DELAY
     if entry < cut or not (in_owner_hours(now) and in_owner_hours(entry)):
-        return []
+        return [], []
     end = entry + QUARTER
     run = rec.hand_replay(
         {coin: _flat(one, cut, end) for coin, one in rows.items()}, frozen, end
     )
     keys = {member.name: key for key, member in run.members.items()}
     made = {(t.member, t.coin, t.side): t for t in run.group.trades if t.now == now}
-    found = []
+    found, asked = [], []
     for said in run.group.outcomes:
         if said.now != now:
             continue
@@ -414,7 +447,8 @@ def _waiting(
             row = _row(key, trade)
             one["about"] = {name: row[name] for name in _EXACT}
         found.append(one)
-    return found
+        asked.append((key, said))
+    return found, asked
 
 
 # ---- the check beside the record -----------------------------------------------------------

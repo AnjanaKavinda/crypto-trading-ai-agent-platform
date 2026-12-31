@@ -17,12 +17,14 @@
 S1 to S3 are "Practice — not validated". S4 is the existing ``ema-cross-1d``
 XAUUSDT research signal, read from its own store and never changed here. When
 the daily check has not run (``gold_freshness.py``), S4 says OUT_OF_DATE with
-the day gold was last evaluated. These routes never place, size or suggest an
+the day gold was last evaluated. ``page`` on an S4 item is what its full page needs
+(``gold_signal_page.py``). These routes never place, size or suggest an
 order on any account.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import Callable
@@ -37,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_platform_api.gold_freshness import gold_freshness
+from trading_platform_api.gold_signal_page import with_pages
 from trading_platform_api.practice_signals import rules, rules_v2
 from trading_platform_api.practice_signals.document import (
     VERSIONS,
@@ -495,6 +498,7 @@ def create_practice_signals_router() -> APIRouter:
             s4_status, extra, freshness = await s4_checked(
                 request.app.state, found.clock()
             )
+            extra = await asyncio.to_thread(with_pages, extra, found.clock())
             items = [summary(item) for item in rows]
             # S4 has no stars, so the star filter does not apply to it.
             items += [
@@ -608,6 +612,7 @@ def create_practice_signals_router() -> APIRouter:
             _, extra, _ = await s4_checked(request.app.state, found.clock())
             for item in extra:
                 if item["signal_id"] == canonical:
+                    (item,) = await asyncio.to_thread(with_pages, [item], found.clock())
                     return {"signal": item}
             raise error(404, "PRACTICE_SIGNAL_NOT_FOUND", "No signal has this id.")
 

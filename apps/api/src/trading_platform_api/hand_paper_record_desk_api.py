@@ -8,7 +8,9 @@ each, the safety stop in USDT, and ``today``: the signals since the record's las
 the record do not agree; the record counts.
 
 ``mark`` on a trade or signal is the owner's own note (``hand_paper_marks``), and
-``marks`` the finished trades by note.
+``marks`` the finished trades by note. ``page`` on a trade or signal is what its full page
+needs (``research/signal_page_fields.py``); for a signal that was not taken it waits for
+the owner's note on an open trade in the same coin (``hand_paper_marks.pages``).
 
 ``POST /api/research/hand-paper-record/marks`` saves one note: ``signal_id``,
 ``seen_in_time``, ``would_take``. The server sets the time and first checks that the
@@ -33,6 +35,7 @@ from trading_platform_api import hand_paper_record_api as own
 from trading_platform_api.hand_signal_check import OFF
 from trading_platform_api.research import hand_paper_record as record
 from trading_platform_api.research import hand_record_desk as desk
+from trading_platform_api.research.event_calendar import calendar_or_none
 
 # The last additions, for one state of the files and one day covered.
 _CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -56,7 +59,9 @@ def _additions(body: dict[str, Any]) -> dict[str, Any]:
     found = _CACHE.get(key)
     if found is None:
         frozen = record.read_freeze((folder / record.FREEZE_FILE).read_bytes())
-        found = desk.additions(record.load_inputs(folder), frozen, body)
+        found = desk.additions(
+            record.load_inputs(folder), frozen, body, calendar_or_none()
+        )
         _CACHE.clear()
         _CACHE[key] = found
     return found

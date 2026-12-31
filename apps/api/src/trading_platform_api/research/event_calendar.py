@@ -290,3 +290,11 @@ def parse_calendar(content: bytes) -> EventCalendar:
 
 def load_calendar(path: Path = CALENDAR_PATH) -> EventCalendar:
     return parse_calendar(path.read_bytes())
+
+
+def calendar_or_none() -> EventCalendar | None:
+    """For a view that says "not known" when the calendar cannot be read."""
+    try:
+        return load_calendar()
+    except (OSError, EventCalendarError):
+        return None
