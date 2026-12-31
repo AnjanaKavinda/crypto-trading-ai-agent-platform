@@ -46,6 +46,9 @@ ORIGINLESS_GET_PATHS = frozenset(
         "/api/research/vt-ema-paper-record",
         "/api/research/hand-paper-record",
         "/api/research/hand-paper-record/desk",
+        "/api/research/order-flow-paper",
+        "/api/research/all-hours-paper-record",
+        "/api/research/all-hours-paper-record/signals",
     }
 )
 _UUID = r"[0-9A-Fa-f-]{32,36}"

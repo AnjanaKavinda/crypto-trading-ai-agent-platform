@@ -15,7 +15,7 @@ from trading_platform_api.lineage.archive_storage import (
 NOW = datetime(2026, 12, 29, 17, 35, tzinfo=UTC)
 KEY = ClientSideEncryption("synthetic", {"synthetic": b"s" * 32})
 MARKS = "synthetic-reads"
-OPTIONAL = {"hand-paper-marks", MARKS}
+OPTIONAL = {name for name, may in backup.RECORDS.items() if may} | {MARKS}
 
 
 def no_wait(_: float) -> None:
@@ -155,6 +155,30 @@ def test_what_disappears_or_loses_old_lines_is_named(place):
     accepted = {"now": NOW + timedelta(days=4), "accept_missing": True}
     assert not backup.make(folders, OPTIONAL, root, KEY, **accepted)[1].warnings
     assert made(place, NOW + timedelta(days=5))[1].warnings == []
+
+
+def test_a_folder_a_day_is_saved_for_three_nights_and_then_only_watched(place):
+    folders, _ = place
+    folder = folders["order-flow-paper-v1"]
+    (folder / "live").mkdir(parents=True)
+    (folder / "live" / "2027-02-01.jsonl").write_bytes(b'{"kind": "start"}\n')
+
+    def keys(found) -> list[str]:
+        return [k.split("/", 1)[1] for k in found.files if k.startswith("order-flow")]
+
+    for night in range(1, 6):
+        day = folder / "check" / f"2027-02-0{night}"
+        day.mkdir(parents=True)
+        (day / "rows.jsonl").write_bytes(b'{"synthetic": 1}\n')
+        found = made(place, NOW + timedelta(days=night))[1]
+        assert found.warnings == []
+        days = [f"check/2027-02-0{n}/rows.jsonl" for n in range(1, night + 1)][-3:]
+        assert keys(found) == [*days, "live/2027-02-01.jsonl"]
+    (folder / "check" / "2027-02-01" / "rows.jsonl").unlink()  # an old one, watched
+    assert made(place, NOW + timedelta(days=6))[1].warnings == [
+        "order-flow-paper-v1/check/2027-02-01/rows.jsonl: was saved before and is not"
+        " there now"
+    ]
 
 
 def test_a_wrong_folder_is_never_a_quiet_success(place, monkeypatch, tmp_path: Path):

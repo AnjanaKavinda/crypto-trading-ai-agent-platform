@@ -1459,19 +1459,19 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .chart-under .practice-under { position: absolute; left: 0; top: 0; }
 .practice-under-bg { fill: #0b0f14; }
 .practice-box-texts text { font: 10.5px "JetBrains Mono", ui-monospace, monospace; paint-order: stroke; stroke: #070b12; stroke-width: 3px; stroke-linejoin: round; }
-.practice-box.is-closed { opacity: .4; }
+.practice-box.is-closed, .paper-box.is-closed { opacity: .4; }
 .practice-box-texts.is-closed { opacity: .4; }
 .practice-box-target-zone { fill: #22c55e; fill-opacity: .13; }
 .practice-box-stop-zone { fill: #ef4444; fill-opacity: .16; }
 .practice-box-entry { stroke: #e2e8f0; stroke-width: 1.5; } .practice-box-entry-label { fill: #fce7f3; }
 .practice-box-stop { stroke: #ef4444; stroke-width: 1.5; } .practice-box-stop-label { fill: #fecaca; }
 .practice-box-target { stroke: #22c55e; stroke-width: 1.5; } .practice-box-target-label { fill: #bbf7d0; }
-.chart-container .chart-overlay .practice-badge { pointer-events: auto; cursor: pointer; }
+.chart-container .chart-overlay .practice-badge, .chart-container .chart-overlay .paper-badge { pointer-events: auto; cursor: pointer; }
 .practice-badge-bg { fill: #0d1626; stroke: #3b82f6; }
-.practice-badge.is-closed { opacity: .6; }
-.practice-badge.is-closed .practice-badge-bg { stroke: #475569; }
+.practice-badge.is-closed, .paper-badge.is-closed { opacity: .6; }
+.practice-badge.is-closed .practice-badge-bg, .paper-badge.is-closed .practice-badge-bg { stroke: #475569; }
 .practice-badge-text { font: 10.5px "JetBrains Mono", ui-monospace, monospace; fill: #f8fafc; }
-.practice-badge:focus-visible .practice-badge-bg { stroke: #facc15; stroke-width: 2; }
+.practice-badge:focus-visible .practice-badge-bg, .paper-badge:focus-visible .practice-badge-bg { stroke: #facc15; stroke-width: 2; }
 /* #516 signal levels: the selected signal's stored levels (lines under the canvas, labels at the left). */
 .signal-level-line { stroke-width: 1; }
 .signal-level-line.signal-level-target { stroke: #22c55e; }
@@ -1760,7 +1760,7 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 .ps-mc-turns { stroke: #f59e0b; stroke-width: 1.2; } .ps-mc-turns-label { fill: #fbbf24; }
 .ps-mc-fast { stroke: #60a5fa; stroke-width: 1; } .ps-mc-fast-label { fill: #93c5fd; }
 .ps-mc-slow { stroke: #a78bfa; stroke-width: 1; } .ps-mc-slow-label { fill: #c4b5fd; }
-.ps-minichart .is-dashed, .paper-plan .is-dashed { stroke-dasharray: 6 4; }
+.paper-box .is-dashed { stroke-dasharray: 6 4; }
 .ps-mc-curve { fill: none; }
 .ps-mc-hidden { fill: none; stroke: #f59e0b; stroke-dasharray: 4 4; } .ps-mc-hidden-label { fill: #fbbf24; }
 .ps-mc-mark { fill: #e2e8f0; stroke: #070b12; stroke-width: 1; } .ps-mc-mark-label { fill: #e2e8f0; }
@@ -1773,6 +1773,9 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 .paper-chart-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .7rem; margin: 0; padding: .3rem .6rem; border: 1px solid var(--border); border-radius: .4rem; font-size: .78rem; color: var(--muted); }
 .paper-chart-bar b { color: var(--text); }
 .paper-chart-bar button { min-height: 0; margin-left: auto; padding: .1rem .5rem; font-size: .74rem; }
+.paper-box-time-zone { fill: #94a3b8; fill-opacity: .14; }
+.paper-badge-line { stroke: #3b82f6; stroke-width: 1; }
+.paper-badge-line.is-closed { stroke: #475569; }
 .paper-plan-label { font: 10.5px "JetBrains Mono", ui-monospace, monospace; paint-order: stroke; stroke: #070b12; stroke-width: 3px; stroke-linejoin: round; }
 .paper-plan-own { fill: none; stroke: #facc15; stroke-width: 1; }
 /* Part 4 (small width): the two number fields and long figures stay inside their box. */
@@ -1829,3 +1832,12 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 .ps-flow-bar-names span:nth-child(2) { position: absolute; left: var(--entry); transform: translateX(-50%); }
 .ps-flow-faster summary { cursor: pointer; font-weight: 600; color: #93c5fd; }
 @container (max-width: 700px) { .ps-flow-pair { grid-template-columns: minmax(0, 1fr); } }
+
+/* #516 signal strength of the paper signals (form B): squares, never stars. Add-only. */
+.ps-card-points { display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; font-size: 11px; }
+.ps-points { display: inline-flex; gap: 3px; }
+.ps-point { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 11px; height: 11px; border-radius: 2px; background: #1e293b; font: 700 9px/1 sans-serif; }
+.ps-point.is-on { background: #22c55e; } .ps-point.is-unknown { background: #3b2a08; color: #fbbf24; } .ps-point.is-na { border: 1px dashed #475569; background: transparent; }
+.ps-points-wait { color: #fbbf24; font-weight: 700; }
+.ps-point-line { display: grid; grid-template-columns: 100px 28px minmax(0, 1fr); gap: .5rem; align-items: start; padding: .3rem 0; border-bottom: 1px solid #111a28; }
+.ps-point-line .ps-points { padding-top: 3px; }

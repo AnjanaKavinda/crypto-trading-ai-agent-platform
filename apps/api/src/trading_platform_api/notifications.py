@@ -25,6 +25,9 @@ What is sent:
    cancelled. They are sent beside the messages above and never delay them.
    Three or more NEW signals on one candle (same side and timeframe) go out
    as one group message; it is claimed once and closes its members' keys.
+5. **The paper lists** (``paper_messages.py``), only those that
+   ``TELEGRAM_SIGNAL_LISTS`` names. They run on their own and never delay the
+   messages above. An earned gold signal is not sent when its first look was.
 
 Every message starts with a line that says it is not an order. Sending runs in the
 background with a bounded retry; a failure is recorded and never fails or
@@ -59,6 +62,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_platform_api.gold_freshness import GoldFreshness
 from trading_platform_api.lineage.tables import notification_dispatches
+from trading_platform_api.paper_texts import PAPER_PREFIX, again
 from trading_platform_api.practice_alerts import (
     DIGEST_KEY,
     GROUP_KEY,
@@ -90,7 +94,9 @@ SUMMARY_GRACE = timedelta(hours=1)
 # A late summary is sent only where summaries were sent before: not when
 # notifications are turned on for the first time.
 SUMMARY_HISTORY = timedelta(days=30)
-PREFIXES = (PREFIX, PRACTICE_PREFIX, S4_PREFIX)
+PREFIXES = (PREFIX, PRACTICE_PREFIX, S4_PREFIX, PAPER_PREFIX)
+MARK, EVENING = "mark:", "evening:"
+GOLD, GOLD_COIN = "gold:", "XAUUSDT"
 PRACTICE_PAUSE_SECONDS = 1.0  # Telegram allows about one message a second
 # Unconfirmed sends older than this are not looked at again after a restart.
 RECOVERY_WINDOW = timedelta(days=7)
@@ -161,7 +167,7 @@ class SendFailed(Exception):
 
 
 class Transport(Protocol):
-    async def send(self, text: str) -> None: ...
+    async def send(self, text: str, *, silent: bool = False) -> None: ...
 
 
 class TelegramTransport:
@@ -173,17 +179,18 @@ class TelegramTransport:
     def __repr__(self) -> str:
         return "TelegramTransport(token=<redacted>)"
 
-    async def send(self, text: str) -> None:
-        await asyncio.to_thread(self._post, text)
+    async def send(self, text: str, *, silent: bool = False) -> None:
+        await asyncio.to_thread(self._post, text, silent)
 
-    def _post(self, text: str) -> None:
-        body = json.dumps(
-            {
-                "chat_id": self._config.chat_id,
-                "text": text,
-                "disable_web_page_preview": True,
-            }
-        ).encode()
+    def _post(self, text: str, silent: bool = False) -> None:
+        message = {
+            "chat_id": self._config.chat_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if silent:
+            message["disable_notification"] = True
+        body = json.dumps(message).encode()
         request = urllib.request.Request(
             f"https://api.telegram.org/bot{self._config.token}/sendMessage",
             data=body,
@@ -218,6 +225,7 @@ class Dispatch(Protocol):
         text: str,
         at: datetime,
         covers: Collection[str] = (),
+        detail: str | None = None,
     ) -> bool: ...
 
     async def record(
@@ -229,6 +237,8 @@ class Dispatch(Protocol):
     ) -> set[str]: ...
 
     async def since(self, at: datetime) -> dict[str, dict[str, str | None]]: ...
+
+    async def times(self, keys: Collection[str]) -> dict[str, dict[str, datetime]]: ...
 
 
 class DispatchStore:
@@ -244,13 +254,20 @@ class DispatchStore:
         text: str,
         at: datetime,
         covers: Collection[str] = (),
+        detail: str | None = None,
     ) -> bool:
         """Claim ``key``; with it, in the same transaction, close the keys whose
         news this message carries (a digest), so none is sent again."""
         async with self.sessions() as session, session.begin():
             result = await session.execute(
                 pg_insert(notification_dispatches)
-                .values(message_key=key, event=event, occurred_at=at, text=text)
+                .values(
+                    message_key=key,
+                    event=event,
+                    occurred_at=at,
+                    text=text,
+                    detail=detail,
+                )
                 .on_conflict_do_nothing()
                 .returning(notification_dispatches.c.message_key)
             )
@@ -298,6 +315,31 @@ class DispatchStore:
             rows = await session.execute(query.distinct())
             values: list[Any] = list(rows.scalars())
             return {str(value) for value in values}
+
+    async def times(self, keys: Collection[str]) -> dict[str, dict[str, datetime]]:
+        """Per key, when each of its events was written."""
+        table = notification_dispatches.c
+        found: dict[str, dict[str, datetime]] = {}
+        if keys:
+            query = select(table.message_key, table.event, table.occurred_at).where(
+                table.message_key.in_(list(keys))
+            )
+            async with self.sessions() as session:
+                for key, event, at in await session.execute(query):
+                    found.setdefault(str(key), {})[str(event)] = at.astimezone(UTC)
+        return found
+
+    async def marks(self) -> list[tuple[str, datetime]]:
+        """The lines that say when a paper list was switched on or off, oldest first."""
+        table = notification_dispatches.c
+        query = (
+            select(table.message_key, table.occurred_at)
+            .where(table.message_key.startswith(MARK), table.event == "CLAIMED")
+            .order_by(table.occurred_at, table.message_key)
+        )
+        async with self.sessions() as session:
+            rows = await session.execute(query)
+            return [(str(key), at.astimezone(UTC)) for key, at in rows]
 
     async def since(self, at: datetime) -> dict[str, dict[str, str | None]]:
         """Per key, its events (event -> claimed text) of keys claimed since ``at``."""
@@ -369,6 +411,12 @@ ALERT_LABELS = {
 }
 
 
+def gold_key(signal: Any) -> str:
+    """The name of the first look at the same gold signal (``paper_messages``)."""
+    close = signal.candle_close_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"{GOLD}{signal.symbol}:{signal.side}:{close}:NEW"
+
+
 def alert_text(kind: str, detail: str) -> str:
     return f"{PREFIX}\nALERT: {ALERT_LABELS[kind]}. {detail}"
 
@@ -429,6 +477,7 @@ class Notifier:
         practice: PracticeAlerts | None = None,
         practice_off: str | None = "PRACTICE_SIGNALS_NOT_RUNNING",
         gold: Callable[[datetime], Awaitable[GoldFreshness]] | None = None,
+        quiet: Callable[[datetime], bool] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -441,6 +490,8 @@ class Notifier:
         self.practice = practice
         self.practice_off = None if practice is not None else practice_off
         self.gold = gold
+        self.quiet = quiet  # true: the message arrives without a sound
+        self.papers: Any = None  # ``paper_messages.PaperMessages``, when it is on
         self.clock = clock
         self.sleep = sleep
         self.incidents: dict[str, datetime] = {}
@@ -466,23 +517,35 @@ class Notifier:
         *,
         repeat: bool = False,
         covers: Collection[str] = (),
+        detail: str | None = None,
+        late: tuple[datetime, str] | None = None,
     ) -> None:
-        """Claim ``key``, then send with a bounded retry; record the outcome."""
+        """Claim ``key``, then send with a bounded retry; record the outcome.
+        ``late``: from that moment on the other text is sent."""
+        if late is not None and self.clock() >= late[0]:
+            text = late[1]
         text = self._scrub(text)
         claimed, sent, failed = (
             ("REPEAT_CLAIMED", "REPEAT_SENT", "REPEAT_FAILED")
             if repeat
             else ("CLAIMED", "SENT", "FAILED")
         )
-        extra = {"covers": covers} if covers else {}
+        extra: dict[str, Any] = {"covers": covers} if covers else {}
+        if detail is not None:
+            extra["detail"] = detail
         if not await self.dispatch.claim(key, claimed, text, self.clock(), **extra):
             return
         code = "UNKNOWN"
         for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
             if attempt:
                 await self.sleep(RETRY_DELAYS_SECONDS[attempt - 1])
+            if late is not None and self.clock() >= late[0]:
+                text = self._scrub(late[1])
             try:
-                await self.transport.send(text)
+                if self.quiet is not None and self.quiet(self.clock()):
+                    await self.transport.send(text, silent=True)
+                else:
+                    await self.transport.send(text)
             except SendFailed as exc:
                 code = exc.code
             except Exception as exc:  # noqa: BLE001 - recorded, never raised
@@ -507,6 +570,8 @@ class Notifier:
                 rows = await self.dispatch.since(self.clock() - RECOVERY_WINDOW)
                 self._restore_incidents(rows)
                 for key, events in sorted(rows.items()):
+                    if key.startswith(MARK):  # a note of its own, never a message
+                        continue
                     if {"SENT", "FAILED", "ABANDONED"} & events.keys():
                         continue
                     if "REPEAT_CLAIMED" in events:
@@ -517,13 +582,16 @@ class Notifier:
                             )
                         continue
                     text = events.get("CLAIMED") or ""
-                    if key.startswith("summary:") or not text.startswith(PREFIXES):
+                    once = key.startswith(("summary:", EVENING))
+                    if once or not text.startswith(PREFIXES):
                         await self.dispatch.record(
                             key, "ABANDONED", self.clock(), "UNCONFIRMED_NOT_RESENT"
                         )
                         continue
                     first, _, rest = text.partition("\n")
                     repeat = f"{first}{REPEAT_MARK}\n{rest}"
+                    if first == PAPER_PREFIX:  # what was new is not new any more
+                        repeat = again(text)
                     await self._deliver(key, repeat, repeat=True)
         finally:
             self._recovered.set()
@@ -651,8 +719,12 @@ class Notifier:
         stored = await self.signals.created_since(since, SCAN_LIMIT)
         wanted = {f"signal:{item.signal_id}": item for item in stored if earned(item)}
         done = await self.dispatch.known(wanted.keys())
+        told = await self.dispatch.known(
+            [gold_key(item) for item in wanted.values() if item.symbol == GOLD_COIN],
+            ("SENT", "REPEAT_SENT"),
+        )
         for key, signal in wanted.items():
-            if key not in done:
+            if key not in done and gold_key(signal) not in told:
                 await self._deliver(key, signal_text(signal, self.origin))
 
     # -- practice signals ----------------------------------------------------
@@ -803,6 +875,7 @@ class Notifier:
                 "reason": self.practice_off,
                 "min_stars": None if self.practice is None else self.practice.stars,
             },
+            "paper_lists": None if self.papers is None else self.papers.status(),
             "last_summary_date": self.last_summary_date,
             "counts_scope": "IN_MEMORY_SINCE_API_START",
         }

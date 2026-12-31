@@ -3,7 +3,7 @@
 practice signals use themselves, and no record, rule or file is changed by it.
 
 - ``at_signals``: for each signal of ``hand-paper-record-v1`` the rule's own values, the
-  trend-and-volume mark, costs, levels and event risk, from what was known at the
+  trend-and-volume mark, costs, levels, event risk and signal strength, from what was known at the
   signal. For a signal that was not taken also the entry and stop "for information";
   never a result.
 - ``averages``: EMA20 and EMA50 of a daily series and the next daily close at which they
@@ -26,11 +26,20 @@ from trading_platform_api.practice_signals.document import number, rounded
 from trading_platform_api.research import broad_trades as engine
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import vt_paper_record as vt_record
-from trading_platform_api.research.broad_data import PRICE_DIGITS, QUARTER, Candle
+from trading_platform_api.research.broad_data import (
+    PRICE_DIGITS,
+    QUARTER,
+    Candle,
+    Market,
+)
 from trading_platform_api.research.broad_hand import TRADED, HandTrade, Member, Outcome
 from trading_platform_api.research.broad_library import Enter, Say, Signal
 from trading_platform_api.research.carry_inputs import MarginSchedule
-from trading_platform_api.research.event_calendar import EventCalendar
+from trading_platform_api.research.event_calendar import (
+    Calendars,
+    EventCalendar,
+    calendar_at,
+)
 from trading_platform_api.research.report import StudyError
 
 D = Decimal
@@ -54,11 +63,8 @@ def costs_a_side(rate: Decimal) -> dict[str, Any]:
     }
 
 
-def event_risk(
-    calendar: EventCalendar | None, at: datetime, *, looking_back: bool = False
-) -> dict[str, Any]:
-    """High-impact events in the 12 hours from ``at``, as practice signals see them.
-    ``looking_back``: only if this calendar was already there at ``at``."""
+def event_risk(calendar: EventCalendar | None, at: datetime) -> dict[str, Any]:
+    """High-impact events in the 12 hours from ``at``, as practice signals see them."""
     window = timedelta(hours=HOURS)
     found: dict[str, Any] = {
         "status": "NOT_KNOWN",
@@ -69,9 +75,6 @@ def event_risk(
     }
     if calendar is None:
         return found
-    read_on = datetime.fromisoformat(calendar.retrieved_at[:10]).replace(tzinfo=UTC)
-    if looking_back and at < read_on + DAY:
-        return found | {"reason": "CALENDAR_NEWER_THAN_SIGNAL"}
     if not calendar.covers(at) or at + window > calendar.coverage_end:
         return found
     events = calendar.high_impact_within(at, window)
@@ -85,6 +88,117 @@ def event_risk(
             "at": first.scheduled_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         },
         "reason": None,
+    }
+
+
+def event_risk_at(calendars: Calendars, at: datetime) -> dict[str, Any]:
+    """The same for a past moment, by the calendar that counted then."""
+    calendar = calendar_at(calendars, at)
+    found = event_risk(calendar, at)
+    if calendar is None and calendars:
+        found["reason"] = "CALENDAR_NEWER_THAN_SIGNAL"
+    return found
+
+
+# ---- signal strength: the three practice points that fit (form B) --------------------------
+
+NO_LEVEL = "Does not count here: this rule starts at no price level"
+NO_FLOW = "Does not count here: the two points are made for S1, S2 and S3 only"
+# VT-EMA and gold: no stop, so no risk to compare the costs with, and no level.
+NOT_SCORED: dict[str, Any] = {
+    "status": "NOT_SCORED",
+    "points": None,
+    "out_of": None,
+    "stars": None,
+    "parts": None,
+}
+
+
+def _point(name: str, given: Mapping[str, Any] | None, reason: str) -> dict[str, Any]:
+    """``given``: the practice function's own answer. None: not known, so no point."""
+    points = 0 if given is None else given["points"]
+    state = "NOT_KNOWN" if given is None else "YES" if points else "NO"
+    most = rules.MAX_POINTS[name]
+    return {"points": points, "max": most, "state": state, "reason": reason}
+
+
+def _uncounted(name: str, reason: str) -> dict[str, Any]:
+    most = rules.MAX_POINTS[name]
+    return {"points": 0, "max": most, "state": "DOES_NOT_COUNT", "reason": reason}
+
+
+def cost_point(coin: str, stop_share: Decimal | None) -> dict[str, Any]:
+    """``stop_share``: from the signal's close to the stop, as a part of the close."""
+    if stop_share is None:
+        return _point("costs", None, "Not known: the stop's distance is not known")
+    share = rules.round_trip(coin) / stop_share
+    plan = SimpleNamespace(cost_share=share, stop_share=stop_share)
+    limit = share > rules.T["cost_share_max"]
+    return _point(
+        "costs",
+        rules.cost_part(cast(rules.Plan, plan)),
+        f"Stop {stop_share * 100:.1f}% away: costs {share * 100:.1f}% of the risk"
+        " (point: at most 5%)" + (". Practice signals stop at 10%" if limit else ""),
+    )
+
+
+def trend_word(market: Market, coin: str, timeframe: str, now: int) -> str | None:
+    """The practice signals' trend from the last closed candles at ``now``, up to 500,
+    built from the record's 1h candles. None: one of them is missing."""
+    tape = market.tape(coin, timeframe)
+    last = tape.index(now)  # the candle that is still open
+    places = range(max(0, last - int(rules.T["trend_candles"])), last)
+    if not all(tape.held(i) for i in places):
+        return None
+    zero = D(0)
+    bars = []
+    for c in map(tape.candle, places):
+        at = datetime.fromtimestamp(c.open_ms / 1000, UTC)
+        bars.append(rules.Bar(at, c.open, c.high, c.low, c.close, c.volume, zero))
+    return rules.trend(bars)
+
+
+def trend_point(side: int, four_hour: str | None, daily: str | None) -> dict[str, Any]:
+    if four_hour is None or daily is None:
+        return _point("trend", None, "Not known: a candle is missing")
+    if "UNKNOWN" in (four_hour, daily):
+        return _point("trend", None, "Not known: too little history")
+    given = rules.trend_part("LONG" if side > 0 else "SHORT", four_hour, daily)
+    return _point("trend", given, given["reason"])
+
+
+def event_point(calendars: Calendars, at: datetime) -> dict[str, Any]:
+    known = event_risk_at(calendars, at)
+    if known["status"] != "KNOWN":
+        older = known["reason"] == "CALENDAR_NEWER_THAN_SIGNAL"
+        why = (
+            "the signal is older than the event calendar"
+            if older
+            else "the event calendar does not cover these hours"
+        )
+        return _point("event_risk", None, f"Not known: {why}")
+    given = rules.event_part(calendar_at(calendars, at), at)
+    return _point("event_risk", given, given["reason"])
+
+
+def strength(
+    costs: dict[str, Any], trend: dict[str, Any], events: dict[str, Any]
+) -> dict[str, Any]:
+    """A display count of three practice points, each by the practice rule itself. It is
+    part of no rule and of no practice star or count."""
+    counted = {"costs": costs, "trend": trend, "event_risk": events}
+    return {
+        "status": "SCORED",
+        "points": sum(part["points"] for part in counted.values()),
+        "out_of": sum(part["max"] for part in counted.values()),
+        "stars": None,
+        "parts": {
+            "costs": costs,
+            "level": _uncounted("level", NO_LEVEL),
+            "trend": trend,
+            "event_risk": events,
+            "order_flow": _uncounted("order_flow", NO_FLOW),
+        },
     }
 
 
@@ -253,7 +367,7 @@ def at_signals(
     run: rec.HandRun,
     rows: Mapping[str, rec.CoinRows],
     wanted: Mapping[str, tuple[str, Outcome]],
-    calendar: EventCalendar | None,
+    calendars: Calendars,
     taken: Iterable[HandTrade],
 ) -> dict[str, dict[str, Any]]:
     """``page`` of each wanted signal: its name -> (member key, signal). ``taken``: the
@@ -267,6 +381,7 @@ def at_signals(
         engine.listen(run.market, [watched], member.timeframe)
     bars = {coin: _Bars(rows[coin]) for coin in {one.enter.coin for _, one in asked}}
     trades = {(t.member, t.now, t.coin, t.side): t for t in taken}
+    trends: dict[tuple[str, int], tuple[str | None, str | None]] = {}
     pages = {}
     for name, (key, one) in wanted.items():
         coin, side = one.enter.coin, one.enter.side
@@ -276,6 +391,11 @@ def at_signals(
         distance = _stop_distance(run, member, one, close)
         part = None if distance is None else distance / close
         mark = run.marks.get((coin, one.now, side)) if key != "r2-1h" else None
+        if (coin, one.now) not in trends:
+            trends[coin, one.now] = (
+                trend_word(run.market, coin, "4h", one.now),
+                trend_word(run.market, coin, "1d", one.now),
+            )
         pages[name] = {
             "status": "SHOWN",
             "known_at": rec._iso_ms(one.now),
@@ -286,7 +406,12 @@ def at_signals(
             "costs": _costs(coin, part if trade is None else trade.risk / trade.size),
             "costs_usdt": _costs_usdt(trade),
             "levels": levels_at(bars[coin], moment),
-            "event_risk": event_risk(calendar, moment, looking_back=True),
+            "event_risk": event_risk_at(calendars, moment),
+            "strength": strength(
+                cost_point(coin, part),
+                trend_point(side, *trends[coin, one.now]),
+                event_point(calendars, moment),
+            ),
             "for_information": None
             if one.what == TRADED
             else {

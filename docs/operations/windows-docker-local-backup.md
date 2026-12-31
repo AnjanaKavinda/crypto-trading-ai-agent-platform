@@ -221,6 +221,11 @@ the one-time marks are found by the program.
   file cannot be opened (the newest one that opens is then used to compare),
   a file could not be read or was still being written after five tries, or a link or a
   file that may hold a secret was left out.
+- **Live order-flow paper record** (`order-flow-paper-v1`): add
+  `"--order-flow-paper-v1", "<folder>"` to `$records` once its folder exists. Until then
+  the nightly step runs without it. Its log, day files and tables are saved every night.
+  The daily check's folder of one day (`check/YYYY-MM-DD`) never changes, so only the
+  three newest are in a file: each day stands in several nights' files.
 - **A missing file is named every night.** If it is meant to be gone, run `make` once by
   hand with `--accept-missing`.
 - **The record `t1-10-against-30-paper-v1`** runs from a checkout of its own. Once it is

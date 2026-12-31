@@ -35,7 +35,7 @@ from trading_platform_api.research.broad_trades import (
     STRESS,
     in_owner_hours,
 )
-from trading_platform_api.research.event_calendar import EventCalendar
+from trading_platform_api.research.event_calendar import Calendars
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.report import StudyError
 from trading_platform_api.research.signal_page_fields import at_signals
@@ -150,7 +150,7 @@ def additions(
     rows: Mapping[str, rec.CoinRows] | None,
     frozen: rec.Frozen | None,
     body: Mapping[str, Any],
-    calendar: EventCalendar | None = None,
+    calendars: Calendars = (),
 ) -> dict[str, Any]:
     """The record's trades one by one, for exactly the days of its answer ``body``."""
     if rows is None or frozen is None or body["computed_through"] is None:
@@ -215,7 +215,7 @@ def additions(
             run,
             rows,
             _named((keys[one.member], one) for one in run.group.outcomes),
-            calendar,
+            calendars,
             trades,
         ),
     }
@@ -237,6 +237,12 @@ def wanted_cut(now: datetime) -> int:
     return max(
         cut for day in (today - DAY_MS, today) for cut in _checks(day) if cut <= at
     )
+
+
+def wanted_all_hours(now: datetime) -> int:
+    """The same for the phone's messages: every full and half hour of the day."""
+    at = rec._ms(now)
+    return at - at % (2 * QUARTER)
 
 
 def next_signal(now: datetime) -> int:
@@ -313,7 +319,7 @@ def check(
     newer: Mapping[str, Newer],
     frozen: rec.Frozen,
     now: datetime,
-    calendar: EventCalendar | None = None,
+    calendars: Calendars = (),
 ) -> dict[str, Any]:
     """Every signal since the record's last day end, up to the last closed 15m candle."""
     since = max(frozen.start, min(rec.covered_end(one) for one in stored.values()))
@@ -346,6 +352,13 @@ def check(
             for t in trades
             if t.is_open
         ],
+        # For the phone only (``paper_messages``): the screen's answer leaves it out.
+        "results": {
+            signal_id(keys[t.member], t.coin, t.side, t.now): _exit(t)
+            | {"result_usdt": rec._usdt(t.net())}
+            for t in trades
+            if not t.is_open
+        },
     }
     days = rec.hand_series(trades, STRESS, frozen.start, rec._floor_day(cut))
     if rec.stop_day(rec._shares(days)) is not None or any(
@@ -384,7 +397,7 @@ def check(
             for t in trades
             if not t.is_open and t.out >= since
         ],
-        "pages": at_signals(run, rows, _named([*asked, *more]), calendar, trades),
+        "pages": at_signals(run, rows, _named([*asked, *more]), calendars, trades),
     }
 
 

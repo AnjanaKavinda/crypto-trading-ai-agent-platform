@@ -36,7 +36,7 @@ from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import hand_record_desk as desk
 from trading_platform_api.research.broad_data import QUARTER
-from trading_platform_api.research.event_calendar import calendar_or_none
+from trading_platform_api.research.event_calendar import calendars_in_use
 from trading_platform_api.research.futures_data import HOUR_MS
 
 LOGGER = logging.getLogger(__name__)
@@ -104,7 +104,7 @@ def work_out(root: Path, refreshed: Path, now: datetime) -> dict[str, Any]:
             parts["1h"],
             [(int(row[0]), rec.D(row[1])) for row in funding],
         )
-    return desk.check(stored, newer, frozen, now, calendar_or_none())
+    return desk.check(stored, newer, frozen, now, calendars_in_use())
 
 
 def main() -> int:
@@ -140,12 +140,14 @@ class HandSignalChecker:
         work: Work | None = None,
         time_limit: float = TIME_LIMIT_SECONDS,
         marks: Path | None = None,
+        timetable: Callable[[datetime], int] = desk.wanted_cut,
     ) -> None:
         self.root, self.refreshed = root, refreshed
         self.clock, self.sleep = clock, sleep
         self.work = work or self._process
         self.time_limit = time_limit
         self.marks = marks
+        self.timetable = timetable
         self.lock = asyncio.Lock()  # one check at a time
         self.before: dict[str, Any] = {}  # the signals of the last kept line
         self.last: dict[str, Any] | None = None
@@ -189,7 +191,7 @@ class HandSignalChecker:
 
     async def _step(self) -> bool:
         now = self.clock()
-        wanted = desk.wanted_cut(now)
+        wanted = self.timetable(now)
         if self.checked is not None and self.checked >= wanted:
             return False
         if self.retry_at is not None and now < self.retry_at:
@@ -224,7 +226,7 @@ class HandSignalChecker:
         except (CheckFailed, OSError, ValueError) as exc:
             return str(exc) if isinstance(exc, CheckFailed) else type(exc).__name__
         self.last, self.checked_at = found, self.clock()
-        self.checked = desk.wanted_cut(now)
+        self.checked = self.timetable(now)
         self.problem = self.retry_at = None
         await asyncio.to_thread(self._keep, found, _iso(self.checked_at))
         return None

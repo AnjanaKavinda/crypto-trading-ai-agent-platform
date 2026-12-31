@@ -131,15 +131,18 @@ export function paperCard(item, desk) {
 // ---------- the VT-EMA paper record ----------
 // The finished positions stand beside the present ones, once the API sends them.
 const finishedOf = (coin) => (Array.isArray(coin?.page?.finished_positions) ? coin.page.finished_positions : null);
+// The record's own start: a position of that very moment began with the record, not with a crossing.
+const startOf = (body) => (typeof body?.start === "string" ? { record_start: body.start } : {});
 export function vtItems(body) {
   return [...presentVt(body), ...list(body?.coins).flatMap((one) => (finishedOf(one) ?? []).map((row) => ({
     key: `vt:${one.symbol}:${row.closed_at}`, list: "vt", strategy: "VT", coin: one.symbol, timeframe: "1d", at: ms(row.opened_at), kind: "finished", active: false, result: resultOf(row.result_usdt),
-    raw: { ...row, entry_date: row.opened_at, entry_price: row.average_entry_price } })))];
+    // The rule is never scored, also for a position that has ended: the coin's own word on it goes along.
+    raw: { ...row, ...startOf(body), entry_date: row.opened_at, entry_price: row.average_entry_price, ...(one.page.strength ? { page: { strength: one.page.strength } } : {}) } })))];
 }
 function presentVt(body) {
   return list(body?.coins).filter((one) => ["long", "short"].includes(one.at_last_daily_close?.position)).map((one) => ({
     key: `vt:${one.symbol}`, list: "vt", strategy: "VT", coin: one.symbol, timeframe: "1d", at: ms(one.at_last_daily_close.entry_date),
-    kind: "position", active: true, result: null, raw: { ...one.at_last_daily_close, side: one.at_last_daily_close.position, now: one.direction_now, page: one.page ?? null } }));
+    kind: "position", active: true, result: null, raw: { ...one.at_last_daily_close, ...startOf(body), side: one.at_last_daily_close.position, now: one.direction_now, page: one.page ?? null } }));
 }
 const turnedText = (raw) => (raw.now?.differs_from_figures === true
   ? `The rule's direction changed on ${dayClock(ms(raw.now.applies_from))}: ${raw.now.direction === "flat" ? "no position" : `now ${upper(raw.now.direction)}`}. The next daily figures show it.` : null);

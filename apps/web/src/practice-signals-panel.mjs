@@ -17,8 +17,8 @@ import {
 } from "./order-flow-paper.mjs";
 import { flowView } from "./order-flow-view.mjs";
 import { monthlyTable, rehearsalTables } from "./order-flow-words.mjs";
-import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, practicePrice, readCandles, signalPage } from "./signal-pages.mjs";
-import { NARROW, pageView } from "./signal-page-view.mjs";
+import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, practicePrice, readCandles, signalPage, strengthOf } from "./signal-pages.mjs";
+import { NARROW, cardStrength, pageView } from "./signal-page-view.mjs";
 import { LABEL } from "./paper-record-state.mjs";
 import { paperNotes, readRecord } from "./paper-record.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
@@ -298,7 +298,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // A paper signal on the Single chart; while its trade waits for the note there is nothing to press.
   function planOf(key) {
     const item = key ? itemOf(key) : null;
-    return !item ? null : item.list === "flow" ? flowPlan(item) : chartPlan(item, everything());
+    return !item ? null : item.list === "flow" ? flowPlan(item) : chartPlan(item, everything(), now());
   }
   function showPaper(key) {
     const plan = showOnChart ? planOf(key) : null;
@@ -522,7 +522,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     return el("span", `Group / conflict: ${text}`, `ps-card-group${text === "—" ? " ps-muted" : ""}`, { "data-group": text });
   }
 
-  // A paper signal, and gold (S4): its list, its rule and what may be shown of it. No stars, no decision.
+  // A paper signal, and gold (S4): its list, its rule and what may be shown of it. Points, but no stars and no decision.
   function listCard(item, items, whole) {
     const gold = isGold(item);
     const chosen = item.key === (gold ? state.selected : pick);
@@ -533,6 +533,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const head = el("span", null, "ps-card-head");
     head.append(el("b", `${item.coin} PERP`), el("span", item.timeframe, "ps-muted"), el("span", side.toUpperCase(), `ps-side ps-side-${side}`));
     if (gold) head.append(el("span", null, "ps-grow"), el("span", "not scored", "ps-stars-none", { title: item.raw.stars_note ?? "No stars" }));
+    else { const points = cardStrength(el, strengthOf(item, items)); if (points) head.append(el("span", null, "ps-grow"), points); }
     const names = STRATEGY_CHOICES.flatMap(([, ...choices]) => choices);
     box.append(head, setupLine(item.list, names.find(([value]) => value === item.strategy)?.[1] ?? item.strategy));
     const grid = el("span", null, "ps-card-grid");
@@ -887,7 +888,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const draft = item.list !== "paper" ? {} : { ...held, message: held.message && RETRY.test(held.message.title) ? { title: "Not saved. Try again.", text: held.message.text } : held.message };
     const own = `${item.coin}|${item.timeframe}`;
     if (!view.locked && candles.key !== own) queueMicrotask(() => { if (candles.key !== own) void loadCandles(); }); // a page that opens by itself, as after a note
-    const chart = { get state() { return chartState(context.candles, own); }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room), notes: chartNote(item, candles.asOf) };
+    const chart = { get state() { return chartState(context.candles, own); }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room, now()), notes: chartNote(item, candles.asOf) };
     const actions = { showButton: paperButton(item, items, "ps-show-chart ps-show-chart-detail"), retry: () => { void loadCandles(); }, toRecord,
       toDecision: () => document.getElementById("of-tab-decision")?.click(), toMark: (key) => openPaper(key),
       answer: (name, value) => { const mine = notes.draft(item.raw.signal_id); if (mine.busy) return; mine[name] = value; mine.message = null; render(); },
@@ -1402,6 +1403,17 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     // #516 full signal pages: the paper signal to draw on the Single chart, asked anew at every drawing. null: none, or not allowed now.
     chartPlan: () => planOf(onChart),
     removeFromChart: () => { onChart = null; onChange(); },
+    // The badge of a paper signal on the Single chart opens its page; gold's page is that of its signal.
+    openPaper(key) {
+      const item = everything().find((one) => one.key === key);
+      if (!item) return;
+      if (item.list === "practice") { this.open(key); return; }
+      document.getElementById("of-tab-practice")?.click();
+      const { filter } = settings;
+      if (!fits(item, filter)) save({ ...settings, filter: { ...filter, show: "ALL", list: chosenLists(filter.list).includes(item.list) && [item.strategy, item.list, ""].includes(filter.list) ? filter.list : "" } });
+      openPaper(key);
+      document.getElementById("of-research")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    },
     open: (id) => {
       document.getElementById("of-tab-practice")?.click();
       // A closed signal opened from the chart is listed, not hidden by "Active".

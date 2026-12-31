@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -272,6 +272,8 @@ def run_daily_check(
     vt_margin_tiers: Path | None = None,
     hand_record_data: Path | None = None,
     t1_paper_data: Path | None = None,
+    order_flow_data: Path | None = None,
+    all_hours_data: Path | None = None,
     backup: Callable[[], CheckResult] | None = None,
     record_files: Callable[[], CheckResult] | None = None,
 ) -> list[CheckResult]:
@@ -356,6 +358,12 @@ def run_daily_check(
         results.append(hand_record_check(as_of, hand_record_data, futures_fetch))
     if t1_paper_data is not None:
         results.append(t1_paper_check(as_of, t1_paper_data))
+    if order_flow_data is not None and (order_flow_data / "start.json").is_file():
+        # order-flow-paper-v1 (#516): only once the owner's start is recorded.
+        results.append(order_flow_check(as_of, order_flow_data))
+    if all_hours_data is not None and (all_hours_data / "start.json").is_file():
+        # all-hours-paper-record-v1 (#516): the same.
+        results.append(all_hours_check(as_of, all_hours_data))
     if desk_futures is not None:
         # #675: the desk's Futures research data, once a day, per symbol.
         results.extend(
@@ -822,6 +830,95 @@ def hand_record_check(
 
 SIGNAL_ENGINE_PATH = "/api/research/signal-engine/run"
 _RECORDED = {"STORED", "ALREADY_RECORDED"}
+
+
+def order_flow_check(now: datetime, root: Path) -> CheckResult:
+    """One line on ``order-flow-paper-v1`` (#516): is the live program there, and has the
+    daily check followed? From its own files only; nothing is fetched or judged. The
+    check of a day runs after this one, so it may be one day behind."""
+    name = "order-flow-paper-v1 (live order-flow signals on paper)"
+    try:
+        start = json.loads((root / "start.json").read_text("utf-8"))
+        first = date.fromisoformat(start["from"])
+        until = date.fromisoformat(start["until"])
+        word = {"REHEARSAL": "rehearsal", "RECORD": "record"}[start["mode"]]
+        problems: list[str] = []
+        said = [f"{word} from {first} up to, not including, {until}"]
+        if (root / "stop.json").is_file():
+            at = json.loads((root / "stop.json").read_text("utf-8"))["at_ms"]
+            stopped = datetime.fromtimestamp(at / 1000, UTC)
+            until = min(until, stopped.date() + timedelta(days=1))
+            said.append(f"stopped by the owner at {stopped:%Y-%m-%d %H:%M} UTC")
+        if now.date() < until:
+            health = root / "live" / "health.json"
+            state = json.loads(health.read_text("utf-8")) if health.is_file() else {}
+            updated = state.get("updated_at")
+            lead_in = root / "exchange" / f"lead-in-{first}.json"
+            if now.date() >= first and not lead_in.is_file():
+                why = state.get("lead_in_problem") or state.get("waiting_for")
+                why = why or "not written yet"
+                problems.append(f"the lead-in file is still missing: {why}")
+            if updated is None:
+                problems.append("the live program has not run yet")
+            else:
+                seen = datetime.fromtimestamp(updated / 1000, UTC)
+                said.append(f"live program last seen {seen:%Y-%m-%d %H:%M} UTC")
+                if now - seen > timedelta(minutes=5):
+                    problems.append("the live program is not running")
+        due = min(now.date() - timedelta(days=2), until - timedelta(days=1))
+        if due >= first:
+            checked = root / "check" / "now.json"
+            last = (
+                date.fromisoformat(json.loads(checked.read_text("utf-8"))["last_check"])
+                if checked.is_file()
+                else None
+            )
+            said.append(f"last day checked: {last or 'none'}")
+            if last is None or last < due:
+                problems.append(f"the daily check is behind, it should have {due}")
+    except (OSError, ValueError, LookupError, TypeError, OverflowError) as exc:
+        return CheckResult(name, False, f"its files do not read ({type(exc).__name__})")
+    return CheckResult(name, not problems, "; ".join([*said, *problems]))
+
+
+def all_hours_check(now: datetime, root: Path) -> CheckResult:
+    """One line on ``all-hours-paper-record-v1`` (#516): does its program run, and has it
+    every price? From ``status.json`` alone, which holds no result and no number of
+    trades. A program that refuses to run leaves the file as it was, so its age counts."""
+    name = "all-hours-paper-record-v1 (T1, R2 and T3 on paper at all hours)"
+    try:
+        path = root / "status.json"
+        if not path.is_file():
+            return CheckResult(name, False, "started, but its program has not run yet")
+        said = json.loads(path.read_text("utf-8"))
+        status, ran_at = str(said["status"]), datetime.fromisoformat(said["ran_at"])
+        parts = [f"{status}, last run {ran_at:%Y-%m-%d %H:%M} UTC"]
+        if said.get("last_round"):
+            parts.append(f"counted to {said['last_round']}")
+        if status in ("ENDED", "STOPPED"):
+            return CheckResult(name, True, "; ".join(parts))
+        problems = []
+        if status.startswith(("REFUSED", "ROUND_FAILED")):
+            problems.append("its program does not go on")
+        if now - ran_at > timedelta(minutes=45):
+            problems.append("its program is not running")
+        if said.get("last_round"):
+            behind = now - datetime.fromisoformat(said["last_round"])
+            if behind > timedelta(minutes=75):
+                problems.append("its last round is too old")
+        if said.get("fetch_failed"):
+            problems.append(f"not fetched: {', '.join(said['fetch_failed'])}")
+        waiting = said.get("not_in_yet") or {}
+        if waiting:
+            each = ", ".join(f"{what}: {count}" for what, count in waiting.items())
+            parts.append(f"prices or payments not in yet: {each}")
+        if said.get("provisional_from"):
+            parts.append(f"provisional from {said['provisional_from']}")
+        if abs(said.get("clock_ahead_ms") or 0) > 60_000:
+            problems.append("this computer's clock is more than 60 seconds off")
+    except (OSError, ValueError, LookupError, TypeError) as exc:
+        return CheckResult(name, False, f"its files do not read ({type(exc).__name__})")
+    return CheckResult(name, not problems, "; ".join([*parts, *problems]))
 
 
 def signal_engine_checks(

@@ -69,6 +69,10 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       TELEGRAM_DAILY_SUMMARY_UTC: ${TELEGRAM_DAILY_SUMMARY_UTC:-}
       TELEGRAM_PRACTICE_MIN_STARS: ${TELEGRAM_PRACTICE_MIN_STARS:-}
+      TELEGRAM_SIGNAL_LISTS: ${TELEGRAM_SIGNAL_LISTS:-}
+      TELEGRAM_NOT_TAKEN: ${TELEGRAM_NOT_TAKEN:-each}
+      TELEGRAM_QUIET_HOURS_UTC: ${TELEGRAM_QUIET_HOURS_UTC:-}
+      TELEGRAM_EVENING_SUMMARY_UTC: ${TELEGRAM_EVENING_SUMMARY_UTC:-}
       # OF2: E11a Futures research files, mounted read-only below.
       TRADING_PLATFORM_FUTURES_RESEARCH_ROOT: /futures-research
       # #516 desk-live-updates: newer validated copies, kept inside this container.
@@ -102,6 +106,42 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  # #516 owner-answer:order-flow-paper-v1-build: the live order-flow paper program.
+  # Public market data only: no key, no account, no order. Off twice over: it is not
+  # part of the normal stack (profile), and without the switch and the owner's recorded
+  # start it only waits. Its own network: it cannot reach the database or the API.
+  order-flow-live:
+    profiles: ["order-flow"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    entrypoint: ["python", "-m", "trading_platform_api.order_flow_live"]
+    environment:
+      TRADING_PLATFORM_ORDER_FLOW_LIVE: ${TRADING_PLATFORM_ORDER_FLOW_LIVE:-disabled}
+    volumes:
+      - ${TRADING_PLATFORM_ORDER_FLOW_HOST_DIR:-./research-data/order-flow-paper-v1}:/order-flow-paper-v1
+    network_mode: bridge
+    restart: unless-stopped
+
+  # #516 owner-answer:all-hours-paper-record-v1-build: the 24-hour paper record.
+  # Public market data only: no key, no account, no order. Off twice over, as above. Its
+  # image is built once, from the commit of its freeze record, and then started without
+  # a build: the program refuses to run any other code.
+  all-hours-paper:
+    profiles: ["all-hours-paper"]
+    image: trading-platform-all-hours-paper:frozen
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    entrypoint: ["python", "-m", "trading_platform_api.research.all_hours_record"]
+    environment:
+      TRADING_PLATFORM_ALL_HOURS_PAPER: ${TRADING_PLATFORM_ALL_HOURS_PAPER:-disabled}
+    volumes:
+      - ${TRADING_PLATFORM_ALL_HOURS_PAPER_HOST_DIR:-./research-data/all-hours-paper-record-v1}:/all-hours-paper-record-v1
+    network_mode: bridge
+    mem_limit: 1536m
+    restart: unless-stopped
 
   web:
     build:

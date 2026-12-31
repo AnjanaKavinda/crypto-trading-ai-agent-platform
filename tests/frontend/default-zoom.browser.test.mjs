@@ -71,26 +71,26 @@ const ITEM = { signal_id: S1, label: "Practice — not validated", rules_version
   costs: { round_trip_percent: "0.16", share_of_risk_percent: "4.4" }, setup: "S1", setup_name: "Failed selling/buying at a level", side: "LONG", candle_close_time: iso(START + 291 * H), created_at: iso(START + 291 * H),
   level: { name: "prior_day_poc", price: "128.5" }, plan: { entry: "129.4", stop: "126.4", target: "140", target_level: "prior_week_high", levels_in_the_way: [], reward_to_risk: "3.53", cancel_price: "126.7" }, stars: 4, points: 6, max_points: 7, status: "TRIGGERED" };
 const EMPTY = { notice: NOTICE, authority: AUTHORITY, label: "SYNTHETIC", note: "SYNTHETIC", as_of: iso(START + 299 * H), stale: false, unavailable: {}, items: [], by_setup: [], by_stars: [], notes: [] };
-const listBody = () => ({ notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1", coins: ["BTCUSDT"], engine: { disabled_reason: null, status: "RUNNING", updated_at: iso(START + 299 * H) }, s4_status: "AVAILABLE", complete: true, items: [ITEM] });
-const detailBody = () => ({ notice: NOTICE, authority: AUTHORITY, signal: { ...ITEM, strength: { stars: 4, points: 6, max_points: 7, parts: {}, meaning: "SYNTHETIC" }, words: { what_is_happening: "SYNTHETIC", not_full_marks: [], levels_not_available: [] }, sizing: null, history: [], decisions: [], inputs: { candles: [] } } });
+const listBody = (item = ITEM) => ({ notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1", coins: ["BTCUSDT"], engine: { disabled_reason: null, status: "RUNNING", updated_at: iso(START + 299 * H) }, s4_status: "AVAILABLE", complete: true, items: [item] });
+const detailBody = (item = ITEM) => ({ notice: NOTICE, authority: AUTHORITY, signal: { ...item, strength: { stars: 4, points: 6, max_points: 7, parts: {}, meaning: "SYNTHETIC" }, words: { what_is_happening: "SYNTHETIC", not_full_marks: [], levels_not_available: [] }, sizing: null, history: [], decisions: [], inputs: { candles: [] } } });
 
-async function openDesk({ width = 1570, layout = "single", practice = null, show = null, mark = false, market = "futures", due = false } = {}) {
+async function openDesk({ width = 1570, layout = "single", practice = null, show = null, mark = false, market = "futures", due = false, visible = [], item = ITEM } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   let futuresReads = 0;
   page.setDefaultTimeout(15_000);
   const errors = [];
   const writes = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(([mode, stored, chosen, desk]) => {
+  await page.addInitScript(([mode, stored, chosen, desk, indicators]) => {
     if (sessionStorage.getItem("seeded")) return;
     localStorage.setItem("spot-research.desk-market.v1", desk);
-    localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: [], volume: false, signals: false }));
+    localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: indicators, volume: false, signals: false }));
     localStorage.setItem("spot-research.desk-selection.v1", JSON.stringify({ instrumentId: "BTC-USDT-SPOT", timeframe: "1h" }));
     localStorage.setItem("spot-research.desk-layout.v1", JSON.stringify({ layout: mode, maximised: null }));
     if (stored) localStorage.setItem("spot-research.practice-signals.v1", stored);
     if (chosen) localStorage.setItem("spot-research.chart-show.v1", chosen);
     sessionStorage.setItem("seeded", "1");
-  }, [layout, practice ? JSON.stringify(practice) : null, show, market]);
+  }, [layout, practice ? JSON.stringify(practice) : null, show, market, visible]);
   await page.route(`${API}/**`, (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -98,7 +98,7 @@ async function openDesk({ width = 1570, layout = "single", practice = null, show
     if (request.method() !== "GET") writes.push(url.pathname);
     if (url.pathname.startsWith("/api/research/practice-signals")) {
       if (url.pathname.endsWith("/track-record") || url.pathname.endsWith("/watching")) return json(EMPTY);
-      return json(url.pathname.split("/").at(-1).length === 36 ? detailBody() : listBody());
+      return json(url.pathname.split("/").at(-1).length === 36 ? detailBody(item) : listBody(item));
     }
     if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
     if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
@@ -231,6 +231,79 @@ test("Show on chart: the most recent candles with the signal's box, target and s
   } finally {
     await page.close();
   }
+});
+
+// SYNTHETIC: the same signal, three candles old.
+const NEW = { ...ITEM, candle_close_time: iso(START + 298 * H), created_at: iso(START + 298 * H), plan: { ...ITEM.plan, entry: "129.9", stop: "128.2", target: "131.5" } };
+// The strip's left edge (where the boxes are cut), the right edge of the newest candle, and what is drawn of the signal.
+const strip = (page) => page.evaluate((id) => {
+  const c = document.querySelector("#chart-container");
+  const cut = c.querySelector(".practice-under clipPath rect");
+  const x = [298, 299].map((index) => c.indexToX(index));
+  return { plot: Number(c.querySelector('.chart-overlay clipPath[id^="price-pane-clip"] rect').getAttribute("width")), cut: cut ? Number(cut.getAttribute("width")) : null, newest: x[1] + (x[1] - x[0]) / 2,
+    box: c.querySelectorAll(`.practice-box[data-signal-id="${id}"]`).length, badge: c.querySelectorAll(`.practice-badge[data-signal-id="${id}"]`).length };
+}, S1);
+const showNew = async (page) => { await page.click("#of-tab-practice"); await page.click(`[data-show-chart="${S1}"]`); await page.waitForFunction(() => document.querySelector("#chart-container")?.dataset.syncedFrom); };
+const clearOfStrip = (at, message) => { assert.deepEqual([at.box, at.badge], [1, 1], `${message}: ${JSON.stringify(at)}`); assert.ok(at.plot - at.cut > 40, `a strip: ${JSON.stringify(at)}`); assert.ok(at.newest <= at.cut + 1, `${message}: ${JSON.stringify(at)}`); };
+
+for (const show of ["50", "200"]) {
+  test(`Show on chart with the volume profile on, Show ${show}: a signal three candles old has its box and badge, left of the strip`, async () => {
+    const { page, errors } = await openDesk({ practice: { boxes: false }, visible: ["volume-profile"], show, item: NEW });
+    try {
+      await waitShowing(page, `Showing candles ${301 - Number(show)}–300 of 300`);
+      await showNew(page);
+      await page.waitForTimeout(600);
+      clearOfStrip(await strip(page), show);
+      assert.equal(await showing(page), `Showing candles ${301 - Number(show)}–300 of 300`);
+      if (process.env.SHOW_SHOTS && show === "50") await page.locator(".chart-card").screenshot({ path: `${process.env.SHOW_SHOTS}/practice.png` });
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("the strip grows after Show on chart: the box stays left of it; once the user has zoomed, the range is not touched", async () => {
+  const { page, errors } = await openDesk({ practice: { boxes: false }, show: "50", item: NEW });
+  try {
+    await showNew(page);
+    await page.locator(`.practice-badge[data-signal-id="${S1}"]`).waitFor();
+    await page.waitForTimeout(3200); // the seconds in which the click itself is followed are over
+    const profile = page.locator("#vp-toggle");
+    await profile.click();
+    await page.locator("#chart-container .volume-profile-overlay").waitFor();
+    await page.waitForTimeout(400);
+    clearOfStrip(await strip(page), "the strip has grown");
+    // The user zooms in, then the strip goes and comes back.
+    await page.locator("#chart-container .chart-stage, #chart-container").first().hover();
+    await page.mouse.wheel(0, -400);
+    await page.waitForTimeout(400);
+    const range = () => page.evaluate(() => { const c = document.querySelector("#chart-container"); return [c.dataset.visibleFrom, c.dataset.visibleTo, Math.round(c.indexToX(299) - c.indexToX(298))]; });
+    const zoomed = await range();
+    await profile.click();
+    await page.waitForFunction(() => !document.querySelector("#chart-container .volume-profile-overlay"));
+    await profile.click();
+    await page.locator("#chart-container .volume-profile-overlay").waitFor();
+    await page.waitForTimeout(400);
+    assert.deepEqual(await range(), zoomed);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a zoom right after Show on chart stays, also when the chart is drawn again", async () => {
+  const { page, errors } = await openDesk({ practice: { boxes: false }, show: "50", item: NEW });
+  try {
+    await showNew(page);
+    await page.locator(`.practice-badge[data-signal-id="${S1}"]`).waitFor();
+    await page.locator("#chart-container").hover();
+    await page.mouse.wheel(0, -400);
+    await page.waitForTimeout(200);
+    const spacing = () => page.evaluate(() => { const c = document.querySelector("#chart-container"); return Math.round(c.indexToX(299) - c.indexToX(298)); });
+    const zoomed = await spacing();
+    await page.locator("#vp-toggle").click();
+    await page.locator("#chart-container .volume-profile-overlay").waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await spacing(), zoomed);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 });
 
 test("R ticks and signal-level labels end left of the widest price-axis tag (\"Mark (research)\"), the #780 rule", async () => {

@@ -922,6 +922,47 @@ default.** They need the candle-close scheduler above to be enabled.
   - Each event is sent once, also across restarts. After a crash while sending, that
     message comes once more, marked "(possible repeat)".
 
+- **The paper lists** (`owner-answer` in issuecomment-8246155254 on #516), all 24 hours,
+  only those that `TELEGRAM_SIGNAL_LISTS` names. Empty: none, and every message above
+  stays as it is. They only read the records and never delay a check, a record or the API.
+  - **`paper`** (T1, R2 and T3 of `hand-paper-record-v1`): **NEW** some minutes after the
+    close, with "about" figures, costs, signal points, event risk and the other open
+    signals in the coin. The record has not decided yet. Half an hour after the close a
+    second message says **ENTERED** with the exact figures, or **NOT TAKEN** and why.
+    **ENDED** gives the result after 1.5 times the costs. If the daily record differs
+    from it later, one **CORRECTION** follows. NEW and ENTERED never carry a result or a
+    sum, only the number of finished trades. Between 22:00 and 08:30 Colombo a second
+    check of the same kind looks; the record takes no trade then, and the message says so.
+  - **`all-hours`**, only together with `paper`: the 24-hour record `all-hours-paper-record-v1`
+    joins the messages of `paper`, one message a signal for both (see its own section).
+  - **`vt-ema`** and **`gold`**: a first look some minutes after 05:30 Colombo, by the
+    records' own rules. The daily check decides. VT-EMA's ENTERED and ENDED come from its
+    record, about a day later. A gold signal whose first look was sent is not sent again
+    as an earned signal.
+  - **Figures after your note.** While an open paper trade waits for your note, a later
+    signal, an end or a VT-EMA message in the same coin shows no price, no figure made
+    from one and no signal points. The same when the notes cannot be read.
+  - **Late stays late.** NEW is sent only before the planned entry. A signal found later,
+    or whose first message failed or came after the entry, says LATE in its next message.
+    Three or more late signals that were not taken come together.
+  - **Times.** The line of a message in `notification_dispatches` holds when the signal was
+    found (`detail`) and saved; the line `SENT` when Telegram accepted it. Accepted does
+    not mean seen.
+  - **Switch-on.** The API writes when a list is switched on or off into the same table
+    (`mark:<list>:on:<time>`). Only signals after the last switch-on are sent. The first
+    mark of `paper` divides your notes: `marks.phone_messages` in the Paper record's
+    answer has the finished trades by note `before` and `after` it (`status`: `NEVER_ON`,
+    `ON_SINCE`, `NOT_KNOWN`).
+  - `TELEGRAM_NOT_TAKEN`: signals the record did not take: `each` (one message each),
+    `evening` (only in the evening message) or `off`. After a NEW message the answer
+    always comes.
+  - `TELEGRAM_QUIET_HOURS_UTC`, for example `17:30-00:30`: every message in these hours
+    arrives without a sound. None is dropped.
+  - `TELEGRAM_EVENING_SUMMARY_UTC`, for example `17:00` (22:30 Colombo): a second sign that
+    the PC and the API run, with the number of messages sent and failed.
+  - A setting that cannot be read turns only its own part off. `notifications.paper_lists`
+    in the status of step 7 says which, and what does not work now.
+
 **Safety.** The bot never reads messages and has no commands: nothing on the
 phone can place, approve or change anything. There are no exchange keys, and
 live trading stays disabled. The token is never logged, printed, stored or
@@ -954,6 +995,10 @@ re-sent.
    TELEGRAM_CHAT_ID=<your chat id>
    TELEGRAM_DAILY_SUMMARY_UTC=03:00
    TELEGRAM_PRACTICE_MIN_STARS=
+   TELEGRAM_SIGNAL_LISTS=
+   TELEGRAM_NOT_TAKEN=each
+   TELEGRAM_QUIET_HOURS_UTC=
+   TELEGRAM_EVENING_SUMMARY_UTC=
    ```
 
 5. Restart the stack: `docker compose up -d`.
@@ -1753,7 +1798,7 @@ validate must run again.
 - **For the screen.** `GET /api/research/hand-paper-record/desk` (read-only; the approved `paper-record-screen-design`, issuecomment-8149765277). Code: `research/hand_record_desk.py`, `hand_signal_check.py`. The record, its files and its own answer are unchanged.
   - **`record`:** the whole answer above, as it is. Beside it: a short `reason_code`; `finished_trades` and `open_trades` one by one with their stop prices; `safety_stop` in USDT.
   - **`signals_not_taken`** (`owner-answer:practice-signals-lists-panel`, issuecomment-8220575912): every signal the record left out, up to its last day end, newest first: `signal_id`, `member_key`, `coin`, `side`, `signal_at`, `reason`. They are the ones counted in `main_result.group.skipped`. No result, on purpose. `null` when the trades cannot be worked out. Later ones are in `today.signals`.
-  - **`page`** (`owner-answer:full-signal-pages`, issuecomment-8231644724; `research/signal_page_fields.py`): on every trade and signal, for its full page. It holds the close of the signal's candle; the rule's own values at it (T1 EMA20, EMA50, ATR; R2 the day's average, distance in ATR, slope of EMA200; T3 ADX before and now, +DI, -DI); the trend-and-volume mark (T1 and T3 only); costs in percent of the position and of the risk, and in USDT for a trade that was taken (`costs_usdt`; while it is open the way out is counted at the entry price, because a cost that moved with the last price would show how a hidden trade is doing); the practice signals' levels known at the signal; and event risk. The values are read from the rule itself while it runs, so there is no second copy of a rule. Yesterday's POC, VAH and VAL stand under `not_known`: the record keeps no 1-minute candles. Event risk is `NOT_KNOWN` when the event calendar was read after the signal. A signal not taken also has an entry (its own close) and stop "for information", never a result.
+  - **`page`** (`owner-answer:full-signal-pages`, issuecomment-8231644724; `research/signal_page_fields.py`): on every trade and signal, for its full page. It holds the close of the signal's candle; the rule's own values at it (T1 EMA20, EMA50, ATR; R2 the day's average, distance in ATR, slope of EMA200; T3 ADX before and now, +DI, -DI); the trend-and-volume mark (T1 and T3 only); costs in percent of the position and of the risk, and in USDT for a trade that was taken (`costs_usdt`; while it is open the way out is counted at the entry price, because a cost that moved with the last price would show how a hidden trade is doing); the practice signals' levels known at the signal; and event risk. The values are read from the rule itself while it runs, so there is no second copy of a rule. Yesterday's POC, VAH and VAL stand under `not_known`: the record keeps no 1-minute candles. Event risk is read by the calendar that counted at the signal (see "Economic event calendar"), and is `NOT_KNOWN` for a signal older than the first one. `strength` (form B of the signal strength rules, issuecomment-8244769187) counts three practice points at the signal: costs (from its own close), trend 4h and 1D (from the record's 1h candles) and event risk, each by the practice function itself, "x of 3", never stars; level and order flow do not count here. It is a display count: part of no rule, no result and no practice count. VT-EMA and gold are `NOT_SCORED`. A signal not taken also has an entry (its own close) and stop "for information", never a result.
   - **Hidden until the note:** while a trade in a coin is open and its note is not saved, `page` of a later signal in that coin that was not taken holds only `AFTER_YOUR_NOTE` and the trade that waits. Its price would show how that trade is doing. If the notes cannot be saved or read, every open trade counts as waiting.
   - **`today`:** the signals since the record's last day end. The API works them out by itself after each full hour from 03:00 to 16:00 UTC (08:30 to 21:30 Colombo) and 30 minutes later, with the record's own code, from the record's stored candles and the newer copies the chart refresh keeps (`TRADING_PLATFORM_FUTURES_REFRESH`). It makes no request of its own and writes nothing.
   - **Estimated or exact:** until the entry candle has closed (`exact_at`), a signal is `WAITING_FOR_ENTRY` and its estimates stand under `about` alone, as if the last price stood still; `likely_reason` says that the record would probably leave it out. `entry_price`, `stop_price`, `size_usdt` and `risk_usdt` are exact or null.
@@ -1763,8 +1808,28 @@ validate must run again.
   - **Files:** `marks.jsonl` (one line a note) and `checks.jsonl` (what each check showed) in `research-data/hand-paper-marks`, only ever added to. Not in the database; the nightly record files backup takes the folder along (`--hand-paper-marks`).
   - **Before it saves**, the API checks again if a newer 15m candle has closed. Refused, with nothing stored: `ALREADY_MARKED`, `TRADE_ENDED`, `SIGNAL_NOT_TAKEN`, `RECORD_ENDED`, `UNKNOWN_SIGNAL`, and `NOT_CHECKED` when the prices are too old to know.
   - **`mark`** on each trade and signal, with `counts`. A note counts only if it was saved before the trade ended. A stop's time is the start of its 15m candle, so a note saved inside that candle is kept but reads `ended_before_saved`, and the trade counts under "No mark".
-  - **`marks.summary`:** the finished trades by note (seen and would take, seen and would not take, missed, no mark, all). **`marks.without_trade`:** notes on signals that are no trade in the record, with the reason.
+  - **`marks.summary`:** the finished trades by note (seen and would take, seen and would not take, missed, no mark, all). **`marks.phone_messages`:** the same apart for signals before and after the phone messages were first switched on. **`marks.without_trade`:** notes on signals that are no trade in the record, with the reason.
 - **Not done here:** the 24-month judgement, the record's ledger row (at the start) and the app panel (Lane U, after a design the owner has seen).
+
+### Live order-flow paper signals (`order-flow-paper-v1`): live program and desk
+
+**Research paper, unvalidated. A record without a verdict.** The rules are the third issue of `order-flow-paper-v1` on #516 (issuecomment-8229277993, approval of the rules 8229890276); this build is `owner-answer:order-flow-paper-v1-build` (issuecomment-8230016581), with made-up data only. **Not approved by that:** any run on real data, the band check, the rehearsal, the freeze and the start. No order path, no key, no account.
+
+- **The rules are not here.** `order_flow_live/` hands public market data to the rule code in `research/flow_paper_*`, which the daily check uses too, and writes down what comes out and when.
+- **Off by default.** The service `order-flow-live` is not part of the normal stack (Compose profile `order-flow`). It connects to nothing until `TRADING_PLATFORM_ORDER_FLOW_LIVE=enabled` **and** its folder holds `start.json`, the owner's recorded start: `mode` (`REHEARSAL` or `RECORD`), `from`, `until` (not included), `approval`, `rules_sha256`, `of3` (whether OF3 and its twin start). A start for other rules than the program holds is refused, and one that touches a day the text never uses (14 to 23 December 2026, 4 to 10 January 2027), also with its two lead-in days. The first day is the first UTC midnight after the owner's yes; the program does not check when the yes was given. For 13 January 2027 the yes must come on 12 January UTC (from 05:30 Colombo on the 12th to 05:30 on the 13th). Until then it only writes what it waits for. **The program is to run on the UTC day before the first day:** the exchange's order rules can only be asked for at the time. Without those of that day the record still begins, but no signal is formed until the first ones are known, and the daily check lists that time as `order_rules_not_known`.
+- **What it asks:** BTCUSDT and ETHUSDT trades and book changes over its own public connection, and the public time, order rules, book picture, candles and funding. The recorder is unchanged and not used.
+- **Lost messages:** the numbers of trades and book changes show every gap. After a break it connects again with growing waits (1 to 60 seconds) and changes the connection every 22 hours with an overlap. Minutes with lost trades are filled from public 1-minute candles, after a start and while running; the book cannot be filled. A signal that uses a filled minute anywhere stays "provisional" for good.
+- **After a restart** it goes on where it stood. A signal found late in this way is kept as "not alerted". A trade that was open meanwhile has no live result; the daily check settles it.
+- **Time:** the exchange's time is asked every ten minutes. If it is not known, or the computer's clock jumped, a signal is never called timely. If the computer slept and its clocks stood still, that shows only afterwards: a line `clock_wrong` then takes the time from every signal that rested on the last answer ("time not known").
+- **"Published"** is the moment the signal stands in the program's own log. The desk asks every 5 seconds, so a card can appear up to about 5 seconds later.
+- **Rehearsal:** counts only. No side, price, stop or result, in the log and on the desk alike.
+- **The owner's stop:** `stop.json` (`at_ms`) is read while the program runs. No signal and no entry from that moment; open trades run on. A stop file that does not read stops every decision until it does.
+- **Levels and event risk** of a signal (`page`) are only shown; no rule reads them. After the alert the program asks for the public candles of yesterday, last week and the 48 hours before the signal's quarter of an hour, works the levels out by the practice signals' rules and writes them into its log. If the candles do not come within about eight hours, the levels stay "not known".
+- **Files** in `research-data/order-flow-paper-v1` (`TRADING_PLATFORM_ORDER_FLOW_HOST_DIR`): `live/YYYY-MM-DD.jsonl` (only added to; `run` on each line names the run and its first day, and nothing of another run is shown), `live/health.json`, `live/state-<COIN>.json`, `exchange/YYYY-MM-DD.json` (that day's order rules, funding and candles, written once after the day; see the next point), `exchange/lead-in-<from>.json` (900 4h candles a coin and BTC's 40 daily closes, for the check's first day; if one of these is missing no file is written, and the health file and the daily check line name it) and `check/` (the daily check's). In the nightly record files backup: `--order-flow-paper-v1`. The API looks for the folder under the Futures research root; if one of the two settings is moved, the other must move too, or the list stays empty.
+- **The day's public figures must be whole** (readings note 1, issuecomment-8232084375, approval 8243116933). A payment without its mark price, a missing regular payment time (00:00, 08:00, 16:00 UTC, and those of a shorter interval if the exchange's list names one) or a missing daily close: no file, asked again. `funding_interval_hours` is null for a coin that is not in the exchange's list; `funding_interval_asked_at` says when the list was asked. The first list asked for a day is kept in the live log and counts for that day for good; if it was first asked more than a day after the day's end, only the three times of the note are asked for. Only a 4h candle can be marked as missing (`{"start", "missing": true}`), one day after the day's end at the earliest and only if the exchange answered without it. If it comes later, it stands once under `late_candles_4h` in a later day's file, with the time it was received (`known_at`); a saved file never changes.
+- **`candle_taken`** in the live log: each public 4h candle the live program took in place of its own, and when (null if the exchange's time was not known). A candle the exchange does not give is named once (`candle_not_given`); it holds up neither the other coin nor the payments.
+- **API.** `GET /api/research/order-flow-paper` (local research mode): the feed's health, one row a signal with both stops at 2, 30, 60 and 120 seconds, live figures under `about` and the daily check's under `final`, the exchange's candles a signal used and whether the live program had them (`replacement_candles`, null until checked), the lost stretches that wait for a repair, the days whose payment interval is not certain, counts for each group, the monthly table. Win and loss exist only when both stops are final. `POST /api/research/order-flow-paper/seen` with `signal_id` saves once when "Seen" was tapped, in `order-flow-seen.jsonl` beside the owner's notes; it changes no record.
+- **Daily check:** one line once `start.json` is there, no line before: `--order-flow-data`.
 
 ## Order-flow Track A, part 1: the aggregate-trades reducer (`futures-orderflow-a-v1`)
 
@@ -2285,6 +2350,12 @@ Fed publishes dates only, so FOMC times are labelled "Fed practice, not official
 schedule". Each line carries its UTC time explicitly; the loader only checks it
 against the US Eastern local time. Changes go through a PR; events are never
 deleted (a moved or cancelled event keeps its line with `status: cancelled`).
+
+A look back at an old signal uses the calendar that counted then (`IN_USE` in
+`event_calendar.py`). A pull request with a new file therefore keeps the old file
+beside it under a name with its day, points the old line of `IN_USE` to it, and gives
+the new file a day on which the program will already run with it. Its text says
+"rebuild before <day>".
 
 `GET /api/research/events/upcoming[?at=<ISO time with offset>&limit=N]` serves the
 upcoming events, the next high-impact event, and the high-impact events within
@@ -3154,6 +3225,53 @@ They read no clock, no file and no network, and never see a later event.
 - **Repairs, if the owner chose them,** are the only download of this program: Binance's daily file of grouped trades of the lost day with its checksum (`data.binance.vision`, no key). The first sound file is read once and that answer is final. Not published yet, damaged or no network: no attempt, the accounts wait, and `check/repair-looks.jsonl` says why. "There is no such file" after 7 whole days, or trades that do not join: the accounts end at the lost stretch.
 - **`check/keep-raw.json` lists the raw days that nobody may delete yet,** because a repair needs the recorder's own book. If they are gone, the repair waits until they are restored from the backup.
 - **How the text is read** stands in `flow_paper_readings.READINGS`, and later in the freeze record.
+
+## T1, R2 and T3 on paper at every hour (`all-hours-paper-record-v1`, Lane R)
+
+[`all-hours-paper-record-v1`](data/broad-signal-all-hours.md), issue 3 ([approval of the rules](data/broad-signal-all-hours-approval.md), [approval to build](data/broad-signal-all-hours-build-approval.md), made-up data only), with [readings note 1](data/broad-signal-all-hours-readings.md) ([approval](data/broad-signal-all-hours-readings-approval.md)) and its [addition 1](data/broad-signal-all-hours-readings-addition-1.md) ([approval](data/broad-signal-all-hours-readings-addition-1-approval.md); it wins over the note). The three strategies of `hand-paper-record-v1` on the same seven coins, new days only, for 24 months. **A record without a verdict:** no pass word, no counted trial, no order, no key, no advice. It changes nothing in a running record, and nothing in it may be used to change or judge one.
+
+| Account of 1,000 USDT | Holds | Hours |
+|---|---|---|
+| A | T1, R2 and T3 as one group | all |
+| B | the same | his hours, exactly as in the running record |
+| C | T1 alone, 10-day limit | all |
+| D | T1 alone, 30-day limit | all |
+
+**Built: the accounts and their comparison; the fetch, the rounds, the time marks, the freeze, the start and the stop; the filter for hidden results.** The API, the messages and the service lines stand below, under "On the desk and the phone". Nothing is run, frozen or started; each needs the owner's own yes.
+
+- **`all_hours_paper.py`:** `state_of` counts all four accounts again from the start S up to a finished 15m candle. It reads no file, no clock and no network. Size, costs, funding and stops are those of `broad_hand.HandView`, and with his hours it gives the same trades and the same reasons (a test compares them). New are the clock, the last entry before the end E (in C and D 30 days before it, for both), "no new trades" after a day's end at zero or below, the 75% mark as a warning, and the flag "above the owner's own money". What is still open at E is `unresolved` and never counted as zero.
+- **`all_hours_compare.py`:** `rows_of` puts every signal in one row of A against B, books results by the trade's exit, and refuses if an account does not add up. `more_less` compares D with C signal by signal. `windows` gives the UTC months; after an account takes no new trades, `parts` splits the signals by their close, and a trade keeps its part with its whole result.
+- **`all_hours_data.py`:** the record's own journal and its fetch. Every step is one line of `days/<UTC day>.jsonl`, on disk before the next step; a line is only added and names the sha256 of the one before, back to the start record. A day that is over is packed. The record asks Binance's public `klines` (15m, 1h), `fundingRate`, `fundingInfo` (the hours between payments) and `time` itself, only for what it does not hold. A payment more than one second beside its full hour is not used and not moved: its regular time stays open and is named. A candle that is missing is asked for again for 7 days; one that comes after them is logged and not used. A coin that is taken off the exchange keeps its last known price; its open trades are unresolved at E.
+- **`all_hours_rounds.py`:** two rounds an hour. A round saves new signals from the rules alone, with "about" figures, then their marks (in time, late, rebuilt, unknown), then the figures each rule looked at, and then counts all four accounts again from S. The accounts' exact answers come in the round after the entry candle, about 31 minutes after the close. A mark is written once. If a late candle changes an answer, the new one counts and the first one stays beside it. On two made-up years a round took about 20 seconds and 640 MB.
+- **`all_hours_record.py`:** freeze, start, stop, and the program that runs all day (`python -m trading_platform_api.research.all_hours_record`, for a service of its own). It does nothing unless `TRADING_PLATFORM_ALL_HOURS_PAPER=enabled` and its folder holds the start record. It proves its code by one hash over the research package and the five files outside it that it uses, because an image holds no git: after the freeze it runs from the image built at the frozen commit, and any other code is refused. `status.json` is for the daily check and holds no figure in USDT and no number of trades or signals; if the program refuses to go on it says `REFUSED` and why, and `ran_at` no longer moves.
+- **`all_hours_counted.py`:** after each round the program writes all it knows into `counted.json.gz`, so that the API counts nothing again. The file is unfiltered.
+- **`all_hours_shown.py`:** the one way from that file to a screen, a list or a message. While a trade of the running record is open without the owner's note, every account's answer in that coin from its entry on reads "after your note", and so do the figures of later signals there and every total that could give the trade away. What is hidden follows from public facts alone (the coin, the entry, the signals heard), so nothing changes on the screen when the hidden trade rises, falls, ends or is followed by another; a test compares every byte. No number of held-back trades is given.
+
+| Step, each with its own yes on #516 | Command, from the repository's folder |
+|---|---|
+| Freeze (opens no price) | `python -m trading_platform_api.research all-hours-paper --stage freeze --yes <comment.json> --hand-freeze-sha256 <of the running record>` |
+| Start, before the midnight S | `… --stage start --yes <comment.json> --freeze-sha256 <as posted>`; copies the 150 days before S once |
+| Stop early | `… --stage stop --yes <comment.json> --start-sha256 <as posted>`; what was taken stays |
+
+The comment for a step begins with `<!-- owner-answer:all-hours-paper-record-v1-freeze -->` (or `-start`, `-stop`) and names the sha256 that the command is given.
+
+- **How the texts are read** where they leave a point open stands in `all_hours_paper.READINGS` (twelve points, each with the sentence it makes exact). The owner sees them with the freeze question.
+- **The difference between A and B is not the profit of the night trades.** "Displaced by a night trade" is said only where A's own reason and the trades it held at that moment show it.
+- **Holds, costs and the exchange's minimums** come from the running record's freeze record, for all 24 months.
+
+### On the desk and the phone (`all-hours-paper-record-v1`, Lane E)
+
+Built on made-up data only, **off by default**. The freeze, the start, the switch-on of the messages and the first run each need their own yes.
+
+- **Service:** `all-hours-paper` in `compose.yaml` (Compose profile `all-hours-paper`, not in the normal stack). It does nothing until `TRADING_PLATFORM_ALL_HOURS_PAPER=enabled` **and** its folder holds the start record. Folder: `TRADING_PLATFORM_ALL_HOURS_PAPER_HOST_DIR` (`research-data/all-hours-paper-record-v1`); the image's user has to be able to write there. Build its image once, from the commit of the freeze record, and start it with `--no-build`: any other code is refused.
+- **API** (local research mode, reads only): `GET /api/research/all-hours-paper-record` gives `status`, `program` (last run, last and next round, `stands_still` after 45 minutes without a run), `head`, `accounts`, `months`, `d_less_c` and the `signals` of the last 45 days; `GET /api/research/all-hours-paper-record/signals?month=2027-03` gives those of one month. It looks for the folder under the Futures research root. `status` is the program's own (`NOT_STARTED`, `RECORDING`, `ENDED`, …), or `NOT_COUNTED`, `UNREADABLE`, or `NOT_CHECKED`: until the API has checked the running record once after its start, it is not known which trades wait for a note, and no figure is served.
+- **Hidden results:** everything goes through `research/all_hours_shown.py` with the running record's open trades without a note, from the API's newest check. If the notes cannot be read, every open trade counts. At the hours at which the Paper record page's own check stands still, a second one runs while this record is on. `counted.json.gz` is never served or logged, and an error is told by its type alone.
+- **Four times a signal** (`times`), never mixed: saved by the program; first given to the desk (`all-hours-on-desk.jsonl` beside the owner's notes, only added to); accepted by Telegram (`telegram_known` false: the database did not answer); seen by him before the entry, from his own note alone (`YES`, `NO`, `NOT_KNOWN`). `months` counts them too.
+- **Messages:** `all-hours` in `TELEGRAM_SIGNAL_LISTS`, only together with `paper`. **One message a signal for both records:** NEW once, also at night; one answer that says what each record did, and why; one ENDED for each different exit time. A message waits for the other record: an answer until 25 minutes after the planned entry, an end until 75 minutes after the exit. What is still missing is named, and comes later by itself. If a recount turns "taken" into "not taken" or back, one CORRECTION follows.
+  - A message that must be held back is remembered without its text, and stands in no list, count or evening message. When it may go out later it begins with "Held back until it could be shown". No end is told in a coin in which a paper trade waits for a note.
+  - What was worked out more than 24 hours late comes as one message with the number of signals.
+  - `TELEGRAM_NOT_TAKEN` counts only for signals that every account can be seen to have left out.
+- **07:40 daily check:** one line once the start record is there (`--all-hours-data`), from `status.json` alone: a program that refuses, fails or has not run for 45 minutes is a fault. **Nightly record files backup:** `--all-hours-paper-record-v1 <folder>`, from the start on.
 
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 

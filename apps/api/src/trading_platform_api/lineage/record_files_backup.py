@@ -47,16 +47,26 @@ RECORDS = {
     "vt-ema-paper-record": False,
     "fear-greed-own-record": False,
     "hand-paper-marks": True,
+    "order-flow-paper-v1": True,
+    "all-hours-paper-record-v1": True,
 }
 # Records whose folder the operator names once they are there (one lives in a checkout of
 # its own). Not named: not saved, and not missed. Named: it must be there.
 WHEN_NAMED = ("t1-10-against-30-paper",)
+# order-flow-paper-v1 writes one folder a day that never changes and holds the trades and
+# book around each signal (some MB a day). Each is in the backups of the KEEP_DAYS newest
+# such folders, so every day stands in several files; the rest is saved every night.
+# Named from their start on; the nightly step runs without.
+LATER = {"order-flow-paper-v1", "all-hours-paper-record-v1"}
+DATED = {"order-flow-paper-v1": "check"}
+KEEP_DAYS = 3
 FORMAT = "record-files-backup-v1"
 MANIFEST = "manifest.json"
 LIMIT_BYTES = 300 * 10**6  # far above the records; a wrong folder stops here
 TRIES, WAIT_SECONDS = 5, 2.0
 _NAME = re.compile(r"records-(\d{4})(\d{2})(\d{2})T\d{6}Z\.zip")
 _UNFINISHED = re.compile(r".*\.(part|tmp|pulling|replaced|lock)", re.IGNORECASE)
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SECRET = re.compile(r"(.*\.)?env(\..*)?|.*\.(pem|key|pfx)|pg_service\.conf", re.I)
 
 
@@ -71,6 +81,7 @@ class Found:
     states: dict[str, str] = field(default_factory=dict)
     files: dict[str, bytes] = field(default_factory=dict)
     unsteady: set[str] = field(default_factory=set)
+    older: set[str] = field(default_factory=set)  # there, and saved on earlier nights
     warnings: list[str] = field(default_factory=list)
 
 
@@ -130,6 +141,26 @@ def _paths(folder: Path, name: str, found: Found) -> list[Path]:
     return paths
 
 
+def dated_day(key: str) -> str | None:
+    """The day of a file in a folder a day, or None for one saved every night."""
+    name, _, rest = key.partition("/")
+    parts = rest.split("/")
+    if len(parts) > 2 and parts[0] == DATED.get(name) and _DAY.fullmatch(parts[1]):
+        return parts[1]
+    return None
+
+
+def _newest_days(
+    name: str, folder: Path, paths: list[Path], found: Found
+) -> list[Path]:
+    keys = {path: f"{name}/{path.relative_to(folder).as_posix()}" for path in paths}
+    days = {path: dated_day(key) for path, key in keys.items()}
+    newest = sorted({day for day in days.values() if day})[-KEEP_DAYS:]
+    kept = [path for path, day in days.items() if day is None or day in newest]
+    found.older |= {keys[path] for path in paths} - {keys[path] for path in kept}
+    return kept
+
+
 def read_records(
     folders: Mapping[str, Path],
     optional: set[str],
@@ -145,7 +176,7 @@ def read_records(
             continue
         found.states[name] = "SAVED"
         try:
-            paths = _paths(folder, name, found)
+            paths = _newest_days(name, folder, _paths(folder, name, found), found)
         except OSError as exc:
             found.warnings.append(f"{name}: not readable ({type(exc).__name__})")
             continue
@@ -180,7 +211,7 @@ def compare_with_last(found: Found, old: Backup) -> list[str]:
     warnings = [
         f"{key}: was saved before and is not there now"
         for key in old.manifest["expected"]
-        if key not in found.files
+        if key not in found.files and key not in found.older
     ]
     for key, data in found.files.items():
         before = old.files.get(key)
@@ -405,7 +436,10 @@ def _parser() -> argparse.ArgumentParser:
     for command, needed in ((make_, True), (check, False)):
         for name in RECORDS:
             command.add_argument(
-                f"--{name}", type=Path, required=needed, help="the record's folder"
+                f"--{name}",
+                type=Path,
+                required=needed and name not in LATER,
+                help="the record's folder",
             )
         for name in WHEN_NAMED:
             command.add_argument(

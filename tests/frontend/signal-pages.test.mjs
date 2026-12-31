@@ -2,11 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { allItems, paperCard, withNotes } from "../../apps/web/src/signal-lists.mjs";
-import { cardCells, cardExtras, chartNote, chartPlan, chartView, practicePrice, price, readCandles, signalPage } from "../../apps/web/src/signal-pages.mjs";
-import { spread } from "../../apps/web/src/signal-page-view.mjs";
+import { cardCells, cardExtras, chartNote, chartPlan, chartView, practicePrice, price, readCandles, signalPage, strengthOf } from "../../apps/web/src/signal-pages.mjs";
+import { spread } from "../../apps/web/src/paper-signal-chart.mjs";
 import { BTC, K, NOW, P, paperBody, practiceBody, vtBody } from "./signal-lists-fixture.mjs";
 import { note } from "./paper-record-fixture.mjs";
-import { AFTER, futuresBody, information, KINDS, LATER, paperPages, practicePages, vtPages } from "./signal-pages-fixture.mjs";
+import { AFTER, futuresBody, information, KINDS, LATER, NOT_SCORED, paperPages, practicePages, strength, vtPages } from "./signal-pages-fixture.mjs";
 
 const LOCKED = `paper:${LATER.signal_id}`;
 const settings = { account: "1000", risk: "1" };
@@ -16,7 +16,7 @@ function world({ paper = paperPages(), vt = vtPages(), practice = practicePages(
   const page = (key, now = at) => {
     const item = items.find((one) => one.key === key);
     const candles = readCandles(futuresBody(item.coin, item.timeframe, { count, ...moved }));
-    return { item, status: item.list === "paper" ? paperCard(item, desk) : null, view: signalPage(item, { items, complete: true, desk, vt, settings, now, candles }), chart: chartView(item, items, candles, 40), plan: chartPlan(item, items), card: [cardCells(item, items), cardExtras(item, items, true)] };
+    return { item, status: item.list === "paper" ? paperCard(item, desk) : null, view: signalPage(item, { items, complete: true, desk, vt, settings, now, candles }), chart: chartView(item, items, candles, 40, now), plan: chartPlan(item, items, now), card: [cardCells(item, items), cardExtras(item, items, true)] };
   };
   return { items, page };
 }
@@ -63,7 +63,7 @@ test("a hidden trade, up or down: the same page, card and chart; the chart ends 
     const { view, chart, plan, card } = page(K.btc);
     assert.equal(plan, null);
     assert.equal(view.show, false);
-    assert.deepEqual([chart.hidden, chart.own, chart.marks.length], [true, chart.candles.length - 1, 0]);
+    assert.deepEqual([chart.hidden, chart.own, chart.shape.badge, chart.shape.zone, chart.shape.exit, chart.to], [true, chart.candles.length - 1, null, null, null, null]);
     assert.ok(chart.candles.every((one) => one.at + 3_600_000 <= from));
     return said([view, chart, card, page(LOCKED), items.filter((one) => one.list === "paper")]);
   });
@@ -85,7 +85,7 @@ test("a signal not taken after a hidden trade in its coin carries nothing, with 
   const marked = (b) => { b.open_trades[2].mark = note(true, true, "2027-01-11T11:20:00Z"); b.signals_not_taken.at(-1).page = { status: "SHOWN", values: {}, costs: null, for_information: open }; };
   const after = world({ paper: paperPages(marked) }).page(LOCKED);
   assert.deepEqual([after.view.show, after.view.amber, after.view.locked], [true, null, null]);
-  assert.ok(after.chart.lines.every((line) => line.dashed));
+  assert.deepEqual([after.chart.shape.dashed, after.chart.shape.zone, after.chart.shape.badge.words[1]], [true, null, "not taken"]);
   // Notes OFF: every open trade counts as hidden, also one with a note.
   const off = world({ paper: paperPages((b) => { marked(b); b.marks.status = "OFF"; }) });
   assert.deepEqual([off.page(K.btc).view.show, off.page(K.ada).view.show, off.page(LOCKED).view.show], [false, false, false]);
@@ -200,7 +200,58 @@ test("the average curves: from 250 candles on, only the visible part, never past
   // The API sends no figure: it is said so, though the curve is there.
   const none = world({ vt: vtBody() });
   const vt = none.page("vt:BTCUSDT");
-  assert.deepEqual([vt.chart.curves.length, vt.chart.lines.some((one) => /EMA/.test(one.name))], [2, false]);
+  assert.deepEqual([vt.chart.curves.length, vt.chart.shape.averages.map((one) => one.text)], [2, ["EMA20", "EMA50"]], "without a figure only the name");
   assert.match(chartNote(vt.item, null).join(" "), /EMA20 and EMA50: not sent yet/);
   assert.match(said(vt.view), /EMA20 and EMA50 not sent yet/);
+});
+
+test("signal strength: only what is sent, each state its square; anything else is 'not sent yet', never 0", () => {
+  const item = (page, more = {}) => ({ key: "paper:x", list: "paper", kind: "open", coin: "SOLUSDT", at: 1, raw: { mark: {}, page }, ...more });
+  const of = (sent, more) => { const one = item({ status: "SHOWN", strength: sent }, more); return strengthOf(one, [one]); };
+  assert.deepEqual(of(strength(0, { costs: ["NOT_KNOWN", 0, 1, "a"], event_risk: ["NO", 0, 1, "b"] })).squares, ["off", "off", "unknown"]);
+  assert.deepEqual(of(strength(3)).squares, ["on", "on", "on"], "the number sent is shown, not one added up here");
+  const lines = of(strength(1, { costs: ["YES", 1, 1, "a"], event_risk: ["NOT_KNOWN", 0, 1, "b"] })).rows;
+  assert.deepEqual(lines.map((row) => [row.key, row.squares.join(), row.spoken]), [["costs", "on", "1 of 1 points"], ["level", "na,na", "does not count"], ["trend", "off", "0 of 1 points"], ["event_risk", "unknown", "not known"], ["order_flow", "na,na", "does not count"]]);
+  for (const sent of [undefined, null, {}, { status: "NEW" }, { ...strength(2), points: null }, { ...strength(2), out_of: null }, { ...strength(2), parts: null }]) {
+    const view = of(sent);
+    assert.deepEqual([view.state, view.beside, view.rows.length, view.squares], ["not-sent", "not sent yet", 0, undefined]);
+    assert.doesNotMatch(said(view), /\d/);
+  }
+  assert.equal(strengthOf(item(null), []).state, "not-sent");
+  assert.equal(of(NOT_SCORED, { list: "vt" }).state, "not-scored");
+  assert.equal(of(strength(2), { list: "flow" }), null, "order flow: nothing");
+  // The screen's own look at a later signal not taken: no points, also when they were sent.
+  const hidden = item(null, { key: "paper:old", raw: {} });
+  const later = item({ status: "SHOWN", strength: strength(2) }, { kind: "not-taken", at: 2 });
+  assert.deepEqual(Object.keys(strengthOf(later, [hidden, later])), ["title", "state", "beside", "note", "rows"]);
+});
+
+test("costs in USDT and gold's result so far (SYNTHETIC): the figure sent, 'not sent yet' without it, never 0; every other row as before", () => {
+  const sent = { in: "0.0933", out: "0.0911", out_is_about: true, round_trip: "0.1844", counted_round_trip: "0.2932", funding_included: false };
+  const rows = (key, costs_usdt, more = () => {}) => world({ paper: paperPages((b) => { for (const row of [...b.open_trades, ...b.finished_trades.trades, ...b.today.signals, ...b.signals_not_taken]) if (costs_usdt !== undefined && row.page) row.page.costs_usdt = costs_usdt; more(b); }) }).page(key).view.trade.rows.map(({ name, value, tone }) => [name, value.text, tone]);
+  const cost = (list) => list.filter(([name]) => /^(Entry cost|Costs, at)/.test(name));
+  assert.deepEqual(cost(rows(K.sol, sent)), [["Entry cost, counted already", "−0.14 USDT", undefined]]);
+  assert.deepEqual(cost(rows(K.ada, { ...sent, in: "0.10" })), [["Entry cost, counted already", "−0.15 USDT", undefined]]);
+  assert.deepEqual(cost(rows(K.eth, sent)), [["Costs, at 1.5 times", "−0.29 USDT", undefined]]);
+  assert.deepEqual(cost(rows(K.zero, sent)), [["Costs, at 1.5 times", "−0.29 USDT", undefined]], "finished without a note: its result stands there too");
+  for (const missing of [undefined, null, {}, { in: null, counted_round_trip: null }]) {
+    assert.deepEqual([cost(rows(K.sol, missing)), cost(rows(K.eth, missing))], [[["Entry cost, counted already", "not sent yet", undefined]], [["Costs, at 1.5 times", "not sent yet", undefined]]]);
+  }
+  const others = (list) => list.filter(([name]) => !/^(Entry cost|Costs, at)/.test(name));
+  for (const key of [K.sol, K.ada, K.eth, K.zero]) assert.deepEqual(others(rows(key, sent)), others(rows(key, undefined)), key);
+  // No cost in USDT for an open trade without its note, nor before the entry, just after it, just ended or not taken.
+  for (const key of [K.btc, K.xrp, K.entered, K.ended, K.busy, LOCKED]) {
+    const one = world({ paper: paperPages((b) => { for (const row of [...b.open_trades, ...b.finished_trades.trades, ...b.today.signals, ...b.signals_not_taken]) if (row.page) row.page.costs_usdt = sent; }) }).page(key);
+    assert.deepEqual(cost(one.view.trade.rows.map(({ name }) => [name])), [], key);
+    assert.doesNotMatch(said([one.view, one.card, one.chart, one.plan, one.status]), /0\.0933|0\.0911|0\.1844|0\.2932|−0\.14 USDT|−0\.29 USDT/, key);
+  }
+  const gold = (change) => { const practice = practicePages(); change(practice.items.find((one) => one.signal_id === P(7)).page); return world({ practice }).page(P(7)).view.trade.rows.map(({ name, value, tone }) => [name, value.text, tone]); };
+  const name = "Since the entry, after costs";
+  const before = gold(() => {});
+  for (const [value, text, tone] of [["1.84", "+1.84%", "win"], ["-0.5", "−0.50%", "loss"], ["-1.236", "−1.24%", "loss"], ["0.00", "0.00%", undefined], [null, "none yet, or not known", undefined]]) {
+    const list = gold((page) => { page.result_so_far_percent = value; });
+    assert.deepEqual(list.find((one) => one[0] === name), [name, text, tone]);
+    assert.deepEqual(list.filter((one) => one[0] !== name), before.filter((one) => one[0] !== name), "funding and price as before");
+  }
+  assert.deepEqual(before.find((one) => one[0] === name), [name, "not sent yet", undefined]);
 });

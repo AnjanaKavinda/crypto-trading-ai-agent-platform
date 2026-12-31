@@ -21,20 +21,22 @@ from trading_platform_api import gold_signal_page
 from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api import vt_paper_record_api as vt_api
 from trading_platform_api.practice_signals import rules
+from trading_platform_api.research import broad_trades as engine
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import hand_record_desk as desk
 from trading_platform_api.research import signal_page_fields as fields
 from trading_platform_api.research import vt_paper_record as vt_record
 from trading_platform_api.research import xau_forward as gold_rule
-from trading_platform_api.research.broad_data import DAY_MS, QUARTER
+from trading_platform_api.research.broad_data import DAY_MS, QUARTER, Tape
 from trading_platform_api.research.candles import Candle
-from trading_platform_api.research.event_calendar import load_calendar
+from trading_platform_api.research.event_calendar import calendars_in_use, load_calendar
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.indicators import adx_wilder, atr_wilder, ema
 
 __all__ = ["later", "raw", "rows"]
 D = Decimal
 CALENDAR = load_calendar()
+CALENDARS = calendars_in_use()
 
 
 @pytest.fixture(scope="module")
@@ -44,7 +46,7 @@ def body(rows) -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def more(rows, body) -> dict[str, Any]:
-    return desk.additions(rows, FROZEN, body, CALENDAR)
+    return desk.additions(rows, FROZEN, body, CALENDARS)
 
 
 def candles(rows, coin: str, step: int, until: int) -> list[list[Decimal]]:
@@ -208,19 +210,18 @@ def test_nothing_after_a_signal_changes_what_was_known_at_it(rows, more) -> None
         for coin, one in rows.items()
     }
     body = rec.paper_record(changed, FROZEN, as_of=at_day(DAYS, 40))
-    again = desk.additions(changed, FROZEN, body, CALENDAR)["pages"]
+    again = desk.additions(changed, FROZEN, body, CALENDARS)["pages"]
 
     def early(pages: dict[str, Any]) -> dict[str, Any]:
         """Taken or not can hang on a later exit in one candle: only what was known."""
         return {
-            name: page
-            | dict.fromkeys(("for_information", "costs", "costs_usdt", "event_risk"))
+            name: page | dict.fromkeys(("for_information", "costs", "costs_usdt"))
             for name, page in pages.items()
             if rec._parse(page["known_at"]) <= cut
         }
 
     assert early(again) == early(more["pages"]) and early(again)
-    day = checked(rows, cut - DAY_MS + desk.LAST_CHECK)
+    day = checked(rows, cut - DAY_MS + desk.LAST_CHECK, calendars=CALENDARS)
     assert day["pages"]
     for name, page in day["pages"].items():
         assert early({name: page}) == early({name: more["pages"][name]})
@@ -268,7 +269,7 @@ def test_the_costs_of_an_open_trade_do_not_move_with_the_price(
             for coin, one in rows.items()
         }
         body = rec.paper_record(changed, FROZEN, as_of=at_day(DAYS, 40))
-        again = desk.additions(changed, FROZEN, body, CALENDAR)
+        again = desk.additions(changed, FROZEN, body, CALENDARS)
         answer = screen(again, body, tmp_path)
         found[factor] = {
             one["signal_id"]: (one["page"], one["open_result_after_entry_cost_usdt"])
@@ -428,19 +429,155 @@ def test_event_risk_looks_back_only_with_a_calendar_that_was_there() -> None:
     first = next(
         e for e in CALENDAR.upcoming(read_on + timedelta(days=3)) if e.impact == "high"
     )
-    ahead = fields.event_risk(
-        CALENDAR, first.scheduled_utc - timedelta(hours=11), looking_back=True
-    )
+    ahead = fields.event_risk_at(CALENDARS, first.scheduled_utc - timedelta(hours=11))
     assert ahead["status"] == "KNOWN" and ahead["high_impact_ahead"] is True
     assert ahead["event"]["name"] == first.name
     for at, reason in (
         (read_on + timedelta(hours=23), "CALENDAR_NEWER_THAN_SIGNAL"),
         (CALENDAR.coverage_end - timedelta(hours=1), "NOT_COVERED"),
     ):
-        found = fields.event_risk(CALENDAR, at, looking_back=True)
+        found = fields.event_risk_at(CALENDARS, at)
         assert (found["status"], found["reason"]) == ("NOT_KNOWN", reason)
         assert found["high_impact_ahead"] is None and found["event"] is None
-    assert fields.event_risk(None, read_on)["status"] == "NOT_KNOWN"
+        point = fields.event_point(CALENDARS, at)
+        assert (point["points"], point["state"]) == (0, "NOT_KNOWN")
+    for at in (first.scheduled_utc, read_on + timedelta(days=3)):
+        assert fields.event_risk_at((), at)["status"] == "NOT_KNOWN"
+        assert fields.event_point((), at)["state"] == "NOT_KNOWN"
+
+
+# ---- signal strength (form B) --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("coin", ["BTCUSDT", "ADAUSDT"])
+def test_the_costs_point_is_the_practice_one_at_both_edges(coin: str) -> None:
+    trip = rules.round_trip(coin)
+    assert trip == 2 * engine.cost_a_side(coin)
+    for stop, state, more_words in (
+        (trip * 20, "YES", False),  # exactly 5%
+        (trip * 20 - D("0.000001"), "NO", False),
+        (trip * 10, "NO", False),  # exactly 10%
+        (trip * 10 - D("0.000001"), "NO", True),
+    ):
+        found = fields.cost_point(coin, stop)
+        plan = SimpleNamespace(cost_share=trip / stop, stop_share=stop)
+        assert found["points"] == rules.cost_part(plan)["points"]  # type: ignore[arg-type]
+        assert (found["state"], found["points"]) == (state, int(state == "YES"))
+        assert found["reason"].endswith("Practice signals stop at 10%") == more_words
+    none = fields.cost_point(coin, None)
+    assert (none["points"], none["state"]) == (0, "NOT_KNOWN")
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_the_trend_point_is_the_practice_one_and_unknown_gives_none(side: int) -> None:
+    words = ("UP", "DOWN", "FLAT", "UNKNOWN", None)
+    for four, day in [(a, b) for a in words for b in words]:
+        found = fields.trend_point(side, four, day)
+        if None in (four, day) or "UNKNOWN" in (four, day):
+            assert (found["points"], found["state"]) == (0, "NOT_KNOWN")
+            continue
+        own = rules.trend_part("LONG" if side > 0 else "SHORT", four, day)  # type: ignore[arg-type]
+        assert found["points"] == own["points"] and found["reason"] == own["reason"]
+        assert found["state"] == ("YES" if own["points"] else "NO")
+
+
+def test_each_signal_is_counted_again_here_from_the_stored_candles(rows, more) -> None:
+    """Trend from candles made here, costs from the signal's own close, for signals that
+    were taken and that were not."""
+    parts_seen = set()
+    for name, page in more["pages"].items():
+        _, coin, side, _ = name.split(":", 3)
+        now, own = rec._parse(page["known_at"]), page["strength"]
+        parts = own["parts"]
+        words = []
+        for step in (4 * HOUR_MS, DAY_MS):
+            closes = [c[3] for c in candles(rows, coin, step, now)][-500:]
+            fast, slow, last = ema(closes, 20)[-1], ema(closes, 50)[-1], closes[-1]
+            assert fast is not None and slow is not None
+            up, down = last > slow and fast > slow, last < slow and fast < slow
+            words.append("up" if up else "down" if down else "flat")
+        wish, against = ("up", "down") if side == "long" else ("down", "up")
+        assert parts["trend"]["points"] == int(words[0] == wish and words[1] != against)
+        assert parts["trend"]["reason"].startswith(
+            f"4h trend {words[0]}, 1D trend {words[1]}:"
+        )
+        if page["for_information"] is not None:  # its costs stand on the same distance
+            share = D(page["costs"]["share_of_risk_percent"])
+            assert abs(share - 5) < D("0.01") or parts["costs"]["points"] == int(
+                share < 5
+            )
+        assert own["status"] == "SCORED" and own["out_of"] == 3 and own["stars"] is None
+        assert own["points"] == sum(
+            parts[k]["points"] for k in ("costs", "trend", "event_risk")
+        )
+        for free in ("level", "order_flow"):
+            assert (parts[free]["points"], parts[free]["max"]) == (0, 2)
+            assert parts[free]["state"] == "DOES_NOT_COUNT"
+        parts_seen |= {(k, parts[k]["state"]) for k in ("costs", "trend")}
+    assert {("trend", "YES"), ("trend", "NO")} <= parts_seen
+
+
+def test_the_points_stay_the_same_before_and_after_the_entry(rows, body, more) -> None:
+    """Later candles (all changed or cut off) and the real entry price change nothing."""
+    (one, *_) = more["finished_trades"]["trades"]
+    name, coin = one["signal_id"], one["coin"]
+    now = rec._parse(more["pages"][name]["known_at"])
+    moment = datetime.fromtimestamp(now / 1000, UTC)
+    seen = more["pages"][name]["strength"]
+    changed = dict(rows)
+
+    def after(row: Any) -> Any:
+        if int(row[0]) < now:
+            return row
+        return [row[0], *(str(D(v) * D("1.01")) for v in row[1:5]), *row[5:]]
+
+    changed[coin] = replace(
+        rows[coin],
+        quarters=[after(r) for r in rows[coin].quarters],
+        hours=[after(r) for r in rows[coin].hours],
+    )
+    end = int((moment.replace(hour=0, minute=0) + timedelta(days=2)).timestamp() * 1000)
+    later_on = rec.paper_record(
+        changed, FROZEN, as_of=datetime.fromtimestamp(end / 1000, UTC)
+    )
+    again = desk.additions(changed, FROZEN, later_on, CALENDARS)
+    assert again["pages"][name]["strength"] == seen
+
+
+def test_a_missing_candle_makes_the_trend_not_known() -> None:
+    tape = Tape("BTCUSDT", "4h")
+    step, start = 4 * HOUR_MS, tape.limits.start // DAY_MS * DAY_MS
+    for i in range(60):
+        if i != 30:
+            tape.add(start + i * step, (100 + i, 101 + i, 99 + i, 100 + i, 1, 0))
+    market: Any = SimpleNamespace(tape=lambda coin, timeframe: tape)
+    now = start + 60 * step
+    assert fields.trend_word(market, "BTCUSDT", "4h", now) is None
+    assert fields.trend_word(market, "BTCUSDT", "4h", start + 30 * step) == "UNKNOWN"
+    assert fields.trend_word(market, "BTCUSDT", "4h", now + step) is None
+
+
+def test_a_newer_calendar_changes_no_old_signal(rows, body, more) -> None:
+    """SYNTHETIC newer calendar without a single event, in use from the last day on."""
+    newest = max(rec._parse(p["known_at"]) for p in more["pages"].values())
+    since = datetime.fromtimestamp((newest - newest % DAY_MS) / 1000, UTC)
+    newer = replace(CALENDAR, events=(), retrieved_at=since.date().isoformat())
+    both = desk.additions(rows, FROZEN, body, (*CALENDARS, (since, newer)))["pages"]
+    old = [
+        n
+        for n, p in more["pages"].items()
+        if rec._parse(p["known_at"]) < newest // DAY_MS * DAY_MS
+    ]
+    assert old and all(both[n] == more["pages"][n] for n in old)
+    first = next(e for e in CALENDAR.upcoming(since) if e.impact == "high")
+    at, calendars = (
+        first.scheduled_utc - timedelta(hours=1),
+        (*CALENDARS, (since, newer)),
+    )
+    assert fields.event_point(CALENDARS, at)["state"] == "NO"
+    assert fields.event_point(calendars, at)["state"] == "YES"
+    before = ((first.scheduled_utc, newer),)
+    assert fields.event_point((*CALENDARS, *before), at)["state"] == "NO"
 
 
 @pytest.mark.parametrize("rate", ["0.00005", "-0.00005"])
