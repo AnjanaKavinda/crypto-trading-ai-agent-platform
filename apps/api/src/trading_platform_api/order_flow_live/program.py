@@ -327,19 +327,23 @@ class CoinLoop:
     # what else the rules ask for --------------------------------------------------
 
     async def supply(self) -> None:
-        """4h candles and BTC's daily closes that the rules miss, once they are over."""
+        """4h candles and BTC's daily closes that the rules miss, once they are over. A
+        4h candle that the exchange does not give keeps nothing else from coming."""
         now = self.clock.now()
         wanted = self.rules.wanted(now)
         if self.rules.fresh and self.lead is None:
             self.lead = wanted
-        four = 4 * day_files.HOUR_MS
+        four, not_given = day_files.FOUR_MS, []
         over = now - CANDLE_ROOM_MS
         starts = [at for at in wanted["candles_4h"] if at + four <= over]
         for start, end in stretches(starts, four):
-            for candle in await day_files.candles(
+            found = await day_files.given(
                 self.requests, self.coin, "4h", four, start, end
-            ):
+            )
+            for candle in found.values():
                 self.take(self.rules.candle_4h(candle))
+                self.candle_taken(candle["start"])
+            not_given += [at for at in range(start, end, four) if at not in found]
         days = [day_files.start_of(date.fromisoformat(d)) for d in wanted["btc_closes"]]
         days = [at for at in days if at + DAY_MS <= over]
         for start, end in stretches(days, DAY_MS):
@@ -348,6 +352,16 @@ class CoinLoop:
             ):
                 day = datetime.fromtimestamp(candle["start"] / 1000, UTC).date()
                 self.take(self.rules.btc_close(day.isoformat(), candle["close"]))
+        if not_given:
+            raise day_files.NotGiven(day_files.missing(self.coin, "4h", not_given[0]))
+
+    def candle_taken(self, start: int) -> None:
+        """For the daily check: did the live program have this public candle at a
+        signal? Not for those of the lead-in, which are in the check's own file."""
+        lead_in_ends = day_files.start_of(self.run.first - timedelta(days=1))
+        if start >= lead_in_ends:
+            at = self.clock.now() if self.clock.known else None
+            self.log.write("candle_taken", coin=self.coin, start=start, taken_at=at)
 
     async def payments(self) -> None:
         """New funding payments, as the exchange's public list shows them."""
@@ -473,6 +487,7 @@ class Program:
         self.rules_day: str | None = None
         self.stopped_at: int | None = None
         self.lead_in_problem: str | None = None
+        self.not_given: set[str] = set()  # 4h candles, each named once in the log
         self.obey_stop()
         self.levels = Levels(requests)
         # Signal: how often its candles did not come, and when to ask again.
@@ -544,9 +559,23 @@ class Program:
             loop.take(loop.rules.order_rules(day, rules[coin]))
 
     async def supplies(self) -> None:
+        failed: RequestFailed | None = None
+        # Later the averages start afresh after a hole (note 1, B2), by themselves.
+        first_start = not day_files.lead_in_of(self.root, self.run.first).exists()
         for loop in self.loops.values():
-            await loop.supply()
+            try:
+                await loop.supply()
+            except day_files.NotGiven as exc:
+                if loop.rules.fresh and first_start:  # its lead-in must be whole
+                    failed = failed or exc
+                elif str(exc) not in self.not_given:
+                    self.not_given.add(str(exc))
+                    self.log.write("candle_not_given", reason=str(exc))
+            except RequestFailed as exc:
+                failed = failed or exc
             await loop.payments()
+        if failed is not None:
+            raise failed
 
     async def day_file(self) -> None:
         now = self.clock.now()
@@ -566,9 +595,16 @@ class Program:
             except RequestFailed as exc:  # the day files go on; a person must look
                 self.lead_in_problem = str(exc)
                 self.log.write("lead_in_failed", reason=str(exc))
+        failed: RequestFailed | None = None
         for day in day_files.missing_days(self.root, first, now):
-            await day_files.save_day(self.root, self.requests, COINS, day, now)
-            self.log.write("exchange_day_saved", day=day.isoformat())
+            try:
+                await day_files.save_day(self.root, self.requests, COINS, day, self.log)
+            except RequestFailed as exc:  # the other days do not wait for this one
+                failed = failed or exc
+            else:
+                self.log.write("exchange_day_saved", day=day.isoformat())
+        if failed is not None:
+            raise failed
 
     def obey_stop(self) -> None:
         if self.stopped_at is None and (at := read_stop(self.root)) is not None:

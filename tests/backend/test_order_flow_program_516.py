@@ -186,10 +186,8 @@ def test_a_signal_from_the_first_break_to_the_target(tmp_path) -> None:
     assert paths == {
         "wss://fstream.binance.com/market/stream",
         "wss://fstream.binance.com/public/stream",
-        *(
-            f"/fapi/v1/{name}"
-            for name in ("time", "exchangeInfo", "klines", "depth", "fundingRate")
-        ),
+        *(f"/fapi/v1/{name}" for name in ("time", "exchangeInfo", "klines", "depth")),
+        *(f"/fapi/v1/funding{name}" for name in ("Rate", "Info")),
     }
 
 

@@ -148,6 +148,8 @@ def answer(root: Path | None, place: Path | None, now: int) -> dict[str, Any]:
         "last_check": None,
         "missing_data": None,
         "parts_ended_for_lost_data": None,
+        "payment_interval_not_certain": None,
+        "repairs_waiting": None,
         "feed": desk.feed(None, [], now),
         "counts": None,
         "signals": [],
@@ -179,9 +181,12 @@ def answer(root: Path | None, place: Path | None, now: int) -> dict[str, Any]:
             body["missing_data"] = check["missing_data"]
             ended = check.get("parts_ended_for_lost_data")
             body["parts_ended_for_lost_data"] = ended
+            uncertain = check.get("payment_interval_not_certain")
+            body["payment_interval_not_certain"] = uncertain
         if start["mode"] == "REHEARSAL":
             body["rehearsal"] = desk.rehearsal(live, check)
             return body
+        body["repairs_waiting"] = (check or {}).get("repairs_waiting")
         running = (health or {}).get("open_trades") or []
         found = desk.rows(live, check, running, read_seen(place))
         body["signals"], body["counts"] = found, desk.counts(found)

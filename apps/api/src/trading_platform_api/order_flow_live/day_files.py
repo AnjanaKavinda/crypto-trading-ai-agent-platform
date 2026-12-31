@@ -3,7 +3,9 @@
 The daily check asks the network for nothing, so the live program saves what the check
 needs, once, after the day has ended: the order rules asked during that day, every
 funding payment, the 4h candles and BTC's close. A file is written whole or not at all
-and is never changed. After days with the computer off, the missing files follow; their
+and is never changed. Only a 4h candle can be marked as missing (readings note 1, A1): a
+day after the day's end, if the exchange answers without it. If it comes later, it
+stands in the next day's file. After days with the computer off, the missing files follow; their
 order rules are null, because nobody asked for them on that day.
 """
 
@@ -18,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from trading_platform_api.order_flow_live.feed import PublicRequests, RequestFailed
-from trading_platform_api.order_flow_live.log import LIVE, read_lines
+from trading_platform_api.order_flow_live.log import LIVE, LiveLog, read_lines
 
 FOLDER = "exchange"
 FORMAT = "order-flow-paper-exchange-day-v1"
@@ -27,6 +29,13 @@ MINUTE_MS, HOUR_MS, DAY_MS = 60_000, 3_600_000, 86_400_000
 LEAD_IN = "lead-in-{}.json"
 LEAD_CANDLES, LEAD_CLOSES = 900, 40
 SETTLED_MS = 600_000  # ten minutes after the day's end
+FOUR_MS = 4 * HOUR_MS
+PAID_EVERY = 8  # hours: readings note 1, A2
+PAID_ROOM_MS = 60_000  # a payment's own time can be a little after the hour
+
+
+class NotGiven(RequestFailed):
+    """The exchange answered, and the candle was not in its answer."""
 
 
 def start_of(day: date) -> int:
@@ -44,16 +53,17 @@ def _text(value: Any) -> str:
     return str(value)
 
 
-def _missing(coin: str, interval: str, at: int) -> str:
+def missing(coin: str, interval: str, at: int) -> str:
     moment = datetime.fromtimestamp(at / 1000, UTC)
     return f"the {interval} candle of {coin} at {moment:%Y-%m-%d %H:%M} UTC is missing"
 
 
-async def candles(
+async def given(
     requests: PublicRequests, coin: str, interval: str, step: int, start: int, end: int
-) -> list[dict[str, Any]]:
-    """Every candle opening in ``[start, end)``: all of them, or a refusal."""
-    found: list[dict[str, Any]] = []
+) -> dict[int, dict[str, Any]]:
+    """The candles opening in ``[start, end)`` that the exchange gives, by their start.
+    One that is not here was not in a correct answer; a failure is a refusal."""
+    found: dict[int, dict[str, Any]] = {}
     at = start
     while at < end:
         rows = await requests.get(
@@ -66,8 +76,10 @@ async def candles(
                 "limit": 1000,
             },
         )
-        if not isinstance(rows, list) or not rows:
-            raise RequestFailed(_missing(coin, interval, at))
+        if not isinstance(rows, list):
+            raise RequestFailed("unexpected answer")
+        if not rows:
+            break
         for row in rows:
             try:
                 opened = int(row[0])
@@ -75,13 +87,22 @@ async def candles(
                 values = [_text(row[i]) for i in (1, 2, 3, 4, 5, 9)]
             except (LookupError, TypeError, ValueError):
                 raise RequestFailed("unexpected candle") from None
-            if opened != at:
-                raise RequestFailed(_missing(coin, interval, at))
-            found.append({"start": opened, **dict(zip(names, values, strict=True))})
-            at += step
-    if at != end:
-        raise RequestFailed("unexpected candle times")
+            if not at <= opened < end or (opened - start) % step:
+                raise RequestFailed("unexpected candle times")
+            found[opened] = {"start": opened, **dict(zip(names, values, strict=True))}
+            at = opened + step
     return found
+
+
+async def candles(
+    requests: PublicRequests, coin: str, interval: str, step: int, start: int, end: int
+) -> list[dict[str, Any]]:
+    """Every candle opening in ``[start, end)``: all of them, or a refusal."""
+    found = await given(requests, coin, interval, step, start, end)
+    for at in range(start, end, step):
+        if at not in found:
+            raise NotGiven(missing(coin, interval, at))
+    return list(found.values())
 
 
 async def payments(
@@ -112,6 +133,91 @@ async def payments(
     return found
 
 
+async def paid_every(
+    requests: PublicRequests, coins: Sequence[str]
+) -> dict[str, int | None]:
+    """Hours between two payments, from the exchange's list. None: it answered, and the
+    coin is not in the list."""
+    rows = await requests.get("/fapi/v1/fundingInfo")
+    found: dict[str, int | None] = dict.fromkeys(coins)
+    try:
+        if not isinstance(rows, list):
+            raise ValueError
+        for row in rows:
+            if row["symbol"] in found:
+                hours = row["fundingIntervalHours"]
+                if type(hours) is not int or hours not in (1, 2, 4, 8):
+                    raise ValueError
+                found[row["symbol"]] = hours
+    except (KeyError, TypeError, ValueError):
+        raise RequestFailed("unexpected list of payment intervals") from None
+    return found
+
+
+async def payments_of_day(
+    requests: PublicRequests, coin: str, start: int, hours: int | None, asked: int
+) -> list[dict[str, Any]]:
+    """Every payment of the day, if none of its regular times is missing. A list that
+    was first asked for a day after the day's end says nothing about that day."""
+    end = start + DAY_MS
+    found = await payments(requests, coin, start, end)
+    steps = {PAID_EVERY}
+    if hours is not None and hours < PAID_EVERY and asked <= end + DAY_MS:
+        steps.add(hours)
+    for at in sorted({at for n in steps for at in range(start, end, n * HOUR_MS)}):
+        if not any(at <= one["at"] <= at + PAID_ROOM_MS for one in found):
+            moment = datetime.fromtimestamp(at / 1000, UTC)
+            raise RequestFailed(
+                f"the payment of {coin} at {moment:%Y-%m-%d %H:%M} UTC is missing"
+            )
+    return found
+
+
+async def _candles_4h(
+    requests: PublicRequests, coin: str, start: int, now: int
+) -> list[dict[str, Any]]:
+    end = start + DAY_MS
+    if now < end + DAY_MS:
+        return await candles(requests, coin, "4h", FOUR_MS, start, end)
+    found = await given(requests, coin, "4h", FOUR_MS, start, end)
+    return [
+        found.get(at, {"start": at, "missing": True})
+        for at in range(start, end, FOUR_MS)
+    ]
+
+
+def _still_missing(root: Path, coins: Sequence[str], day: date) -> dict[str, list[int]]:
+    """Candles marked as missing in the files before ``day`` that no file has since."""
+    marked: dict[str, set[int]] = {coin: set() for coin in coins}
+    came: dict[str, set[int]] = {coin: set() for coin in coins}
+    for path in (root / FOLDER).glob("????-??-??.json"):
+        body = json.loads(path.read_text("utf-8"))
+        for coin in coins:
+            came[coin] |= {one["start"] for one in body["late_candles_4h"][coin]}
+            if body["day"] < day.isoformat():
+                rows = body["candles_4h"][coin]
+                marked[coin] |= {one["start"] for one in rows if "missing" in one}
+    return {coin: sorted(marked[coin] - came[coin]) for coin in coins}
+
+
+async def intervals(
+    root: Path, log: LiveLog, requests: PublicRequests, coins: Sequence[str], day: date
+) -> tuple[dict[str, int | None], int]:
+    """The first list of payment intervals asked for that day, and when. It is kept in
+    the live log, so that a file that waits is held to it."""
+    today = datetime.fromtimestamp(log.now() / 1000, UTC).date()
+    for later in range(1, (today - day).days + 1):
+        path = root / LIVE / f"{(day + timedelta(days=later)).isoformat()}.jsonl"
+        for line in read_lines(path) if path.is_file() else ():
+            if line is not None and line["kind"] == "payment_intervals":
+                if line["day"] == day.isoformat():
+                    return line["hours"], line["asked_at"]
+    asked = log.now()
+    hours = await paid_every(requests, coins)
+    log.write("payment_intervals", day=day.isoformat(), hours=hours, asked_at=asked)
+    return hours, asked
+
+
 def rules_asked(root: Path, day: date) -> dict[str, Any] | None:
     """The first order rules the live log holds for that UTC day."""
     path = root / LIVE / f"{day.isoformat()}.jsonl"
@@ -135,26 +241,42 @@ def missing_days(root: Path, first: date, now: int) -> list[date]:
 
 
 async def save_day(
-    root: Path, requests: PublicRequests, coins: Sequence[str], day: date, now: int
+    root: Path,
+    requests: PublicRequests,
+    coins: Sequence[str],
+    day: date,
+    log: LiveLog,
 ) -> Mapping[str, Any]:
+    now = log.now()
     start = start_of(day)
     end = start + DAY_MS
     if now < end + SETTLED_MS:
         raise ValueError("the day has not ended")
     daily = await candles(requests, BTC, "1d", DAY_MS, start, end)
+    hours, asked = await intervals(root, log, requests, coins, day)
+    late: dict[str, list[dict[str, Any]]] = {}
+    for coin, wanted in _still_missing(root, coins, day).items():
+        late[coin] = []
+        for at in wanted:
+            found = await given(requests, coin, "4h", FOUR_MS, at, at + FOUR_MS)
+            late[coin] += [one | {"known_at": log.now()} for one in found.values()]
     body = {
         "format": FORMAT,
         "day": day.isoformat(),
         "order_rules": rules_asked(root, day),
         "funding": [
-            one for coin in coins for one in await payments(requests, coin, start, end)
+            one
+            for coin in coins
+            for one in await payments_of_day(requests, coin, start, hours[coin], asked)
         ],
         "funding_asked_at": now,
+        "funding_interval_hours": hours,
+        "funding_interval_asked_at": asked,
         "btc_close": daily[0]["close"],
         "candles_4h": {
-            coin: await candles(requests, coin, "4h", 4 * HOUR_MS, start, end)
-            for coin in coins
+            coin: await _candles_4h(requests, coin, start, now) for coin in coins
         },
+        "late_candles_4h": late,
     }
     _write(path_of(root, day), body)
     return body
@@ -182,11 +304,10 @@ async def save_lead_in(
     """What the daily check needs before its first day, the day before ``first``: the
     4h candles up to that day's 00:00 UTC and BTC's daily closes before it."""
     end = start_of(first - timedelta(days=1))
-    four = 4 * HOUR_MS
     body = {
         "candles_4h": {
             coin: await candles(
-                requests, coin, "4h", four, end - LEAD_CANDLES * four, end
+                requests, coin, "4h", FOUR_MS, end - LEAD_CANDLES * FOUR_MS, end
             )
             for coin in coins
         },

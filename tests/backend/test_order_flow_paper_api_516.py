@@ -510,3 +510,37 @@ def test_the_owners_stop_ends_the_list(place) -> None:
     body = api.answer(place.root, place.notes, NOW)
     assert (body["status"], body["stopped_at"]) == ("RUNNING", NOW + 1)
     assert api.answer(place.root, place.notes, NOW + 1)["status"] == "ENDED"
+
+
+def test_what_the_check_waits_for_and_its_replacement_candles_are_named(place) -> None:
+    waits = {
+        "coin": "BTCUSDT",
+        "since": 1,
+        "until": 2,
+        "signals": [A],
+        "last_look_at": None,
+        "reason": None,
+    }
+    uncertain = [{"day": "2027-02-01", "coin": "ETHUSDT"}]
+    used = {
+        "replacement_candles": [7],
+        "replacement_candles_in_averages": 3,
+        "live_had_replacement_candles": "no",
+    }
+    more = {"payment_interval_not_certain": uncertain, "repairs_waiting": [waits]}
+    body = place(signal(), check={"signals": [checked(**used)], **more})
+    assert body["repairs_waiting"] == [waits]
+    assert body["payment_interval_not_certain"] == uncertain
+    [one] = body["signals"]
+    assert one["replacement_candles"] == {
+        "among_the_42": [7],
+        "in_the_averages": 3,
+        "live_had_them": "no",
+    }
+    # Not checked yet: not known, and not "none". A rehearsal names no signal.
+    [one] = place(signal(), check={})["signals"]
+    assert one["replacement_candles"] is None
+    start = json.dumps(START | {"mode": "REHEARSAL"})
+    (place.root / "start.json").write_text(start)
+    body = place(check={"run": "REHEARSAL 2027-02-01", **more})
+    assert body["last_check"] is not None and body["repairs_waiting"] is None

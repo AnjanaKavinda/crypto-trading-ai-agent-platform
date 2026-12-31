@@ -160,6 +160,7 @@ class Exchange:
         self.lost: set[tuple[str, int]] = set()  # (coin, trade number) never sent
         self.asked: list[str] = []
         self.refuse: dict[str, int] = {}  # path: how often it still fails
+        self.paid_every: dict[str, int] = {}  # coins in the list of intervals
         self.sleeps: tuple[int, int] | None = None  # the computer: from, how long
 
     def now(self) -> int:
@@ -301,6 +302,11 @@ class Exchange:
                 {"filterType": "MIN_NOTIONAL", "notional": "50"},
             ]
             return {"symbols": [{"symbol": c, "filters": rules} for c in self.MIDS]}
+        if path == "/fapi/v1/fundingInfo":
+            return [
+                {"symbol": coin, "fundingIntervalHours": hours}
+                for coin, hours in {"MADEUPUSDT": 4, **self.paid_every}.items()
+            ]
         coin = asked["symbol"]
         if path == "/fapi/v1/depth":
             return self.book(coin, self.now())

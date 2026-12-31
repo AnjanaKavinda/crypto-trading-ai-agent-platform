@@ -292,6 +292,14 @@ def row(
         "in_the_check": checked is not None,
         "confirmed": False if unconfirmed else True if checked is not None else None,
         "marks": marks,
+        # Only once checked: 4h candles of the exchange in place of our own (OF2).
+        "replacement_candles": None
+        if checked is None
+        else {
+            "among_the_42": checked.get("replacement_candles"),
+            "in_the_averages": checked.get("replacement_candles_in_averages"),
+            "live_had_them": checked.get("live_had_replacement_candles"),
+        },
         "trades": trades,
         "page": _page(live, signal["d"]),
         "tab": "CLOSED" if unconfirmed or all(over) else "ACTIVE",
