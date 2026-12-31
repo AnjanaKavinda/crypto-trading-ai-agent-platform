@@ -227,6 +227,7 @@ def test_an_unfinished_hour_candle_is_never_used(rows) -> None:
         coin: desk.Newer(
             [r for r in one.quarters if int(r[0]) + QUARTER <= at][-1500:],
             [r for r in one.hours if int(r[0]) < at][-1500:],  # one is still running
+            [r for r in one.funding if r[0] <= at],
         )
         for coin, one in changed.items()
     }

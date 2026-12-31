@@ -19,12 +19,14 @@ import json
 import os
 import threading
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from trading_platform_api.research import hand_paper_record as rec
+from trading_platform_api.research import hand_record_desk as desk
+from trading_platform_api.research.broad_trades import ENTRY_DELAY
 from trading_platform_api.research.report import StudyError
 
 FOLDER_ENV = "TRADING_PLATFORM_HAND_PAPER_MARKS_DIR"
@@ -271,6 +273,46 @@ def pages(
     }
 
 
+def protected(
+    last: Mapping[str, Any] | None, notes: Mapping[str, Any] | None, now: datetime
+) -> dict[str, Any]:
+    """In which coins no list may show a live result: from the planned entry on of a
+    signal without a note, until its trade has ended or the note is saved.
+
+    ``protected_coins``: names, or "all" when it is not known. ``protected_next``: coins
+    that are protected from a coming entry on. ``protected_good_until``: the first entry
+    whose signal no check has seen; from then on this list counts as "all"."""
+    unknown: dict[str, Any] = {
+        "protected_coins": "all",
+        "protected_next": [],
+        "protected_good_until": None,
+    }
+    if last is None or notes is None:
+        return unknown
+    if last["ended"]:  # no trade is open, and none comes
+        return unknown | {"protected_coins": []}
+    checked = datetime.fromtimestamp(rec._parse(last["candles_to"]) / 1000, UTC)
+    until = desk.next_signal(checked) + ENTRY_DELAY
+    if rec._ms(now) >= until:
+        return unknown
+    coins = {name.split(":", 2)[1] for name in last["open"] if name not in notes}
+    coming: dict[str, str] = {}
+    for one in last["signals"]:
+        if one["state"] != "WAITING_FOR_ENTRY" or one["signal_id"] in notes:
+            continue
+        if rec._parse(one["entry_at"]) <= rec._ms(now):
+            coins.add(one["coin"])
+        else:
+            coming[one["coin"]] = one["entry_at"]
+    return {
+        "protected_coins": sorted(coins),
+        "protected_next": [
+            {"coin": coin, "from": at} for coin, at in sorted(coming.items())
+        ],
+        "protected_good_until": rec._iso_ms(until),
+    }
+
+
 def by_phone(
     finished: Sequence[Mapping[str, Any]] | None, phone: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -324,8 +366,18 @@ def beside(
             "can_mark": free and last is not None and find(last, name)[0] is None,
         }
 
+    paid = (last or {}).get("funding") or {}
+    nothing = {"funding_so_far_usdt": None, "funding_counted_to": None}
+
+    def held_open(one: dict[str, Any]) -> dict[str, Any]:
+        """A trade that is or was open, with its funding only once its note is saved."""
+        known = one["mark"] is not None and one["signal_id"] in paid
+        return one | (paid[one["signal_id"]] if known else nothing)
+
     finished = [row(t, t["exit_at"]) for t in (held or {"trades": []})["trades"]]
-    still = [row(t, ends.get(t["signal_id"])) for t in answer["open_trades"] or []]
+    still = [
+        held_open(row(t, ends.get(t["signal_id"]))) for t in answer["open_trades"] or []
+    ]
     signals = [
         row(
             one,
@@ -334,6 +386,7 @@ def beside(
         )
         for one in today["signals"] or []
     ]
+    signals = [held_open(s) if s["state"] == "ENTERED" else s for s in signals]
     known = {one["signal_id"] for one in (*finished, *still, *signals)}
     through = answer["record"]["computed_through"]
     return dict(answer) | {

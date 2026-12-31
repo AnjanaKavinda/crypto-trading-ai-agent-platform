@@ -352,6 +352,18 @@ def check(
             for t in trades
             if t.is_open
         ],
+        # For a trade whose note is saved (``hand_paper_marks``): what funding has brought
+        # (below zero: cost) up to the last payment in it: as
+        # the replay counts, after the entry and before the cut. None: no payment so far.
+        "funding": {
+            signal_id(keys[t.member], t.coin, t.side, t.now): {
+                "funding_so_far_usdt": rec._usdt(t.funding),
+                "funding_counted_to": rec._iso_ms(paid[-1]) if paid else None,
+            }
+            for t in trades
+            if t.is_open
+            for paid in [[at for at, _ in rows[t.coin].funding if t.entry < at < t.out]]
+        },
         # For the phone only (``paper_messages``): the screen's answer leaves it out.
         "results": {
             signal_id(keys[t.member], t.coin, t.side, t.now): _exit(t)
