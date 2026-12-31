@@ -43,7 +43,7 @@ test.after(async () => { await browser?.close(); server?.close(); });
 async function openPanel({ flow = flowBody(), flowStatus = 200, width = 1440, list = "flow", show = "ALL", hours = "all", seen = null, paper = paperPages() } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 1000 } });
   page.setDefaultTimeout(15_000);
-  const api = { flow, flowStatus, seen, still: false, reads: 0, posts: [] };
+  const api = { flow, flowStatus, seen, still: false, reads: 0, posts: [], futures: true, wait: null };
   const errors = [];
   await page.clock.install({ time: NOW });
   page.on("pageerror", (error) => errors.push(error.message));
@@ -75,7 +75,8 @@ async function openPanel({ flow = flowBody(), flowStatus = 200, width = 1440, li
     if (at === "practice-signals/track-record") return json({ authority: AUTHORITY, by_setup: [], by_stars: [], notes: [] });
     if (at === "practice-signals") return json(practicePages());
     const coin = /futures\/([A-Z]+USDT)$/.exec(url.pathname)?.[1];
-    if (coin) return json(futuresBody(coin, url.searchParams.get("interval"), { count: 1000 }));
+    if (coin) await api.wait;
+    if (coin && api.futures) return json(futuresBody(coin, url.searchParams.get("interval"), { count: 1000 }));
     if (url.pathname.endsWith("/symbols")) return json({ provider: "binance-spot-public", redistribution: "NOT_AUTHORIZED", instruments: [{ instrument_id: "BTC-USDT-SPOT", symbol: "BTCUSDT", venue_id: "BINANCE-SPOT", eligibility: "CHECKED_ON_EACH_REFRESH" }] });
     if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
     return json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
@@ -291,6 +292,36 @@ test("a result with eight decimals (SYNTHETIC) is drawn with two and its full te
     await open(page, "win");
     assert.deepEqual(await drawn(".ps-flow-stop"), [["+7.98 USDT", full]]);
     assert.deepEqual((await drawn(".ps-flow-faster")).map(([text, title]) => [text.split(",")[0], title]), Array(3).fill(["+7.98", full]));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("the chart of an order-flow page: 'being read' while the answer (SYNTHETIC) is slow, 'not available' only after it failed", async () => {
+  const { page, api, errors } = await openPanel();
+  try {
+    const place = page.locator(".ps-detail [data-part=chart]");
+    const gate = () => { let done; api.wait = new Promise((open) => { done = open; }); return done; };
+    api.futures = false;
+    let answer = gate();
+    await cardOf(page, "open").click();
+    await page.locator(".ps-side-col [data-part=times]").waitFor();
+    assert.equal(await place.textContent(), "Reading the candles…");
+    answer();
+    await place.filter({ hasText: "The chart is not available now. Try again." }).waitFor();
+    api.futures = true;
+    answer = gate();
+    await place.locator("button").click();
+    await place.filter({ hasText: "Reading the candles…" }).waitFor();
+    answer();
+    await place.locator("svg").waitFor();
+    // Another coin, with the first one's candles already read.
+    await back(page);
+    answer = gate();
+    await cardOf(page, "same").click();
+    await page.locator(".ps-side-col [data-part=times]").waitFor();
+    assert.equal(await place.textContent(), "Reading the candles…");
+    answer();
+    await place.locator("svg").waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

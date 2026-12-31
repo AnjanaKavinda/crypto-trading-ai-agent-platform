@@ -878,15 +878,16 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     render();
     return true;
   }
+  // Asked again at every draw: "off" only when the last read of these very candles failed; before and during a read "loading".
+  const chartState = (rows, own) => (rows ? "ready" : candles.key === own && candles.state === "off" ? "off" : "loading");
   function paperColumns(middle, side, item, items, more = []) {
     const context = pageContext(items);
     const view = signalPage(item, context);
     const held = notes.drafts.get(item.raw.signal_id) ?? {};
     const draft = item.list !== "paper" ? {} : { ...held, message: held.message && RETRY.test(held.message.title) ? { title: "Not saved. Try again.", text: held.message.text } : held.message };
-    // Asked again at every draw: "off" only when the last read of these very candles failed; before and during a read "loading".
     const own = `${item.coin}|${item.timeframe}`;
     if (!view.locked && candles.key !== own) queueMicrotask(() => { if (candles.key !== own) void loadCandles(); }); // a page that opens by itself, as after a note
-    const chart = { get state() { return context.candles ? "ready" : candles.key === own && candles.state === "off" ? "off" : "loading"; }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room), notes: chartNote(item, candles.asOf) };
+    const chart = { get state() { return chartState(context.candles, own); }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room), notes: chartNote(item, candles.asOf) };
     const actions = { showButton: paperButton(item, items, "ps-show-chart ps-show-chart-detail"), retry: () => { void loadCandles(); }, toRecord,
       toDecision: () => document.getElementById("of-tab-decision")?.click(), toMark: (key) => openPaper(key),
       answer: (name, value) => { const mine = notes.draft(item.raw.signal_id); if (mine.busy) return; mine[name] = value; mine.message = null; render(); },
@@ -905,7 +906,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const page = () => { const item = itemOf(key); const { candles: rows } = pageContext([]); return flowPage(item, { ...flowContext(), body: flow.body, settings, candles: rows, seen: flow.seen.get(item.raw.id) }); };
     const item = itemOf(key);
     const { candles: rows } = pageContext([]);
-    const chart = { state: rows ? "ready" : candles.state === "ready" ? "off" : candles.state, label: `${item.coin} 15m`, view: (room) => flowChart(itemOf(key) ?? item, rows, room), notes: flowChartNote(item, rows, candles.asOf) };
+    const chart = { get state() { return chartState(rows, `${item.coin}|${item.timeframe}`); }, label: `${item.coin} 15m`, view: (room) => flowChart(itemOf(key) ?? item, rows, room), notes: flowChartNote(item, rows, candles.asOf) };
     const actions = { page, live: (name, make) => live(`page|${name}`, make), chart, retry: () => { void loadCandles(); }, showButton: paperButton(item, [], "ps-show-chart ps-show-chart-detail"), settings: () => settings, change: changeSizing,
       seen: () => { void pressSeen(item.raw.id); }, faster: { open: () => flow.faster, set: (on) => { flow.faster = on; } } };
     middle.append(backButton(), ...flows.middle(actions));
