@@ -3161,6 +3161,25 @@ They read no clock, no file and no network, and never see a later event.
 - **`check/keep-raw.json` lists the raw days that nobody may delete yet,** because a repair needs the recorder's own book. If they are gone, the repair waits until they are restored from the backup.
 - **How the text is read** stands in `flow_paper_readings.READINGS`, and later in the freeze record.
 
+## T1, R2 and T3 on paper at every hour (`all-hours-paper-record-v1`, Lane R)
+
+[`all-hours-paper-record-v1`](data/broad-signal-all-hours.md), issue 3 ([approval of the rules](data/broad-signal-all-hours-approval.md), [approval to build](data/broad-signal-all-hours-build-approval.md), made-up data only), with [readings note 1](data/broad-signal-all-hours-readings.md) ([approval](data/broad-signal-all-hours-readings-approval.md)) and its [addition 1](data/broad-signal-all-hours-readings-addition-1.md) ([approval](data/broad-signal-all-hours-readings-addition-1-approval.md); it wins over the note). The three strategies of `hand-paper-record-v1` on the same seven coins, new days only, for 24 months. **A record without a verdict:** no pass word, no counted trial, no order, no key, no advice. It changes nothing in a running record, and nothing in it may be used to change or judge one.
+
+| Account of 1,000 USDT | Holds | Hours |
+|---|---|---|
+| A | T1, R2 and T3 as one group | all |
+| B | the same | his hours, exactly as in the running record |
+| C | T1 alone, 10-day limit | all |
+| D | T1 alone, 30-day limit | all |
+
+**Built so far: the accounts and their comparison.** The fetch, the rounds, the time marks, the freeze and the start follow, and then the filter for hidden results. Until that filter is there, no screen and no message may use these figures. There is no command yet; nothing is run, frozen or started.
+
+- **`all_hours_paper.py`:** `state_of` counts all four accounts again from the start S up to a finished 15m candle. It reads no file, no clock and no network. Size, costs, funding and stops are those of `broad_hand.HandView`, and with his hours it gives the same trades and the same reasons (a test compares them). New are the clock, the last entry before the end E (in C and D 30 days before it, for both), "no new trades" after a day's end at zero or below, the 75% mark as a warning, and the flag "above the owner's own money". What is still open at E is `unresolved` and never counted as zero.
+- **`all_hours_compare.py`:** `rows_of` puts every signal in one row of A against B, books results by the trade's exit, and refuses if an account does not add up. `more_less` compares D with C signal by signal. `windows` gives the UTC months; after an account takes no new trades, `parts` splits the signals by their close, and a trade keeps its part with its whole result.
+- **How the texts are read** where they leave a point open stands in `all_hours_paper.READINGS` (seven points, each with the sentence it makes exact). The owner sees them with the freeze question.
+- **The difference between A and B is not the profit of the night trades.** "Displaced by a night trade" is said only where A's own reason and the trades it held at that moment show it.
+- **Holds, costs and the exchange's minimums** come from the running record's freeze record, for all 24 months.
+
 ## Broad signal study: two downloads and Binance's minimums (`broad-extra`, Lane R)
 
 Two approved free downloads for the seven design coins, each into a new folder, every file checked against its `.CHECKSUM`, and a stop at 500 MB each. No key, no check coin, nothing from 2025 on. A stopped download goes on with the same command.

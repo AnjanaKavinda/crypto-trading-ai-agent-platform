@@ -2,3 +2,4 @@ infrastructure/docker/web-start.sh text eol=lf
 apps/api/src/trading_platform_api/research/data/trial-ledger.jsonl text eol=lf
 # Approved texts of the broad signal study: their sha256 is checked before every run.
 docs/research/data/broad-signal-*.md text eol=lf
+docs/research/data/order-flow-paper-v1*.md text eol=lf
