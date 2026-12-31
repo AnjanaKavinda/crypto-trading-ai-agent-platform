@@ -432,3 +432,46 @@ test("the last table says so only when the API does; days with payment times not
   const KEY = "days_with_payment_interval_not_certain";
   assert.deepEqual([2, 1, 0, null, undefined].map((days) => month({ [KEY]: days })[1]), ["Funding payment times were not certain on 2 days of this table.", "Funding payment times were not certain on 1 day of this table.", "", "", "Funding payment times: not sent yet."]);
 });
+
+// ---------- "No signals possible": every value SYNTHETIC ----------
+const START = local("2027-01-01T05:30");
+const gap = (coin, until, since = START) => ({ coin, since, until: until === null ? null : local(until) });
+const ruled = (order_rules_not_known, more = {}) => { const { own = true, ...rest } = more; return flowBox(flowBody((b) => { Object.assign(b, { order_rules_not_known, last_check: "2027-01-01", ...rest }); }), { now: NOW, items, own }); };
+const titles = (sent) => ruled(sent).lines.find((one) => one.rules)?.rules.map((one) => one.title);
+
+test("no signals possible: every form of the times, BTC before ETH, still so before ended", () => {
+  for (const [sent, expected] of [
+    [[gap("BTCUSDT", "2027-01-01T08:14")], ["No signals possible: BTC, 1 Jan, 05:30 to 08:14."]],
+    [[gap("BTCUSDT", "2027-01-02T00:20")], ["No signals possible: BTC, 1 Jan, 05:30 to 2 Jan, 00:20."]],
+    [[gap("ETHUSDT", "2027-01-01T08:14"), gap("BTCUSDT", "2027-01-01T08:14")], ["No signals possible: BTC and ETH, 1 Jan, 05:30 to 08:14."]],
+    [[gap("ETHUSDT", "2027-01-01T09:02"), gap("BTCUSDT", "2027-01-01T08:14")], ["No signals possible: BTC, 1 Jan, 05:30 to 08:14; ETH, 1 Jan, 05:30 to 09:02."]],
+    [[gap("ETHUSDT", null), gap("BTCUSDT", null)], ["No signals possible: BTC and ETH, since 1 Jan, 05:30."]],
+    [[gap("BTCUSDT", "2027-01-01T08:14"), gap("ETHUSDT", null)], ["No signals possible: ETH, since 1 Jan, 05:30.", "No signals possible: BTC, 1 Jan, 05:30 to 08:14."]],
+  ]) assert.deepEqual(titles(sent), expected);
+  // Up to the full minute: also over an hour, and for coins that end in the same minute.
+  const at = (coin, ms) => ({ coin, since: START, until: local("2027-01-01T08:13") + ms });
+  assert.deepEqual(titles([at("BTCUSDT", 1), at("ETHUSDT", 59_000)]), ["No signals possible: BTC and ETH, 1 Jan, 05:30 to 08:14."]);
+  assert.deepEqual(titles([at("BTCUSDT", 0)]), ["No signals possible: BTC, 1 Jan, 05:30 to 08:13."]);
+  const [still, ended] = ruled([gap("BTCUSDT", "2027-01-01T08:14"), gap("ETHUSDT", null)]).lines.find((one) => one.rules).rules;
+  assert.deepEqual([still.text, still.look], ["The exchange’s rules for orders, such as the smallest price step, are not known. No signal can be formed until they are. It is not a quiet time, and missed signals are not added later.", "As of the last morning check, for 1 Jan."]);
+  assert.deepEqual([ended.text, ended.look], ["The exchange’s rules for orders, such as the smallest price step, were not known. No signal could be formed then. It was not a quiet time, and missed signals are not added later.", null]);
+});
+
+test("no signals possible: its place, only in its own list; [] and null say nothing, an absent key says so", () => {
+  const more = { last_check: "2027-01-11", missing_data: [{ day: "2027-01-11", coin: "BTCUSDT", lost_seconds: { trades: 60 }, raw_files_lost: false }], payment_interval_not_certain: [{ day: "2027-01-10", coin: "ETHUSDT" }], repairs_waiting: [repair()] };
+  const order = (sent, extra) => ruled(sent, { ...more, ...extra }).lines.map((one) => (one.rules ? "rules" : one.repairs ? "repairs" : (one.title || one.text).split(":")[0]));
+  const sent = [gap("BTCUSDT", "2027-01-01T08:14")];
+  assert.deepEqual(order(sent), ["Saved data missing", "rules", "Funding payment times not certain", "repairs"]);
+  for (const none of [[], null]) assert.deepEqual(order(none), ["Saved data missing", "Funding payment times not certain", "repairs"]);
+  assert.deepEqual(order(undefined), ["Saved data missing", "Order rules", "Funding payment times not certain", "repairs"]);
+  assert.deepEqual(ruled(undefined, { last_check: "2027-01-11" }).lines.map((one) => [one.text, one.tone]), [["Order rules: not sent yet.", "plain"]]);
+  for (const value of [sent, undefined]) assert.deepEqual(order(value, { own: false }), ["Saved data missing", "Funding payment times not certain"]);
+});
+
+test("'No signal yet.' never while no coin has its rules, and without a word on price patterns when some time had none", () => {
+  const empty = (sent, list = [], hours = "mine") => flowEmpty(flowBody((b) => { b.order_rules_not_known = sent; }), list, hours, NOW);
+  assert.deepEqual(empty([gap("BTCUSDT", null), gap("ETHUSDT", null)]), { title: "Nothing is shown here.", text: "The list runs since 1 Jan, 05:30. This is not the same as nothing happened: the exchange’s rules for orders are not known yet." });
+  for (const sent of [[gap("BTCUSDT", null)], [gap("BTCUSDT", null), gap("ETHUSDT", "2027-01-01T08:14")], [gap("BTCUSDT", "2027-01-01T08:14"), gap("ETHUSDT", "2027-01-01T08:14")]]) for (const hours of ["mine", "all"]) assert.deepEqual(empty(sent, [], hours), { title: "No signal yet.", text: "The list runs since 1 Jan, 05:30." });
+  assert.equal(empty([gap("BTCUSDT", "2027-01-01T08:14")], items.filter((one) => !one.inHours)).text, `The list runs since 1 Jan, 05:30. ${items.filter((one) => !one.inHours).length} outside your hours.`);
+  for (const sent of [[], null, undefined]) assert.match(empty(sent).text, /No price pattern in your hours so far\.$/);
+});

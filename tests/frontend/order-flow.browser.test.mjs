@@ -332,6 +332,7 @@ const additions = () => flowBody((b) => {
   const at = (text) => Date.parse(`${text}:00+05:30`);
   const wait = (since, until, more) => ({ coin: "BTCUSDT", since: at(since), until: at(until), signals: ["SYNTHETIC-open", "SYNTHETIC-gone"], last_look_at: at("2027-01-12T07:44"), reason: `RAW_FILES_GONE: ${FILE}`, ...more });
   Object.assign(b, { missing_data: [{ day: "2027-01-11", coin: "BTCUSDT", lost_seconds: { trades: 840, book: 840, bids: 0, asks: 0 }, raw_files_lost: false }], payment_interval_not_certain: [{ day: "2027-01-10", coin: "ETHUSDT" }],
+    order_rules_not_known: [{ coin: "BTCUSDT", since: at("2027-01-01T05:30"), until: at("2027-01-02T00:20") }, { coin: "ETHUSDT", since: at("2027-01-01T05:30"), until: null }],
     repairs_waiting: [wait("2027-01-08T10:00", "2027-01-08T10:05"), wait("2027-01-11T13:20", "2027-01-11T13:34"), wait("2027-01-10T23:50", "2027-01-11T00:12", { reason: `${FILE} does not pass its checksum` }), wait("2027-01-09T10:00", "2027-01-09T10:00", { last_look_at: null, reason: null })] });
   Object.assign(b.monthly_table, { final: true, days_with_payment_interval_not_certain: 2 });
   const one = b.signals.find((signal) => signal.id === "SYNTHETIC-same");
@@ -340,7 +341,7 @@ const additions = () => flowBody((b) => {
 });
 
 for (const width of [1440, 390]) {
-  test(`${width} px: repairs, payment times, candles from the exchange, the mark and the last table; no served reason and no id anywhere`, async () => {
+  test(`${width} px: no signals possible, repairs, payment times, candles from the exchange, the mark and the last table; no served reason and no id anywhere`, async () => {
     const { page, errors } = await openPanel({ width, flow: additions() });
     try {
       const repairs = page.locator("[data-control=flow-repair]");
@@ -348,6 +349,9 @@ for (const width of [1440, 390]) {
       assert.match(await repairs.first().textContent(), /^Waiting for a repair: BTC, 11 Jan, 13:20 to 13:34\. 2 trades were open then: OF1 BTC buy, 12 Jan, 09:36, and 1 that is not in this list\..*Needs you\. Last look 12 Jan, 07:44: the recorder’s own files/);
       assert.deepEqual(await repairs.first().locator(".ps-muted .ps-warn").allTextContents(), ["Needs you."]);
       assert.match(await box(page).textContent(), /Saved data missing: 11 Jan, BTC\..*Funding payment times not certain: ETH, 10 Jan\..*Waiting for a repair/);
+      const rules = page.locator("[data-control=flow-no-rules]");
+      assert.match((await rules.allTextContents()).join(" | "), /^No signals possible: ETH, since 1 Jan, 05:30\..*As of the last morning check, for 11 Jan\. \| No signals possible: BTC, 1 Jan, 05:30 to 2 Jan, 00:20\..*missed signals are not added later\.$/);
+      assert.match(await box(page).textContent(), /Saved data missing.*No signals possible: ETH.*No signals possible: BTC.*Funding payment times.*Waiting for a repair/);
       await shot(page, `${width}-additions-list`);
       await page.getByRole("button", { name: "Show 1 more", exact: true }).click();
       assert.equal(await repairs.count(), 4);
@@ -365,14 +369,14 @@ for (const width of [1440, 390]) {
       await back(page);
       await page.locator("select[data-filter=list]").selectOption("");
       await page.locator("[data-flow=box]").waitFor();
-      assert.equal(await repairs.count(), 0);
+      assert.equal(await repairs.count() + await rules.count(), 0);
       assert.deepEqual(await sideways(page), [true, true, []]);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
 }
 
-test("a hidden trade of the Paper record in the same coin, up, down or already marked: the five additions are the same", async () => {
+test("a hidden trade of the Paper record in the same coin, up, down or already marked: the additions are the same", async () => {
   const trade = (more) => paperPages((b) => Object.assign(b.open_trades[2], more));
   const marked = trade({ mark: note(true, true, "2027-01-12T08:07:10Z"), can_mark: false });
   const seen = await Promise.all([trade({ last_price: "47111.5", open_result_after_entry_cost_usdt: "4.32" }), trade({ last_price: "44390.5", open_result_after_entry_cost_usdt: "-3.87" }), marked].map(async (paper) => {
@@ -382,7 +386,7 @@ test("a hidden trade of the Paper record in the same coin, up, down or already m
     try {
       const html = (selector) => page.$$eval(selector, (nodes) => nodes.map((node) => node.outerHTML));
       const said = await page.locator("[data-control=flow-mark-needed]").count();
-      const own = [await html("[data-control=flow-repair]"), await html("[data-flow=box] > p.ps-muted, [data-flow=box] > p.ps-warn:not([data-control])"), await html("[data-control=flow-monthly]"), await html(`.ps-card[data-signal-id="${keyOf("same")}"] .ps-flow-pill`)];
+      const own = [await html("[data-control=flow-repair]"), await html("[data-control=flow-no-rules]"), await html("[data-flow=box] > p.ps-muted, [data-flow=box] > p.ps-warn:not([data-control])"), await html("[data-control=flow-monthly]"), await html(`.ps-card[data-signal-id="${keyOf("same")}"] .ps-flow-pill`)];
       await open(page, "same");
       const amber = await page.locator("[data-control=page-amber]").evaluateAll(([node]) => (node ? node.compareDocumentPosition(document.querySelector("[data-part=times]")) & Node.DOCUMENT_POSITION_FOLLOWING : null));
       return { own: [...own, await html("[data-part=times]")], hidden: [said, amber] };

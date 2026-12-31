@@ -12,18 +12,17 @@ export function flowView({ el, pages }) {
   const tag = (view) => el("span", view.tag, `ps-flow-tag is-${view.look}`);
   const pill = (text, look) => el("span", text, `ps-flow-pill ${PILL[look] ?? ""}`.trim());
 
-  // One time that waits for its repair. `Needs you.` is the only amber part of its grey line.
-  function repair({ title, text, look, needsYou }) {
-    const node = el("div", null, "ps-flow-box is-warn", { "data-control": "flow-repair" });
+  // One amber box in the feed box. `Needs you.` is the only amber part of its grey line.
+  function warning(name, { title, text, look, needsYou }) {
+    const node = el("div", null, "ps-flow-box is-warn", { "data-control": name });
     const words = el("p", null, "ps-warn");
     words.append(el("b", `${title} `), text);
-    const grey = el("p", null, "ps-muted");
-    grey.append(...(needsYou ? [el("b", "Needs you.", "ps-warn"), " "] : []), look);
-    node.append(words, grey);
+    node.append(words);
+    if (look) { const grey = el("p", null, "ps-muted"); grey.append(...(needsYou ? [el("b", "Needs you.", "ps-warn"), " "] : []), look); node.append(grey); }
     return node;
   }
   function repairs({ repairs: list, more }, showAll) {
-    const nodes = list.map(repair);
+    const nodes = list.map((one) => warning("flow-repair", one));
     if (more) {
       const button = el("button", `Show ${more} more`, "ps-show-left", { type: "button", "data-control": "flow-more-repairs", "data-focus": "flow-more-repairs" });
       button.addEventListener("click", showAll);
@@ -40,7 +39,7 @@ export function flowView({ el, pages }) {
     else head.append(el("b", view.title));
     node.append(head);
     if (view.live) node.append(el("p", view.live, "ps-muted"));
-    for (const one of view.lines) { if (one.repairs) { node.append(...repairs(one, actions.showRepairs)); continue; } const { title, text, tone } = one; const line = el("p", null, tone === "warn" ? "ps-warn" : "ps-muted"); if (title) line.append(el("b", `${title} `)); line.append(text); node.append(line); }
+    for (const one of view.lines) { if (one.rules) { node.append(...one.rules.map((rule) => warning("flow-no-rules", rule))); continue; } if (one.repairs) { node.append(...repairs(one, actions.showRepairs)); continue; } const { title, text, tone } = one; const line = el("p", null, tone === "warn" ? "ps-warn" : "ps-muted"); if (title) line.append(el("b", `${title} `)); line.append(text); node.append(line); }
     if (view.notice) node.append(el("p", view.notice, "ps-muted"));
     if (view.switch) {
       const group = el("div", null, "segmented ps-show", { role: "group", "aria-label": "Order flow: hours" });

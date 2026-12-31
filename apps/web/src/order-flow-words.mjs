@@ -111,6 +111,24 @@ export const repairsOf = (repairs, signals) => [...list(repairs)].sort((a, b) =>
     look: looked ? `Last look ${dayClock(one.last_look_at)}: ${words}` : "Not looked yet. The next morning check does it.", needsYou: looked && needsYou };
 });
 
+// ---------- the exchange's order rules were not known: no signal could be formed ----------
+export const RULES_NOT_SENT = "Order rules: not sent yet.";
+const MINUTE = 60_000;
+const RULES = "The exchange’s rules for orders, such as the smallest price step,";
+// Still so first, then ended: { title, text, look }. BTC before ETH; coins with the same times share one name.
+export function rulesUnknown(sent, last_check) {
+  const all = [...list(sent)].sort((a, b) => (a.coin < b.coin ? -1 : 1));
+  const checked = dayAt(last_check);
+  const box = (rows, words, text, look) => {
+    if (!rows.length) return [];
+    const coins = new Map();
+    for (const one of rows) coins.set(words(one), [...(coins.get(words(one)) ?? []), coinName(one.coin)]);
+    return [{ title: `No signals possible: ${[...coins].map(([when, names]) => `${names.join(" and ")}, ${when}`).join("; ")}.`, text: `${RULES} ${text}`, look }];
+  };
+  return [...box(all.filter((one) => one.until === null), (one) => `since ${dayClock(one.since)}`, "are not known. No signal can be formed until they are. It is not a quiet time, and missed signals are not added later.", Number.isFinite(checked) ? `As of the last morning check, for ${day(checked)}.` : null),
+    ...box(all.filter((one) => one.until !== null), (one) => stretch(one.since, Math.ceil(one.until / MINUTE) * MINUTE), "were not known. No signal could be formed then. It was not a quiet time, and missed signals are not added later.", null)];
+}
+
 // ---------- payment times that are not certain ----------
 export const PAYMENTS_NOT_SENT = "Funding payment times: not sent yet.";
 export const REPAIRS_NOT_SENT = "Repairs: not sent yet.";

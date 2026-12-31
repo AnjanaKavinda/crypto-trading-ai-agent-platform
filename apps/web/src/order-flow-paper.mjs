@@ -6,7 +6,7 @@ import { ago } from "./practice-signals.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
 import { clock, coinName, day, dayClock, dayWord, figure, isDecimal, signed } from "./paper-record-state.mjs";
 import { NOT_SENT, amberLine, eventCheck, isHidden, levelRows, price, unknownLevels, weekVolume } from "./signal-pages.mjs";
-import { FLOW_NAMES, REPAIRS_NOT_SENT, candlesFrom, dayAt, lostDays, missingParts, notTakenText, partText, paymentsText, rehearsalLines, repairsOf, usdtResult } from "./order-flow-words.mjs";
+import { FLOW_NAMES, REPAIRS_NOT_SENT, RULES_NOT_SENT, candlesFrom, dayAt, lostDays, missingParts, notTakenText, partText, paymentsText, rehearsalLines, repairsOf, rulesUnknown, usdtResult } from "./order-flow-words.mjs";
 import { SCALE, exact, fixed, levelSource, ratio } from "./signal-levels.mjs";
 
 export const FLOW_PATH = "/api/research/order-flow-paper";
@@ -106,9 +106,13 @@ const lostFor = (feed, coin) => feed.state === "NOT_RUNNING" || (feed.state === 
 const spanText = (one, now) => `${shortDay(one.from, now)} to ${Number.isFinite(one.to) ? clock(one.to) : "now"}`;
 // last_check: the last day the morning check has gone through (a UTC day, as text). It has run when that is the last whole day.
 const checkRan = (body, now) => dayAt(body?.last_check) >= (Math.floor(now / DAY) - 1) * DAY;
+// No coin of the list can have a signal yet: the exchange's order rules are still not known.
+const COINS = ["BTCUSDT", "ETHUSDT"];
+const noRules = (body) => COINS.every((coin) => list(body.order_rules_not_known).some((one) => one.coin === coin && one.until === null));
 // Is "no signal" something that may be said? Never while the feed is lost, the program was off, or the check has not run.
 export function whyNotQuiet(body, now) {
   const feed = feedView(body, now);
+  if (noRules(body)) return "the exchange’s rules for orders are not known yet";
   if (feed.state === "NOT_RUNNING") return "the program is not running";
   if (feed.state === "LOST") return "the live feed is lost";
   if (list(body.feed?.off).length) return "the laptop was off for a time";
@@ -122,7 +126,7 @@ const named = (coins) => (coins ? ` (${coins.map(coinName).join(", ")})` : "");
 // `from` and `until` are days as text, as `last_check`; the list ends at 05:30 (Colombo) of `until`.
 const waits = (body) => (typeof body.feed?.waiting_for === "string" && body.feed.waiting_for.trim() ? [{ title: "The program is waiting:", text: `${body.feed.waiting_for.trim().replace(/\.$/, "")}.`, tone: "warn" }] : []);
 // The box above the list: { state, title, lines [{ title, text, tone }], switch: show the hours switch }.
-// `own`: the list Order flow itself is open; only there stand the repairs. `allRepairs`: "Show 2 more" was pressed.
+// `own`: the list Order flow itself is open; only there stand the repairs and "No signals possible". `allRepairs`: "Show 2 more" was pressed.
 export function flowBox(body, { now, error = null, items = [], hours = "mine", own = false, allRepairs = false }) {
   if (!body) return flowMissing(error) ? { state: "missing", title: "Order flow: not started yet", lines: [] } : error ? { state: "warn", title: "Order flow: could not be read.", lines: [{ text: "Its signals are left out. The other lists are still shown." }] } : { state: "plain", title: "Order flow: being read…", lines: [] };
   const say = (title, text = "", tone = "warn") => ({ title, text, tone });
@@ -154,6 +158,9 @@ export function flowBox(body, { now, error = null, items = [], hours = "mine", o
   const lost = lostDays(body.missing_data);
   for (const { title, text } of lost.slice(0, LOST_SHOWN)) lines.push(say(title, text));
   if (lost.length > LOST_SHOWN) lines.push(say(`${lost.length - LOST_SHOWN} more with saved data missing.`, lost.slice(LOST_SHOWN).some((one) => one.signals) ? "Not a quiet time either." : ""));
+  if (own && body.order_rules_not_known === undefined) lines.push(say("", RULES_NOT_SENT, "plain"));
+  const rules = own ? rulesUnknown(body.order_rules_not_known, body.last_check) : [];
+  if (rules.length) lines.push({ ...say(""), rules });
   const payments = paymentsText(body.payment_interval_not_certain);
   if (payments) lines.push(say("", payments, "plain"));
   if (own && body.repairs_waiting === undefined) lines.push(say("", REPAIRS_NOT_SENT, "plain"));
@@ -181,10 +188,12 @@ export function flowEmpty(body, items, hours, now) {
   const start = Number.isFinite(dayAt(body.from)) ? `The list runs since ${dayClock(dayAt(body.from))}. ` : "";
   const outside = items.length ? ` ${items.length} outside them.` : "";
   if (reason) return { title: "Nothing is shown here.", text: `${start}This is not the same as nothing happened: ${reason}.${outside && ` ${items.length} outside your hours.`}` };
+  // For a part of the time no signal could be formed: nothing is said about price patterns.
+  if (list(body.order_rules_not_known).length) return { title: "No signal yet.", text: `${start}${items.length ? `${items.length} outside your hours.` : ""}`.trim() };
   return { title: "No signal yet.", text: `${start}No price pattern ${mine ? "in your hours " : ""}so far.${outside}` };
 }
 // The amber line in the box, for each coin with a hidden paper trade. Only the missing note counts.
-export const flowMarks = (items) => [...new Set(items.filter((one) => ["BTCUSDT", "ETHUSDT"].includes(one.coin) && isHidden(one)).map((one) => coinName(one.coin)))].sort()
+export const flowMarks = (items) => [...new Set(items.filter((one) => COINS.includes(one.coin) && isHidden(one)).map((one) => coinName(one.coin)))].sort()
   .map((coin) => `Your mark is needed for ${coin} in the Paper record. Save it before you look at ${coin} here.`);
 // "2 not known yet · 1 price pattern only"
 export const apartText = (items) => GROUPS.slice(1).map(([name, { apart }]) => [items.filter((one) => one.group === name).length, apart]).filter(([count]) => count).map(([count, words]) => `${count} ${words}`).join(" · ");
