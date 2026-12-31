@@ -47,7 +47,7 @@ from trading_platform_api.research.intraday_futures import Ema
 
 D = Decimal
 FORMAT = "order-flow-paper-v1-engine-1"
-LEAD_CANDLES = 900  # 150 days
+LEAD_CANDLES = rules.FRESH
 BTC_CLOSES = 29
 
 Fact = dict[str, Any]
@@ -191,8 +191,6 @@ class Engine:
     def _clock(self, at: int) -> list[Fact]:
         if at % MINUTE or (self.clock is not None and at != self.clock + MINUTE):
             raise OrderError(f"the clock goes from {self.clock} to {at}")
-        if self.order_rules is None:
-            raise OrderError("no order rules were given before the first minute")
         minute = self._finished(at - MINUTE, self.clock is None)
         self.clock = at
         self.now, self.fill = rules.Minute(at, rules.QUIET), None
@@ -204,7 +202,9 @@ class Engine:
         else:
             minute.book = view
         found: list[Fact] = []
-        for one in self.rules.minute(minute, self.order_rules.tick):
+        # without order rules no signal is formed
+        tick = None if self.order_rules is None else self.order_rules.tick
+        for one in self.rules.minute(minute, tick):
             if isinstance(one, rules.Lost):
                 found.append(self._lost_fact(one))
                 continue

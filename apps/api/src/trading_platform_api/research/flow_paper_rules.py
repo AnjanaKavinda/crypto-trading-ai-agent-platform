@@ -30,6 +30,8 @@ HEAVY_SHARE = D("0.90")
 A_MINUTES = 60
 EXTENSION = D("0.25")
 SWING = 42
+LEAST_STEP = Decimal("0.00000001")  # no price step is smaller
+FRESH = 900  # 4h candles, 150 days: the lead-in, and a fresh start
 SMALLEST_RISE = D("0.04")
 ZONE_FAR, ZONE_NEAR = D("0.886"), D("0.705")
 FIRST_WINDOW, SECOND_WINDOW = 60, 15
@@ -285,13 +287,16 @@ def flag_of(parts: Sequence[Part]) -> str:
 @dataclass
 class Candles:
     """EMA20 against EMA50 as in T1, and the last 42 candles. A candle that our
-    trades lost holds everything after it back until the exchange's own is given."""
+    trades lost holds everything after it back until the exchange's own is given. If
+    it never comes, the averages start afresh once 900 candles in an unbroken row
+    stand after the last missing one; a missing one that comes later is not used."""
 
     last: deque[Candle] = field(default_factory=lambda: deque(maxlen=SWING))
     fast: Ema = field(default_factory=lambda: Ema(20))
     slow: Ema = field(default_factory=lambda: Ema(50))
     next: int | None = None  # the start of the first one not taken yet
     waiting: dict[int, Candle] = field(default_factory=dict)
+    first: int | None = None  # the start of the first one in the averages
 
     def offer(self, candle: Candle) -> None:
         if self.next is None:
@@ -299,11 +304,26 @@ class Candles:
         if candle.start < self.next or candle.start in self.waiting:
             return
         self.waiting[candle.start] = candle
+        if self.next not in self.waiting:
+            self._start_afresh()
+        if self.first is None:
+            self.first = self.next
         while (ready := self.waiting.pop(self.next, None)) is not None:
             self.last.append(ready)
             self.fast.update(ready.close)
             self.slow.update(ready.close)
             self.next += FOUR_HOURS
+
+    def _start_afresh(self) -> None:
+        start = max(self.waiting)
+        while start - FOUR_HOURS in self.waiting:
+            start -= FOUR_HOURS
+        if max(self.waiting) - start < (FRESH - 1) * FOUR_HOURS:
+            return
+        self.waiting = {at: one for at, one in self.waiting.items() if at >= start}
+        self.last.clear()
+        self.fast, self.slow = Ema(20), Ema(50)
+        self.next = self.first = start
 
     def complete_at(self, at: int) -> bool:
         """Every candle completed at or before ``at`` is here."""
@@ -395,8 +415,10 @@ class Rules:
     def last_close(self) -> Decimal | None:
         return self.minutes[-1].close if self.minutes else None
 
-    def minute(self, new: Minute, tick: Decimal) -> list[Signal | Lost]:
-        """One finished minute. Decides with it and everything before it."""
+    def minute(self, new: Minute, tick: Decimal | None) -> list[Signal | Lost]:
+        """One finished minute. Decides with it and everything before it. ``tick`` is
+        ``None`` while the exchange's order rules are not known: then nothing starts
+        and nothing that had started goes on."""
         self._roll_day(new)
         # A first test uses the candles completed by its start, a turn and the
         # descriptions those completed by its end.
@@ -410,10 +432,11 @@ class Rules:
         self.minutes.append(new)
         if new.filled:
             self.last_filled = new.start
-        if not self._allowed(new.start):
+        if tick is None or not self._allowed(new.start):
             self.breaks.clear()
             self.tests.clear()
-            self._first_breach(new, tick, allowed=False)
+            # any lower price is at least one price step lower
+            self._first_breach(new, tick or LEAST_STEP, allowed=False)
             found: list[Signal | Lost] = []
         else:
             found = self._breaks(new, tick) + self._second_tests(new, tick)

@@ -47,6 +47,7 @@ from trading_platform_api.research import (
     design_coin,
     execution_costs,
     execution_counts,
+    flow_paper_record,
     hand_paper_record,
     l2_pilot0,
     l2_pilot1,
@@ -711,6 +712,7 @@ def _parser() -> argparse.ArgumentParser:
     broad_anatomy_study.add_command(commands)
     broad_t1_new_years.add_command(commands)
     broad_t1_paper_record.add_command(commands)
+    flow_paper_record.add_command(commands)
     hand_paper_record.add_command(commands)
     broad_extra.add_command(commands)
     broad_counts.add_command(commands)
@@ -1069,6 +1071,8 @@ def main(argv: list[str] | None = None) -> int:
         return broad_t1_new_years.run_command(args)
     if args.command == "t1-paper":
         return broad_t1_paper_record.run_command(args)
+    if args.command == "order-flow-paper":
+        return flow_paper_record.run_command(args)
     if args.command == "confirmation-study":
         return broad_confirm.run_command(args)
     if args.command == "broad-sealed":
