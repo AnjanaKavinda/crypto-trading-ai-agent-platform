@@ -13,9 +13,10 @@ import {
 } from "./signal-lists.mjs";
 import {
   FLOW_EVERY_MS, FLOW_LINE, FLOW_RULE, GROUPS, apartText, flowBox, flowCard, flowChart, flowChartNote, flowEmpty, flowItems, flowMarks, flowMissing, flowPage, flowPlan, flowShape, feedView,
-  monthlyTables, readFlow, saveSeen, whyNotQuiet,
+  readFlow, saveSeen, whyNotQuiet,
 } from "./order-flow-paper.mjs";
 import { flowView } from "./order-flow-view.mjs";
+import { monthlyTable, rehearsalTables } from "./order-flow-words.mjs";
 import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, practicePrice, readCandles, signalPage } from "./signal-pages.mjs";
 import { NARROW, pageView } from "./signal-page-view.mjs";
 import { LABEL } from "./paper-record-state.mjs";
@@ -691,6 +692,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function flowArea() {
     const { show } = settings.filter;
     const parts = [flowBoxNode()];
+    if (flow.body?.status === "REHEARSAL") return [...parts, live("rehearsal", () => flows.numbers("flow-rehearsal", "The rehearsal in numbers", { tables: rehearsalTables(flow.body?.rehearsal) }, "Only numbers of patterns: no side, no price and no result. Each strategy stands apart."))];
     if (!flow.body || ["NOT_STARTED", "WAITING_FOR_THE_START", "REHEARSAL", "UNREADABLE"].includes(flow.body.status)) return parts;
     const items = flowShown();
     const apart = apartText(items);
@@ -711,7 +713,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       cards.append(flows.group(name, group, mine.length, name !== "PRICE_PATTERN_ONLY" ? null : { open: flow.priceOnly, press: () => { flow.priceOnly = !flow.priceOnly; render(); } }), ...(closed ? [] : mine.map(flowCardNode)));
     }
     parts.push(cards);
-    if (flow.body.monthly_table) parts.push(live("monthly", () => flows.monthly(monthlyTables(flow.body), flow.body.table_note)));
+    if (monthlyTable(flow.body)) parts.push(live("monthly", () => flows.numbers("flow-monthly", "With and without order flow, once a month", monthlyTable(flow.body, flow.hours) ?? { tables: [] }, flow.body?.table_note)));
     return parts;
   }
   // Among all lists: only the first group stands between the others; the rest is one line.

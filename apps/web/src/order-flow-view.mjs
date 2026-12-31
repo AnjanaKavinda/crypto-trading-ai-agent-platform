@@ -107,11 +107,13 @@ export function flowView({ el, pages }) {
     return wrap;
   }
 
-  function monthly(tables, note) {
-    const node = el("section", null, "ps-flow-box is-plain", { "aria-label": "With and without order flow, once a month", "data-control": "flow-monthly" });
-    node.append(el("h4", "With and without order flow, once a month"));
-    if (!tables.length) node.append(el("p", "This table could not be read.", "ps-muted"));
-    for (const one of tables) node.append(table({ columns: [one.title, "With", "Without", "Difference"], rows: one.rows.map((cells) => ({ cells: cells.map((text) => ({ text })) })), missing: [] }, one.title));
+  // Tables of numbers: the month, and the rehearsal. Rows are plain texts.
+  function numbers(name, title, { line, tables }, note) {
+    const node = el("section", null, "ps-flow-box is-plain", { "aria-label": title, "data-control": name });
+    node.append(el("h4", title));
+    if (line) node.append(el("p", line, "ps-muted"));
+    for (const one of tables) node.append(table({ columns: one.columns, rows: one.rows.map((cells) => ({ cells: cells.map((text) => ({ text })) })), missing: [] }, one.title));
+    if (!tables.length) node.append(el("p", "No row yet.", "ps-muted"));
     if (note) node.append(el("p", note, "ps-muted"));
     return node;
   }
@@ -174,5 +176,5 @@ export function flowView({ el, pages }) {
       live("times", () => { const { times } = page(); return pageBox(times, "times", rows(times.rows)); }),
       live("others", () => { const { others } = page(); return pageBox({ title: "The same coin in other lists" }, "others", ...others.said.map((text) => el("p", text)), el("p", others.note, "ps-muted")); })];
   }
-  return { box, group, card, monthly, middle, side };
+  return { box, group, card, numbers, middle, side };
 }

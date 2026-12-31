@@ -1,0 +1,141 @@
+// The codes of GET /api/research/order-flow-paper in plain words (#516): the parts of the order flow, the reasons,
+// lost data, the rehearsal's numbers and the table of the month. Pure. A code that is not named here reads "not known".
+import { clock, coinName, day, figure, isDecimal, minus, signed } from "./paper-record-state.mjs";
+import { fixed, exact } from "./signal-levels.mjs";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+export const FLOW_NAMES = Object.freeze({ OF1: "Failed break", OF2: "Deep pullback", OF3: "Break that holds" });
+const list = (value) => (Array.isArray(value) ? value : []);
+const count = (value) => (Number.isFinite(value) ? figure(String(value)) : "not known");
+const many = (value, one, more) => `${count(value)} ${value === 1 ? one : more}`;
+
+// ---------- the parts ----------
+// For a buy; a sell is the mirror. OF2 looks at pressure against the trade, OF3 at pressure with it.
+const PARTS = {
+  "OF1 heavy": (up) => `Heavy ${up ? "selling" : "buying"} in the minute after the break that did not push the price further`,
+  "OF2 heavy_a": (up) => `Heavy ${up ? "selling" : "buying"} at the first test`,
+  "OF2 heavy_b": (up) => `Heavy ${up ? "selling" : "buying"} at the second test`,
+  "OF3 heavy": (up) => `Heavy ${up ? "buying" : "selling"} in the minute of the break`,
+  "OF3 thin": (up) => `Thin ${up ? "sell" : "buy"} orders in the book, on the side the break runs into`,
+};
+const REASONS = {
+  FEWER_THAN_1296_KNOWN_MINUTES: "Too few minutes to compare with are known",
+  LIMIT_IS_ZERO: "The limit to compare with is zero",
+  NO_BOOK: "There was no order book",
+  BOOK_OLDER_THAN_5_SECONDS: "The order book was older than 5 seconds",
+  BOOK_NOT_KNOWN: "The order book is not known",
+  SIDE_OUTSIDE_THE_KNOWN_RANGE: "This side of the order book was outside its known range",
+  CROSSED_BOOK: "The order book was crossed, so it cannot be used",
+  BAND_BEYOND_THE_KNOWN_RANGE: "The order book was not known far enough from the price",
+  ENDED_FOR_LOST_DATA: "This part has ended, because too many data were lost",
+};
+const isThin = (part) => part.name === "thin";
+const nameOf = (item, part) => PARTS[`${item.strategy} ${part.name}`]?.(item.raw.side === "buy") ?? "A part of the order flow";
+const missingWords = (part) => `${isThin(part) ? "were" : "was"} not there`;
+const unknownWords = (part) => `${isThin(part) ? "are" : "is"} not known`;
+// One part with its figures: "Heavy selling at the second test was not there: 610 ETH. Heavy means 1,190 ETH or more."
+export function partText(item, part) {
+  const coin = coinName(item.raw.coin);
+  const words = part.state === "yes" ? "" : `${isThin(part) ? "," : ""} ${part.state === "no" ? missingWords(part) : unknownWords(part)}`;
+  const said = [`${nameOf(item, part)}${words}${isDecimal(part.value) ? `: ${figure(part.value)} ${coin}` : ""}.`];
+  if (isDecimal(part.limit) && part.reason !== "LIMIT_IS_ZERO") said.push(isThin(part) ? `Thin means less than ${figure(part.limit)} ${coin}.` : `Heavy means ${figure(part.limit)} ${coin} or more.`);
+  if (part.reason) {
+    const few = part.reason === "FEWER_THAN_1296_KNOWN_MINUTES" && Number.isFinite(part.known) && Number.isFinite(part.needed);
+    said.push(`${REASONS[part.reason] ?? "The reason is not known"}${few ? `: ${count(part.known)}, and ${count(part.needed)} are needed` : ""}.`);
+  }
+  return said.join(" ");
+}
+// Exactly which part was not there or is not known. "": the API names none.
+export const missingParts = (item) => list(item.raw.parts).filter((part) => part.state !== "yes").map((part) => ` ${nameOf(item, part)}${isThin(part) ? "," : ""} ${part.state === "no" ? missingWords(part) : unknownWords(part)}.`).join("");
+
+// ---------- why there is no trade ----------
+const NOT_TAKEN = {
+  "no price": "no price came within 10 seconds", "missing data": "data are missing", "stop touched": "the price was already through the stop", "back beyond the level": "the price was back beyond the level",
+  "stop too far": "the stop would be more than 2% away", "closed day": "no entry is made on this day", "after the end": "it was after the end of the list", "over the cap": "costs above 10%",
+  "not priced": "the order book could not price the trade", "too small": "the size would be too small",
+};
+export const notTakenText = (reason) => NOT_TAKEN[reason] ?? "the reason is not known";
+
+// ---------- lost data ----------
+export const dayAt = (text) => (typeof text === "string" && /^\d{4}-\d{2}-\d{2}$/.test(text) ? Date.parse(`${text}T00:00:00Z`) : NaN);
+const whenOf = (value) => (Number.isFinite(value) ? value : dayAt(value));
+const STREAMS = [["trades", "trades"], ["book", "order book"], ["bids", "buy side of the book"], ["asks", "sell side of the book"]];
+function spanOf(value) {
+  if (!Number.isFinite(value)) return "for a time that is not known";
+  if (value < 60) return `${Math.ceil(value)} s`;
+  const minutes = Math.round(value / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+// Newest day first: { title, text } for each day and coin with lost data.
+export const lostDays = (missing) => list(missing).filter((one) => one?.raw_files_lost || STREAMS.some(([name]) => one?.lost_seconds?.[name])).sort((a, b) => (a.day > b.day ? -1 : 1)).map((one) => {
+  const lost = STREAMS.filter(([name]) => one.lost_seconds?.[name]).map(([name, words]) => `${words} ${spanOf(one.lost_seconds[name])}`);
+  return { title: `Saved data missing: ${Number.isFinite(dayAt(one.day)) ? day(dayAt(one.day)) : "day not known"}, ${coinName(one.coin)}.`,
+    text: `${lost.length ? `Lost: ${lost.join(", ")}. ` : ""}${one.raw_files_lost ? "The raw files of the day are lost. " : ""}Not a quiet time. Signals of these hours are missing for good.` };
+});
+
+// ---------- the rehearsal: numbers only, no side, no price ----------
+const SHORT = { "OF1 heavy": "heavy trading after the break", "OF2 heavy_a": "heavy trading at the first test", "OF2 heavy_b": "heavy trading at the second test", "OF3 heavy": "heavy trading in the break", "OF3 thin": "thin orders ahead of the break" };
+const STATES = [["yes", "Yes"], ["no", "No"], ["unknown", "Not known"]];
+const strategyOf = (name) => `${name} · ${FLOW_NAMES[name] ?? "not known"}`;
+const grouped = (rows, keyOf) => { const found = new Map(); for (const one of list(rows)) { const key = keyOf(one); found.set(key, [...(found.get(key) ?? []), one]); } return [...found].sort(([a], [b]) => (a < b ? -1 : 1)); };
+// Hours are UTC in the answer; here each hour stands with the time in Colombo at which it begins.
+const byHour = (title, rows, hour) => ({ title, columns: [title, "Hour from (Colombo) and number"], rows: grouped(rows, (one) => `${strategyOf(one.strategy)}, ${coinName(one.coin)}`).map(([name, all]) => [name, [...all].sort((a, b) => a[hour] - b[hour]).map((one) => `${clock(one[hour] * HOUR)}: ${count(one.count)}`).join(", ")]) });
+const byState = (title, rows, key, keyOf) => ({ title, columns: [title, ...STATES.map(([, word]) => word)], rows: grouped(rows, keyOf).map(([name, all]) => [name, ...STATES.map(([state]) => count(all.find((one) => one[key] === state)?.count ?? 0))]) });
+const partOf = (one) => `${one.strategy}: ${SHORT[`${one.strategy} ${one.part}`] ?? "a part that is not known"}`;
+const inSeconds = (value) => (Number.isFinite(value) ? `${(value / 1000).toFixed(1)} s` : "not known");
+export function rehearsalLines(rehearsal) {
+  if (!rehearsal) return ["No number yet."];
+  const sent = rehearsal.published_after_ms;
+  return [...(sent?.count ? [`Published: ${count(sent.count)}, ${count(sent.within_30_seconds)} of them within 30 seconds. Time to publishing: middle ${inSeconds(sent.middle)}, longest ${inSeconds(sent.longest)}.`] : ["Nothing published yet."]),
+    ...(rehearsal.check ? [`The morning check found ${many(rehearsal.check.signals, "price pattern", "price patterns")}.`] : ["The morning check has not run yet."])];
+}
+export function rehearsalTables(rehearsal) {
+  if (!rehearsal) return [];
+  const { check } = rehearsal;
+  const lost = list(check?.no_pattern_for_lost_data).length;
+  return [byHour("Price patterns, live", rehearsal.live_signals, "hour_utc"), byState("Parts of the order flow, live", rehearsal.parts, "state", partOf),
+    ...(check ? [byHour("Price patterns, in the check", check.by_hour_utc, "hour"), byState("Parts of the order flow, in the check", check.parts, "state", partOf), byState("Order flow as a whole, in the check", check.flags, "flag", (one) => strategyOf(one.strategy)),
+      { title: "Live against the check", columns: ["Live against the check", "Number"], rows: [...Object.entries(check.live_against_check ?? {}).map(([text, value]) => [text, count(value)]), ...(lost ? [["patterns that ended for lost data", count(lost)]] : [])] }] : [])].filter((one) => one.rows.length);
+}
+
+// ---------- the table of the month ----------
+const HAND = 120;
+const usdt = (value) => `${signed(value).text} USDT a trade`;
+const inRisk = (value) => signed(value.startsWith("-") ? `-${fixed(exact(value.slice(1)), 2)}` : fixed(exact(value), 2)).text;
+// One group: its trades, and its figures only where the API sends them.
+function groupText(group) {
+  if (!Number.isFinite(group?.trades)) return "not known";
+  const said = [many(group.trades, "trade", "trades")];
+  if (isDecimal(group.usdt_a_trade_1_5x)) said.push(usdt(group.usdt_a_trade_1_5x));
+  if (isDecimal(group.planned_losses_a_trade)) said.push(`${inRisk(group.planned_losses_a_trade)} times the planned loss`);
+  if (Number.isFinite(group.winners)) said.push(`${count(group.winners)} gained`);
+  return said.join("; ");
+}
+// With minus without: only when there are enough trades (`word` is null) and both figures are sent.
+function differenceText({ word, yes, no }) {
+  if (word !== null) return typeof word === "string" && word ? word : "not known";
+  return isDecimal(yes?.usdt_a_trade_1_5x) && isDecimal(no?.usdt_a_trade_1_5x) ? usdt(minus(yes.usdt_a_trade_1_5x, no.usdt_a_trade_1_5x)) : "not known";
+}
+const withAndWithout = (one) => [groupText(one?.yes), groupText(one?.no), differenceText(one ?? {})];
+const TESTS = [["heavy_a", "first test"], ["heavy_b", "second test"]];
+const held = (value) => ({ yes: "yes", no: "no", true: "yes", false: "no" }[String(value)] ?? "not known");
+// hours: "mine" or "all". Only the rows "by hand" (120 seconds). null: no table yet.
+export function monthlyTable(body, hours = "mine") {
+  const month = body?.monthly_table;
+  if (!month || !Array.isArray(month.rows)) return null;
+  const view = hours === "all" ? "all hours" : "his hours";
+  const rows = (stop) => month.rows.filter((one) => FLOW_NAMES[one?.strategy] && one.view === view && one.stop === stop && one.delay === HAND).sort((a, b) => (a.strategy < b.strategy ? -1 : 1));
+  const [from, until] = [whenOf(month.from), whenOf(month.until)];
+  const enough = Number.isFinite(month.needed?.comparable) ? `Figures come only from ${count(month.needed.comparable)} trades that can be compared, with at least ${count(month.needed.in_each_group)} in each group.` : "";
+  const line = [Number.isFinite(from) && Number.isFinite(until) ? `${day(from)} to ${day(until)}${month.part_month === true ? ", a part of a month" : ""}.` : null, hours === "all" ? "All 24 hours." : "Your hours.", "Entry 120 seconds after the signal, costs at 1.5 times.", enough].filter(Boolean).join(" ");
+  const tables = [["close", "Close stop"], ["wide", "Wide stop"]].flatMap(([stop, title]) => {
+    const found = rows(stop);
+    const combined = found.flatMap((one) => (one.strategy === "OF3" ? list(one.four_combinations) : []));
+    return [{ title, columns: [title, "With", "Without", "Difference", "Signals"], rows: found.flatMap((one) => [
+      [strategyOf(one.strategy), ...withAndWithout(one), `${count(one.signals)}${one.not_compared ? `, ${count(one.not_compared)} not compared` : ""}`],
+      ...(one.strategy === "OF2" && one.each_test_apart ? TESTS.map(([key, words]) => [`OF2, ${words} alone`, ...withAndWithout(one.each_test_apart[key]), ""]) : [])]) },
+    ...(combined.length ? [{ title: `${title}: OF3, its two parts`, columns: [`${title}: OF3, its two parts`, "Trades"], rows: combined.map((one) => [`heavy trading: ${held(one.heavy)}, thin orders: ${held(one.thin)}`, groupText(one)]) }] : [])];
+  }).filter((one) => one.rows.length);
+  return { line, tables };
+}

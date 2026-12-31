@@ -10,7 +10,7 @@ import test from "node:test";
 import { quietAutoRefresh } from "./browser-defaults.mjs";
 import { AUTHORITY, K, NOW } from "./signal-lists-fixture.mjs";
 import { futuresBody, paperPages, practicePages, vtPages } from "./signal-pages-fixture.mjs";
-import { flowBody, keyOf, priceMoved, STATES, withPage } from "./order-flow-fixture.mjs";
+import { flowBody, keyOf, priceMoved, STATES, withPage, rehearsal } from "./order-flow-fixture.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
 
 const { chromium } = createRequire(new URL("../../apps/web/package.json", import.meta.url))("playwright");
@@ -123,9 +123,9 @@ for (const width of [1920, 1440, 390]) {
         if (["open", "one-ended", "changed", "same", "not-taken", "wide-refused", "not-known"].includes(name)) await shot(page, `${width}-page-${name}`);
         await back(page);
       }
-      // No order button and no Follow, Paper only or Skip; one table of the month for each stop.
+      // No order button and no Follow, Paper only or Skip; the tables of the month, for each stop its own.
       assert.equal(await page.locator("#practice-signals button:not(.ps-card)", { hasText: /order|buy|sell|follow|skip|paper only/i }).count(), 0);
-      assert.equal(await page.locator("[data-control=flow-monthly] table").count(), 2);
+      assert.equal(await page.locator("[data-control=flow-monthly] table").count(), 4);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
@@ -241,12 +241,15 @@ test("not started yet, rehearsal, and an empty list while the feed is lost", asy
     await page.clock.runFor(30_000);
     assert.equal(api.reads, asked); // asked again only once a minute
     api.flowStatus = 200;
-    api.flow = flowBody((b) => { b.status = "REHEARSAL"; b.counts = null; b.rehearsal = { patterns_found: 4 }; }, []);
+    api.flow = flowBody((b) => { b.status = "REHEARSAL"; b.counts = null; b.rehearsal = rehearsal; }, []);
     await page.clock.runFor(36_000);
-    await box(page).getByText("patterns found: 4").waitFor();
+    await box(page).getByText("Published: 4, 3 of them within 30 seconds").waitFor();
     assert.equal(await page.locator(".ps-flow").count(), 0);
-    await next(page, api, () => { api.flow = flowBody((b) => { b.feed.state = "LOST"; b.feed.since = NOW; }, []); });
     await page.locator("select[data-filter=list]").selectOption("flow");
+    assert.equal(await page.locator("[data-control=flow-rehearsal] table").count(), 6);
+    assert.deepEqual(await sideways(page), [true, true, []]);
+    await shot(page, "1440-rehearsal");
+    await next(page, api, () => { api.flow = flowBody((b) => { b.feed.state = "LOST"; b.feed.since = NOW; }, []); });
     assert.match(await page.locator("[data-state=empty]").textContent(), /^Nothing is shown here\..*This is not the same as nothing happened: the live feed is lost\./);
     assert.doesNotMatch(await page.locator(".ps-list").textContent(), /No signal yet|No signal matches/);
     assert.deepEqual(errors, []);

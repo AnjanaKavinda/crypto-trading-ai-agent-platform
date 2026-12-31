@@ -5,7 +5,7 @@
 // from openTrades(), which has already removed its last price and result: nothing
 // here can show, count, colour or order by them.
 import { PRACTICE_SETUPS, endReason, isActive, listItems, outcomeText, statusText } from "./practice-signals.mjs";
-import { FLOW_NAMES } from "./order-flow-paper.mjs";
+import { FLOW_NAMES } from "./order-flow-words.mjs";
 import {
   OUTSIDE, RULES, between, clock, dayClock, dayWord, endingText, isDecimal, ms, openTrades, reasonText, rule, signed, statusView,
 } from "./paper-record-state.mjs";
