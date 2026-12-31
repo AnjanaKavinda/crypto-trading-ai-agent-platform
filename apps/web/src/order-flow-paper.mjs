@@ -5,7 +5,7 @@
 import { ago } from "./practice-signals.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
 import { clock, coinName, day, dayClock, dayWord, figure, isDecimal, signed } from "./paper-record-state.mjs";
-import { NOT_SENT, amberLine, eventCheck, isHidden, levelRows, price, unknownLevels, weekVolume } from "./signal-pages.mjs";
+import { NOT_SENT, amberLine, eventCheck, isHidden, levelRows, placeOf, price, spell, unknownLevels, weekVolume } from "./signal-pages.mjs";
 import { FLOW_NAMES, REPAIRS_NOT_SENT, RULES_NOT_SENT, candlesFrom, dayAt, lostDays, missingParts, notTakenText, partText, paymentsText, rehearsalLines, repairsOf, rulesUnknown, usdtResult } from "./order-flow-words.mjs";
 import { SCALE, exact, fixed, levelSource, ratio } from "./signal-levels.mjs";
 
@@ -240,7 +240,7 @@ function leftText(limit, now) {
 
 export const flowAge = (item, now) => (Number.isFinite(item.at) ? ago(new Date(item.at).toISOString(), now) : "time not known");
 // Everything whose change moves a card, ends a line or redraws a chart: figures that only follow the price are not in it.
-export const flowShape = (body) => JSON.stringify([body?.status, flowItems(body).map(({ key, group, active, result, inHours, raw }) => [key, group, active, result, inHours, raw.confirmed, list(raw.trades).map((one) => [one.state, one.entry, one.stop, one.target])])]);
+export const flowShape = (body) => JSON.stringify([body?.status, flowItems(body).map(({ key, group, active, result, inHours, raw }) => [key, group, active, result, inHours, raw.confirmed, list(raw.trades).map((one) => [one.state, one.entry, one.stop, one.target, endOf(one)])])]);
 
 // ---------- the card ----------
 const say = (text, look = "muted") => ({ text, tone: look });
@@ -426,36 +426,64 @@ export function flowPage(item, { items, complete, body, feed, settings, now, can
 }
 
 // ---------- the chart ----------
-function planLines(item) {
-  const pair = tradesAt(item.raw, HAND);
+const noneTaken = (item) => tradesAt(item.raw, HAND).every((one) => one?.state === "NOT_TAKEN");
+export const onChartAllowed = (item) => !noneTaken(item);
+const ownCandle = (item) => Math.floor((item.at - 1) / QUARTER) * QUARTER; // the candle in which the pattern was completed
+// What is drawn of a signal, on its page and on the Single chart, by drawPaperSignal(). Its words say "entered" or
+// "ended", never how a trade goes or went; there is no coloured part and no point at an exit.
+function shapeOf(item) {
+  const { raw, coin } = item;
+  const pair = tradesAt(raw, HAND);
   const same = isSame(pair);
   const [close, wide] = same ? [pair[0] ?? pair[1], null] : pair;
-  if (pair.every((one) => one?.state === "NOT_TAKEN")) return [];
-  return [["wide target", taken(wide) && wide.target, "target", true], [same ? "target" : "close target", close?.target, "target"], ["entry", (close ?? wide)?.entry, "entry"], [same ? "stop" : "close stop", close?.stop, "stop"], ["wide stop", taken(wide) && wide.stop, "stop", true]]
-    .filter(([, value]) => isDecimal(value)).map(([name, value, className, dashed]) => ({ name, value: Number(value), text: `${name} ${price(item.coin, value).text}`, title: value, className, dashed: Boolean(dashed) }));
+  const none = noneTaken(item);
+  const level = (name, value, className, dashed = false) => (!none && isDecimal(value) ? { value: Number(value), text: `${name} ${price(coin, value).text}`, title: value, className, dashed } : null);
+  const levels = { entry: level("entry", (close ?? wide)?.entry, "entry"), stop: level(same ? "stop" : "close stop", close?.stop, "stop"), turns: null,
+    more: [level("wide target", taken(wide) && wide.target, "target", true), level(same ? "target" : "close target", close?.target, "target"), level("wide stop", taken(wide) && wide.stop, "stop", true)].filter(Boolean) };
+  const live = pair.filter(taken);
+  const main = live[0];
+  const waits = live.some((one) => one.state === "WAITING");
+  // The end is known when every trade that was made has one; else, once the signal is closed, its time limit is the latest it can be.
+  const ends = live.map((one) => (one.state === "ENDED" ? endOf(one) : NaN));
+  const known = ends.length > 0 && ends.every(Number.isFinite);
+  const to = item.active ? null : known ? Math.max(...ends) : Number.isFinite(main?.limit_at) ? main.limit_at : null;
+  const from = [main?.entered_at, main?.planned_entry_at].find(Number.isFinite) ?? null;
+  const name = `${item.strategy} ${upper(raw)}`;
+  const shape = { levels, averages: [], quiet: !item.active, dashed: false, zone: null, exit: null, noExit: true, from, to, badge: null };
+  if (levels.entry && from !== null) shape.badge = { short: name, words: [name, waits ? "waiting for entry" : item.active ? "entered" : "ended", item.active ? "open ›" : "details ›"], label: `Open paper signal ${name} ${coin} 15m`,
+    tip: [name, levels.entry.text, levels.stop?.text, "paper signal, not an order"].filter(Boolean).join(" · ") };
+  return { shape, waits, endKnown: known, stillOpen: live.some((one) => one.state === "OPEN") };
 }
-const ownCandle = (item) => Math.floor((item.at - 1) / QUARTER) * QUARTER; // the candle in which the pattern was completed
-function planMarks(item) {
-  const close = tradesAt(item.raw, HAND).find(Boolean);
-  return Number.isFinite(close?.entered_at) && isDecimal(close.entry) && taken(close) ? [{ name: "in", at: close.entered_at, value: Number(close.entry) }] : [];
-}
+// The longest name beside the lines, in letters: a phone needs room for it.
+export const flowLetters = (item) => { const { entry, stop, more } = shapeOf(item).shape.levels; return Math.max(0, ...[entry, stop, ...more].filter(Boolean).map((one) => one.text.length)); };
 // A new signal's candle is not closed yet: the closed ones are drawn up to it, and the note says so.
 const notClosed = (item, candles) => candles?.length > 0 && candles.at(-1).at < ownCandle(item);
+const MOST = 90;
 export function flowChart(item, candles, room) {
   const found = candles?.findIndex((one) => one.at === ownCandle(item)) ?? -1;
   if (found < 0 && !notClosed(item, candles)) return null;
   const own = found < 0 ? candles.length : found;
-  const over = tradesAt(item.raw, HAND).filter((one) => one?.state === "ENDED").map(endOf).filter(Number.isFinite);
-  const end = over.length && !item.active ? candles.findIndex((one) => one.at + QUARTER > Math.max(...over)) : -1;
-  const last = end < 0 ? candles.length : Math.min(candles.length, end + 11);
-  const first = Math.max(0, Math.min(last - room, own - 5));
-  return { candles: candles.slice(first, last), own: own - first, hidden: false, lines: planLines(item),
-    marks: planMarks(item).map((mark) => ({ ...mark, at: candles.findIndex((one) => mark.at >= one.at && mark.at < one.at + QUARTER) - first })).filter((mark) => mark.at >= 0 && mark.at < last - first) };
+  const { shape } = shapeOf(item);
+  const opens = candles.map((one) => one.at);
+  const [from, to] = [placeOf(opens, QUARTER, shape.from ?? NaN), placeOf(opens, QUARTER, shape.to ?? NaN)];
+  const last = to === null ? candles.length : Math.min(candles.length, Math.max(own + 1, Math.floor(to + 0.5) + 11));
+  const first = Math.max(0, last - MOST, Math.min(last - room, own - 5));
+  return { candles: candles.slice(first, last), own: own < first ? null : own - first, hidden: false, shape, curves: [], note: null, turn: null, from: from === null ? null : from - first, to: to === null ? null : to - first };
 }
-export const flowChartNote = (item, candles, asOf) => [`15-minute candles. ${notClosed(item, candles) ? "The candle of the signal is not in these data yet." : "Outlined: the candle of the signal."} White line: entry. Dashed lines: the wide stop and its target. Futures data${asOf ? ` as of ${dayClock(Date.parse(asOf))} (Colombo)` : ""} for display only, not evidence.`];
-export function flowPlan(item) {
-  const lines = planLines(item);
-  const value = (className) => lines.filter((one) => one.className === className).at(className === "stop" ? -1 : 0)?.title ?? null;
-  return { key: item.key, coin: item.coin, timeframe: "15m", own: ownCandle(item), candle_close_time: new Date(ownCandle(item) + QUARTER).toISOString(), lines, marks: planMarks(item),
-    plan: { entry: value("entry"), stop: value("stop"), target: value("target") }, title: `Shown from ${item.strategy}: ${upper(item.raw)}, ${dayClock(item.at)}` };
+export const flowChartNote = (item, candles, asOf) => [`15-minute candles. ${notClosed(item, candles) ? "The candle of the signal is not in these data yet." : "Yellow frame: the candle of the signal."}${shapeOf(item).shape.levels.entry ? " White line: entry." : ""}${wideLines(item) ? " Dashed lines: the wide stop and its target." : ""} Futures data${asOf ? ` as of ${dayClock(Date.parse(asOf))} (Colombo)` : ""} for display only, not evidence.`];
+const wideLines = (item) => shapeOf(item).shape.levels.more.some((one) => one.dashed);
+// The words over the Single chart: times only, no result and no last price.
+function barWords(item, { shape, waits, endKnown, stillOpen }, now) {
+  const name = `${item.strategy}: ${upper(item.raw)}`;
+  const since = dayClock(shape.from);
+  const head = waits ? `${name}, waiting for the entry at ${since} (Colombo)`
+    : item.active ? `${name} since ${since} (Colombo), ${stillOpen ? `open for ${spell(shape.from, now)}` : "not known if it is still open"}`
+      : endKnown ? `${name} from ${since} to ${dayClock(shape.to)} (Colombo)` : `${name} since ${since} (Colombo), ended, the time is not known`;
+  return { head, frame: `Yellow frame: the 15-minute candle in which the signal came, ${dayClock(item.at)} (Colombo).`, area: wideLines(item) ? "Dashed lines: the wide stop and its target." : null, first: null, turn: null, averages: null, always: false, elsewhere: null };
+}
+// The same signal on the Single chart. null: no paper trade was made, so there is nothing to draw.
+export function flowPlan(item, now = Date.now()) {
+  const made = shapeOf(item);
+  if (!made.shape.badge) return null;
+  return { ...made.shape, paper: true, key: item.key, coin: item.coin, timeframe: "15m", own: ownCandle(item), candle_close_time: new Date(ownCandle(item) + QUARTER).toISOString(), said: barWords(item, made, now), curves: () => [] };
 }

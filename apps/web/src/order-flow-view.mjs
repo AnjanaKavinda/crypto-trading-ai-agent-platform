@@ -118,7 +118,7 @@ export function flowView({ el, pages }) {
     if (view.marks.length) { const marks = el("span", null, "ps-card-setup"); marks.append(...view.marks.map((text) => pill(text, "warn"))); button.append(marks); }
     button.append(el("span", view.foot, "ps-muted ps-card-line"), el("span", `Other lists: ${view.others}`, `ps-card-group${view.others === "—" ? " ps-muted" : ""}`, { "data-control": "other-lists" }));
     button.addEventListener("click", actions.open);
-    wrap.append(button, actions.chart);
+    wrap.append(button, ...(actions.chart ? [actions.chart] : []));
     if (view.seen) {
       const row = el("div", null, "ps-flow-seen");
       row.append(...seen(view.seen, actions.seen, item.key), ...(view.seen.ask ? [el("span", "Saves your time. It changes nothing in the record.", "ps-muted")] : []));
@@ -167,7 +167,7 @@ export function flowView({ el, pages }) {
   function middle({ page, live, chart, retry, showButton, faster }) {
     const first = page();
     const head = el("div", null, "ps-head");
-    head.append(tag(first), el("h3", first.heading, "ps-title"), showButton);
+    head.append(tag(first), el("h3", first.heading, "ps-title"), ...(showButton ? [showButton] : []));
     const holder = el("div", null, "ps-minichart-holder", { "data-part": "chart" });
     holder.draw = () => draw(holder, chart, retry);
     return [...(first.amber ? [el("p", first.amber, "ps-page-amber", { "data-control": "page-amber" })] : []), head, el("p", first.label, "ps-muted ps-paper-label", { "data-control": "flow-page-label" }),

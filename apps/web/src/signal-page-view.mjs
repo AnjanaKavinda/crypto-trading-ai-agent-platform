@@ -146,12 +146,12 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       box({ title: "The same coin in other lists" }, "others", ...others.said.map((one) => el("p", one)), el("p", others.note, "ps-muted"))];
   }
 
-  // chart: { state: "loading" | "ready" | "off", label, view(room) -> chartView, notes }.
+  // chart: { state: "loading" | "ready" | "off", label, view(room) -> chartView, notes, letters: of its longest name, when longer than usual }.
   function draw(holder, chart, retry) {
     const W = Math.max(240, Math.round(holder.clientWidth || 600));
     const narrow = isNarrow();
     const H = narrow ? 230 : 300;
-    const gutter = narrow ? 112 : 140;
+    const gutter = Math.max(narrow ? 112 : 140, Math.ceil((chart.letters ?? 0) * 6.4) + 12);
     const right = W - gutter;
     const { state } = chart;
     const view = state === "ready" ? chart.view(Math.max(12, Math.floor((right - 10) / (narrow ? 8 : 9)) - (narrow ? 6 : 3))) : null;

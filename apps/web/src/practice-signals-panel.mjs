@@ -12,8 +12,8 @@ import {
   paperCard, paperNotices, practiceEnd, practiceItem, shownItems, vtCard, vtNotices, withNotes,
 } from "./signal-lists.mjs";
 import {
-  FLOW_EVERY_MS, FLOW_LINE, FLOW_RULE, GROUPS, apartText, flowBox, flowCard, flowChart, flowChartNote, flowEmpty, flowItems, flowMarks, flowMissing, flowPage, flowPlan, flowShape, feedView,
-  readFlow, saveSeen, whyNotQuiet,
+  FLOW_EVERY_MS, FLOW_LINE, FLOW_RULE, GROUPS, apartText, flowBox, flowCard, flowChart, flowChartNote, flowEmpty, flowItems, flowLetters, flowMarks, flowMissing, flowPage, flowPlan, flowShape, feedView,
+  onChartAllowed, readFlow, saveSeen, whyNotQuiet,
 } from "./order-flow-paper.mjs";
 import { flowView } from "./order-flow-view.mjs";
 import { monthlyTable, rehearsalTables } from "./order-flow-words.mjs";
@@ -298,7 +298,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // A paper signal on the Single chart; while its trade waits for the note there is nothing to press.
   function planOf(key) {
     const item = key ? itemOf(key) : null;
-    return !item ? null : item.list === "flow" ? flowPlan(item) : chartPlan(item, everything(), now());
+    return !item ? null : item.list === "flow" ? flowPlan(item, now()) : chartPlan(item, everything(), now());
   }
   function showPaper(key) {
     const plan = showOnChart ? planOf(key) : null;
@@ -685,7 +685,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function flowCardNode(item) {
     return live(`card|${item.key}`, () => {
       const at = itemOf(item.key) ?? item;
-      return flows.card(at, flowCard(at, { ...flowContext(), seen: flow.seen.get(at.raw.id) }), { chosen: pick === at.key, open: () => (pick === at.key ? deselect() : openPaper(at.key)), chart: paperButton(at, [], "ps-show-chart"), seen: () => { void pressSeen(at.raw.id); } });
+      return flows.card(at, flowCard(at, { ...flowContext(), seen: flow.seen.get(at.raw.id) }), { chosen: pick === at.key, open: () => (pick === at.key ? deselect() : openPaper(at.key)), chart: onChartAllowed(at) ? paperButton(at, [], "ps-show-chart") : null, seen: () => { void pressSeen(at.raw.id); } });
     });
   }
   const flowBoxNode = (own = false) => live("box", () => flows.box(flowBox(flow.body, { now: now(), error: flow.error, items: flowAll(), hours: flow.hours, own, allRepairs: flow.allRepairs }), flow.body ? flowMarks(everything()) : [], { hours: flow.hours, change: (hours) => { flow.hours = hours; render(); }, showRepairs: () => { flow.allRepairs = true; render(); } }));
@@ -907,8 +907,8 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const page = () => { const item = itemOf(key); const { candles: rows } = pageContext([]); return flowPage(item, { ...flowContext(), body: flow.body, settings, candles: rows, seen: flow.seen.get(item.raw.id) }); };
     const item = itemOf(key);
     const { candles: rows } = pageContext([]);
-    const chart = { get state() { return chartState(rows, `${item.coin}|${item.timeframe}`); }, label: `${item.coin} 15m`, view: (room) => flowChart(itemOf(key) ?? item, rows, room), notes: flowChartNote(item, rows, candles.asOf) };
-    const actions = { page, live: (name, make) => live(`page|${name}`, make), chart, retry: () => { void loadCandles(); }, showButton: paperButton(item, [], "ps-show-chart ps-show-chart-detail"), settings: () => settings, change: changeSizing,
+    const chart = { get state() { return chartState(rows, `${item.coin}|${item.timeframe}`); }, label: `${item.coin} 15m`, view: (room) => flowChart(itemOf(key) ?? item, rows, room), notes: flowChartNote(item, rows, candles.asOf), letters: flowLetters(item) };
+    const actions = { page, live: (name, make) => live(`page|${name}`, make), chart, retry: () => { void loadCandles(); }, showButton: onChartAllowed(item) ? paperButton(item, [], "ps-show-chart ps-show-chart-detail") : null, settings: () => settings, change: changeSizing,
       seen: () => { void pressSeen(item.raw.id); }, faster: { open: () => flow.faster, set: (on) => { flow.faster = on; } } };
     middle.append(backButton(), ...flows.middle(actions));
     side.setAttribute("aria-label", "Your answer, checks and size");
@@ -1405,13 +1405,28 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     removeFromChart: () => { onChart = null; onChange(); },
     // The badge of a paper signal on the Single chart opens its page; gold's page is that of its signal.
     openPaper(key) {
-      const item = everything().find((one) => one.key === key);
+      const item = itemOf(key);
       if (!item) return;
+      if (item.list === "flow") { this.openFlow(item); return; }
       if (item.list === "practice") { this.open(key); return; }
       document.getElementById("of-tab-practice")?.click();
       const { filter } = settings;
       if (!fits(item, filter)) save({ ...settings, filter: { ...filter, show: "ALL", list: chosenLists(filter.list).includes(item.list) && [item.strategy, item.list, ""].includes(filter.list) ? filter.list : "" } });
       openPaper(key);
+      document.getElementById("of-research")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    },
+    // An order-flow signal, under a filter, hours and group in which its card is listed.
+    openFlow(item) {
+      document.getElementById("of-tab-practice")?.click();
+      const { filter } = settings;
+      const listed = filter.list ? isFlowChoice(filter.list) : item.group === "WITH_ORDER_FLOW";
+      if (!listed || !fits(item, filter)) {
+        const other = (name) => (filter[name] && filter[name] !== item[name] ? "" : filter[name]);
+        save({ ...settings, filter: { ...filter, show: "ALL", list: listed && ["", "flow", item.strategy].includes(filter.list) ? filter.list : "flow", coin: other("coin"), timeframe: other("timeframe") } });
+      }
+      if (!item.inHours) flow.hours = "all";
+      if (item.group === "PRICE_PATTERN_ONLY") flow.priceOnly = true;
+      openPaper(item.key);
       document.getElementById("of-research")?.scrollIntoView({ block: "start", behavior: "smooth" });
     },
     open: (id) => {

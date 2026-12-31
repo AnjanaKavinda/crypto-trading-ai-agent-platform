@@ -655,7 +655,7 @@ function averageWords(item) {
   const said = { "t1-4h": both, "r2-1h": isDecimal(values.day_average) ? `day average ${price(item.coin, values.day_average).text}` : null }[item.raw.member_key];
   return said ? `At the signal: ${said}.` : null;
 }
-const spell = (from, to) => { const [count, name] = to - from >= DAY ? [Math.floor((to - from) / DAY), "day"] : [Math.max(0, Math.floor((to - from) / HOUR)), "hour"]; return count ? `${count} ${name}${count === 1 ? "" : "s"}` : "less than an hour"; };
+export const spell = (from, to) => { const [count, name] = to - from >= DAY ? [Math.floor((to - from) / DAY), "day"] : [Math.max(0, Math.floor((to - from) / HOUR)), "hour"]; return count ? `${count} ${name}${count === 1 ? "" : "s"}` : "less than an hour"; };
 const utcDay = (at) => day(at - 5.5 * HOUR); // the day a candle has on the chart's own axis
 function barWords(item, shape, now) {
   const { raw, kind } = item;

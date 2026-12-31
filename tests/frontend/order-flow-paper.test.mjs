@@ -135,13 +135,39 @@ test("about and final are never mixed, and nothing says “in time”", () => {
   assert.match(page("late").line, /published later/);
 });
 
-test("the chart: the signal's own candle, wide lines dashed; a refused stop is not drawn", () => {
-  const plan = flowPlan(item("open"));
-  assert.deepEqual(plan.lines.map((one) => [one.name, one.dashed]), [["wide target", true], ["close target", false], ["entry", false], ["close stop", false], ["wide stop", true]]);
+const drawnLines = ({ levels }) => [levels.entry, levels.stop, ...levels.more].filter(Boolean).map((one) => `${one.text}${one.dashed ? ", dashed" : ""}`);
+test("the chart: five lines, or three; the badge says entered or ended; the page and the big chart have the same lines (SYNTHETIC)", () => {
+  const plan = flowPlan(item("open"), NOW);
+  assert.deepEqual(drawnLines(plan), ["entry 45,600.0", "close stop 45,235.2", "wide target 47,059.2, dashed", "close target 46,329.6", "wide stop 44,870.4, dashed"]);
   assert.ok(plan.own <= item("open").at && item("open").at - plan.own <= 900_000);
-  assert.deepEqual(flowPlan(item("wide-refused")).lines.map((one) => one.name), ["close target", "entry", "close stop"]);
-  const drawn = flowChart(item("open"), candles, 60);
-  assert.deepEqual([drawn.candles[drawn.own].at, drawn.marks.length], [plan.own, 1]);
+  assert.equal(plan.from, item("open").at + 120_000);
+  assert.deepEqual(drawnLines(flowPlan(item("wide-refused"), NOW)).map((one) => one.replace(/ [\d,.]+$/, "")), ["entry", "close stop", "close target"]);
+  assert.deepEqual(drawnLines(flowPlan(item("same"), NOW)), ["entry 2,300.00", "stop 2,260.90", "target 2,378.20"]);
+  assert.equal(flowPlan(item("not-taken"), NOW), null);
+  const badge = (name) => flowPlan(item(name), NOW).badge.words.join(" · ");
+  assert.deepEqual(["open", "one-ended", "waiting", "same", "ended-about", "not-confirmed", "result-unknown", "back", "late", "price-only"].map(badge), ["OF1 LONG · entered · open ›", "OF2 SHORT · entered · open ›", "OF1 SHORT · waiting for entry · open ›", "OF2 LONG · entered · open ›",
+    "OF1 LONG · ended · details ›", "OF1 LONG · ended · details ›", "OF3 LONG · ended · details ›", "OF1 LONG · entered · open ›", "OF1 LONG · entered · open ›", "OF2 LONG · entered · open ›"]);
+  for (const one of items) {
+    const [big, page] = [flowPlan(one, NOW), flowChart(one, readCandles(futuresBody(one.coin, "15m", { count: 1000 })), 60)];
+    assert.deepEqual([big?.zone ?? null, big?.exit ?? null, page.curves, page.shape.averages], [null, null, [], []]);
+    assert.ok(page.candles.length <= 90);
+    if (big) assert.deepEqual(drawnLines(page.shape), drawnLines(big), one.key); else assert.deepEqual([drawnLines(page.shape), page.shape.badge], [[], null]);
+    if (page.candles[page.own]) assert.equal(page.candles[page.own].at, Math.floor((one.at - 1) / 900_000) * 900_000);
+    assert.doesNotMatch(JSON.stringify([{ ...big, key: "" }, page.shape]), /result|\d USDT|profit|■|□/i, one.key);
+  }
+});
+
+test("the words over the chart: since, from and to, not known; without wide lines no dashed sentence (SYNTHETIC)", () => {
+  const said = (name) => flowPlan(item(name), NOW).said;
+  assert.equal(said("one-ended").head, "OF2: SHORT since 12 Jan, 08:39 (Colombo), open for 4 hours");
+  assert.equal(said("ended-about").head, "OF1: LONG from 12 Jan, 07:39 to 12 Jan, 12:57 (Colombo)");
+  assert.equal(said("back").head, "OF1: LONG since 12 Jan, 09:37 (Colombo), not known if it is still open");
+  assert.match(said("result-unknown").head, /^OF3: LONG since .+ \(Colombo\), ended, the time is not known$/);
+  assert.equal(said("waiting").head, "OF1: SHORT, waiting for the entry at 12 Jan, 13:38 (Colombo)");
+  assert.equal(said("open").frame, "Yellow frame: the 15-minute candle in which the signal came, 12 Jan, 09:36 (Colombo).");
+  assert.deepEqual(["open", "same", "wide-refused"].map((name) => said(name).area), ["Dashed lines: the wide stop and its target.", null, null]);
+  // The result decides no word, no time and no line.
+  assert.deepEqual(JSON.stringify(flowPlan(item("open", flowItems(priceMoved(body, "-9.99", 0.01))), NOW)), JSON.stringify(flowPlan(item("open"), NOW)));
 });
 
 test("a price alone changes no shape and no amber line", () => {

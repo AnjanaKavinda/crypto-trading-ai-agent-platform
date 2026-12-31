@@ -116,7 +116,7 @@ import { chartSignals, practiceApi, PracticeError } from "./practice-signals.mjs
 import { PRICE_DECIMALS, placeOf } from "./signal-pages.mjs";
 import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLabelsClearOfBox, keyLevelsView, loadKeyLevels, placeCloseLabels, presetText, saveKeyLevels } from "./key-levels.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
-import { drawPaperSignal, picture } from "./paper-signal-chart.mjs";
+import { drawPaperSignal, labelLetters, picture } from "./paper-signal-chart.mjs";
 import { drawPracticeBoxes, underLayer } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
 import { labelScale, loadDisplay, saveDisplay } from "./chart-view-settings.mjs";
@@ -1738,7 +1738,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // On a phone the axis tags give up their names (the legend has them), so that the candles keep room.
   const paperNarrow = Boolean(paperPlan) && (host.stage.clientWidth || target.clientWidth || 0) - 70 < 420;
   const paperGap = !paperNarrow && (overlayModels.some((model) => model.axisTitle) || priceLines.length || wholeProfile) ? Math.max(VP_TAG_GAP, ...overlayModels.map((model) => (model.axisTitle ? model.axisTitle.length * 7 + 16 : 0))) : 8;
-  const paperLabels = paperPlan ? Math.max(...[...Object.values(paperPlan.levels).filter(Boolean), ...paperCurves.flatMap(({ className }) => paperPlan.averages.filter((one) => one.className === className))].map(({ text }) => (text.length + 2) * 6.4), 0) : 0;
+  const paperLetters = paperPlan ? labelLetters([...Object.values(paperPlan.levels).flat().filter(Boolean), ...paperCurves.flatMap(({ className }) => paperPlan.averages.filter((one) => one.className === className))].map(({ text }) => text), paperPlan.levels, paperNarrow) : 0;
+  const paperLabels = paperLetters ? (paperLetters + 2) * 6.4 : 0;
   // The candles in view, and how high the signal makes their picture.
   const paperPicture = (range) => {
     const [from, to] = [Math.max(0, Math.floor(range.from)), Math.max(0, Math.ceil(range.to)) + 1];
