@@ -1778,6 +1778,33 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 .paper-badge-line.is-closed { stroke: #475569; }
 .paper-plan-label { font: 10.5px "JetBrains Mono", ui-monospace, monospace; paint-order: stroke; stroke: #070b12; stroke-width: 3px; stroke-linejoin: round; }
 .paper-plan-own { fill: none; stroke: #facc15; stroke-width: 1; }
+/* #516 the clearer drawing (board PaperSignalsClear): larger names, a box with colours, quiet key levels beside it. The page of a trade that waits for its note has none of it. */
+.paper-clear .paper-plan-label { font-size: 12.5px; font-weight: 700; }
+.paper-clear.is-large .paper-plan-label { font-size: 14.5px; }
+.paper-clear.is-phone .paper-plan-label { font-size: 11px; }
+.paper-clear .practice-badge-text { font-size: 13px; }
+.paper-clear.is-large .practice-badge-text { font-size: 15px; }
+.paper-clear.is-phone .practice-badge-text { font-size: 11.5px; }
+.paper-clear .paper-badge-line, .paper-clear .paper-plan-own { stroke-width: 1.5; }
+.paper-clear .ps-mc-curve { stroke-width: 2.6; }
+.paper-curve-edge { fill: none; stroke: #0b0f14; stroke-width: 5; }
+.paper-lead { stroke-width: 1; stroke-dasharray: 2 4; opacity: .8; }
+.paper-clear .ps-mc-fast-label { fill: #60a5fa; }
+.paper-clear .ps-mc-slow { stroke: #f0abfc; } .paper-clear .ps-mc-slow-label { fill: #f0abfc; }
+.paper-clear .ps-mc-day { stroke: #7dd3fc; } .paper-clear .ps-mc-day-label { fill: #7dd3fc; }
+.paper-box.is-clear line { stroke-width: 2; }
+.paper-box.is-clear .is-dotted { stroke-width: 1; stroke-dasharray: 3 4; }
+.paper-box .paper-limit { stroke: #94a3b8; stroke-dasharray: 4 4; }
+.paper-box.is-clear .paper-limit { stroke-width: 1; }
+.paper-risk { fill: #ef4444; fill-opacity: .2; } .is-plan .paper-risk { fill-opacity: .09; }
+.paper-gain { fill: #22c55e; fill-opacity: .13; } .is-plan .paper-gain { fill-opacity: .07; }
+.paper-free-stop { stop-color: #93a9c9; stop-opacity: .22; } .is-plan .paper-free-stop { stop-opacity: .12; } .paper-free-stop.is-gone { stop-opacity: 0; }
+.paper-risk.is-over, .paper-gain.is-over { opacity: .4; }
+.paper-ends { font: 10.5px "JetBrains Mono", ui-monospace, monospace; fill: #94a3b8; paint-order: stroke; stroke: #070b12; stroke-width: 3px; stroke-linejoin: round; }
+.chart-container .hint-line.is-quiet { stroke-opacity: .45; }
+.chart-container .hint-label.is-quiet { font-size: 11px; opacity: .75; }
+#chart-container[data-label-size="large"] .hint-label.is-quiet { font-size: 12px; opacity: .75; }
+.chart-container .hint-label.is-quiet.is-phone, #chart-container[data-label-size="large"] .hint-label.is-quiet.is-phone { font-size: 10px; }
 /* Part 4 (small width): the two number fields and long figures stay inside their box. */
 .ps-sizing-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .ps-sizing-form input { width: 100%; min-width: 0; box-sizing: border-box; }

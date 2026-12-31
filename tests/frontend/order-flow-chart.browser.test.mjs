@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import test from "node:test";
 import { K, NOW } from "./signal-lists-fixture.mjs";
 import { walkBody, walkWorld } from "./signal-pages-fixture.mjs";
-import { ended, flowBody, flowSignal, keyOf, notTaken, open as stillOpen, refused } from "./order-flow-fixture.mjs";
+import { ended, flowBody, flowSignal, keyOf, notTaken, open as stillOpen, refused, waiting } from "./order-flow-fixture.mjs";
 import { openPanel, start, stop } from "./signal-pages-browser.mjs";
 
 const SHOTS = process.env.ORDER_FLOW_SHOTS; // a folder: pictures are written there
@@ -68,9 +68,9 @@ const drawn = (page, big) => page.evaluate((single) => {
     : all(over, ".ps-mc-up, .ps-mc-down").map((one) => { const r = one.getBBox(); return { x: r.x - 3, y: r.y, w: 6, h: r.height }; });
   const badge = over.querySelector(".paper-badge");
   return { width: origin.width, pane, candles, badge: box(badge?.querySelector("rect")), text: badge?.querySelector("text").textContent ?? null, quiet: badge?.classList.contains("is-closed") ?? null, said: badge ? [badge.getAttribute("aria-label"), badge.dataset.tip ?? ""].join(" | ") : "",
-    frame: box(over.querySelector(".paper-plan-own")), entry: box(over.querySelector(".paper-entry")), exits: all(over, ".paper-exit").length, areas: all(under, ".practice-box-stop-zone, .practice-box-target-zone, .paper-box-time-zone").length, curves: all(over, ".ps-mc-curve").length,
+    frame: box(over.querySelector(".paper-plan-own")), entry: box(over.querySelector(".paper-entry")), exits: all(over, ".paper-exit").length, areas: all(under, ".paper-box rect").map((node) => ({ name: node.getAttribute("class"), alpha: Number(getComputedStyle(node).fillOpacity) * Number(getComputedStyle(node).opacity), ...box(node) })), other: all(under, ".practice-box-stop-zone, .practice-box-target-zone, .paper-box-time-zone, .paper-free").length, faded: Boolean(under.querySelector(".paper-box.is-closed")), limit: Number(under.querySelector(".paper-limit")?.getAttribute("x1") ?? NaN), curves: all(over, ".ps-mc-curve").length,
     strip: single ? Number(c.querySelector(".volume-profile-overlay")?.dataset.stripLeft ?? NaN) : NaN,
-    lines: all(under, ".paper-box line").map((one) => ({ name: one.getAttribute("class"), x1: Number(one.getAttribute("x1")), x2: Number(one.getAttribute("x2")), y: Number(one.getAttribute("y1")) })),
+    lines: all(under, ".paper-box line:not(.paper-limit)").map((one) => ({ name: one.getAttribute("class"), x1: Number(one.getAttribute("x1")), x2: Number(one.getAttribute("x2")), y: Number(one.getAttribute("y1")) })),
     labels: all(over, ".paper-plan-label").map((one) => ({ text: [...one.childNodes].filter((n) => n.nodeName !== "title").map((n) => n.textContent).join(""), ...box(one) })) };
 }, big);
 const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -84,7 +84,7 @@ function clean(one, said, edge = one.width) {
   for (const label of one.labels) assert.equal(hit(badge, label), false, `${said}: the badge on ${label.text}`);
   one.labels.forEach((a, index) => { assert.ok(a.x >= 0 && a.x + a.w <= edge && a.y >= 0 && a.y + a.h <= one.pane + 1, `${said}: ${a.text} is cut off ${JSON.stringify([a, edge])}`);
     one.labels.slice(index + 1).forEach((b) => assert.equal(hit({ ...a, h: a.h - 3 }, { ...b, h: b.h - 3 }), false, `${said}: ${a.text} on ${b.text}`)); });
-  assert.deepEqual([one.areas, one.curves, one.exits], [0, 0, 0], `${said}: no coloured part, no curve, no point at an exit`);
+  assert.deepEqual([one.areas.map((area) => area.name.split(" ")[0]).sort(), one.other, one.curves, one.exits], [["paper-gain", "paper-risk"], 0, 0, 0], `${said}: one red and one green part, no other, no curve, no point at an exit`);
   assert.match(one.said, /paper signal, not an order/);
   assert.doesNotMatch(`${one.text} ${one.said}`, /[■□?]|result|\d USDT/);
 }
@@ -101,7 +101,7 @@ for (const width of [1440, 390]) {
         const big = await drawn(page, true);
         clean(big, `${name} big`, big.width - 50);
         assert.equal(big.lines.length, count, name);
-        assert.equal(big.lines.filter((line) => line.name.endsWith("is-dashed")).length, count === 5 ? 2 : 0, name);
+        assert.equal(big.lines.filter((line) => line.name.endsWith("is-dotted")).length, count === 5 ? 2 : 0, name);
         const over = ["ended", "not-confirmed"].includes(name);
         assert.equal(big.quiet, over, name);
         assert.match(big.text, over ? /^OF\d (LONG|SHORT) · ended/ : /^OF\d (LONG|SHORT) · entered/);
@@ -111,7 +111,7 @@ for (const width of [1440, 390]) {
         assert.ok(big.frame.x < middle(big.entry), "the frame is on the signal's own candle");
         assert.ok(await noSideways(page), name);
         const shown = await bar(page).textContent();
-        assert.equal(/Dashed lines: the wide stop and its target\./.test(shown), count === 5, name);
+        assert.equal(/Dotted lines: the wide stop and its target\./.test(shown), count === 5, name);
         assert.doesNotMatch(shown, /result|USDT|last price/i);
         await open(page, name);
         const own = await drawn(page, false);
@@ -140,7 +140,7 @@ for (const width of [1440, 390]) {
   });
 }
 
-test("the lines end at now, or at the exit of the trade that ended last", async () => {
+test("the lines end at the 12 hours or at the names, or at the exit of the trade that ended last", async () => {
   const { page } = await panel({ chartShow: "100" });
   try {
     const x = (time) => page.evaluate((moment) => { const c = document.querySelector("#chart-container"); const opens = c.chartModel.bars.map((one) => one.time * 1000); const i = opens.findLastIndex((one) => one <= moment); return c.indexToX(i) + ((moment - opens[i]) / 900_000 - 0.5) * (c.indexToX(1) - c.indexToX(0)); }, time);
@@ -149,8 +149,34 @@ test("the lines end at now, or at the exit of the trade that ended last", async 
     for (const line of one.lines) { assert.ok(Math.abs(line.x1 - await x(at(498))) < 1, "the entry: 120 seconds after the signal"); assert.ok(Math.abs(line.x2 - await x(at(240))) < 1, "the wide stop ended last"); }
     await show(page, "one-ended");
     one = await drawn(page, true);
-    const last = one.candles.at(-1);
-    for (const line of one.lines) assert.ok(Math.abs(line.x2 - (last.x + last.w)) < 1, "one is open: to now");
+    const names = Math.max(...one.labels.map((label) => label.x + label.w));
+    for (const line of one.lines) assert.ok(Number.isFinite(one.limit) ? Math.abs(line.x2 - one.limit) < 1 && Math.abs(line.x2 - await x(at(298) + 12 * 60 * MINUTE)) < 1 : line.x2 > names, "one is open: to its 12 hours, or as far as the names");
+  } finally { await page.close(); }
+});
+
+test("red to the close stop and green to the close target: waiting, both open, the close trade ended, both ended, one trade, the wide stop refused, no trade (SYNTHETIC)", async () => {
+  const later = (one) => ({ ...one, trades: one.trades.map((trade) => ({ ...trade, planned_entry_at: NOW + MINUTE, limit_at: NOW + 721 * MINUTE })) });
+  const { page, errors } = await panel({ ...world([...SIGNALS, later(flowSignal("waits", { minutes: 1, close: waiting, wide: waiting }))]), chartShow: "100" });
+  const x = (time) => page.evaluate((moment) => { const c = document.querySelector("#chart-container"); const opens = c.chartModel.bars.map((one) => one.time * 1000); const i = opens.findLastIndex((one) => one <= moment); return c.indexToX(i) + ((moment - opens[i]) / 900_000 - 0.5) * (c.indexToX(1) - c.indexToX(0)); }, time);
+  try {
+    for (const [name, alpha, lines] of [["waits", [0.09, 0.07], 5], ["both-open", [0.2, 0.13], 5], ["one-ended", [0.08, 0.052], 5], ["ended", [0.2, 0.13], 5], ["same", [0.2, 0.13], 3], ["wide-refused", [0.2, 0.13], 3]]) {
+      await show(page, name);
+      const one = await drawn(page, true);
+      const area = (what) => one.areas.find((part) => part.name.startsWith(what));
+      const [red, green] = [area("paper-risk"), area("paper-gain")];
+      assert.deepEqual([red.alpha, green.alpha].map((value) => Math.round(value * 1000) / 1000), alpha, name);
+      assert.equal(one.faded, name === "ended", name);
+      const y = (line) => one.lines.find((item) => item.name === line)?.y;
+      const [entry, stop, target] = ["entry", "stop", "target"].map((line) => y("practice-box-" + line + (name === "waits" ? " is-dashed" : "")));
+      for (const [part, line] of [[red, stop], [green, target]]) { assert.ok(Math.abs(part.y - Math.min(entry, line)) < 0.7 && Math.abs(part.h - Math.abs(entry - line)) < 0.7, name + ": from the entry to its line"); assert.ok(Math.abs(part.x - one.lines[0].x1) < 0.7); }
+      assert.equal(red.w, green.w, name);
+      if (["one-ended", "ended"].includes(name)) assert.ok(Math.abs(red.x + red.w - await x(at(name === "ended" ? 380 : 200))) < 1, name + ": the colours end with the close trade");
+      if (name === "one-ended") assert.ok(one.lines.every((line) => line.x2 > red.x + red.w + 5), "the lines run on");
+      if (name === "waits") { assert.ok(one.labels.every((label) => / ≈ /.test(label.text)), names(one).join()); assert.match(one.text, /waiting for entry/); assert.ok(Math.abs(red.x - await x(NOW + MINUTE)) < 1, "from the planned entry time"); }
+      assert.deepEqual([one.lines.length, one.lines.filter((line) => line.name.endsWith("is-dotted")).length], [lines, lines === 5 ? 2 : 0], name);
+    }
+    assert.equal(await page.locator('[data-show-chart="' + keyOf("none") + '"]').count(), 0, "no trade: nothing to draw");
+    assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
 
@@ -202,14 +228,14 @@ test("on another timeframe the badge and the lines stay; the frame and its sente
   try {
     await show(page, "one-ended");
     assert.equal(await purple(), 0);
-    assert.equal(await bar(page).textContent(), "OF2: SHORT since 12 Jan, 08:39 (Colombo), open for 4 hoursYellow frame: the 15-minute candle in which the signal came, 12 Jan, 08:37 (Colombo). Dashed lines: the wide stop and its target.Remove from chart ×");
+    assert.equal(await bar(page).textContent(), "OF2: SHORT since 12 Jan, 08:39 (Colombo), open for 4 hoursYellow frame: the 15-minute candle in which the signal came, 12 Jan, 08:37 (Colombo). Dotted lines: the wide stop and its target.Remove from chart ×");
     await page.locator('#timeframe-pills [data-timeframe="1h"]').click();
     await page.waitForFunction(() => !/Yellow frame/.test(document.querySelector("#paper-chart-bar")?.textContent ?? "Yellow frame"));
     await page.waitForTimeout(350);
     const one = await drawn(page, true);
     clean(one, "1h");
     assert.deepEqual([one.lines.length, one.frame, await purple()], [5, null, 0]);
-    assert.equal(await page.locator(".paper-chart-words").textContent(), "Dashed lines: the wide stop and its target.");
+    assert.equal(await page.locator(".paper-chart-words").textContent(), "Dotted lines: the wide stop and its target.");
   } finally { await page.close(); }
 });
 

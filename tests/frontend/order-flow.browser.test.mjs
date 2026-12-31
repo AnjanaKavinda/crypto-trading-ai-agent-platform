@@ -263,9 +263,9 @@ test("Show on chart: both stops and targets with a bar that names the signal", a
   try {
     await page.locator(`.ps-cards .ps-show-chart[data-show-chart="${keyOf("open")}"]`).click();
     await page.locator("#paper-chart-bar").waitFor();
-    assert.equal(await page.locator("#paper-chart-bar").textContent(), "OF1: LONG since 12 Jan, 09:38 (Colombo), open for 3 hoursYellow frame: the 15-minute candle in which the signal came, 12 Jan, 09:36 (Colombo). Dashed lines: the wide stop and its target.Remove from chart ×");
+    assert.equal(await page.locator("#paper-chart-bar").textContent(), "OF1: LONG since 12 Jan, 09:38 (Colombo), open for 3 hoursYellow frame: the 15-minute candle in which the signal came, 12 Jan, 09:36 (Colombo). Dotted lines: the wide stop and its target.Remove from chart ×");
     assert.deepEqual(await page.$$eval(".paper-plan-label", (nodes) => nodes.map((node) => node.firstChild.data.split(" ").slice(0, -1).join(" ")).sort()), ["close stop", "close target", "entry", "wide stop", "wide target"]);
-    assert.equal(await page.locator(".paper-box line.is-dashed").count(), 2);
+    assert.equal(await page.locator(".paper-box line.is-dotted").count(), 2);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

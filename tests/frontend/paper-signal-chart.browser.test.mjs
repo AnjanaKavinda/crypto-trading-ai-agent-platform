@@ -37,11 +37,11 @@ const drawn = (page, big) => page.evaluate((single) => {
     const step = c.indexToX(1) - c.indexToX(0);
     candles = c.chartModel.bars.map((one, at) => ({ x: c.indexToX(at) - step / 2, y: c.priceToY(one.high), w: step, h: c.priceToY(one.low) - c.priceToY(one.high) })).filter((one) => one.x + one.w > 0 && one.x < origin.width);
   } else candles = all(over, ".ps-mc-up, .ps-mc-down").map((one) => { const r = one.getBBox(); return { x: r.x - 3, y: r.y, w: 6, h: r.height }; });
-  const [badge, zone, frame] = [over.querySelector(".paper-badge"), under.querySelector(".paper-box .practice-box-stop-zone, .paper-box-time-zone"), over.querySelector(".paper-plan-own")];
+  const [badge, zone, frame] = [over.querySelector(".paper-badge"), under.querySelector(".paper-box .paper-risk, .paper-box-time-zone"), over.querySelector(".paper-plan-own")];
   const clip = box(over.querySelector('clipPath[id^="paper-curves"] rect'));
   return { width: origin.width, pane, clip, badge: box(badge?.querySelector("rect")), text: badge?.querySelector("text").textContent ?? null, quiet: badge?.classList.contains("is-closed") ?? null,
-    zone: box(zone), zoneClass: zone?.getAttribute("class") ?? null, faded: Boolean(under.querySelector(".paper-box.is-closed")), frame: box(frame),
-    lines: all(under, ".paper-box line").map((one) => ({ name: one.getAttribute("class"), x1: Number(one.getAttribute("x1")), x2: Number(one.getAttribute("x2")), y: Number(one.getAttribute("y1")) })),
+    zone: box(zone), zoneClass: zone?.getAttribute("class") ?? null, free: under.querySelectorAll(".paper-free").length, limit: Number(under.querySelector(".paper-limit")?.getAttribute("x1") ?? NaN), faded: Boolean(under.querySelector(".paper-box.is-closed")), frame: box(frame),
+    lines: all(under, ".paper-box line:not(.paper-limit)").map((one) => ({ name: one.getAttribute("class"), x1: Number(one.getAttribute("x1")), x2: Number(one.getAttribute("x2")), y: Number(one.getAttribute("y1")) })),
     curves: all(over, ".ps-mc-curve").map((one) => one.getAttribute("points").split(" ").map((point) => point.split(",").map(Number))), candles,
     entry: box(over.querySelector(".paper-entry")), exit: box(over.querySelector(".paper-exit")), turns: over.querySelectorAll("line.ps-mc-turns").length,
     labels: all(over, ".paper-plan-label").map((one) => ({ text: [...one.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join(""), ...box(one) })) };
@@ -111,7 +111,7 @@ test("the turning price far away or 0.6 of the range away: the picture is as hig
   }
 });
 
-test("the red part reaches from entry to stop and from the entry's time to now or to the exit; VT-EMA grey; not taken and waiting neither", async () => {
+test("the red part reaches from entry to stop and from the entry's time to the names or to the exit; VT-EMA grey; waiting red too, not taken not", async () => {
   const { page, errors } = await openPanel({ ...walkWorld(), chartShow: "100" });
   try {
     const x = (place) => page.evaluate((at) => { const c = document.querySelector("#chart-container"); const whole = Math.floor(at); return c.indexToX(whole) + (at - whole) * (c.indexToX(1) - c.indexToX(0)); }, place);
@@ -121,10 +121,10 @@ test("the red part reaches from entry to stop and from the entry's time to now o
     let one = await drawn(page, true);
     // Its entry is 15 minutes into the candle that opened at 16:00 on 9 Jan: 16 candles of 4 hours before the last one.
     near(one.zone.x, await x(499 - 16 - 0.5 + 1 / 16), "the entry's own time");
-    near(one.zone.x + one.zone.w, await x(499.5), "now, the running candle included");
+    assert.ok(one.zone.x + one.zone.w > Math.max(...one.labels.map((label) => label.x + label.w)) && Number.isNaN(one.limit), "as far as the names: its ten days are not in the picture");
     near(one.zone.y, line(one, "stop").y, "the stop of a SHORT is above");
     near(one.zone.y + one.zone.h, line(one, "entry").y, "the entry");
-    assert.deepEqual([one.zoneClass, one.faded, one.exit], ["practice-box-stop-zone", false, null]);
+    assert.deepEqual([one.zoneClass, one.faded, one.exit], ["paper-risk", false, null]);
     near(middle(one.entry), one.zone.x, "the light point");
     await show(page, K.eth);
     one = await drawn(page, true);
@@ -141,7 +141,7 @@ test("the red part reaches from entry to stop and from the entry's time to now o
     for (const key of [K.busy, K.xrp]) {
       await show(page, key);
       one = await drawn(page, true);
-      assert.deepEqual([one.zone, one.lines.every((item) => item.name.endsWith("is-dashed")), one.lines.length], [null, true, 2], key);
+      assert.deepEqual([one.zoneClass, one.free, one.lines.every((item) => item.name.endsWith("is-dashed")), one.lines.length], [...(key === K.xrp ? ["paper-risk", 1] : [null, 0]), true, 2], key);
     }
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -154,8 +154,8 @@ test("two trades, one far up and one far down (SYNTHETIC): the same colours, bad
     const { page } = await openPanel({ ...world, chartShow: "50" });
     try {
       await show(page, K.sol);
-      const { text, quiet, zoneClass, faded, labels } = await drawn(page, true);
-      seen.push(JSON.stringify([text, quiet, zoneClass, faded, labels.map((one) => one.text).sort(), await bar(page).textContent(), await page.locator("#chart-container .paper-badge").evaluate((node) => [node.getAttribute("class"), node.getAttribute("aria-label"), node.dataset.tip])]));
+      const { text, quiet, zoneClass, faded, labels } = await drawn(page, true); // the averages follow the candles, so their numbers do too
+      seen.push(JSON.stringify([text, quiet, zoneClass, faded, labels.map((one) => one.text.replace(/^(EMA\d+) .*/, "$1")).sort(), await bar(page).textContent(), await page.locator("#chart-container .paper-badge").evaluate((node) => [node.getAttribute("class"), node.getAttribute("aria-label"), node.dataset.tip])]));
     } finally { await page.close(); }
   }
   assert.equal(seen[0], seen[1]);
@@ -284,7 +284,7 @@ test("a practice signal is the same with a paper signal beside it, attribute by 
   } finally { await off.page.close(); }
 });
 
-test("Key levels 'All' with a level at the entry price: its name is not written, every line stays; its name is back after 'Remove from chart'. The purple line goes and comes", async () => {
+test("Key levels 'All' with a level at the entry price: its short name stands in its own column, every line stays; the full name is back after 'Remove from chart'. The purple line goes and comes", async () => {
   const world = walkWorld();
   const day = Math.floor(NOW / 864e5) * 864e5;
   const entry = world.vt.coins[1].at_last_daily_close.entry_price;
@@ -301,13 +301,13 @@ test("Key levels 'All' with a level at the entry price: its name is not written,
     assert.equal(with_.lines, 3, "every line stays");
     // Whether both close names fit depends on the machine's font; the rule does not.
     const written = (one) => one.names.map((name) => name.level);
-    assert.equal(written(with_).includes("high"), false, "the name at the entry is not written");
+    assert.equal(written(with_).includes("high"), true, "the entry's own name is not in its way");
     assert.ok(written(with_).some((name) => ["low", "poc"].includes(name)), "at least one of the two close names is written");
     for (const [at, a] of with_.names.entries()) for (const b of [...with_.own, ...with_.names.slice(at + 1)]) assert.equal(hit(a, b), false, "no name touches another name or the signal's own");
     assert.equal(await purple(), 0);
     const removed = async () => { await bar(page).locator("button").click(); await page.waitForFunction(() => !document.querySelector("#paper-chart-bar, .paper-plan")); await page.waitForTimeout(350); };
     await removed();
-    assert.deepEqual([written(await levels()).includes("high"), await purple()], [true, 1], "the name at the entry is back");
+    assert.deepEqual([written(await levels()).includes("high"), await purple()], [true, 1], "the name at the entry stays");
     await show(page, VT);
     assert.equal(await purple(), 0);
     // Another coin: everything of the signal is gone, the purple line is there.
