@@ -14,3 +14,7 @@ export function quietAutoRefresh(browser) {
   };
   return browser;
 }
+
+// A page says in a tooltip, to the second, when it read a source that serves no time. Two pages that are compared read it
+// a moment apart: this one time is taken out, and nothing else.
+export const withoutReadTime = (html) => html.replace(/title="\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC( \(when this page read it;)/g, 'title="TIME$1');

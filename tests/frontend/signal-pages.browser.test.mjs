@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import test from "node:test";
+import { withoutReadTime } from "./browser-defaults.mjs";
 import { AUTHORITY, BTC, K, NOW, P } from "./signal-lists-fixture.mjs";
 import { note } from "./paper-record-fixture.mjs";
 import { futuresBody, information, KINDS, LATER, NOT_SCORED, paperPage, paperPages, practicePages, strength, vtPages } from "./signal-pages-fixture.mjs";
@@ -20,7 +21,7 @@ async function open(page, key) {
   await page.waitForFunction(() => { const holder = document.querySelector(".ps-detail [data-part=chart]"); return holder?.children.length && !holder.querySelector("[data-state=loading]"); });
 }
 const back = (page) => page.locator("[data-control=practice-back]").click();
-const html = (page) => panel(page).evaluate((node) => node.outerHTML);
+const html = async (page) => withoutReadTime(await panel(page).evaluate((node) => node.outerHTML));
 const shot = async (page, name) => { if (SHOTS) await page.locator(".ps-grid").screenshot({ path: `${SHOTS}/${name}.png`, style: "header,.desk-header{visibility:hidden}" }); };
 const PARTS = ["chart", "levels", "volume", "strength", "trade", "answer", "checks", "size", "times", "others"];
 
@@ -50,7 +51,7 @@ for (const width of [1920, 1440, 390]) {
 test("a hidden trade, up and down: list, page and page source are the same, and hold no newer price; the locked signal reads no candles", async () => {
   const from = Date.parse("2027-01-11T11:00:00Z");
   const seen = await Promise.all([["47111.5", "4.32", 0.03], ["44390.5", "-3.87", -0.03]].map(async ([last_price, open_result_after_entry_cost_usdt, after]) => {
-    const { page, errors, reads } = await openPanel({ paper: paperPages((b) => Object.assign(b.open_trades[2], { last_price, open_result_after_entry_cost_usdt })), moved: { from, after } });
+    const { page, errors, reads } = await openPanel({ paper: paperPages((b) => Object.assign(b.open_trades[2], { last_price, open_result_after_entry_cost_usdt })), moved: { from, after }, now: after > 0 ? NOW : NOW + 1_500 });
     try {
       const views = { list: await html(page) };
       assert.equal(await button(page, K.btc).isDisabled(), true);
@@ -276,7 +277,7 @@ const OFF = "The chart is not available now. Try again.Try again";
 
 test("a slow answer (SYNTHETIC): every page says that the candles are being read, never that there is no chart; a hidden trade the same up and down", async () => {
   const seen = await Promise.all([["47111.5", "4.32", 0.03], ["44390.5", "-3.87", -0.03]].map(async ([last_price, open_result_after_entry_cost_usdt, after]) => {
-    const { page, api, errors } = await openPanel({ paper: paperPages((b) => Object.assign(b.open_trades[2], { last_price, open_result_after_entry_cost_usdt })), moved: { from: Date.parse("2027-01-11T11:00:00Z"), after } });
+    const { page, api, errors } = await openPanel({ paper: paperPages((b) => Object.assign(b.open_trades[2], { last_price, open_result_after_entry_cost_usdt })), moved: { from: Date.parse("2027-01-11T11:00:00Z"), after }, now: after > 0 ? NOW : NOW + 1_500 });
     try {
       const hidden = [];
       await watch(page);
