@@ -161,7 +161,11 @@ def _outcome(stored: Stored) -> dict[str, Any] | None:
     }
 
 
-def summary(stored: Stored) -> dict[str, Any]:
+def summary(
+    stored: Stored, account_and_risk: tuple[Decimal, Decimal] | None = None
+) -> dict[str, Any]:
+    """With his account and risk, a signal that has not ended also has its loss at the
+    stop (``loss_at_stop_usdt``), as on its page."""
     document = stored.document
     made = _decisions(stored)
     counted = [item for item in made if item["before_outcome"]]
@@ -188,6 +192,10 @@ def summary(stored: Stored) -> dict[str, Any]:
         for name in ("target_note", "break_even_note")
         if name in document
     }
+    if account_and_risk is not None and stored.ended is None:
+        notes["loss_at_stop_usdt"] = sizing(document, *account_and_risk)[
+            "loss_at_stop_usdt"
+        ]
     return {
         **{name: document[name] for name in names},
         **notes,
@@ -414,6 +422,13 @@ def _positive(name: str, text: str, limit: Decimal) -> Decimal:
     return value
 
 
+def _account_and_risk(account_size: str, risk_percent: str) -> tuple[Decimal, Decimal]:
+    return (
+        _positive("account_size", account_size, Decimal(10) ** 12),
+        _positive("risk_percent", risk_percent, Decimal(100)),
+    )
+
+
 def _one_of(name: str, value: str | None, allowed: tuple[str, ...]) -> None:
     if value is not None and value not in allowed:
         raise error(
@@ -480,11 +495,22 @@ def create_practice_signals_router() -> APIRouter:
         status: str | None = Query(default=None),
         min_stars: int | None = Query(default=None, ge=1, le=5),
         limit: int = Query(default=100, ge=1, le=500),
+        account_size: str | None = Query(default=None, max_length=32),
+        risk_percent: str | None = Query(default=None, max_length=16),
     ) -> JSONResponse:
         _one_of("coin", coin, rules.COINS)
         _one_of("timeframe", timeframe, (*rules.TIMEFRAMES, "1d"))
         _one_of("setup", setup, (*rules.SETUPS, "S4"))
         _one_of("status", status, STATUSES)
+        own = None
+        if account_size is not None and risk_percent is not None:
+            own = _account_and_risk(account_size, risk_percent)
+        elif account_size is not None or risk_percent is not None:
+            raise error(
+                422,
+                "PRACTICE_SIZING_INVALID",
+                "account_size and risk_percent go together.",
+            )
         found = engine(request)
 
         async def run() -> dict[str, Any]:
@@ -499,7 +525,7 @@ def create_practice_signals_router() -> APIRouter:
                 request.app.state, found.clock()
             )
             extra = await asyncio.to_thread(with_pages, extra, found.clock())
-            items = [summary(item) for item in rows]
+            items = [summary(item, own) for item in rows]
             # S4 has no stars, so the star filter does not apply to it.
             items += [
                 item
@@ -601,8 +627,7 @@ def create_practice_signals_router() -> APIRouter:
         risk_percent: str = Query(default="1", max_length=16),
     ) -> JSONResponse:
         canonical = _identity(signal_id)
-        account = _positive("account_size", account_size, Decimal(10) ** 12)
-        risk = _positive("risk_percent", risk_percent, Decimal(100))
+        account, risk = _account_and_risk(account_size, risk_percent)
         found = engine(request)
 
         async def run() -> dict[str, Any]:

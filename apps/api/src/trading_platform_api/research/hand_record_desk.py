@@ -38,7 +38,10 @@ from trading_platform_api.research.broad_trades import (
 from trading_platform_api.research.event_calendar import Calendars
 from trading_platform_api.research.futures_data import HOUR_MS
 from trading_platform_api.research.report import StudyError
-from trading_platform_api.research.signal_page_fields import at_signals
+from trading_platform_api.research.signal_page_fields import (
+    at_signals,
+    loss_at_stop_usdt,
+)
 
 D = Decimal
 PRICE = D("0.00000001")
@@ -53,6 +56,26 @@ class NotChecked(StudyError):
 def signal_id(member_key: str, coin: str, side: int, signal_at: int) -> str:
     """The same for the check and the record, whenever it is worked out."""
     return f"{member_key}:{coin}:{_side(side)}:{rec._iso_ms(signal_at)}"
+
+
+def _with_loss(
+    pages: dict[str, dict[str, Any]],
+    keys: Mapping[str, str],
+    taken: Iterable[HandTrade],
+    about: Iterable[HandTrade] = (),
+) -> dict[str, dict[str, Any]]:
+    """Each page with its loss at the stop; None for a signal without a trade. A trade
+    that has ended keeps the same block, so an entered trade can never lose it before its
+    exit stands in the answer. ``about``: the estimates of signals still waiting."""
+
+    def name(one: HandTrade) -> str:
+        return signal_id(keys[one.member], one.coin, one.side, one.now)
+
+    found = {name(one): loss_at_stop_usdt(one, about=True) for one in about}
+    found |= {name(one): loss_at_stop_usdt(one) for one in taken}
+    return {
+        key: page | {"loss_at_stop_usdt": found.get(key)} for key, page in pages.items()
+    }
 
 
 def _named(
@@ -211,11 +234,15 @@ def additions(
             "highest_value_usdt": rec._usdt(highest),
             "stop_value_usdt": rec._usdt(rec.STOP_LEVEL * highest),
         },
-        "pages": at_signals(
-            run,
-            rows,
-            _named((keys[one.member], one) for one in run.group.outcomes),
-            calendars,
+        "pages": _with_loss(
+            at_signals(
+                run,
+                rows,
+                _named((keys[one.member], one) for one in run.group.outcomes),
+                calendars,
+                trades,
+            ),
+            keys,
             trades,
         ),
     }
@@ -399,7 +426,7 @@ def check(
         else:
             base |= {"state": "NOT_TAKEN", "reason": said.what}
         signals.append(base)
-    waiting, more = _waiting(rows, frozen, cut)
+    waiting, more, about = _waiting(rows, frozen, cut)
     signals += waiting
     return found | {
         "ended": False,
@@ -409,7 +436,12 @@ def check(
             for t in trades
             if not t.is_open and t.out >= since
         ],
-        "pages": at_signals(run, rows, _named([*asked, *more]), calendars, trades),
+        "pages": _with_loss(
+            at_signals(run, rows, _named([*asked, *more]), calendars, trades),
+            keys,
+            trades,
+            about,
+        ),
     }
 
 
@@ -446,14 +478,14 @@ def _flat(rows: rec.CoinRows, cut: int, end: int) -> rec.CoinRows:
 
 def _waiting(
     rows: Mapping[str, rec.CoinRows], frozen: rec.Frozen, cut: int
-) -> tuple[list[dict[str, Any]], list[tuple[str, Outcome]]]:
+) -> tuple[list[dict[str, Any]], list[tuple[str, Outcome]], list[HandTrade]]:
     """Signals whose entry candle has not closed. Whether the record takes one, and at
     what price, is only known then. Until then "about": the record's own code as if the
     price stood still until the entry."""
     now = cut - cut % HOUR_MS
     entry = now + ENTRY_DELAY
     if entry < cut or not (in_owner_hours(now) and in_owner_hours(entry)):
-        return [], []
+        return [], [], []
     end = entry + QUARTER
     run = rec.hand_replay(
         {coin: _flat(one, cut, end) for coin, one in rows.items()}, frozen, end
@@ -474,7 +506,7 @@ def _waiting(
             one["about"] = {name: row[name] for name in _EXACT}
         found.append(one)
         asked.append((key, said))
-    return found, asked
+    return found, asked, list(made.values())
 
 
 # ---- the check beside the record -----------------------------------------------------------

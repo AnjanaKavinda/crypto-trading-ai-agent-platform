@@ -12,7 +12,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -47,6 +47,34 @@ def number(value: Decimal) -> str:
 
 def rounded(value: Decimal, places: int = 4) -> str:
     return number(round(value, places))
+
+
+CENT = Decimal("0.01")
+COSTS_COUNTED = Decimal("1.5")  # as the paper record counts them
+
+
+def loss_at_stop(
+    size: Decimal, stop_share: Decimal, side: int, rate: Decimal, *, about: bool
+) -> dict[str, Any]:
+    """What is lost if the stop is hit, in USDT: ``quantity x |entry - stop|`` and 1.5
+    times fee and slippage (``rate``: of one side) on the value going in and on the value
+    coming out at the stop. Funding and a price jump past the stop are not in it.
+
+    ``size``: the value at the entry. ``stop_share``: the way from entry to stop as a part
+    of the entry. ``about``: the entry is not the exact one. The planned loss is rounded
+    and the costs are rounded up; the total is the sum of these two."""
+    planned = (size * stop_share).quantize(CENT)
+    costs = COSTS_COUNTED * rate * size * (2 - side * stop_share)
+    # First to 8 places: the last digit of a division must not add a cent.
+    costs = round(costs, 8).quantize(CENT, rounding=ROUND_CEILING)
+    return {
+        "planned": str(planned),
+        "costs": str(costs),
+        "total": str(planned + costs),
+        "cost_multiple": str(COSTS_COUNTED),
+        "about_entry": about,
+        "funding_included": False,
+    }
 
 
 def digest(document: Mapping[str, Any]) -> str:
@@ -295,6 +323,10 @@ def sizing(document: Mapping[str, Any], account: Decimal, risk: Decimal) -> dict
         "loss_if_stopped": rounded(-size * (stop + cost), 2),
         "win_if_target": rounded(size * (gain - cost), 2),
         "position_to_account": rounded(size / account, 2),
+        # Always from the planned entry: the real one can be a little worse.
+        "loss_at_stop_usdt": loss_at_stop(
+            size, stop, 1 if document["side"] == "LONG" else -1, cost / 2, about=True
+        ),
         "left_out": ["funding while held", "a price gap through the stop"],
         "note": "The platform never places orders.",
     }
