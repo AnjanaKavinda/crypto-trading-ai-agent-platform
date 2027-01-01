@@ -274,7 +274,7 @@ def test_the_costs_of_an_open_trade_do_not_move_with_the_price(
         found[factor] = {
             one["signal_id"]: (one["page"], one["open_result_after_entry_cost_usdt"])
             for one in answer["open_trades"]
-            if one["mark"] is None
+            if one["page"]["status"] == "SHOWN"  # not behind an older hidden trade
         }
     up, down = found["1.02"], found["0.98"]
     both = set(up) & set(down)
@@ -357,8 +357,13 @@ def test_a_hidden_trade_up_or_down_gives_the_same_later_row(
     for row in found["up"]["signals_not_taken"]:
         if rec._parse(row["signal_at"]) <= first:
             assert row["page"]["status"] == "SHOWN"
+    oldest: dict[str, str] = {}
+    for row in sorted(more["open_trades"], key=lambda one: one["signal_at"]):
+        oldest.setdefault(row["coin"], row["signal_at"])
     for row in found["up"]["open_trades"]:
-        assert row["page"]["status"] == "SHOWN" and row["mark"] is None
+        later = row["signal_at"] > oldest[row["coin"]]
+        assert row["page"]["status"] == ("AFTER_YOUR_NOTE" if later else "SHOWN")
+        assert row["mark"] is None and (row["entry_price"] is None) is later
 
 
 def test_the_values_come_with_the_note_or_the_end_of_the_trade(
@@ -402,8 +407,9 @@ def test_the_values_come_with_the_note_or_the_end_of_the_trade(
     [
         ("NOT_TAKEN", None, "AFTER_YOUR_NOTE"),
         ("WAITING_FOR_ENTRY", None, "AFTER_YOUR_NOTE"),  # it will not be taken
-        ("WAITING_FOR_ENTRY", {"entry_price": "1"}, "SHOWN"),  # its plan is shown
-        ("ENTERED", None, "SHOWN"),
+        ("WAITING_FOR_ENTRY", {"entry_price": "1"}, "AFTER_YOUR_NOTE"),
+        ("ENTERED", None, "AFTER_YOUR_NOTE"),
+        ("ENDED", None, "AFTER_YOUR_NOTE"),
     ],
 )
 def test_a_signal_of_today_follows_the_same_rule(

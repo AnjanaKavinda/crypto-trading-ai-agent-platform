@@ -465,6 +465,15 @@ def state_of(folder: Path) -> dict[str, tuple[int, bytes]]:
     }
 
 
+def without_positions(part: Any) -> Any:
+    if isinstance(part, list):
+        return [without_positions(one) for one in part]
+    if not isinstance(part, dict):
+        return part
+    kept = {k: v for k, v in part.items() if k != "present_positions"}
+    return {name: without_positions(value) for name, value in kept.items()}
+
+
 def test_the_check_in_its_own_process_reads_the_files_and_writes_nothing(
     rows, stack
 ) -> None:
@@ -480,7 +489,10 @@ def test_the_check_in_its_own_process_reads_the_files_and_writes_nothing(
     assert asyncio.run(checker.step()) is False  # nothing more to do until 08:30
 
     body = api.desk_answer(NOW, checker, None)
-    assert body["record"] == own.record_answer(NOW)
+    # A later position in the coin of a trade without a note keeps its figures back
+    # (``test_older_note_first_516``); all the rest is the record's own answer.
+    plain = own.record_answer(NOW)
+    assert without_positions(body["record"]) == without_positions(plain)
     assert body["differences"] == [] and body["trades_problem"] is None
     assert body["today"]["signals"] == checker.last["signals"]
     json.dumps(body)

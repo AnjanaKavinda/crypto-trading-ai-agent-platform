@@ -118,13 +118,15 @@ def test_the_desk_shows_the_funding_only_after_the_note(app: Any) -> None:
     body, row = one()
     assert row["funding_so_far_usdt"] is row["funding_counted_to"] is None
     assert coin in body["protected_coins"]
-    assert app.save(name).status_code == 201
+    # The oldest note of the coin first; while one is missing, no figure of the others.
+    mine = [n for n in app.checker.last["open"] if n.split(":")[1] == coin]
+    for each in sorted(mine, key=lambda n: n.split(":", 3)[3]):
+        assert one()[1]["funding_so_far_usdt"] is None
+        assert app.save(each).status_code == 201
     body, row = one()
     assert row["funding_so_far_usdt"] == paid[name]["funding_so_far_usdt"]
     assert rec._parse(row["funding_counted_to"]) <= rec._ms(app.now)
-    others = [n for n in app.checker.last["open"] if n != name]
-    alone = coin not in {n.split(":")[1] for n in others}
-    assert not alone or coin not in body["protected_coins"]
+    assert coin not in body["protected_coins"]
     # At other hours the second check is the newer one.
     later = app.checker.last | {"open": [], "signals": []}
     later["candles_to"] = rec._iso_ms(rec._parse(later["candles_to"]) + QUARTER)
