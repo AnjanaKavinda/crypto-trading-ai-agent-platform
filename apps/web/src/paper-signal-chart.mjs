@@ -54,7 +54,7 @@ export function spread(places, gap, top = -Infinity, bottom = Infinity) {
 
 // Where the badge stands: from `x` on, farther left where it would leave the picture; above everything in its width,
 // with no room there below everything, and else in the first free place. `blocks`: { x, y, w, h } of all that is drawn;
-// `loose` ones (another badge, the chart's own texts) are only kept clear of.
+// `loose` ones (another badge, the chart's own texts) are only kept clear of; a `firm` one is never covered, also when no place is free.
 export function badgePlace(x, width, blocks, { left, right, top, bottom }, height = BADGE_HEIGHT) {
   const at = Math.max(left, Math.min(x, right - width));
   const there = blocks.filter((one) => one.x < at + width + GAP && one.x + one.w > at - GAP);
@@ -67,7 +67,20 @@ export function badgePlace(x, width, blocks, { left, right, top, bottom }, heigh
   for (let one = hit(y); one && y + height <= bottom; one = hit(y)) y = one.y + one.h + GAP;
   if (y + height <= bottom) return { x: at, y };
   for (y = top; y + height <= bottom; y += 2) if (!hit(y)) return { x: at, y };
+  // No place is free: never on a `firm` one.
+  const firm = there.filter((one) => one.firm);
+  for (y = top; y + height <= bottom; y += 2) if (!firm.some((one) => y < one.y + one.h + GAP && y + height + GAP > one.y)) return { x: at, y };
   return { x: at, y: top };
+}
+// The upright line of the latest end leaves out each name that stands on it, with 2 px above and below; elsewhere it goes on at the same place.
+const CLEAR = 2;
+function cutUpright({ line, from, to }, names, x, draw) {
+  const on = names.filter((one) => x >= one.x - CLEAR && x <= one.x + one.w + CLEAR && one.y - CLEAR < to && one.y + one.h + CLEAR > from).sort((a, b) => a.y - b.y);
+  if (!on.length) return;
+  let y = from;
+  for (const one of on) { if (one.y - CLEAR > y) line.before(draw(tenth(y), tenth(one.y - CLEAR))); y = Math.max(y, one.y + one.h + CLEAR); }
+  if (y < to) line.before(draw(tenth(y), tenth(to)));
+  line.remove();
 }
 // `layers`: { zones (under the candles), over }. `shape`: shapeOf() of the signal.
 // `g`: { svgNode, xOf(place between the candles), yOf(price), left, right (the left edge of the names' column),
@@ -113,6 +126,10 @@ export function drawPaperSignal(layers, shape, g) {
   }
   // Red to the stop. The other side: green to the target of an order-flow signal; grey-blue, as high as the red and
   // fading to nothing, for a rule without one. Cut at the edge of the picture; the colours never make it higher.
+  let upright = null;
+  const names = []; // the places of the names and of "ends after 24 h"
+  // Their width as it is drawn; on a picture that is not in the page yet, as worked out from the letters.
+  const named = (text, ...place) => { block(...place); names.push({ ...blocks.at(-1), w: text.getBBox?.().width || blocks.at(-1).w }); };
   const goal = more.find((one) => one.goal) ?? null;
   const colours = seen && ["stop", "pair"].includes(shape.zone);
   const [zero, risk] = colours ? [yOf(entry.value), yOf(stop.value)] : [0, 0];
@@ -132,10 +149,10 @@ export function drawPaperSignal(layers, shape, g) {
       node(fade, "stop", { offset: 1, class: "paper-free-stop is-gone" });
       part(away, "paper-free", { fill: `url(#${id})` });
     }
-    // Its latest end, when that is in the picture.
+    // Its latest end, when that is in the picture. It is cut where a name stands on it, so it waits for the names.
     if (!ended && !shape.quiet && limit <= edge) {
       const ys = [risk, shape.zone === "pair" ? goal ? yOf(goal.value) : zero : 2 * zero - risk].map((y) => Math.max(g.top, Math.min(g.bottom, y)));
-      node(box, "line", { x1: finish, x2: finish, y1: Math.min(...ys), y2: Math.max(...ys), class: "paper-limit" });
+      upright = { line: node(box, "line", { x1: finish, x2: finish, y1: Math.min(...ys), y2: Math.max(...ys), class: "paper-limit" }), from: Math.min(...ys), to: Math.max(...ys) };
       block(finish - 1, finish + 1, ...ys);
     }
   }
@@ -165,7 +182,7 @@ export function drawPaperSignal(layers, shape, g) {
   for (const one of more) label(yOf(one.value), one.text, one.className, one.title, seen ? finish : null);
   if (g.turns) label(yOf(turns.value), turns.text, "turns", turns.title);
   for (const { className, parts, text, day } of g.curves) {
-    const names = shape.averages.find((one) => one.className === className);
+    const average = shape.averages.find((one) => one.className === className);
     const kind = `ps-mc-${className}${clear && day ? " ps-mc-day" : ""}`;
     let end = null;
     for (const points of parts) {
@@ -181,7 +198,7 @@ export function drawPaperSignal(layers, shape, g) {
     const beyond = end.y < ceiling - 0.5 ? " ↑" : end.y > ground + 0.5 ? " ↓" : "";
     const y = Math.max(ceiling, Math.min(ground, end.y));
     if (clear && end.whole && !beyond && column.x - end.x > 14) { node(layers.over, "line", { x1: end.x, x2: tenth(column.x - 5), y1: y, y2: y, class: `paper-lead ${kind}` }); block(end.x, column.x - 5, y - 1, y + 1); }
-    label(y, `${clear && end.whole ? text : names.name}${beyond}`, `${className}${clear && day ? " day" : ""}`); // its number is that of the curve's own end
+    label(y, `${clear && end.whole ? text : average.name}${beyond}`, `${className}${clear && day ? " day" : ""}`); // its number is that of the curve's own end
   }
 
   // ---------- the candle's frame, the names and prices ----------
@@ -197,7 +214,7 @@ export function drawPaperSignal(layers, shape, g) {
     const name = node(layers.over, "text", { x: tenth(column.x), y: tenth(places[index]), class: `paper-plan-label ${className.split(" ").map((one) => `ps-mc-${one}-label`).join(" ")}` }, under ? halves(text)[0] : text);
     if (under) node(name, "tspan", { x: tenth(column.x), dy: under }, halves(text)[1]);
     if (title) node(name, "title", {}, `${className} ${title}`); // the full value, as sent
-    block(column.x, column.x + lettersOf([text], under > 0) * size.char, places[index] - size.name + 0.5, places[index] + 3 + under);
+    named(name, column.x, column.x + lettersOf([text], under > 0) * size.char, places[index] - size.name + 0.5, places[index] + 3 + under);
   });
 
   // ---------- "ends after 24 h", in the red part, only where it touches nothing ----------
@@ -209,8 +226,9 @@ export function drawPaperSignal(layers, shape, g) {
     for (let away = 0; !found && away <= (low - high) / 2; away += 3) for (const y of [(high + low + WORDS) / 2 + away, (high + low + WORDS) / 2 - away]) for (const x of [column.x, finish - 6 - width]) {
       if (!found && y - WORDS >= high && y <= low && free(x, y)) found = { x: tenth(x), y: tenth(y) };
     }
-    if (found) { node(layers.over, "text", { ...found, class: "paper-ends" }, shape.ends); block(found.x, found.x + width, found.y - WORDS, found.y + 3); }
+    if (found) { named(node(layers.over, "text", { ...found, class: "paper-ends" }, shape.ends), found.x, found.x + width, found.y - WORDS, found.y + 3); }
   }
+  if (upright) cutUpright(upright, names, finish, (y1, y2) => node(box, "line", { x1: finish, x2: finish, y1, y2, class: "paper-limit" }));
 
   // ---------- the two points and the badge ----------
   if (!shape.badge || !entry || (!older && !seen)) return;

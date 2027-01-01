@@ -41,7 +41,8 @@ const detail = (item) => (item.setup === "S4" ? item : { ...item, plan: { ...ite
 
 // `flow`: the order-flow list's answer (null: not started); `filter`: more of the panel's filter; `visible`: the chart's indicators.
 // `candles`: (coin, interval) -> body, in place of the usual wave; `chartShow`: the Show choice; `boxes`: practice boxes on; `now`: the page's time; `before`: more to do with the page before it is opened.
-export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null, before = null } = {}) {
+// `events`: (name, url) -> the answer of an events route (none: not served).
+export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null, before = null, events = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15_000);
   const api = { paper, vt, flow, futures, save, wait: null, change: (body) => body };
@@ -77,6 +78,7 @@ export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = 
     if (at === "practice-signals") return json(practice);
     if (at === "practice-signals/levels") return keyLevels ? json(keyLevels) : json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
     if (at.startsWith("practice-signals/")) return json({ authority: AUTHORITY, signal: detail(practice.items.find((one) => at.endsWith(one.signal_id))) });
+    if (at.startsWith("events/") && events?.(at.slice(7), url)) return json(events(at.slice(7), url));
     const coin = /futures\/([A-Z]+USDT)$/.exec(url.pathname)?.[1];
     if (coin) await api.wait;
     if (coin && api.futures) { reads.push(`${coin} ${url.searchParams.get("interval")}`); return json(api.change(candles?.(coin, url.searchParams.get("interval")) ?? futuresBody(coin, url.searchParams.get("interval"), coin === "BTCUSDT" ? moved : {}))); }

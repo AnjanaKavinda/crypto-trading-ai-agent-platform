@@ -2078,34 +2078,6 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           svg.querySelector(".smc-overlay")?.setAttribute("data-key-labels-skipped", String(skipped));
         }
       }
-      if (paperPlan) {
-        const opens = allCandles.map(({ source }) => Date.parse(source.open_time));
-        const seen = paperPicture(g.range);
-        // The scale maps whole indexes reliably (a half index reads 0): whole index + part of a candle.
-        const xOf = (place) => { const whole = Math.floor(place); const x = xOfIndex(whole); return x + (place - whole) * g.spacing; };
-        const zones = host.under?.querySelector(".practice-under .practice-zones") ?? underLayer(svg, host.under, { svgNode, width: g.width, height: g.height, paneHeight: height, plotRight: width - rightStrip });
-        const group = svgNode("g", { class: "paper-plan", "clip-path": clipUrl, "data-paper-signal": paperPlan.key });
-        svg.append(group);
-        const own = paperOwn ? opens.indexOf(paperPlan.own) : -1;
-        const column = width - rightStrip - paperGap - levelColumn; // the right edge of the names' column, and of the box
-        const right = column - paperLabels - 4;
-        const from = placeOf(opens, timeframeMs, paperPlan.from);
-        const boxOf = (node) => { const { x, y, width: w, height: h } = node.getBBox(); return { x, y, w, h }; };
-        const texts = legendRects(host).map(({ x, y, width: w, height: h }) => ({ x, y, w, h }));
-        const others = [...texts, ...[...svg.querySelectorAll(".practice-badge, .practice-box-texts text")].map(boxOf)];
-        if (seen) {
-          drawPaperSignal({ zones, over: group }, paperPlan, { svgNode, xOf, yOf: g.priceY, left: 0, right, labels: { x: right + 4, right: column, far: width - rightStrip - paperGap, top: Math.max(0, ...texts.filter((one) => one.x + one.w > right).map((one) => one.y + one.h)) }, top: 0, bottom: height, hi: seen.hi, lo: seen.lo, turns: seen.turns,
-            spacing: g.spacing, last: opens.length - 1, candles: seen.candles, curves: paperCurves, own: own < 0 ? null : own, from, to: placeOf(opens, timeframeMs, paperPlan.to ?? NaN), limit: placeOf(opens, timeframeMs, paperPlan.limit ?? NaN), cut: placeOf(opens, timeframeMs, paperPlan.cut ?? NaN), size: paperSize, narrow: paperNarrow, blocks: others, key: paperPlan.key,
-            open: () => practice?.openPaper(paperPlan.key) });
-          showPaperWords(paperPlan, { own: paperOwn, frame: own >= Math.floor(g.range.from) && own >= 0 && xOf(from) >= 0 && xOf(from) <= right, curves: paperCurves.length > 0, turns: seen.turns });
-        }
-        // A name of the chart's own lines that would touch one of the signal's, or a key level's name already there, is not written; its line stays.
-        const taken = [...group.querySelectorAll(".paper-plan-label, .paper-ends, .paper-badge")].map(boxOf);
-        for (const label of svg.querySelectorAll(".smc-overlay text")) {
-          const at = boxOf(label);
-          if (taken.some((one) => at.x < one.x + one.w && one.x < at.x + at.w && at.y < one.y + one.h && one.y < at.y + at.h)) label.remove(); else if (label.matches(".key-level")) taken.push(at);
-        }
-      }
       if (events) {
         const chart = { futures: Boolean(futures), gold: Boolean(gold), symbol: snapshot.symbol };
         events.chartChanged(chart);
@@ -2126,6 +2098,37 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
             return x === null || x === undefined || !Number.isFinite(x) ? null : x + (logical - whole) * g.spacing;
           };
           drawEventMarkers(svg, markers, { svgNode, clipUrl, xOfTime, width, height, ticks: viewFlagsNow.eventTicks });
+        }
+      }
+      if (paperPlan) {
+        const opens = allCandles.map(({ source }) => Date.parse(source.open_time));
+        const seen = paperPicture(g.range);
+        // The scale maps whole indexes reliably (a half index reads 0): whole index + part of a candle.
+        const xOf = (place) => { const whole = Math.floor(place); const x = xOfIndex(whole); return x + (place - whole) * g.spacing; };
+        const zones = host.under?.querySelector(".practice-under .practice-zones") ?? underLayer(svg, host.under, { svgNode, width: g.width, height: g.height, paneHeight: height, plotRight: width - rightStrip });
+        const group = svgNode("g", { class: "paper-plan", "clip-path": clipUrl, "data-paper-signal": paperPlan.key });
+        svg.insertBefore(group, svg.querySelector(".event-markers")); // under the event markers
+        const own = paperOwn ? opens.indexOf(paperPlan.own) : -1;
+        const column = width - rightStrip - paperGap - levelColumn; // the right edge of the names' column, and of the box
+        const right = column - paperLabels - 4;
+        const from = placeOf(opens, timeframeMs, paperPlan.from);
+        const boxOf = (node) => { const { x, y, width: w, height: h } = node.getBBox(); return { x, y, w, h }; };
+        const texts = legendRects(host).map(({ x, y, width: w, height: h }) => ({ x, y, w, h }));
+        // The event markers' own line of words, never covered, and the small tags that come with it.
+        const noteOf = svg.querySelector(".event-markers-note");
+        const marked = noteOf ? [{ ...boxOf(noteOf), firm: true }, ...[...svg.querySelectorAll(".event-markers .event-tag")].map(boxOf)] : [];
+        const others = [...texts, ...marked, ...[...svg.querySelectorAll(".practice-badge, .practice-box-texts text")].map(boxOf)];
+        if (seen) {
+          drawPaperSignal({ zones, over: group }, paperPlan, { svgNode, xOf, yOf: g.priceY, left: 0, right, labels: { x: right + 4, right: column, far: width - rightStrip - paperGap, top: Math.max(0, ...texts.filter((one) => one.x + one.w > right).map((one) => one.y + one.h)) }, top: 0, bottom: height, hi: seen.hi, lo: seen.lo, turns: seen.turns,
+            spacing: g.spacing, last: opens.length - 1, candles: seen.candles, curves: paperCurves, own: own < 0 ? null : own, from, to: placeOf(opens, timeframeMs, paperPlan.to ?? NaN), limit: placeOf(opens, timeframeMs, paperPlan.limit ?? NaN), cut: placeOf(opens, timeframeMs, paperPlan.cut ?? NaN), size: paperSize, narrow: paperNarrow, blocks: others, key: paperPlan.key,
+            open: () => practice?.openPaper(paperPlan.key) });
+          showPaperWords(paperPlan, { own: paperOwn, frame: own >= Math.floor(g.range.from) && own >= 0 && xOf(from) >= 0 && xOf(from) <= right, curves: paperCurves.length > 0, turns: seen.turns });
+        }
+        // A name of the chart's own lines that would touch one of the signal's, or a key level's name already there, is not written; its line stays.
+        const taken = [...group.querySelectorAll(".paper-plan-label, .paper-ends, .paper-badge")].map(boxOf);
+        for (const label of svg.querySelectorAll(".smc-overlay text")) {
+          const at = boxOf(label);
+          if (taken.some((one) => at.x < one.x + one.w && one.x < at.x + at.w && at.y < one.y + one.h && one.y < at.y + at.h)) label.remove(); else if (label.matches(".key-level")) taken.push(at);
         }
       }
       // #516 chart views: the overlap rule, after every label of the Single chart is drawn.
