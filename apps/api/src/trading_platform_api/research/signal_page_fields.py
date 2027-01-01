@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from trading_platform_api.practice_signals import rules
-from trading_platform_api.practice_signals.document import number, rounded
+from trading_platform_api.practice_signals.document import loss_at_stop, number, rounded
 from trading_platform_api.research import broad_trades as engine
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import vt_paper_record as vt_record
@@ -349,6 +349,14 @@ def _costs_usdt(trade: HandTrade | None) -> dict[str, Any] | None:
         "counted_round_trip": rounded(engine.STRESS * trip, VALUE_PLACES),
         "funding_included": False,
     }
+
+
+def loss_at_stop_usdt(trade: HandTrade, *, about: bool = False) -> dict[str, Any]:
+    """From the trade's entry, stop and size and the fixed cost rate alone, so it is the
+    same from the entry on and shows nothing of how the trade is doing."""
+    rate = engine.cost_a_side(trade.coin)
+    share = trade.risk / trade.size
+    return loss_at_stop(trade.size, share, trade.side, rate, about=about)
 
 
 def _stop_distance(
