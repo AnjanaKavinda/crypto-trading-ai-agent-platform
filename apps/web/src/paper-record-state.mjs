@@ -3,6 +3,7 @@
 // Every figure is the API's own text (never rounded, never a zero for "no value").
 // The screen, not the API, hides the last price and the result of an open trade
 // until the owner's note is saved: `trade.hidden` carries no figure at all.
+import { exact, fixed } from "./signal-levels.mjs";
 
 export const LABEL = "Lead — followed on paper, nothing passed";
 const DAY = 86_400_000;
@@ -51,6 +52,13 @@ export function signed(value, unit = "") {
   if (!isDecimal(value) || isZero(value)) return { text: isDecimal(value) ? text + unit : text, tone: "flat" };
   return value.startsWith("-") ? { text: text + unit, tone: "down" } : { text: `+${text}${unit}`, tone: "up" };
 }
+// A price with as many decimals as the coin's smallest price step: { text, title }, the full value in the tooltip.
+export const PRICE_DECIMALS = Object.freeze({ BTCUSDT: 1, ETHUSDT: 2, SOLUSDT: 2, BNBUSDT: 2, XAUUSDT: 2, LINKUSDT: 3, AVAXUSDT: 3, XRPUSDT: 4, ADAUSDT: 4, DOGEUSDT: 5 });
+export function price(coin, value, sign = "") {
+  if (!isDecimal(value)) return { text: "—" };
+  const places = PRICE_DECIMALS[coin];
+  return { text: sign + figure(places === undefined || exact(value) === null ? value : fixed(exact(value), places)), title: value };
+}
 // a − b without floating point.
 export function minus(a, b) {
   if (!isDecimal(a) || !isDecimal(b)) return null;
@@ -78,21 +86,22 @@ export const rule = (key) => RULES[key] ?? { ...NO_RULE, code: String(key ?? "")
 export const coinName = (symbol) => String(symbol ?? "").replace(/USDT$/, "");
 export const sideName = (side) => ({ long: "Buy", short: "Sell" }[side] ?? String(side ?? ""));
 
+// Why the signal came, without its figures, and how its trade ends.
 function whyText(row, now) {
   const up = row.side === "long";
   const when = (hours) => (row.latest_exit_at
     ? `It ends ${dayWord(ms(row.latest_exit_at), now)} at ${clock(ms(row.latest_exit_at))}, or at the stop.`
     : `It ends after ${hours} hours, or at the stop.`);
   if (row.member_key === "t1-4h") {
-    return `The fast average price has crossed ${up ? "above" : "below"} the slow one. The rule expects a ${up ? "rise" : "fall"}. It ends when they cross back, at the stop, or after 10 days.`;
+    return [`The fast average price has crossed ${up ? "above" : "below"} the slow one. The rule expects a ${up ? "rise" : "fall"}.`, "It ends when they cross back, at the stop, or after 10 days."];
   }
   if (row.member_key === "r2-1h") {
-    return `Price was far ${up ? "below" : "above"} the average price of the day. The rule expects it to come back ${up ? "up" : "down"}. ${when(24)}`;
+    return [`Price was far ${up ? "below" : "above"} the average price of the day. The rule expects it to come back ${up ? "up" : "down"}.`, when(24)];
   }
   if (row.member_key === "t3-4h") {
-    return `A trend has just become strong (ADX above 25) and points ${up ? "up" : "down"}. The rule expects a ${up ? "rise" : "fall"}. ${when(48)}`;
+    return [`A trend has just become strong (ADX above 25) and points ${up ? "up" : "down"}. The rule expects a ${up ? "rise" : "fall"}.`, when(48)];
   }
-  return "";
+  return [];
 }
 
 // The API's reasons for a signal that is no trade, in the board's words and order.
@@ -304,17 +313,19 @@ export function cardOf(row, desk, now, saved) {
   const exit = row.exit ?? list(desk.today.exits).find((one) => one.signal_id === row.signal_id) ?? null;
   const mark = noteOf(row, saved);
   const ended = Boolean(exit) || row.state === "ENDED";
+  const [reason, ends] = whyText(row, now);
   const card = {
-    id: row.signal_id, coin: coinName(row.coin), side: row.side, sideName: sideName(row.side),
+    id: row.signal_id, symbol: row.coin, code, coin: coinName(row.coin), side: row.side, sideName: sideName(row.side),
     rule: [name, code, frame].filter(Boolean).join(" · "),
     age: word === "today" ? `New today, ${clock(signalAt)}` : `${capital(word)}, ${clock(signalAt)}`,
-    why: whyText(row, now), entryTime: clock(ms(row.entry_at)), about: Boolean(shown) && !exact,
+    why: [reason, ends].filter(Boolean).join(" "), ends, entryTime: clock(ms(row.entry_at)), about: Boolean(shown) && !exact,
     figures: shown && FIGURES.map((key) => shown[key]),
     estimate: null, likely: null, mark, ended,
   };
   if (card.about) card.estimate = `“About” means an estimate from the last close. The exact figures come just after ${clock(ms(row.exact_at))}. Until then, a limit can still leave this signal out.`;
   if (!shown && row.likely_reason) card.likely = `The record will probably leave this signal out. Reason: ${inside(reasonText(row.likely_reason))}. This is certain just after ${clock(ms(row.exact_at))}.`;
-  const how = exit && `${endingText(exit.exit_reason)}, ${day(ms(exit.exit_at))}, ${exit.exit_reason === "stop" ? between(ms(exit.exit_at)) : clock(ms(exit.exit_at))}. Exit price ${figure(exit.exit_price)}. ${RESULT_LATER}`;
+  const how = exit && `${endingText(exit.exit_reason)}, ${day(ms(exit.exit_at))}, ${exit.exit_reason === "stop" ? between(ms(exit.exit_at)) : clock(ms(exit.exit_at))}. Exit price ${isDecimal(exit.exit_price) ? price(row.coin, exit.exit_price).text : figure(exit.exit_price)}. ${RESULT_LATER}`;
+  if (isDecimal(exit?.exit_price)) card.exitTitle = `Exit price ${exit.exit_price}`; // the full value
   if (mark && mark.counts === false) {
     card.kind = "late-note";
     card.title = "Note kept, but it counts as “No mark”.";
@@ -382,10 +393,17 @@ export function differenceCards(desk, saved = new Map()) {
     const [key, symbol, side, ...rest] = one.signal_id.split(":");
     const both = one.check && one.record;
     const differ = FIGURES.filter((name) => (both ? one.check[name] !== one.record[name] : name === "entry_price"));
-    const say = (side_) => (side_ ? `${coinName(symbol)} ${sideName(side).toLowerCase()}, ${differ.map((name) => `${names[name]} ${figure(side_[name])}`).join(", ") || `entry at ${clock(ms(side_.entry_at))}`}` : "no trade");
+    // A price has the coin's decimals; every digit where the two would look the same.
+    const shown = (side_, name) => {
+      if (!["entry_price", "stop_price"].includes(name) || !isDecimal(side_[name])) return figure(side_[name]);
+      const text = price(symbol, side_[name]).text;
+      return both && [one.check, one.record].every((other) => price(symbol, other[name]).text === text) ? figure(side_[name]) : text;
+    };
+    const say = (side_) => (side_ ? `${coinName(symbol)} ${sideName(side).toLowerCase()}, ${differ.map((name) => `${names[name]} ${shown(side_, name)}`).join(", ") || `entry at ${clock(ms(side_.entry_at))}`}` : "no trade");
     const noted = rows.some((row) => row.signal_id === one.signal_id && row.mark) || saved.has(one.signal_id)
       || list(desk.marks.without_trade).some((row) => row.signal_id === one.signal_id);
     return { id: one.signal_id, tone: "warn", title: "The record differs from what you saw.", rule: rule(key).name,
+      full: [one.check, one.record].filter(Boolean).map((side_) => differ.filter((name) => isDecimal(side_[name])).map((name) => `${names[name]} ${side_[name]}`).join(", ")).join("; "),
       text: `Shown on ${day(ms(rest.join(":")))}: ${say(one.check)}. In the record: ${say(one.record)}. The record is the one that counts.${noted ? " Your note is kept." : ""}` };
   });
 }
@@ -483,9 +501,14 @@ export function summaryView(desk, now) {
   const count = summary.all?.count ?? 0;
   const due = now >= ms(`${desk.record.review?.judgement}T00:00:00Z`);
   const lead = count === 0 ? "No finished trade so far." : `${count} finished ${count === 1 ? "trade" : "trades"} so far.`;
+  const cells = (sums, key) => ({ count: sums[key]?.count, value: sums[key]?.count ? signed(sums[key].result_after_costs_1_5x_usdt) : null });
+  // The signals before and since the day of the cards with the reasons: two parts as sent, never added up here.
+  const { status: change, since, before, after } = desk.marks.with_reasons ?? {};
+  const parts = change === "ON_SINCE" && isObject(before) && isObject(after) && Number.isFinite(ms(since));
   return {
-    rows: Object.entries(names).map(([key, name]) => ({ name, count: summary[key]?.count,
-      value: summary[key]?.count ? signed(summary[key].result_after_costs_1_5x_usdt) : null })),
+    rows: Object.entries(names).map(([key, name]) => ({ name, ...cells(summary, key), ...(parts ? { before: cells(before, key), after: cells(after, key) } : {}) })),
+    since: parts ? dayClock(ms(since)) : null,
+    unknown: change === "NOT_KNOWN" ? "The day of the new cards is not known." : null,
     note: `This says something about your own choices, not about the rules.${due ? "" : ` ${lead} The record is judged only after 24 months, not before.`}`,
   };
 }

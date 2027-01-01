@@ -17,13 +17,15 @@ import {
 } from "./order-flow-paper.mjs";
 import { flowView } from "./order-flow-view.mjs";
 import { monthlyTable, rehearsalTables } from "./order-flow-words.mjs";
-import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, nothingToDraw, practicePrice, readCandles, signalPage, strengthOf } from "./signal-pages.mjs";
+import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, nothingToDraw, practicePrice, signalPage, strengthOf } from "./signal-pages.mjs";
 import { NARROW, cardStrength, pageView } from "./signal-page-view.mjs";
 import { LABEL } from "./paper-record-state.mjs";
 import { paperNotes, readRecord } from "./paper-record.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
-import { readFutures, researchAsOf } from "./futures-data.mjs";
+import { readFutures } from "./futures-data.mjs";
+import { futuresCandles } from "./futures-candles.mjs";
+import { landOn, takePaperPage } from "./paper-page-link.mjs";
 import { LEVELS_FOOTNOTE, LEVELS_WHY, levelSource, signalLevels, sizingWords } from "./signal-levels.mjs";
 import { PROFILE_LEGEND, PROFILE_NOTE, PROFILE_RULES, RANGE_MAX_HOURS, RANGE_MIN_HOURS, profileLimits, profileRangeText, profileRows } from "./signal-profile.mjs";
 import { conflictNote, groupNote, groupTag, resultsByGroup, signalConflicts, signalGroups } from "./signal-groups.mjs";
@@ -72,6 +74,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const extra = { paper: { read: readRecord, body: null, error: null, at: -Infinity }, vt: { read: readVt, body: null, error: null, at: -Infinity } };
   let pick = null;
   let onChart = null; // the paper signal on the Single chart: its key only, looked up again at every drawing
+  let wantedPage = null; // opens the page a card of the Paper record asked for
   let candles = { key: null, state: "off", rows: null, asOf: null }; // of the open paper page
   // The order-flow list (read only, but for "Seen"). It never enters everything(): nothing of it may change another list's card.
   const flow = { body: null, error: null, at: -Infinity, hours: "mine", priceOnly: false, allRepairs: false, faster: false, seen: new Map() };
@@ -168,6 +171,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       one.at = now();
       one.reading = null;
       if ([said(one.body), Boolean(one.error)].join() !== before) { paint(true); if (onChart) onChange(); }
+      if (name === "paper") wantedPage?.();
     })();
     return one.reading;
   }
@@ -335,9 +339,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (!item || (item.list !== "flow" && signalPage(item, pageContext(everything())).locked)) return;
     const key = `${item.coin}|${item.timeframe}`;
     if (!background || candles.key !== key) { candles = { key, state: "loading", rows: null, asOf: null }; drawCharts(); }
-    let rows = null;
-    let asOf = null;
-    try { const { body } = await readFutures(fetcher, item.coin, item.timeframe, 1000); rows = readCandles(body); asOf = researchAsOf(body); } catch { /* said in the chart's place */ }
+    const { rows, asOf } = await futuresCandles.read(fetcher, item.coin, item.timeframe, now());
     if (candles.key !== key) return;
     if (!rows && candles.rows) return; // a failed re-read keeps the candles shown
     candles = { key, state: rows ? "ready" : "off", rows, asOf };
@@ -538,7 +540,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     box.append(head, setupLine(item.list, names.find(([value]) => value === item.strategy)?.[1] ?? item.strategy));
     const grid = el("span", null, "ps-card-grid");
     for (const [name, { text, title }, tone] of cardCells(item, items)) { const cell = el("span", null, "ps-cell"); cell.append(el("span", name, "ps-muted"), el("b", text, tone, title && title !== text ? { title } : {})); grid.append(cell); }
-    box.append(grid, el("span", more.cost, "ps-muted ps-card-cost"));
+    box.append(grid, ...(more.information ? [el("span", more.information, "ps-muted ps-card-line")] : []), el("span", more.cost, "ps-muted ps-card-cost"));
     const foot = el("span", null, "ps-card-foot");
     foot.append(gold ? label(item.raw.label) : el("span", more.label, "ps-label ps-label-paper"), ...(gold ? [endedText(item.raw) ?? el("span", statusText(item.raw.status), "ps-muted")] : view.status.map(part)),
       el("span", null, "ps-grow"), el("span", ago(gold ? item.raw.created_at : item.raw.signal_at ?? item.raw.entry_date, now()), "ps-muted"));
@@ -1390,7 +1392,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (!flowMissing(flow.error) || now() - flow.at >= FLOW_AGAIN_MS) void loadFlow();
     updateFlow(); // the time left, and an answer that has grown old
   }, FLOW_EVERY_MS);
-  return {
+  const panel = {
     refresh,
     chartChanged,
     // #516 signal profile: the chart's candles changed; redraw only the card's profile section.
@@ -1440,4 +1442,13 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     },
     stop: () => { clearInterval(timer); clearInterval(flowTimer); clearTimeout(closeTimer); },
   };
+  // A card of the Paper record asked for its signal's page: opened at once, or when the list has been read.
+  wantedPage = takePaperPage(document, (key) => {
+    document.getElementById("of-tab-practice")?.click();
+    if (!itemOf(key)) { void loadExtra("paper"); return false; }
+    panel.openPaper(key);
+    landOn(document, () => root.querySelector(".ps-detail"));
+    return true;
+  });
+  return panel;
 }

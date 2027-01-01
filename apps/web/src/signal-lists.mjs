@@ -105,15 +105,17 @@ const say = (text, tone = "muted") => ({ text, tone });
 const toneOf = (value) => ({ up: "win", down: "loss" }[signed(value).tone] ?? "muted");
 const soFar = (desk) => `so far, up to ${clock(ms(desk.record.computed_through))}`;
 
+// A signal the record will probably leave out, and one it did not take: the same words on the small card and on the page.
+export const leftOutWords = (raw) => `Will probably be left out: ${lower(reasonText(raw.likely_reason))}.${Number.isFinite(ms(raw.exact_at)) ? ` Certain just after ${clock(ms(raw.exact_at))}.` : ""}`;
+export const notTakenWords = (item) => `Not taken, signal ${dayClock(item.at)}. ${reasonText(item.raw.reason)}. No result.`;
 // What a paper card says: its status in parts, and whether a note is asked. Its figures: signal-pages.mjs.
 export function paperCard(item, desk) {
   const { raw, kind } = item;
   const needed = ["waiting", "entered", "open"].includes(kind) && !raw.mark;
   let status;
-  if (kind === "waiting" && !item.due) {
-    status = [say(`Waiting for the entry, ${clock(ms(raw.entry_at))}`, "warn")];
-    if (raw.likely_reason) status.push(say(`· will probably not be taken: ${lower(reasonText(raw.likely_reason))}`));
-  } else if (needed) status = [say("Result hidden until you mark it", "warn")];
+  if (kind === "waiting" && raw.likely_reason) status = [say(leftOutWords(raw), "warn")]; // also after the entry time, with and without a note
+  else if (kind === "waiting" && !item.due) status = [say(`Waiting for the entry, ${clock(ms(raw.entry_at))}`, "warn")];
+  else if (needed) status = [say("Result hidden until you mark it", "warn")];
   else if (kind === "open") {
     const value = raw.open_result_after_entry_cost_usdt;
     status = isDecimal(value) ? [say(signed(value, " USDT").text, toneOf(value)), say(soFar(desk))] : [say("Result so far not known")];
@@ -124,7 +126,7 @@ export function paperCard(item, desk) {
     const value = raw.result_after_costs_1_5x_usdt;
     status = [item.result ? say(`${signed(value, " USDT").text} after costs`, TONE[item.result] ?? "muted") : say("Result not known"),
       say(`· ${lower(endingText(raw.exit_reason))}${item.result === "ZERO" ? ` · ${NO_SIDE}` : ""}`)];
-  } else status = [say(`Not taken, signal ${dayClock(item.at)}. ${reasonText(raw.reason)}. No result.`)];
+  } else status = [say(notTakenWords(item))];
   return { status, needed };
 }
 

@@ -169,7 +169,7 @@ test("signals not taken: a signal in both lists once, 'Show them', null and an e
     assert.equal(await page.inputValue('#practice-signals [data-filter="list"]'), "paper");
     await page.locator(`.ps-card[data-signal-id="${K.busy}"]`).click();
     assert.match(await page.locator("[data-part=answer]").innerText(), /No note is asked\./);
-    assert.match(await page.locator("[data-part=trade]").innerText(), /No result is worked out for it, here or in the Paper record\./);
+    assert.match(await page.locator("[data-part=trade]").innerText(), /Result\s+Not taken, signal [^\n]*No result\.\s+For information, from the signal’s close\. There is no paper trade\./);
   } finally { await both.page.close(); }
   const first = await openPanel({ paper: noTradeBody([NIGHT]), filter: { show: "ACTIVE", list: "paper" } });
   try {

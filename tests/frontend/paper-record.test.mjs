@@ -107,7 +107,7 @@ test("a trade in today.exits stands as ended: exit time, price and reason, no ol
   assert.deepEqual(openEnding(row, NOW), { title: "Stop was hit", sub: "12 Jan, between 14:15 and 14:30" });
   assert.equal("open_result_after_entry_cost_usdt" in row, false);
   assert.equal(card(ended(), BTC).kind, "too-late");
-  assert.match(card(ended(), BTC).how, /Exit price 44,069\. The result in USDT comes with the next update at 07:40\./);
+  assert.match(card(ended(), BTC).how, /Exit price 44,069\.0\. The result in USDT comes with the next update at 07:40\./);
   const late = card(ended({ mark: note(true, true, "2027-01-12T08:55:00Z", "ended_before_saved") }), BTC);
   assert.equal(late.title, "Note kept, but it counts as “No mark”.");
   assert.match(late.text, /The stop was hit between 14:15 and 14:30, and you saved at 14:25\. The app could see the stop only after the 14:30 candle\./);
@@ -145,7 +145,7 @@ test("after the morning update a trade in the record is not shown a second time 
 
 test("the record differs from what was shown: both versions, only while the API says so", () => {
   const gone = desk((b) => { b.differences = [{ signal_id: XRP, check: { entry_at: "x", ...EXACT }, record: null }]; b.marks.without_trade = [{ signal_id: XRP, ...note(true, true, "2027-01-12T08:05:00Z", "not_in_record") }]; });
-  assert.match(differenceCards(gone)[0].text, /Shown on 12 Jan: XRP buy, entry 2\.437\. In the record: no trade\. The record is the one that counts\. Your note is kept\./);
+  assert.match(differenceCards(gone)[0].text, /Shown on 12 Jan: XRP buy, entry 2\.4370\. In the record: no trade\. The record is the one that counts\. Your note is kept\./);
   const other = desk((b) => { b.differences = [{ signal_id: XRP, check: EXACT, record: { ...EXACT, size_usdt: "170" } }]; });
   assert.match(differenceCards(other)[0].text, /size 166\.00\. In the record: XRP buy, size 170/);
   assert.deepEqual(differenceCards(desk((b) => { b.differences = null; })), []);

@@ -287,7 +287,7 @@ test("probably left out: dashed lines without colour, before and after the entry
       assert.match(await badge(page), /^R2 LONG [■□]+ · will probably be left out · open ›$/);
       assert.deepEqual([seen.risk, seen.free, seen.ends.length], [null, null, 0]);
       assert.deepEqual(seen.lines.map((line) => line.name).sort(), ["practice-box-entry is-dashed", "practice-box-stop is-dashed"]);
-      assert.ok(seen.names.filter((label) => /entry|stop/.test(label.text)).every((label) => label.text.includes("≈")));
+      assert.deepEqual(seen.names.slice(0, 2).map((label) => label.text.replace(/[\d,.]+/, "N")), ["close N", "stop N"], "no entry, and no ≈: two prices of the signal");
       readable(seen, "left out");
       assert.deepEqual(errors, []);
     } finally { await page.close(); }

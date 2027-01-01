@@ -7,10 +7,16 @@
 import { API_ORIGIN } from "./runtime-config.mjs";
 import {
   cardsView, checkView, coinName, clock, day, dayClock, daysView, dayYear, dayYearClock, differenceCards, endingText, extraLines, figure,
-  groupView, isDecimal, LABEL, leftOutView, longDate, markCells, ms, openEnding, openNote, openTrades, progressView,
+  groupView, isDecimal, LABEL, leftOutView, longDate, markCells, ms, openEnding, openNote, openTrades, price, progressView,
   readDesk, RESULT_LATER, rule, RULES, sectionOpen, SECTIONS_KEY,
   shortLines, sideName, signed, statusView, storedSections, summaryView, unreachable,
 } from "./paper-record-state.mjs";
+import { futuresCandles } from "./futures-candles.mjs";
+import { landOn, openPaperPage } from "./paper-page-link.mjs";
+import { SIZES } from "./paper-signal-chart.mjs";
+import { paperItems, withNotes } from "./signal-lists.mjs";
+import { chartPicture, pointSquares } from "./signal-page-view.mjs";
+import { NO_CHART, NOT_IN_DATA, NOT_SENT, markChart, markFacts } from "./signal-pages.mjs";
 
 export const DESK_PATH = "/api/research/hand-paper-record/desk";
 export const MARKS_PATH = "/api/research/hand-paper-record/marks";
@@ -19,6 +25,8 @@ const READ_LIMIT = 45_000;
 const SAVE_LIMIT = 75_000; // the web server gives up after 60 s
 // After an unclear answer the note may still be saved: the API's own check can take 3 minutes.
 export const LOOK_AGAIN = Object.freeze([20_000, 60_000, 110_000]);
+// While a signal's own candle is not in the data, they are read again after the next 15-minute close, not every minute.
+const CANDLES_AGAIN = 900_000;
 const NS = "http://www.w3.org/2000/svg";
 
 async function request(fetcher, path, init, limit) {
@@ -115,7 +123,7 @@ export function paperNotes({ fetcher, render, readNewly, markedNow, lookAgain = 
 }
 
 export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(globalThis), now = () => Date.now(), lookAgain = LOOK_AGAIN,
-  every = READ_EVERY, wait }) {
+  every = READ_EVERY, wait, candles = futuresCandles }) {
   const root = document.querySelector("#paper-record");
   const h = (tag, props = {}, ...children) => {
     const node = document.createElement(tag);
@@ -200,7 +208,9 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   const message = (view, ...more) => h("div", { class: `pr-panel pr-message pr-${view.tone ?? "plain"}`, "data-kind": view.kind },
     h("strong", { text: view.title }), view.text && h("div", { text: view.text }), ...more);
   const amount = (value) => (value.text === undefined ? value : h("span", { class: `pr-mono pr-${value.tone}`, text: value.text }));
-  const mono = (text) => h("span", { class: "pr-mono", text });
+  const mono = (text, title) => h("span", { class: "pr-mono", title: title && title !== text ? title : null, text });
+  // A price with the coin's decimals, the full value in the tooltip; anything else in words, as before.
+  const cost = (row, value) => { const one = isDecimal(value) ? price(row.coin, value) : { text: figure(value) }; return mono(one.text, one.title); };
   const sub = (text) => text && h("span", { class: "pr-sub", text });
   const sideTag = (side) => h("span", { class: `pr-tag pr-${side === "long" ? "buy" : "sell"}`, text: sideName(side) });
   const empty = (text) => h("p", { class: "pr-empty", text });
@@ -236,34 +246,103 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     return h("div", { role: "group", "aria-label": title.slice(3), class: "pr-question" }, h("b", { text: title }), h("span", { class: "pr-note", text: hint }), h("div", { class: "pr-buttons" }, button(true, yes), button(false, no)));
   }
 
+  // ---------- what was known when the signal's candle closed ----------
+  const el = (tag, text, name, attributes = {}) => h(tag, { ...attributes, class: name, text: text ?? null });
+  const MARKS = { "✓": ["pr-check-yes", "holds"], "–": ["pr-check-no", "does not hold"] };
+  function factBoxes({ strength, checks }) {
+    return h("div", { class: "pr-boxes" },
+      h("section", { class: "pr-box", "aria-label": strength.title, "data-box": "strength" },
+        h("div", { class: "pr-box-head" }, h("b", { text: strength.title }), strength.squares && h("span", { class: "pr-box-points" }, pointSquares(el, strength.squares, strength.spoken), h("span", { "aria-hidden": "true", text: strength.text }))),
+        strength.rows.map(({ key, name, squares, spoken, text }) => h("div", { class: "pr-box-row", "data-point": key }, squares.length ? pointSquares(el, squares, spoken) : h("span"), h("span", {}, h("b", { text: name }), " ", text))),
+        h("div", { class: "pr-note", text: strength.note })),
+      h("section", { class: "pr-box", "aria-label": checks.title, "data-box": "checks" },
+        h("div", { class: "pr-box-head" }, h("b", { text: checks.title })),
+        checks.rows.map(({ name, state, text, more }) => { const [look, said] = MARKS[state] ?? ["pr-check-unknown", "not known"];
+          return h("div", { class: "pr-box-row", "data-check": name }, h("span", { class: look, role: "img", "aria-label": said, text: state }), h("span", {}, h("b", { text: name }), " ", text, more && ". ", more && h("span", { class: "pr-note", text: more }))); }),
+        checks.note && h("div", { class: "pr-note", text: checks.note })));
+  }
+  // The small charts are drawn when they have a width; the data behind them stays out of the page.
+  const shown = new Map(); // signal -> { item, items }
+  function readCandles({ coin, timeframe }) {
+    const reading = candles.read(fetcher, coin, timeframe, now());
+    drawMarks();
+    return reading.then(drawMarks);
+  }
+  function drawMarks() {
+    for (const box of root.querySelectorAll(".pr-mark-chart")) {
+      const width = Math.floor(box.clientWidth);
+      const one = shown.get(box.dataset.chart);
+      if (!width || !one) continue; // the tab is not on the screen
+      const { item, items } = one;
+      const held = () => candles.last(item.coin, item.timeframe);
+      const view = () => markChart(item, items, held()?.rows, width < 440 ? 26 : 60);
+      if (!held() || (!held().reading && !view() && now() - held().at >= CANDLES_AGAIN)) { void readCandles(item); return; }
+      const [drawing, { rows, reading }] = [view(), held()];
+      const said = drawing ? null : !rows && reading ? "Reading the candles…" : rows ? NOT_IN_DATA : NO_CHART;
+      const state = JSON.stringify([width, drawing, said]);
+      if (box.drawn === state) continue; // the same picture stays as it is
+      box.drawn = state;
+      const focused = box.contains(document.activeElement);
+      box.replaceChildren(...(drawing ? [chartPicture(svg, drawing, { W: width, H: 195, right: width - 112, size: SIZES.normal, narrow: false, label: `${item.coin} ${item.timeframe}`, words: ["newer", "candles", "after", "your note"], closed: 84 }).root, drawing.note && h("p", { class: "pr-note", text: drawing.note })].filter(Boolean)
+        : [h("div", { class: "pr-mark-off", "data-state": said === "Reading the candles…" ? "loading" : "off" }, h("span", { text: said }),
+          said !== "Reading the candles…" && h("button", { type: "button", class: "pr-btn", "data-focus": `${item.raw.signal_id}|chart`, on: () => { void readCandles(item); }, text: "Try again" }))]));
+      if (focused) box.querySelector("button")?.focus({ preventScroll: true });
+    }
+  }
+  // To the card of the trade whose note comes first.
+  function toCard(key) {
+    const find = () => [...root.querySelectorAll(".pr-card")].find((one) => `paper:${one.dataset.signal}` === key);
+    const card = find();
+    if (!card) { openPaperPage(document, key); return; }
+    landOn(document, find);
+    card.querySelector(".pr-question button:not(:disabled)")?.focus({ preventScroll: true });
+  }
+  const oldResult = (card) => h("div", { class: "pr-old", "data-part": "old-result" }, h("b", { text: "The rule’s old result" }), h("div", { text: desk.rule_sentences_on_old_years?.[card.code] || NOT_SENT }));
+  const lateBox = (late) => h("section", { class: "pr-box", "aria-label": late.title, "data-box": "late" }, h("div", { class: "pr-box-head" }, h("b", { text: late.title })), h("div", { class: "pr-text", text: late.text }));
+
   function cardNode(card) {
+    const own = card.kind === "ask" ? shown.get(card.id) : null;
+    const facts = own ? markFacts(own.item, own.items) : null; // saved, ended or blocked: nothing of it
+    const late = facts?.late ?? null;
+    const key = `paper:${card.id}`;
     const mine = drafts.get(card.id) ?? {};
     const about = card.about ? "about " : "";
     const units = ["", "", " USDT", " USDT"];
-    const names = [`Paper entry, ${card.entryTime}`, "Stop price", "Paper size", "Stop loss before costs"];
+    const only = facts?.information ?? null; // probably no trade: two prices for information, and nothing else
+    const names = only ? ["For information: price at the close", "For information: stop would be", "Paper size", "Stop loss before costs"] : [`Paper entry, ${card.entryTime}`, "Stop price", "Paper size", "Stop loss before costs"];
+    const figures = late ? null : only ? [only.entry, only.stop, { text: "–" }, { text: "–" }]
+      : card.figures && card.figures.map((value, place) => (!isDecimal(value) ? { text: figure(value) } : place < 2 ? price(card.symbol, value, about) : { text: `${about}${figure(value)}${units[place]}` }));
     const ready = typeof mine.seen === "boolean" && typeof mine.take === "boolean" && !mine.busy;
     const asked = card.kind === "ask" || card.kind === "saved";
     return h("article", { class: "pr-panel pr-card", "data-signal": card.id, "data-kind": card.kind, "aria-label": `${card.coin} ${card.sideName}, ${card.age}` },
       h("div", { class: "pr-card-top" }, h("strong", { text: card.coin }), sideTag(card.side), h("span", { class: "pr-card-rule", text: card.rule }), h("span", { class: "pr-tag", text: card.age })),
-      card.why && h("div", { class: "pr-text", text: card.why }),
-      card.figures && h("div", { class: "pr-figures" }, card.figures.map((value, place) => h("span", {}, names[place], h("br"), h("b", { class: "pr-mono", text: isDecimal(value) ? `${about}${figure(value)}${units[place]}` : figure(value) })))),
-      card.estimate && h("div", { class: "pr-amber", text: card.estimate }),
+      card.why && h("div", { class: "pr-text", "data-part": "why" }, facts?.why ? [...facts.why.map((text, place) => (place % 2 ? h("b", { text }) : text)), ` ${card.ends}`] : card.why),
+      late && lateBox(late),
+      facts && !late && h("div", { class: "pr-mark-chart", "data-chart": card.id }),
+      facts && !late && factBoxes(facts),
+      figures && h("div", { class: "pr-figures" }, figures.map(({ text, title }, place) => h("span", {}, names[place], h("br"), h("b", { class: "pr-mono", title: title && title !== text ? title : null, text })))),
+      card.estimate && !late && h("div", { class: "pr-amber", text: card.estimate }),
       card.likely && h("div", { class: "pr-amber", text: card.likely }),
-      asked && h("div", { class: "pr-questions" },
+      facts && oldResult(card),
+      facts && (!late || late.mark) && h("div", {}, h("button", { type: "button", class: "pr-btn pr-link", "data-focus": `${card.id}|page`, "data-action": late ? "to-mark" : "open-page", on: () => (late ? toCard(late.mark) : openPaperPage(document, key)), text: late ? "Open the trade that needs your note ›" : "Open the full signal page ›" })),
+      asked && h("div", { class: card.kind === "ask" ? "pr-questions pr-line" : "pr-questions" },
         question(card, { name: "seen", title: "1. Did you see it in time?", hint: `In time means before ${card.entryTime}.`, yes: "Yes, I saw it", no: "No, I missed it" }),
         question(card, { name: "take", title: "2. Would you take it?", hint: "If you missed it: would you have taken it?", yes: "Yes", no: "No" })),
       card.kind === "ask" && h("div", { class: "pr-save" },
         h("button", { type: "button", class: ready ? "pr-btn pr-on" : "pr-btn", disabled: !ready, "data-focus": `${card.id}|save`, "data-action": "save-note", on: () => { void save(card.id); }, text: mine.busy ? "Saving…" : "Save my note" }),
         h("span", { class: "pr-note", text: "Once saved, it cannot be changed. The result so far is hidden until then." })),
       mine.message && h("div", { class: "pr-text pr-said", role: "status" }, h("b", { text: mine.message.title }), " ", mine.message.text),
-      card.kind === "saved" && h("div", { class: "pr-text", role: "status" }, h("b", { text: card.title }), " ", card.text, " ", card.fixed),
+      card.kind === "saved" && h("div", { class: "pr-text", role: "status", title: card.exitTitle }, h("b", { text: card.title }), " ", card.text, " ", card.fixed),
       ["too-late", "late-note"].includes(card.kind) && h("div", { class: "pr-text" }, h("b", { text: card.title }), " ", card.text),
       card.kind === "blocked" && h("div", { class: "pr-amber", text: card.text }),
-      card.how && h("div", { class: "pr-text", text: card.how }));
+      card.how && h("div", { class: "pr-text", title: card.exitTitle, text: card.how }));
   }
 
   function marksSection(at) {
     const { cards, waiting } = cardsView(desk, at, saved);
+    const items = paperItems(withNotes(desk, saved), at);
+    shown.clear();
+    for (const item of items) shown.set(item.raw.signal_id, { item, items });
     const check = checkView(desk, waiting, at);
     const differs = differenceCards(desk, saved);
     if (!cards.length && !check && !differs.length) return null;
@@ -272,7 +351,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     if (fixed) choices.need = true;
     return section("need", { title: `Your mark is needed: ${waiting}`, note: "Your own note about each signal. It is not an order and it never changes the record.", fixed, look: "pr-need" },
       check && message(check),
-      cards.length + differs.length > 0 && h("div", { class: "pr-cards" }, cards.map(cardNode), differs.map((one) => h("article", { class: "pr-panel pr-message pr-warn", "data-kind": "differs", "data-signal": one.id }, h("strong", { text: one.title }), h("div", { text: one.text }), h("div", { class: "pr-note", text: one.rule })))));
+      cards.length + differs.length > 0 && h("div", { class: "pr-cards" }, cards.map(cardNode), differs.map((one) => h("article", { class: "pr-panel pr-message pr-warn", "data-kind": "differs", "data-signal": one.id }, h("strong", { text: one.title }), h("div", { title: one.full || null, text: one.text }), h("div", { class: "pr-note", text: one.rule })))));
   }
 
   // The account at each day close. The scale is for the drawing only; the texts are the API's.
@@ -325,7 +404,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const box = root.querySelector(".pr-days");
     if (box?.clientHeight) box.nextElementSibling.hidden = box.scrollHeight <= box.clientHeight;
   }
-  const sizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => { drawChart(); sayMoreDays(); }) : null;
+  const sizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => { drawChart(); drawMarks(); sayMoreDays(); }) : null;
 
   const daysTable = (...children) => {
     const node = h("details", { open: daysOpen, class: "pr-details-days" }, h("summary", { "data-focus": "days", text: "Show the days as a table" }), ...children);
@@ -374,8 +453,8 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   };
   const tradeCells = (row, last, ending, result) => {
     const words = rule(row.member_key);
-    return [[coinName(row.coin), sub(`${words.name} · ${words.code}`)], sideTag(row.side), [dayClock(ms(row.signal_at)), sub(`entry ${clock(ms(row.entry_at))}`)], mono(figure(row.entry_price)), last,
-      mono(figure(row.stop_price)), [mono(figure(row.size_usdt)), sub(`risk ${figure(row.risk_usdt)}`)], [ending.title, sub(ending.sub)], result, ...noteCells(row)];
+    return [[coinName(row.coin), sub(`${words.name} · ${words.code}`)], sideTag(row.side), [dayClock(ms(row.signal_at)), sub(`entry ${clock(ms(row.entry_at))}`)], cost(row, row.entry_price), last,
+      cost(row, row.stop_price), [mono(figure(row.size_usdt)), sub(`risk ${figure(row.risk_usdt)}`)], [ending.title, sub(ending.sub)], result, ...noteCells(row)];
   };
 
   function openSection(at) {
@@ -384,7 +463,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const hidden = () => h("span", { class: "pr-amber", text: "Hidden until you mark it" });
     return section("open", { title: `Open trades (${trades.length})`, note: openNote(desk, trades) }, trades.length
       ? table(1180, TRADE_COLUMNS("Last price", "How it ends", "Result so far, USDT"), trades.map((row) => tradeCells(row,
-        row.exit ? [mono(figure(row.exit.exit_price)), sub("exit price")] : row.hidden ? hidden() : mono(figure(row.last_price)),
+        row.exit ? [cost(row, row.exit.exit_price), sub("exit price")] : row.hidden ? hidden() : cost(row, row.last_price),
         openEnding(row, at),
         row.exit ? h("span", { class: "pr-quiet", text: RESULT_LATER }) : row.hidden ? hidden() : amount(signed(row.open_result_after_entry_cost_usdt)))))
       : empty(noTrade() ? "No trade yet" : "No open trade"));
@@ -395,18 +474,28 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const finished = desk.finished_trades;
     if (!finished) return missingTrades("finished", "Finished trades");
     return section("finished", { title: `Finished trades (${finished.count})`, note: "Newest first. Results are after fees, slippage and funding." }, finished.trades.length
-      ? table(1180, TRADE_COLUMNS("Exit price", "How it ended", "Result, USDT"), finished.trades.map((row) => tradeCells(row, mono(figure(row.exit_price)),
+      ? table(1180, TRADE_COLUMNS("Exit price", "How it ended", "Result, USDT"), finished.trades.map((row) => tradeCells(row, cost(row, row.exit_price),
         { title: endingText(row.exit_reason), sub: dayClock(ms(row.exit_at)) }, amount(signed(row.result_after_costs_1_5x_usdt)))))
       : empty(noTrade() ? "No trade yet" : "No finished trade yet"));
   }
 
+  // The signals before and since the day of the cards with the reasons, each with its own two columns. Never added up here.
+  function partsTable({ rows, since }) {
+    const cells = ({ count, value }) => [String(count ?? "No value"), value ? amount(value) : h("span", { class: "pr-quiet", text: "No trade yet" })].map((cell) => h("td", {}, cell));
+    return h("div", { class: "pr-scroll", tabindex: "0", role: "region", "aria-label": "Table, can be scrolled sideways" },
+      h("table", { class: "pr-parts", style: "min-width:640px" },
+        h("thead", {}, h("tr", {}, h("th", { scope: "col", rowspan: "2", style: "width:28%", text: "Your mark" }), ["before", "since"].map((word) => h("th", { scope: "colgroup", colspan: "2", text: `Signals ${word} ${since}` }))),
+          h("tr", {}, ["before", "since"].flatMap(() => [h("th", { scope: "col", text: "Finished trades" }), h("th", { scope: "col", text: "Result, USDT" })]))),
+        h("tbody", {}, rows.map((row) => h("tr", {}, h("th", { scope: "row", text: row.name }), cells(row.before), cells(row.after))))));
+  }
   function notesPair(at) {
     const mine = summaryView(desk, at);
     const left = leftOutView(desk);
     return h("div", { class: "pr-pair" },
       section("marks", { title: "What your marks show", note: "Your notes, kept apart from the record." },
-        mine.rows ? table(380, [["Your mark", 52], ["Finished trades", 22], ["Result, USDT", 26]], mine.rows.map((row) => [row.name, String(row.count ?? "No value"), row.value ? amount(row.value) : h("span", { class: "pr-quiet", text: "No trade yet" })]))
+        mine.since ? partsTable(mine) : mine.rows ? table(380, [["Your mark", 52], ["Finished trades", 22], ["Result, USDT", 26]], mine.rows.map((row) => [row.name, String(row.count ?? "No value"), row.value ? amount(row.value) : h("span", { class: "pr-quiet", text: "No trade yet" })]))
           : h("div", { class: "pr-text" }, h("b", { text: mine.problem }), mine.text && ` ${mine.text}`),
+        mine.unknown && h("div", { class: "pr-note", "data-control": "new-cards-day", text: mine.unknown }),
         mine.note && h("div", { class: "pr-note", text: mine.note })),
       section("left", { title: "Signals the record did not take", note: "No trade, so no mark is needed." },
         left.cards.map((card) => h("article", { class: "pr-left-out", "data-signal": card.id }, h("div", { class: "pr-card-top" }, h("strong", { text: card.coin }), sideTag(card.side), h("span", { class: "pr-card-rule", text: card.rule }), h("span", { class: "pr-tag", text: card.at })), h("div", { class: "pr-text" }, h("b", { text: card.title }), " ", card.text))),
@@ -451,6 +540,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     holder.replaceChildren(...(node ? [node] : []));
     holder.hidden = !node;
     [...holder.querySelectorAll(".pr-scroll")].forEach((one, index) => { [one.scrollLeft, one.scrollTop] = scrolled[index] ?? [0, 0]; });
+    drawMarks();
     if (view) {
       drawChart();
       sayMoreDays();
@@ -482,10 +572,11 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     place("notes", figures ? notesPair(at) : null);
     place("extra", figures ? extraSection() : null);
     place("judged", figures ? judgedSection() : null);
+    drawMarks();
   }
 
-  const shown = () => document.visibilityState === "visible" && document.body.dataset.tab === "paper-record";
-  const readIfDue = () => { if (shown() && !reading && now() - readAt >= every) void read(); };
+  const onScreen = () => document.visibilityState === "visible" && document.body.dataset.tab === "paper-record";
+  const readIfDue = () => { if (onScreen() && !reading && now() - readAt >= every) void read(); };
   const timer = setInterval(readIfDue, Math.min(every, 5_000));
   document.addEventListener("visibilitychange", readIfDue);
   document.addEventListener("desk:tab", readIfDue);

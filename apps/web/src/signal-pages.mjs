@@ -9,11 +9,13 @@
 import { candleVolumeProfile } from "./chart-series.mjs";
 import { PART_NAMES, isS4 } from "./practice-signals.mjs";
 import {
-  ANSWERS, OUTSIDE, between, cardOf, clock, coinName, day, dayClock, endingText, figure, isDecimal, ms, reasonText, rule, signed,
+  ANSWERS, OUTSIDE, PRICE_DECIMALS, between, cardOf, clock, coinName, day, dayClock, endingText, figure, isDecimal, ms, price, reasonText, rule, signed,
 } from "./paper-record-state.mjs";
+import { leftOutWords, notTakenWords } from "./signal-lists.mjs";
 import { SCALE, exact, fixed, levelSource, ratio } from "./signal-levels.mjs";
 import { PROFILE_ROWS, VALUE_AREA } from "./signal-profile.mjs";
 
+export { PRICE_DECIMALS, price };
 export const NOT_SENT = "not sent yet";
 export const AFTER_NOTE = "after your note";
 export const NO_CHART = "The chart is not available now. Try again."; // only after a request that failed
@@ -28,14 +30,6 @@ const STEP = { "15m": HOUR / 4, "1h": HOUR, "4h": 4 * HOUR, "1d": DAY };
 const upper = (side) => String(side ?? "").toUpperCase();
 const lower = (text) => text.charAt(0).toLowerCase() + text.slice(1);
 
-// ---------- prices: as many decimals as the coin's smallest price step ----------
-export const PRICE_DECIMALS = Object.freeze({ BTCUSDT: 1, ETHUSDT: 2, SOLUSDT: 2, BNBUSDT: 2, XAUUSDT: 2, LINKUSDT: 3, AVAXUSDT: 3, XRPUSDT: 4, ADAUSDT: 4, DOGEUSDT: 5 });
-// { text, title }: the full value stays in the tooltip.
-export function price(coin, value, sign = "") {
-  if (!isDecimal(value)) return { text: "—" };
-  const places = PRICE_DECIMALS[coin];
-  return { text: sign + figure(places === undefined ? value : fixed(exact(value), places)), title: value };
-}
 // A practice signal's own text, as sent; only one longer than the step is shortened to it.
 export function practicePrice(coin, value) {
   const places = PRICE_DECIMALS[coin];
@@ -158,10 +152,15 @@ export function cardExtras(item, items, complete) {
   const cost = locked ? `cost: ${AFTER_NOTE}` : !isDecimal(value) ? `cost: ${figures.gap}` : plain ? `cost ${figure(value)}% for in and out` : `cost ${figure(value)}% of the risk`;
   const others = otherLists(item, items, complete);
   if (item.list === "vt") return { cost, others, label: "Paper record — not proven", line: "No stop and no target. It ends when the trend turns." };
-  if (item.kind === "not-taken") return { cost, others, label: "Not taken by the record", line: null }; // the reason stands beside it
+  const information = locked ? null : informationWords(item);
+  if (item.kind === "not-taken") return { cost, others, label: "Not taken by the record", line: null, information }; // the reason stands beside it
+  if (leftOut(item)) return { cost, others, label: "Lead — nothing passed", line: null, information };
   if (item.list === "paper") return { cost, others, label: "Lead — nothing passed", line: "Followed on paper only. No target price." };
   return { cost, others: null, label: null, line: null }; // gold keeps its own label, words and "Group / conflict"
 }
+// No trade, or probably none: its two prices are for information, and never an entry.
+const noTrade = (item) => item.kind === "not-taken" || leftOut(item);
+const informationWords = (item) => (noTrade(item) ? `For information, from the signal’s close. ${item.kind === "not-taken" ? "There is no paper trade." : "No paper trade yet."}` : null);
 // The four figures of a card: [name, { text, title }, class].
 export function cardCells(item, items) {
   const { raw, coin } = item;
@@ -171,7 +170,8 @@ export function cardCells(item, items) {
   if (item.list === "vt") return [["entry", price(coin, raw.entry_price)], ["stop", { text: "none" }], ["turns at", turns, "ps-turns"], ["size, USDT", { text: figure0(raw.size_notional_usdt) }]];
   if (isGold(item)) return [["entry", price(coin, raw.plan?.entry)], ["stop", isDecimal(raw.plan?.stop) ? price(coin, raw.plan.stop) : { text: "none" }], ["turns at", turns, "ps-turns"], ["ends", { text: "by its rule" }]];
   const { entry, stop, size, risk } = planOf(item, items, "≈");
-  return [["entry", entry], ["stop", stop, "ps-stop"], ["size, USDT", size], ["loss at stop", risk]];
+  const names = noTrade(item) ? ["signal close", "stop would be"] : ["entry", "stop"];
+  return [[names[0], entry], [names[1], stop, "ps-stop"], ["size, USDT", size], ["loss at stop", risk]];
 }
 const figure0 = (value) => (isDecimal(value) ? figure(value) : "—");
 
@@ -180,10 +180,10 @@ function planOf(item, items, sign) {
   const { raw, coin } = item;
   const none = { text: "–" };
   if (isLocked(item, items)) return { entry: { text: AFTER_NOTE }, stop: { text: AFTER_NOTE }, size: none, risk: none, from: {} };
-  if (item.kind === "not-taken") {
+  if (noTrade(item)) {
     const { entry, stop, stopUnknown, gap } = ruleFigures(item);
     const from = { entry_price: entry, stop_price: stop };
-    return { entry: entry ? price(coin, entry, sign) : { text: gap }, stop: stop ? price(coin, stop, sign) : { text: stopUnknown ? "not worked out" : gap }, size: none, risk: none, from };
+    return { entry: entry ? price(coin, entry) : { text: gap }, stop: stop ? price(coin, stop) : { text: stopUnknown ? "not worked out" : gap }, size: none, risk: none, from };
   }
   const known = isDecimal(raw.entry_price);
   const from = known ? raw : raw.about ?? {};
@@ -201,8 +201,38 @@ const T = {
 const LEFT_OUT = "The record leaves it out if signal or entry fall outside 08:30 to 22:30, if this rule already has a trade in this coin, or if its limits are full.";
 const NO_STARS = "No stars were ever defined for this list. A tick means the point holds. It is no win chance.";
 
-function happening(item) {
+// Why the signal came, with its own figures: one sentence for the page and for the card of the Paper record, which also marks
+// its main figures (every second part). null: a figure is not sent, or none may be shown.
+export const whyNow = (item, items) => whyParts(item, items)?.join("") ?? null;
+const whyParts = (item, items) => whySentence(item, items)?.split("*") ?? null;
+function whySentence(item, items) {
+  const { raw, coin } = item;
+  if (item.list !== "paper" || isLocked(item, items)) return null;
+  const { fast, slow, values } = ruleFigures(item);
+  const up = upper(raw.side) === "LONG";
+  const expects = ["finished", "ended", "not-taken"].includes(item.kind) ? "expected" : "expects";
+  const way = `The rule ${expects} a ${up ? "rise" : "fall"}.`;
+  const at = (value) => price(coin, value).text;
+  const all = (...needed) => needed.every(isDecimal);
+  const two = (value) => figure(fixed(exact(value), 2));
+  if (raw.member_key === "t1-4h") return all(fast, slow) ? `The fast average price (EMA20, *${at(fast)}*) crossed ${up ? "above" : "below"} the slow one (EMA50, *${at(slow)}*) at this 4-hour candle. ${way}` : null;
+  if (raw.member_key === "r2-1h") {
+    const close = pageOf(item)?.signal_close;
+    return all(close, values.distance_in_atr, values.day_average) ? `The 1-hour candle closed at *${at(close)}*. That is *${fixed(abs(exactSigned(values.distance_in_atr)), 1)} hourly moves ${up ? "below" : "above"}* the average price of the day, ${at(values.day_average)}. The rule ${up ? "buys" : "sells"} when it is more than 2. It ${expects} the price to come back ${up ? "up" : "down"}.` : null;
+  }
+  if (raw.member_key !== "t3-4h" || !all(values.adx_before, values.adx, values.plus_di, values.minus_di)) return null;
+  return `The trend strength (ADX) rose from *${two(values.adx_before)} to ${two(values.adx)}*. The rule needs a rise above 25. ${leads(values)} ${way}`;
+}
+// "The up side leads, 28 against 14."
+function leads({ plus_di: plus, minus_di: minus }) {
+  const up = exact(plus) > exact(minus);
+  return `The ${up ? "up" : "down"} side leads, ${fixed(exact(up ? plus : minus), 0)} against ${fixed(exact(up ? minus : plus), 0)}.`;
+}
+
+function happening(item, items) {
   const { raw, kind } = item;
+  const own = whyNow(item, items);
+  if (own) return own;
   const up = upper(raw.side) === "LONG";
   if (item.list !== "paper" && !item.active) return `The fast daily average price (EMA20) was ${up ? "above" : "below"} the slow one (EMA50). The rule was a ${up ? "buyer" : "seller"} while that held.`;
   if (item.list !== "paper") return `The fast daily average price (EMA20) is ${up ? "above" : "below"} the slow one (EMA50). The rule stays a ${up ? "buyer" : "seller"} while that holds.`;
@@ -269,16 +299,16 @@ function planBox(item, items) {
         ...(isGold(item) && raw.stars_note ? [line(raw.stars_note, "warn")] : [])] };
   }
   const rules = T[raw.member_key] ?? {};
-  const taken = item.kind !== "not-taken";
+  const taken = !noTrade(item);
   const locked = isLocked(item, items);
   const { entry, stop, from } = planOf(item, items, "about ");
-  const cells = [cell("Entry", entry, taken ? "the price 15 minutes after the signal candle" : "the price at the signal, for information"),
-    cell("Stop", stop, locked ? "for information" : `${stopWords(item, from)}${taken ? "" : ", for information"}`, "ps-plan-stop"), endCell(item)];
+  const cells = [cell(taken ? "Entry" : "Signal close", entry, taken ? "the price 15 minutes after the signal candle" : "the price at the signal, for information"),
+    cell(taken ? "Stop" : "Stop would be", stop, locked ? "for information" : `${stopWords(item, from)}${taken ? "" : ", for information"}`, "ps-plan-stop"), endCell(item)];
   const figures = ruleFigures(item);
   const { costShare, countedShare, stopUnknown, values, gap } = figures;
   const facts = { "t1-4h": figures.fast && figures.slow && `EMA20 ${price(coin, figures.fast).text}, EMA50 ${price(coin, figures.slow).text}`, "r2-1h": isDecimal(values.day_average) && price(coin, values.day_average).text, "t3-4h": isDecimal(values.adx) && `ADX ${figure(fixed(exact(values.adx), 2))}` }[raw.member_key];
   const [a, b] = [exact(from.entry_price), exact(from.stop_price)];
-  return { intro: taken ? null : "Not taken. This is only what the rule’s plan was at the signal, for information.", cells,
+  return { intro: taken || locked ? null : informationWords(item), cells,
     lines: [line(LEFT_OUT, "plain", "Not taken if:"), line(`Time limit: ${rules.limit ?? NOT_SENT}`),
       ...(stopUnknown ? [line("The stop could not be worked out for this signal.", "warn")] : []),
       line(`${rules.facts}: ${locked ? AFTER_NOTE : facts || gap}.`, "warn"),
@@ -334,13 +364,16 @@ function levelsBox(item, items, context) {
   const missing = figures.levels ? unknownLevels(figures.levels.unknown) : [["Levels known at the signal", figures.gap]];
   const more = [...Object.entries(figures.levels?.values ?? {}).map(([name, value]) => [null, levelSource(name), value]),
     [null, "EMA50 at the signal", figures.slow], [null, "the day’s average at the signal", figures.values.day_average]];
-  if (!isDecimal(from.entry_price) || !isDecimal(from.stop_price)) return { title, columns: ["Level", "Source", "Price", "R", "Move", "USDT*"], rows: [], missing: [["Entry and stop", figures.stopUnknown ? "the stop could not be worked out" : figures.gap], ...missing], words: [line("Levels as they were at the signal.")], foot: LEVELS_FOOT };
+  if (!isDecimal(from.entry_price) || !isDecimal(from.stop_price)) return { title, columns: ["Level", "Source", "Price", "R", "Move", "USDT*"], rows: [], missing: [[noTrade(item) ? "Signal close and stop" : "Entry and stop", figures.stopUnknown ? "the stop could not be worked out" : figures.gap], ...missing], words: [line("Levels as they were at the signal.")], foot: LEVELS_FOOT };
   const position = sizeByStop(from, figures.costPercent, context.settings);
+  // Without a trade the two prices have the same names as on the card.
+  const named = (rows) => (noTrade(item) ? rows.map((one) => ({ ...one, cells: one.cells.map((said, at) => (at < 2 ? { ...said, text: NO_ENTRY[said.text] ?? said.text } : said)) })) : rows);
   return { title, columns: ["Level", "Source", "Price", "R", "Move", "USDT*"], missing,
-    rows: levelRows(coin, upper(raw.side), from.entry_price, from.stop_price, position, figures.costPercent,
-      [["Entry", "entry price", from.entry_price, "entry"], ["Stop", "the rule’s own stop", from.stop_price, "stop"], ...more], true),
+    rows: named(levelRows(coin, upper(raw.side), from.entry_price, from.stop_price, position, figures.costPercent,
+      [["Entry", "entry price", from.entry_price, "entry"], ["Stop", "the rule’s own stop", from.stop_price, "stop"], ...more], true)),
     words: [line(`Levels as they were at the signal. Sized with your account and risk from “size it safely”: position ${position === null ? (figures.costPercent ? "not known" : figures.gap) : `${figure(fixed(position, 2))} USDT`}.`)], foot: LEVELS_FOOT };
 }
+const NO_ENTRY = { Entry: "Signal close", "entry price": "the price at the signal", Stop: "Stop would be", "Behind the entry": "Behind the close" };
 const LEVEL_REASONS = { NEEDS_1M_CANDLES: "not known: this record keeps no 1-minute prices", CANDLES_MISSING: "not known: candles are missing" };
 export function unknownLevels(unknown) {
   const reasons = new Map();
@@ -356,7 +389,7 @@ function volumeBox(item, items, candles) {
   if (isLocked(item, items)) return { title, words: [line(AFTER_NOTE, "warn")] };
   const { from } = planOf(item, items, "");
   const { stopUnknown, gap } = ruleFigures(item);
-  return weekVolume(item, candles, [["Entry", from.entry_price, gap], ["Stop", from.stop_price, stopUnknown ? "not worked out" : gap]]);
+  return weekVolume(item, candles, [[noTrade(item) ? "Signal close" : "Entry", from.entry_price, gap], [noTrade(item) ? "Stop would be" : "Stop", from.stop_price, stopUnknown ? "not worked out" : gap]]);
 }
 // Where the prices of a signal sit in the volume of the 7 days up to its candle. own: [name, price, words when there is none].
 export function weekVolume(item, candles, prices) {
@@ -415,8 +448,9 @@ function tradeBox(item, desk, vt) {
     lines: item.active ? [line("The outcome is counted when the rule ends it.")] : [] };
   }
   const title = "This paper trade";
-  if (isLocked(item, []) && kind !== "not-taken") return { title, rows: [row("Entry", dayClock(ms(raw.entry_at))), row("Size", AFTER_NOTE), row("Loss at the stop, before costs", AFTER_NOTE), row("Result", "comes after the entry")], lines: [] };
-  if (kind === "not-taken") return { title, rows: [], lines: [line(`${reasonText(raw.reason)}, so the record did not take it. No result is worked out for it, here or in the Paper record.`, "plain", "There is none.")] };
+  if (isLocked(item, []) && kind !== "not-taken") return { title, rows: [row("Entry", dayClock(ms(raw.entry_at))), row("Size", AFTER_NOTE), row("Loss at the stop, before costs", AFTER_NOTE), row("Result", leftOut(item) ? leftOutWords(raw) : "comes after the entry")], lines: [] };
+  // No trade, or probably none: no size and no loss, and under "Result" the words of the small card.
+  if (noTrade(item)) return { title, rows: [...(kind === "not-taken" ? [] : [row("Entry", dayClock(ms(raw.entry_at)))]), row("Size", "–"), row("Loss at the stop, before costs", "–"), row("Result", kind === "not-taken" ? notTakenWords(item) : leftOutWords(raw))], lines: [line(informationWords(item), "plain")] };
   const { size, risk, from } = planOf(item, [], "about ");
   const sizeRow = row("Size", `${size.text} USDT`);
   const lossRow = row("Loss at the stop, before costs", isDecimal(from.risk_usdt) ? `${risk.text.startsWith("about") ? "about " : ""}${lost(figure(from.risk_usdt))} USDT` : "—", "loss");
@@ -500,7 +534,7 @@ function checksBox(item, items) {
     "r2-1h": () => [known("Distance", [values.distance_in_atr], () => holds("Distance", abs(exactSigned(values.distance_in_atr)) > exact("2"), `${fixed(abs(exactSigned(values.distance_in_atr)), 1)} hourly moves from the day’s average${isDecimal(values.day_average) ? ` ${price(coin, values.day_average).text}` : ""}. The rule needs more than 2`)),
       known("Longer trend", [values.ema200_slope], () => { const fits = long ? exactSigned(values.ema200_slope) >= 0n : exactSigned(values.ema200_slope) <= 0n; return holds("Longer trend", fits, `the 200-hour average ${fits ? "does not point" : "points"} against the trade`); })],
     "t3-4h": () => [known("Trend strength", [values.adx_before, values.adx], () => holds("Trend strength", exact(values.adx) > exact("25") && exact(values.adx) > exact(values.adx_before), `ADX went from ${two(values.adx_before)} to ${two(values.adx)}. The rule needs a rise above 25`)),
-      known("Direction", [values.plus_di, values.minus_di], () => { const up = exact(values.plus_di) > exact(values.minus_di); return holds("Direction", up === long, `the ${up ? "up" : "down"} side leads, ${fixed(exact(up ? values.plus_di : values.minus_di), 0)} against ${fixed(exact(up ? values.minus_di : values.plus_di), 0)}`); })],
+      known("Direction", [values.plus_di, values.minus_di], () => { const up = exact(values.plus_di) > exact(values.minus_di); return holds("Direction", up === long, lower(leads(values)).slice(0, -1)); })],
   }[raw.member_key]?.() ?? [];
   const share = figures.costShare;
   const costs = known("Costs", [share], () => holds("Costs", exact(share) <= exact("10"), `costs are ${figure(share)}% of the risk (practice signals allow at most 10%)`));
@@ -615,11 +649,11 @@ function shapeOf(item, items) {
   const { raw, coin } = item;
   const figures = ruleFigures(item);
   const left = leftOut(item) && !isHidden(item);
-  const from = left ? { entry_price: figures.entry, stop_price: figures.stop } : pricesOf(item, items);
-  const about = item.kind === "waiting" && !isHidden(item) ? "≈ " : "";
+  const from = pricesOf(item, items);
+  const about = item.kind === "waiting" && !isHidden(item) && !left ? "≈ " : "";
   const level = (name, value) => (isDecimal(value) ? { value: Number(value), text: `${name} ${price(coin, value, about).text}`, title: `${about}${value}` } : null);
   const plain = item.list !== "paper";
-  const levels = { entry: level("entry", from.entry_price), stop: plain ? null : level("stop", from.stop_price), turns: level("turns", figures.turns) };
+  const levels = { entry: level(noTrade(item) ? "close" : "entry", from.entry_price), stop: plain ? null : level("stop", from.stop_price), turns: level("turns", figures.turns) };
   const averages = averagesOf(item).map(([className, name]) => ({ className, name })); // their numbers are those of the curves' own ends
   if (isHidden(item)) return { levels, averages, badge: null, zone: null, dashed: false, quiet: false, from: null, to: null, exit: null };
   const state = item.kind === "not-taken" ? "not taken" : !item.active ? "ended" : left ? "will probably be left out" : item.kind === "waiting" ? (item.due ? "entry time passed" : "waiting for entry") : "entered";
@@ -753,6 +787,44 @@ export function chartNote(item, asOf) {
     : `${own} Futures research data${asOf ? ` as of ${dayClock(ms(asOf))} (Colombo)` : ""}, not live: display only, not evidence.`, ...(averages ? [averages] : [])];
 }
 
+// ---------- the card "Your mark is needed" of the Paper record ----------
+// What was known when the signal's candle closed, for the two questions; nothing from after it. It uses the page's own
+// rules and words. `late`: a later signal in a coin whose trade still waits for its note: no figure of it at all.
+const ON_MARK_CARD = ["costs", "trend", "event_risk"];
+const NOT_IN_CHECKS = ["Costs", "Event risk"]; // they stand in the signal strength
+const FOR_INFORMATION = ["Long trend", "Volume"];
+export function markFacts(item, items) {
+  if (isLocked(item, items)) {
+    return { late: { title: "Figures after your note", mark: tradeToMark(item, items),
+      text: `You have an open ${coinName(item.coin)} trade in the Paper record without a note. This signal came later: its figures would show how that trade is doing. Chart, strength, checks and prices open after that note.` } };
+  }
+  const sent = pageOf(item) !== null;
+  const strength = strengthOf(item, items);
+  const checks = checksBox(item, items);
+  const [entry, stop] = noTrade(item) ? cardCells(item, items).map(([, value]) => value) : [];
+  return { late: null, why: whyParts(item, items), information: noTrade(item) ? { entry, stop } : null,
+    strength: { title: strength.title, squares: strength.squares ?? null, spoken: strength.spoken, text: strength.text, note: strength.state === "scored" ? "Points count quality checks. They are not a win chance." : strength.beside,
+      rows: strength.rows.filter(({ key }) => ON_MARK_CARD.includes(key)) },
+    checks: { title: checks.title, note: sent ? null : NOT_SENT, rows: sent ? checks.rows.filter(({ name }) => !NOT_IN_CHECKS.includes(name)).map((one) => ({ ...one, more: FOR_INFORMATION.includes(one.name) ? "For information" : null })) : [] } };
+}
+// Its small chart: the last `room` candles up to the signal's own and none after it, whatever the trade does now. The
+// averages are named with the values as sent. null: nothing may be drawn, or the signal's candle is not in the data.
+export function markChart(item, items, candles, room) {
+  if (!candles || isLocked(item, items)) return null;
+  const step = STEP[item.timeframe];
+  const known = candles.filter((one) => one.at + step <= item.at);
+  if (!known.length || known.at(-1).at + step !== item.at) return null;
+  const first = Math.max(0, known.length - room);
+  const { entry_price: entry, stop_price: stop } = pricesOf(item, items);
+  const level = (name, value) => (isDecimal(value) ? { value: Number(value), text: `${name} ${price(item.coin, value).text}`, title: value } : null);
+  const { fast, slow, values } = ruleFigures(item);
+  const sent = item.raw.member_key === "r2-1h" ? { fast: values.day_average } : { fast, slow };
+  const averages = averagesOf(item).map(([className, name]) => ({ className, name: isDecimal(sent[className]) ? `${name} ${price(item.coin, sent[className]).text}` : name }));
+  const { curves, note } = curvesOf(item, known, first, known.length);
+  return { candles: known.slice(first), own: known.length - first - 1, hidden: true, curves, note: averages.length && !curves.length ? note : null, from: known.length - first - 1.5, to: null, limit: null, turn: null,
+    shape: { levels: { entry: level(noTrade(item) ? "close" : "entry", entry), stop: level("stop", stop), turns: null }, averages, badge: null, zone: null, dashed: true, quiet: true } };
+}
+
 // ---------- the page ----------
 // context: { items (all lists), complete, desk, vt, settings, now, candles (the page's own timeframe) }.
 export function signalPage(item, context) {
@@ -767,7 +839,7 @@ export function signalPage(item, context) {
   const days = Math.max(0, Math.floor((now - item.at) / DAY));
   const locked = isLocked(item, items);
   const { code, name } = plain ? { code: item.list === "vt" ? "VT-EMA" : raw.setup, name: item.list === "vt" ? "Daily trend" : raw.setup_name } : rule(raw.member_key);
-  const words = { waiting: item.due ? `the entry time ${clock(ms(raw.entry_at))} has passed, not checked yet` : `waiting for the entry at ${clock(ms(raw.entry_at))}`, entered: "entered", open: "entered", ended: "ended, result not in yet", finished: "closed", "not-taken": "not taken" }[kind];
+  const words = { waiting: leftOut(item) ? lower(leftOutWords(raw)).replace(/\.$/, "") : item.due ? `the entry time ${clock(ms(raw.entry_at))} has passed, not checked yet` : `waiting for the entry at ${clock(ms(raw.entry_at))}`, entered: "entered", open: "entered", ended: "ended, result not in yet", finished: "closed", "not-taken": "not taken" }[kind];
   const result = kind === "finished" && isDecimal(raw.result_after_costs_1_5x_usdt) ? ` · ${signed(raw.result_after_costs_1_5x_usdt, " USDT").text} after costs · ${lower(endingText(raw.exit_reason))}` : "";
   const waits = (item.list === "vt" || (item.active && item.list === "paper")) && ms((item.list === "vt" ? vt : desk.record).computed_through) < midnight(now) && now < midnight(now) + 2 * HOUR + 600_000;
   const turned = item.list === "vt" && raw.now?.differs_from_figures === true
@@ -780,7 +852,7 @@ export function signalPage(item, context) {
     notes: [...(waits ? ["New figures at about 07:40."] : []), ...(turned ? [turned] : []), ...(figures.problem ? [figures.problem] : []), ...(plain && item.active && figures.sent ? ["The averages, the turning price, the costs and the event risk are of now, not of the signal."] : [])],
     mark: locked ? tradeToMark(item, items) : null,
     locked: locked ? { title: "The chart opens after your note.", text: `You have an open ${coinName(item.coin)} trade in the Paper record without a note. This signal came later: its price would show how that trade is doing.` } : null,
-    happening: happening(item), plan: planBox(item, items), levels: levelsBox(item, items, more), volume: volumeBox(item, items, context.candles),
+    happening: happening(item, items), plan: planBox(item, items), levels: levelsBox(item, items, more), volume: volumeBox(item, items, context.candles),
     strength: strengthOf(item, items), trade: tradeBox(item, desk, vt), answer: answerBox(item, desk, now), checks: checksBox(item, items), size: sizeBox(item, items, settings),
     times: timesBox(item, now, vt, more), others: othersBox(item, items, context.complete), toRecord: item.list === "paper",
   };
