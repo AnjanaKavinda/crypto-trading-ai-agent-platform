@@ -22,6 +22,35 @@ export function cardStrength(el, view) {
   return box;
 }
 
+// The picture of chartView() or markChart(): candles, the closed place of a hidden trade, and the signal. `right`: where the candles end;
+// `words`: in the closed place, one under the other; `closed`: its width.
+export function chartPicture(svg, view, { W, H, right, size, narrow, clear = false, label, words = ["hidden until", "your note"], closed = null }) {
+  const [above, pad] = [clear ? size.badge.height + 20 : 16, 16]; // room for the badge over the highest candle
+  const candles = view.candles.map((one) => ({ open: Number(one.open), high: Number(one.high), low: Number(one.low), close: Number(one.close) }));
+  const top = Math.max(...candles.map((one) => one.high));
+  const low = Math.min(...candles.map((one) => one.low));
+  const { hi, lo, turns } = picture({ top, low, levels: view.shape.levels, curved: view.curves.flatMap((curve) => curve.parts.flat().map((point) => point.value)) });
+  const y = (price) => tenth(above + (hi - price) / (hi - lo || 1) * (H - above - pad));
+  const blank = view.hidden ? closed ?? Math.max(84, (right - 10) * 0.16) : 0;
+  const step = Math.min(24, (right - 10 - blank) / (candles.length + (view.hidden ? 0.5 : 2)));
+  const x = (index) => tenth(right - blank - (candles.length + (view.hidden ? 0.5 : 2) - index) * step + step / 2);
+  const root = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "ps-minichart ps-page-chart", role: "img", "aria-label": `${label}: candles around the signal${view.hidden ? ", up to the signal’s candle. Newer ones are hidden until your note." : ""}` });
+  const zones = svg("g", { class: "paper-zones" });
+  root.append(zones);
+  candles.forEach((one, index) => {
+    const up = one.close >= one.open;
+    root.append(svg("line", { x1: x(index), x2: x(index), y1: y(one.high), y2: y(one.low), class: up ? "ps-mc-up" : "ps-mc-down" }),
+      svg("rect", { x: tenth(x(index) - step * 0.35), width: tenth(step * 0.7), y: Math.min(y(one.open), y(one.close)), height: tenth(Math.max(1, Math.abs(y(one.open) - y(one.close)))), class: `${up ? "ps-mc-up-body" : "ps-mc-down-body"}` }));
+  });
+  if (view.hidden) {
+    root.append(svg("rect", { x: tenth(right - blank + 4), y: pad - 6, width: tenth(blank - 8), height: H - 2 * pad + 12, class: "ps-mc-hidden" }));
+    words.forEach((text, at) => { const node = svg("text", { x: right - blank / 2, y: H / 2 + (at - words.length / 2 + 1) * 14, "text-anchor": "middle", class: "ps-mc-hidden-label" }); node.textContent = text; root.append(node); });
+  }
+  drawPaperSignal({ zones, over: root }, view.shape, { svgNode: svg, xOf: x, yOf: y, left: 10, right, labels: { x: right + 6, right: clear ? W - 2 : W }, size, top: 4, bottom: H - 4, hi, lo, turns, spacing: step, last: candles.length - 1,
+    candles: candles.map(({ high, low: least }, at) => ({ at, high, low: least })), curves: view.curves, own: view.own, from: view.from, to: view.to, limit: view.limit, cut: view.cut, short: true, narrow });
+  return { root, turns };
+}
+
 // `narrow`: true while the panel is a phone's width.
 export function pageView({ el, svg, narrow: isNarrow = () => false }) {
   const value = (tag, { text, title }, className) => el(tag, text, className, title && title !== text ? { title } : {});
@@ -166,29 +195,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       holder.replaceChildren(place);
       return;
     }
-    const [above, pad] = [clear ? size.badge.height + 20 : 16, 16]; // room for the badge over the highest candle
-    const candles = view.candles.map((one) => ({ open: Number(one.open), high: Number(one.high), low: Number(one.low), close: Number(one.close) }));
-    const top = Math.max(...candles.map((one) => one.high));
-    const low = Math.min(...candles.map((one) => one.low));
-    const { hi, lo, turns } = picture({ top, low, levels: view.shape.levels, curved: view.curves.flatMap((curve) => curve.parts.flat().map((point) => point.value)) });
-    const y = (price) => tenth(above + (hi - price) / (hi - lo || 1) * (H - above - pad));
-    const blank = view.hidden ? Math.max(84, (right - 10) * 0.16) : 0;
-    const step = Math.min(24, (right - 10 - blank) / (candles.length + (view.hidden ? 0.5 : 2)));
-    const x = (index) => tenth(right - blank - (candles.length + (view.hidden ? 0.5 : 2) - index) * step + step / 2);
-    const root = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "ps-minichart ps-page-chart", role: "img", "aria-label": `${chart.label}: candles around the signal${view.hidden ? ", up to the signal’s candle. Newer ones are hidden until your note." : ""}` });
-    const zones = svg("g", { class: "paper-zones" });
-    root.append(zones);
-    candles.forEach((one, index) => {
-      const up = one.close >= one.open;
-      root.append(svg("line", { x1: x(index), x2: x(index), y1: y(one.high), y2: y(one.low), class: up ? "ps-mc-up" : "ps-mc-down" }),
-        svg("rect", { x: tenth(x(index) - step * 0.35), width: tenth(step * 0.7), y: Math.min(y(one.open), y(one.close)), height: tenth(Math.max(1, Math.abs(y(one.open) - y(one.close)))), class: `${up ? "ps-mc-up-body" : "ps-mc-down-body"}` }));
-    });
-    if (view.hidden) {
-      root.append(svg("rect", { x: tenth(right - blank + 4), y: pad - 6, width: tenth(blank - 8), height: H - 2 * pad + 12, class: "ps-mc-hidden" }));
-      ["hidden until", "your note"].forEach((text, at) => { const node = svg("text", { x: right - blank / 2, y: H / 2 + at * 14, "text-anchor": "middle", class: "ps-mc-hidden-label" }); node.textContent = text; root.append(node); });
-    }
-    drawPaperSignal({ zones, over: root }, view.shape, { svgNode: svg, xOf: x, yOf: y, left: 10, right, labels: { x: right + 6, right: clear ? W - 2 : W }, size, top: 4, bottom: H - 4, hi, lo, turns, spacing: step, last: candles.length - 1,
-      candles: candles.map(({ high, low: least }, at) => ({ at, high, low: least })), curves: view.curves, own: view.own, from: view.shape.badge ? view.from : null, to: view.to, limit: view.limit, cut: view.cut, short: true, narrow });
+    const { root, turns } = chartPicture(svg, view, { W, H, right, size, narrow, clear, label: chart.label });
     const outside = view.turn && !turns ? [view.turn] : [];
     holder.replaceChildren(root, ...[...chart.notes, ...(view.note ? [view.note] : []), ...outside].map((one) => el("p", one, "ps-muted ps-mc-note")));
   }

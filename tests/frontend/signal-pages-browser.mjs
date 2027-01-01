@@ -41,8 +41,9 @@ const detail = (item) => (item.setup === "S4" ? item : { ...item, plan: { ...ite
 
 // `flow`: the order-flow list's answer (null: not started); `filter`: more of the panel's filter; `visible`: the chart's indicators.
 // `candles`: (coin, interval) -> body, in place of the usual wave; `chartShow`: the Show choice; `boxes`: practice boxes on; `now`: the page's time; `before`: more to do with the page before it is opened.
+// `tab`: the tab it opens with; only Charts waits for the panel.
 // `events`: (name, url) -> the answer of an events route (none: not served).
-export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null, before = null, events = null } = {}) {
+export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null, before = null, events = null, tab = "charts" } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15_000);
   const api = { paper, vt, flow, futures, save, wait: null, change: (body) => body };
@@ -86,7 +87,8 @@ export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = 
     if (url.pathname.endsWith("/candles")) return json(createSnapshot({ instrumentId: "BTC-USDT-SPOT", symbol: "BTCUSDT", timeframe: url.searchParams.get("timeframe"), count: 60 }));
     return json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
   });
-  await page.goto(`${origin}/#charts`);
+  await page.goto(`${origin}/#${tab}`);
+  if (tab !== "charts") return { page, api, errors, posts, reads };
   await page.locator("#practice-signals .ps-grid").waitFor({ state: "attached" });
   await page.locator("#of-tab-practice").click();
   await page.waitForFunction(() => { const line = document.querySelector("[data-control=practice-count]"); return line && !/being read/.test(line.textContent); });

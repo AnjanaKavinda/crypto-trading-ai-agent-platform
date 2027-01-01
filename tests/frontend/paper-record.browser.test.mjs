@@ -212,7 +212,7 @@ test("the trade finished while answering: not saved, and the trade stands as end
     await press(page, BTC);
     await cardOf(page, BTC).getByText("No mark. The result is already known.").waitFor();
     const text = await cardOf(page, BTC).innerText();
-    assert.match(text, /Not saved\. This trade has just finished\.[\s\S]*Stop was hit, 12 Jan, between 13:30 and 13:45\. Exit price 44,069\. The result in USDT comes with the next update at 07:40\./);
+    assert.match(text, /Not saved\. This trade has just finished\.[\s\S]*Stop was hit, 12 Jan, between 13:30 and 13:45\. Exit price 44,069\.0\. The result in USDT comes with the next update at 07:40\./);
     assert.equal(await cardOf(page, BTC).getByRole("button").count(), 0);
     assert.match(await part(page, "open").innerText(), /Stop was hit[\s\S]*between 13:30 and 13:45/);
     assert.doesNotMatch(await page.locator("#paper-record").innerHTML(), /45,390|0\.87/, "the old figures are not shown as its result");
@@ -293,7 +293,7 @@ test("signals and notes on the page: not checked, probably left out, left out, a
     }));
     assert.match(await cardOf(page, XRP).innerText(), /The record will probably leave this signal out\. Reason: this rule already had a trade in this coin/);
     assert.match(await part(page, "notes").innerText(), /ADA[\s\S]*The record did not take this signal\.[\s\S]*over 2% at risk on one side/);
-    assert.match(await part(page, "marks").innerText(), /The record differs from what you saw\.[\s\S]*Shown on 11 Jan: DOGE buy, entry 0\.3155\. In the record: no trade/);
+    assert.match(await part(page, "marks").innerText(), /The record differs from what you saw\.[\s\S]*Shown on 11 Jan: DOGE buy, entry 0\.31550\. In the record: no trade/);
     await shot(page, "signals");
     await again(desk((b) => { b.marks = { status: "UNREADABLE", saved: null, summary: null, without_trade: null }; for (const row of [...b.open_trades, ...b.finished_trades.trades, ...b.today.signals]) Object.assign(row, { mark: null, can_mark: false }); }));
     assert.match(await part(page, "notes").innerText(), /Your notes cannot be read now\.[\s\S]*does not mean that you have no notes/);
