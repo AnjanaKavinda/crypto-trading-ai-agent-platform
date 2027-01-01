@@ -116,7 +116,7 @@ import { chartSignals, practiceApi, PracticeError } from "./practice-signals.mjs
 import { PRICE_DECIMALS, placeOf } from "./signal-pages.mjs";
 import { KEY_LEVEL_PRESETS, KEY_LEVELS, KEY_LEVELS_ROW, keyLabelsClearOfBox, keyLevelsView, loadKeyLevels, placeCloseLabels, presetText, saveKeyLevels } from "./key-levels.mjs";
 import { mountPracticeSignals } from "./practice-signals-panel.mjs";
-import { drawPaperSignal, labelLetters, picture } from "./paper-signal-chart.mjs";
+import { SIZES, columnWidth, drawPaperSignal, picture } from "./paper-signal-chart.mjs";
 import { drawPracticeBoxes, underLayer } from "./practice-boxes.mjs";
 import { focusWindow, loadShow, saveShow, showBars, SHOW_OPTIONS } from "./chart-show.mjs";
 import { labelScale, loadDisplay, saveDisplay } from "./chart-view-settings.mjs";
@@ -1680,7 +1680,10 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     ? candleVolumeProfile(profileCandles({ validated: allCandles, range, mode: vpSettings.range }), { rows: vpSettings.rows })
     : wholeProfile);
   const profile = wholeProfile ? profileFor(host.chart?.timeScale().getVisibleLogicalRange() ?? null) : null;
-  const vpStrip = vpStripWidth((host.stage.clientWidth || target.clientWidth || 0) - 70);
+  // #516 on a phone a paper signal needs the room: the axis tags give up their names (the legend has them) and the profile's strip is narrow.
+  const paperNarrow = Boolean(paperPlan) && (host.stage.clientWidth || target.clientWidth || 0) - 70 < 420;
+  const vpStrip = paperNarrow ? 40 : vpStripWidth((host.stage.clientWidth || target.clientWidth || 0) - 70);
+  const vpGap = paperNarrow ? 8 : VP_TAG_GAP;
   // #631 R0.2: on the main chart the ladder strip hides while the book spans
   // under ~10% of the visible price range (the Bookmap and footprint keep it).
   // Bundle 13b: the Single footprint keeps its DOM-at-price column (no
@@ -1693,7 +1696,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   // #660 B4: panels draw their depth in a gutter outside the price axis, so their plot reserves nothing for it.
   // Bundle 13: the footprint's own profile strip (real trades since connect).
   const footprintVpStrip = footprintVp ? Math.max(60, Math.min(120, Math.round(((host.stage.clientWidth || target.clientWidth || 0) - 70) * 0.1))) : 0;
-  const rightStrip = ((ladderShown || footprintColumn) && !ctx.compact ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + VP_TAG_GAP : 0) + footprintVpStrip;
+  const rightStrip = ((ladderShown || footprintColumn) && !ctx.compact ? LADDER_STRIP : 0) + (wholeProfile ? vpStrip + vpGap : 0) + footprintVpStrip;
   ctx.ladderStrip = ctx.compact ? PANEL_LADDER_STRIP : LADDER_STRIP;
   ctx.inspector.id = `chart-inspector${uid}`;
   host.stage.setAttribute("aria-describedby", ctx.inspector.id);
@@ -1735,11 +1738,16 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
   const paperRows = paperOwn ? allCandles.map(({ source, values }) => ({ at: Date.parse(source.open_time), open: values.open.exact, high: values.high.exact, low: values.low.exact, close: values.close.exact, volume: values.volume?.exact }))
     .filter((one) => one.at + (intervalSeconds(snapshot.timeframe) ?? 3600) * 1000 <= Date.now()) : [];
   const paperCurves = paperOwn ? paperPlan.curves(paperRows) : [];
-  // On a phone the axis tags give up their names (the legend has them), so that the candles keep room.
-  const paperNarrow = Boolean(paperPlan) && (host.stage.clientWidth || target.clientWidth || 0) - 70 < 420;
   const paperGap = !paperNarrow && (overlayModels.some((model) => model.axisTitle) || priceLines.length || wholeProfile) ? Math.max(VP_TAG_GAP, ...overlayModels.map((model) => (model.axisTitle ? model.axisTitle.length * 7 + 16 : 0))) : 8;
-  const paperLetters = paperPlan ? labelLetters([...Object.values(paperPlan.levels).flat().filter(Boolean), ...paperCurves.flatMap(({ className }) => paperPlan.averages.filter((one) => one.className === className))].map(({ text }) => text), paperPlan.levels, paperNarrow) : 0;
-  const paperLabels = paperLetters ? (paperLetters + 2) * 6.4 : 0;
+  const paperSize = paperNarrow ? SIZES.phone : SIZES[ctx.display?.labels === "Large" ? "large" : "normal"];
+  const paperLabels = paperPlan ? columnWidth({ levels: paperPlan.levels, curves: paperCurves, size: paperSize, stack: paperNarrow }) : 0;
+  // Beside a paper signal the key levels are quiet: their short names have a column of their own at the far right. On a phone
+  // with the volume profile there is no room for it: the lines stay, without names.
+  const levelNames = !(paperNarrow && wholeProfile);
+  const levelLetters = paperPlan && levelNames ? Math.max(0, ...studyShapes.filter((shape) => shape.title && shape.short).map((shape) => shape.short.length)) : 0;
+  const levelColumn = levelLetters ? Math.ceil(levelLetters * paperSize.level * 0.62) + 8 : 0;
+  // The entry can come later than the newest candle of the data: so many free places stand between them.
+  const paperLater = paperPlan && allCandles.length ? Math.max(0, (placeOf(allCandles.map(({ source }) => Date.parse(source.open_time)), (intervalSeconds(snapshot.timeframe) ?? 3600) * 1000, paperPlan.from) ?? 0) - (allCandles.length - 0.5)) : 0;
   // The candles in view, and how high the signal makes their picture.
   const paperPicture = (range) => {
     const [from, to] = [Math.max(0, Math.floor(range.from)), Math.max(0, Math.ceil(range.to)) + 1];
@@ -1798,7 +1806,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     autoscalePrices: paperPlan ? () => { const range = host.chart?.timeScale().getVisibleLogicalRange(); const seen = range ? paperPicture(range) : null; return seen ? [...scalePrices, seen.hi, seen.lo] : scalePrices; } : scalePrices,
     // Indicator overlays in the Auto scale: the main chart follows its setting (default off); every other chart as before.
     overlaysInScale: main && !footprintLayer ? Boolean(ctx.display?.scaleIndicators) : true,
-    keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip: rightStrip + (paperPlan ? paperGap + paperLabels : 0),
+    keepRange: sameSnapshot && !(main && entering), initialBars: footprintBarsShown ?? ctx.initialBars, resetBars: footprintBarsShown ?? ctx.resetBars ?? null, rightStrip: rightStrip + (paperPlan ? paperGap + levelColumn + paperLabels : 0), padBars: paperLater,
     // #707 follow-up: the footprint's readable zoom follows new candles until the user moves it.
     refitOnNewBars: footprintLayer,
     initialBarsFor: footprintLayer ? footprintInitialBars : null,
@@ -1902,7 +1910,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
       const keyPlaced = [];
       const keyDropped = [];
       // Hint labels and lines end left of the widest titled price-axis tag (e.g. "Mark (research)"), never under it.
-      const hintGap = axisTagGap;
+      const hintGap = paperPlan ? paperGap : axisTagGap;
       for (const shape of studyShapes) {
         const x1 = timeX(shape.from);
         const x2raw = timeX(shape.to);
@@ -1930,7 +1938,8 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           const textRight = width - rightStrip - hintGap;
           if (y === null) continue;
           // A swing that starts near the right edge still gets a visible line: start it at least 80 px left of the label column.
-          group.append(svgNode("line", { x1: Math.min(x1, textRight - 80), x2: textRight, y1: y, y2: y, class: `hint-line ${shape.className}` }));
+          const quiet = paperPlan && shape.title && shape.short ? ` is-quiet${paperSize.key}` : "";
+          group.append(svgNode("line", { x1: Math.min(x1, textRight - 80), x2: textRight, y1: y, y2: y, class: `hint-line ${shape.className}${quiet}` }));
           // #516 key levels: hover a line for how it is calculated, its UTC period and which setups use it.
           if (shape.title) {
             const hit = svgNode("line", { x1: Math.min(x1, textRight - 80), x2: textRight, y1: y, y2: y, class: `hint-hit ${shape.className}`, tabindex: "0", role: "img", "aria-label": shape.title.replace(/\n/g, " ") });
@@ -1940,12 +1949,17 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
             group.append(hit);
           }
           const keyLevel = Boolean(shape.title);
+          if (quiet && !levelNames) continue;
           const fits = fitsRight(y - 3);
           if (!fits && !keyLevel) continue;
-          const label = svgNode("text", { x: textRight, y: y - 3, class: `hint-label ${shape.className}`, "text-anchor": "end" });
+          const label = svgNode("text", { x: textRight, y: y - 3, class: `hint-label ${shape.className}${quiet}`, "text-anchor": "end" });
           const fullText = `${shape.label} ${formatPrice(shape.price)}${shape.suffix ? ` · ${shape.suffix}` : ""}`;
           // #516 chart views (Clean / Standard): a key level's label is a short tag; the full text shows on hover.
-          if (viewFlagsNow.shortLabels && shape.short) {
+          if (quiet) {
+            label.textContent = shape.short;
+            label.classList.add("is-short-tag");
+            label.dataset.full = fullText;
+          } else if (viewFlagsNow.shortLabels && shape.short) {
             label.textContent = `${shape.short} ${formatPrice(shape.price)}`;
             label.classList.add("is-short-tag");
             label.dataset.full = fullText;
@@ -2012,7 +2026,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
     }
     if (shownProfile) {
       // Its own strip (about 15% of the plot, left of the axis-tag gap and the DOM ladder's strip), in price coordinates.
-      const stripRight = width - (ladderShown ? LADDER_STRIP : 0) - VP_TAG_GAP;
+      const stripRight = width - (ladderShown ? LADDER_STRIP : 0) - vpGap;
       const group = svgNode("g", { class: "volume-profile-overlay", "clip-path": clipUrl, "data-poc-low": shownProfile.pocLow, "data-poc-high": shownProfile.pocHigh, "data-vah": shownProfile.vah, "data-val": shownProfile.val,
         "data-range": vpSettings.range, "data-strip-left": stripRight - vpStrip, "data-strip-right": stripRight });
       group.append(svgNode("title", {}));
@@ -2073,22 +2087,23 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
         const group = svgNode("g", { class: "paper-plan", "clip-path": clipUrl, "data-paper-signal": paperPlan.key });
         svg.append(group);
         const own = paperOwn ? opens.indexOf(paperPlan.own) : -1;
-        const right = width - rightStrip - paperGap - paperLabels - 4;
+        const column = width - rightStrip - paperGap - levelColumn; // the right edge of the names' column, and of the box
+        const right = column - paperLabels - 4;
         const from = placeOf(opens, timeframeMs, paperPlan.from);
         const boxOf = (node) => { const { x, y, width: w, height: h } = node.getBBox(); return { x, y, w, h }; };
         const texts = legendRects(host).map(({ x, y, width: w, height: h }) => ({ x, y, w, h }));
         const others = [...texts, ...[...svg.querySelectorAll(".practice-badge, .practice-box-texts text")].map(boxOf)];
         if (seen) {
-          drawPaperSignal({ zones, over: group }, paperPlan, { svgNode, xOf, yOf: g.priceY, left: 0, right, labels: { x: right + 4, right: width - rightStrip - paperGap, top: Math.max(0, ...texts.filter((one) => one.x + one.w > right).map((one) => one.y + one.h)) }, top: 0, bottom: height, hi: seen.hi, lo: seen.lo, turns: seen.turns,
-            spacing: g.spacing, last: opens.length - 1, candles: seen.candles, curves: paperCurves, own: own < 0 ? null : own, from, to: placeOf(opens, timeframeMs, paperPlan.to ?? NaN), narrow: paperNarrow, blocks: others, key: paperPlan.key,
+          drawPaperSignal({ zones, over: group }, paperPlan, { svgNode, xOf, yOf: g.priceY, left: 0, right, labels: { x: right + 4, right: column, far: width - rightStrip - paperGap, top: Math.max(0, ...texts.filter((one) => one.x + one.w > right).map((one) => one.y + one.h)) }, top: 0, bottom: height, hi: seen.hi, lo: seen.lo, turns: seen.turns,
+            spacing: g.spacing, last: opens.length - 1, candles: seen.candles, curves: paperCurves, own: own < 0 ? null : own, from, to: placeOf(opens, timeframeMs, paperPlan.to ?? NaN), limit: placeOf(opens, timeframeMs, paperPlan.limit ?? NaN), cut: placeOf(opens, timeframeMs, paperPlan.cut ?? NaN), size: paperSize, narrow: paperNarrow, blocks: others, key: paperPlan.key,
             open: () => practice?.openPaper(paperPlan.key) });
           showPaperWords(paperPlan, { own: paperOwn, frame: own >= Math.floor(g.range.from) && own >= 0 && xOf(from) >= 0 && xOf(from) <= right, curves: paperCurves.length > 0, turns: seen.turns });
         }
-        // A key level's name that would touch one of the signal's, or a name already there, is not written; its line stays.
-        const taken = [...group.querySelectorAll(".paper-plan-label, .paper-badge")].map(boxOf);
-        for (const label of svg.querySelectorAll(".smc-overlay text.hint-label.key-level")) {
+        // A name of the chart's own lines that would touch one of the signal's, or a key level's name already there, is not written; its line stays.
+        const taken = [...group.querySelectorAll(".paper-plan-label, .paper-ends, .paper-badge")].map(boxOf);
+        for (const label of svg.querySelectorAll(".smc-overlay text")) {
           const at = boxOf(label);
-          if (taken.some((one) => at.x < one.x + one.w && one.x < at.x + at.w && at.y < one.y + one.h && one.y < at.y + at.h)) label.remove(); else taken.push(at);
+          if (taken.some((one) => at.x < one.x + one.w && one.x < at.x + at.w && at.y < one.y + one.h && one.y < at.y + at.h)) label.remove(); else if (label.matches(".key-level")) taken.push(at);
         }
       }
       if (events) {

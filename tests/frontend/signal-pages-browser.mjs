@@ -40,8 +40,8 @@ const detail = (item) => (item.setup === "S4" ? item : { ...item, plan: { ...ite
   words: { what_is_happening: "SYNTHETIC words.", entry: "SYNTHETIC", stop: "SYNTHETIC", target: "SYNTHETIC", cancelled_if: "SYNTHETIC" }, strength: { parts: {} }, sizing: null });
 
 // `flow`: the order-flow list's answer (null: not started); `filter`: more of the panel's filter; `visible`: the chart's indicators.
-// `candles`: (coin, interval) -> body, in place of the usual wave; `chartShow`: the Show choice; `boxes`: practice boxes on; `now`: the page's time.
-export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null } = {}) {
+// `candles`: (coin, interval) -> body, in place of the usual wave; `chartShow`: the Show choice; `boxes`: practice boxes on; `now`: the page's time; `before`: more to do with the page before it is opened.
+export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null, before = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15_000);
   const api = { paper, vt, flow, futures, save, wait: null, change: (body) => body };
@@ -56,7 +56,8 @@ export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = 
   }, JSON.stringify({ filter: { show, ...filter }, ...(boxes ? { boxes: true } : {}) }));
   if (chartShow) await page.addInitScript((value) => localStorage.setItem("spot-research.chart-show.v1", value), chartShow);
   if (visible) await page.addInitScript((names) => localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: names, volume: false, signals: false })), visible);
-  if (keyLevels) await page.addInitScript(() => localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: ["key-levels"], volume: false, signals: false })));
+  if (keyLevels && !visible) await page.addInitScript(() => localStorage.setItem("spot-research.desk-preferences.v1", JSON.stringify({ mode: "pro", visible: ["key-levels"], volume: false, signals: false })));
+  await before?.(page);
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
   await page.routeWebSocket(/.*/, () => {});
   await page.route(`${API}/**`, async (route) => {

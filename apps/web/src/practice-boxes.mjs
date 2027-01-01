@@ -33,13 +33,14 @@ export function underLayer(svg, under, g) {
   return zones;
 }
 // One badge, for a practice and a paper signal. `open`: what a click, Enter or Space does; null: nothing to press.
+// `size`: a paper signal's larger one, in px: { height, pad (left of the words), base (from the top to their foot) }.
 export const BADGE_HEIGHT = 18;
-export function badgeNode(svgNode, { x, y, width, content, tip, attributes, open }) {
+export function badgeNode(svgNode, { x, y, width, content, tip, attributes, open, size = { height: BADGE_HEIGHT, pad: 6, base: 13 } }) {
   const badge = svgNode("g", attributes);
   const title = svgNode("title");
   title.textContent = tip;
-  badge.append(title, svgNode("rect", { x, y, width, height: BADGE_HEIGHT, rx: 4, class: "practice-badge-bg" }));
-  const label = svgNode("text", { x: x + 6, y: y + 13, class: "practice-badge-text" });
+  badge.append(title, svgNode("rect", { x, y, width, height: size.height, rx: 4, class: "practice-badge-bg" }));
+  const label = svgNode("text", { x: x + size.pad, y: y + size.base, class: "practice-badge-text" });
   label.textContent = content;
   badge.append(label);
   if (!open) return badge;

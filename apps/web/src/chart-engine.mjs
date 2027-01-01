@@ -141,7 +141,8 @@ export function createDeskChart(target, { document = globalThis.document, compac
     focused.placed = plot > 0; // a chart just built has no width yet: placed on its next frame
     const strip = (model.rightStrip ?? 0) + RIGHT_GAP_PX;
     syncing = true;
-    chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: from - 0.5 + (count - from) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0)) });
+    // padBars: free places after the last candle, for a paper signal whose entry comes later than the data.
+    chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: from - 0.5 + (count - from + (model.padBars ?? 0)) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0)) });
     syncing = false;
     redrawOverlay();
   };
@@ -158,7 +159,7 @@ export function createDeskChart(target, { document = globalThis.document, compac
     const initialBars = following ? Math.min(model.initialBarsFor(plot - strip), fewerBars ?? Infinity) : model.initialBars;
     // padLeft: a fixed window (e.g. 10 minutes) even before that much data exists.
     const from = initialBars && !all ? (model.padLeft ? count - initialBars : Math.max(0, count - initialBars)) : 0;
-    const span = (count - from) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0));
+    const span = (count - from + (model.padBars ?? 0)) / Math.max(0.2, 1 - (plot > 0 ? strip / plot : 0));
     chart.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: from - 0.5 + span });
     // The footprint (model.minBarSpacing): the chart applies the range on its
     // next frame; if the real bar spacing is under the readable minimum, fit

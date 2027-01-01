@@ -12,12 +12,12 @@ import {
   paperCard, paperNotices, practiceEnd, practiceItem, shownItems, vtCard, vtNotices, withNotes,
 } from "./signal-lists.mjs";
 import {
-  FLOW_EVERY_MS, FLOW_LINE, FLOW_RULE, GROUPS, apartText, flowBox, flowCard, flowChart, flowChartNote, flowEmpty, flowItems, flowLetters, flowMarks, flowMissing, flowPage, flowPlan, flowShape, feedView,
+  FLOW_EVERY_MS, FLOW_LINE, FLOW_RULE, GROUPS, apartText, flowBox, flowCard, flowChart, flowChartNote, flowEmpty, flowItems, flowMarks, flowMissing, flowPage, flowPlan, flowShape, feedView,
   onChartAllowed, readFlow, saveSeen, whyNotQuiet,
 } from "./order-flow-paper.mjs";
 import { flowView } from "./order-flow-view.mjs";
 import { monthlyTable, rehearsalTables } from "./order-flow-words.mjs";
-import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, practicePrice, readCandles, signalPage, strengthOf } from "./signal-pages.mjs";
+import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, nothingToDraw, practicePrice, readCandles, signalPage, strengthOf } from "./signal-pages.mjs";
 import { NARROW, cardStrength, pageView } from "./signal-page-view.mjs";
 import { LABEL } from "./paper-record-state.mjs";
 import { paperNotes, readRecord } from "./paper-record.mjs";
@@ -309,7 +309,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function paperButton(item, items, className) {
     const open = chartAllowed(item, items);
     const button = el("button", open ? "Show on chart ›" : "Show on chart: after your note", className, { type: "button", "data-show-chart": item.key, "data-focus": `${className}|${item.key}`, ...(open ? { title: `Switch the chart to ${item.coin} PERP ${item.timeframe} (Futures, Single) with this signal in view` } : {}) });
-    button.disabled = !open || !showOnChart;
+    button.disabled = !open || !showOnChart || nothingToDraw(item);
     button.addEventListener("click", (event) => { event.stopPropagation(); showPaper(item.key); });
     return button;
   }
@@ -907,7 +907,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const page = () => { const item = itemOf(key); const { candles: rows } = pageContext([]); return flowPage(item, { ...flowContext(), body: flow.body, settings, candles: rows, seen: flow.seen.get(item.raw.id) }); };
     const item = itemOf(key);
     const { candles: rows } = pageContext([]);
-    const chart = { get state() { return chartState(rows, `${item.coin}|${item.timeframe}`); }, label: `${item.coin} 15m`, view: (room) => flowChart(itemOf(key) ?? item, rows, room), notes: flowChartNote(item, rows, candles.asOf), letters: flowLetters(item) };
+    const chart = { get state() { return chartState(rows, `${item.coin}|${item.timeframe}`); }, label: `${item.coin} 15m`, view: (room) => flowChart(itemOf(key) ?? item, rows, room), notes: flowChartNote(item, rows, candles.asOf) };
     const actions = { page, live: (name, make) => live(`page|${name}`, make), chart, retry: () => { void loadCandles(); }, showButton: onChartAllowed(item) ? paperButton(item, [], "ps-show-chart ps-show-chart-detail") : null, settings: () => settings, change: changeSizing,
       seen: () => { void pressSeen(item.raw.id); }, faster: { open: () => flow.faster, set: (on) => { flow.faster = on; } } };
     middle.append(backButton(), ...flows.middle(actions));

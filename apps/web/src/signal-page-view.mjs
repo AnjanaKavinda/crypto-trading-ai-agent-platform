@@ -1,7 +1,7 @@
 // The full page of a paper signal, drawn from signalPage() (#516). It shows what it is
 // given and works out nothing about a signal: what is hidden is not in the view, so it
 // cannot reach the page in a text, a colour, a tooltip or the drawn chart.
-import { drawPaperSignal, picture, tenth } from "./paper-signal-chart.mjs";
+import { SIZES, columnWidth, drawPaperSignal, picture, tenth } from "./paper-signal-chart.mjs";
 import { NOT_IN_DATA, NO_CHART } from "./signal-pages.mjs";
 
 const TONES = { win: "ps-result-win", loss: "ps-result-loss", warn: "ps-warn", muted: "ps-muted" };
@@ -146,15 +146,19 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       box({ title: "The same coin in other lists" }, "others", ...others.said.map((one) => el("p", one)), el("p", others.note, "ps-muted"))];
   }
 
-  // chart: { state: "loading" | "ready" | "off", label, view(room) -> chartView, notes, letters: of its longest name, when longer than usual }.
+  // chart: { state: "loading" | "ready" | "off", label, view(room) -> chartView, notes }.
   function draw(holder, chart, retry) {
     const W = Math.max(240, Math.round(holder.clientWidth || 600));
     const narrow = isNarrow();
     const H = narrow ? 230 : 300;
-    const gutter = Math.max(narrow ? 112 : 140, Math.ceil((chart.letters ?? 0) * 6.4) + 12);
-    const right = W - gutter;
+    const size = narrow ? SIZES.phone : SIZES.normal;
+    let right = W - (narrow ? 112 : 140);
     const { state } = chart;
-    const view = state === "ready" ? chart.view(Math.max(12, Math.floor((right - 10) / (narrow ? 8 : 9)) - (narrow ? 6 : 3))) : null;
+    const read = () => (state === "ready" ? chart.view(Math.max(12, Math.floor((right - 10) / (narrow ? 8 : 9)) - (narrow ? 6 : 3))) : null);
+    let view = read();
+    // The names' column belongs to the signal's box; the candles end left of it. A page without a note keeps its own places.
+    const clear = Boolean(view?.shape.badge);
+    if (clear) { right = W - columnWidth({ levels: view.shape.levels, curves: view.curves, size }) - 8; view = read(); }
     if (!view) {
       const place = el("div", null, "ps-chart-place", { "data-state": state === "loading" ? "loading" : "chart-off" });
       place.append(el("span", { loading: "Reading the candles…", ready: NOT_IN_DATA }[state] ?? NO_CHART));
@@ -162,7 +166,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       holder.replaceChildren(place);
       return;
     }
-    const [above, pad] = [view.shape.badge ? 38 : 16, 16]; // room for the badge over the highest candle
+    const [above, pad] = [clear ? size.badge.height + 20 : 16, 16]; // room for the badge over the highest candle
     const candles = view.candles.map((one) => ({ open: Number(one.open), high: Number(one.high), low: Number(one.low), close: Number(one.close) }));
     const top = Math.max(...candles.map((one) => one.high));
     const low = Math.min(...candles.map((one) => one.low));
@@ -183,8 +187,8 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       root.append(svg("rect", { x: tenth(right - blank + 4), y: pad - 6, width: tenth(blank - 8), height: H - 2 * pad + 12, class: "ps-mc-hidden" }));
       ["hidden until", "your note"].forEach((text, at) => { const node = svg("text", { x: right - blank / 2, y: H / 2 + at * 14, "text-anchor": "middle", class: "ps-mc-hidden-label" }); node.textContent = text; root.append(node); });
     }
-    drawPaperSignal({ zones, over: root }, view.shape, { svgNode: svg, xOf: x, yOf: y, left: 10, right, labels: { x: right + 6, right: W }, top: 4, bottom: H - 4, hi, lo, turns, spacing: step, last: candles.length - 1,
-      candles: candles.map(({ high, low: least }, at) => ({ at, high, low: least })), curves: view.curves, own: view.own, from: view.shape.badge ? view.from : null, to: view.to, short: true, narrow });
+    drawPaperSignal({ zones, over: root }, view.shape, { svgNode: svg, xOf: x, yOf: y, left: 10, right, labels: { x: right + 6, right: clear ? W - 2 : W }, size, top: 4, bottom: H - 4, hi, lo, turns, spacing: step, last: candles.length - 1,
+      candles: candles.map(({ high, low: least }, at) => ({ at, high, low: least })), curves: view.curves, own: view.own, from: view.shape.badge ? view.from : null, to: view.to, limit: view.limit, cut: view.cut, short: true, narrow });
     const outside = view.turn && !turns ? [view.turn] : [];
     holder.replaceChildren(root, ...[...chart.notes, ...(view.note ? [view.note] : []), ...outside].map((one) => el("p", one, "ps-muted ps-mc-note")));
   }

@@ -79,9 +79,11 @@ const NO_TURN = "no price above zero can turn it at the next close";
 export const isGold = (item) => item.list === "practice" && isS4(item.raw);
 export const isHidden = (item) => item.list === "paper" && (["open", "entered"].includes(item.kind) || item.due === true) && !item.raw.mark;
 const hiddenOthers = (item, items) => items.filter((one) => one.coin === item.coin && one.key !== item.key && isHidden(one));
-// A signal not taken, later than a hidden trade in its coin: its price would show how that trade is doing.
+// It still waits, and the record will probably not take it: no estimate, a reason instead.
+const leftOut = (item) => item.kind === "waiting" && !item.raw.about && Boolean(item.raw.likely_reason);
+// A signal not taken (or that will not be), later than a hidden trade in its coin: its price would show how that trade is doing.
 // The API says so itself in "page"; the screen also looks, so that a missing "page" opens nothing.
-export const isLocked = (item, items) => pageOf(item)?.status === "AFTER_YOUR_NOTE" || (item.kind === "not-taken" && hiddenOthers(item, items).some((one) => !(one.at >= item.at)));
+export const isLocked = (item, items) => pageOf(item)?.status === "AFTER_YOUR_NOTE" || ((item.kind === "not-taken" || leftOut(item)) && hiddenOthers(item, items).some((one) => !(one.at >= item.at)));
 // The trade that needs the note first: its key in the list.
 export function tradeToMark(item, items) {
   const named = pageOf(item)?.signal_id_to_mark;
@@ -89,6 +91,8 @@ export function tradeToMark(item, items) {
   return found && found.key !== item.key ? found.key : null;
 }
 export const chartAllowed = (item, items) => !isHidden(item) && !isLocked(item, items);
+// Of a signal that will probably be left out nothing is drawn while its prices are not sent.
+export const nothingToDraw = (item) => leftOut(item) && !ruleFigures(item).entry;
 
 export function amberLine(item, items) {
   if (!hiddenOthers(item, items).length && !isLocked(item, items)) return null;
@@ -602,27 +606,34 @@ const pricesOf = (item, items) => (item.list === "paper" ? planOf(item, items, "
 // Which averages a rule has, by their curve's class.
 const averagesOf = (item) => (item.list !== "paper" || item.raw.member_key === "t1-4h" ? [["fast", "EMA20"], ["slow", "EMA50"]] : item.raw.member_key === "r2-1h" ? [["fast", "day avg"]] : []);
 const SQUARE = { on: "■", off: "□" };
+// The rule's latest end, in hours after the entry, and in words.
+const LIMITS = { "r2-1h": [24, "ends after 24 h"], "t3-4h": [48, "ends after 48 h"], "t1-4h": [240, "ends after 10 days at the latest"] };
 // What is drawn of a signal, on its page and on the Single chart: the badge's words, the prices and the two times.
-// Nothing in it says how a trade goes or went. A hidden trade has its entry and stop only.
+// Nothing in it says how a trade goes or went. A hidden trade has its entry and stop only. `plan`: drawn lighter, before
+// the exact price is known; `limit`: the rule's latest end; `ends`: the same in words.
 function shapeOf(item, items) {
   const { raw, coin } = item;
-  const from = pricesOf(item, items);
   const figures = ruleFigures(item);
-  const level = (name, value) => (isDecimal(value) ? { value: Number(value), text: `${name} ${price(coin, value).text}`, title: value } : null);
+  const left = leftOut(item) && !isHidden(item);
+  const from = left ? { entry_price: figures.entry, stop_price: figures.stop } : pricesOf(item, items);
+  const about = item.kind === "waiting" && !isHidden(item) ? "≈ " : "";
+  const level = (name, value) => (isDecimal(value) ? { value: Number(value), text: `${name} ${price(coin, value, about).text}`, title: `${about}${value}` } : null);
   const plain = item.list !== "paper";
   const levels = { entry: level("entry", from.entry_price), stop: plain ? null : level("stop", from.stop_price), turns: level("turns", figures.turns) };
-  // The numbers beside the curves of a daily rule are of now, as sent. T1 and R2 have only those of the signal: in words.
-  const averages = averagesOf(item).map(([className, name]) => ({ className, name, text: plain && figures[className] ? `${name} ${price(coin, figures[className]).text}` : name }));
+  const averages = averagesOf(item).map(([className, name]) => ({ className, name })); // their numbers are those of the curves' own ends
   if (isHidden(item)) return { levels, averages, badge: null, zone: null, dashed: false, quiet: false, from: null, to: null, exit: null };
-  const state = item.kind === "not-taken" ? "not taken" : !item.active ? "ended" : item.kind === "waiting" ? "waiting for entry" : "entered";
+  const state = item.kind === "not-taken" ? "not taken" : !item.active ? "ended" : left ? "will probably be left out" : item.kind === "waiting" ? (item.due ? "entry time passed" : "waiting for entry") : "entered";
   const quiet = !item.active;
-  const dashed = ["not taken", "waiting for entry"].includes(state);
+  const dashed = item.kind === "not-taken" || item.kind === "waiting";
+  const both = Boolean(levels.stop && levels.entry);
   const entryAt = plain || item.kind === "not-taken" ? NaN : ms(raw.entry_at);
   const out = state === "ended" ? outAt(item, isGold(item)) : NaN;
   const points = strengthOf(item, items);
   const squares = points?.state === "scored" ? ` ${points.squares.map((one) => SQUARE[one] ?? "?").join("")}` : "";
   const name = `${codeOf(item)} ${upper(raw.side)}`;
-  return { levels, averages, quiet, dashed, zone: dashed ? null : plain ? "time" : levels.stop && levels.entry ? "stop" : null,
+  const [hours, words] = LIMITS[raw.member_key] ?? [];
+  const limit = plain || item.kind === "not-taken" ? null : Number.isFinite(ms(raw.latest_exit_at)) ? ms(raw.latest_exit_at) : Number.isFinite(entryAt) && hours ? entryAt + hours * HOUR : null;
+  return { levels, averages, quiet, dashed, plan: item.kind === "waiting" && !left, zone: plain ? "time" : both && !left && item.kind !== "not-taken" ? "stop" : null, limit, ends: item.active && limit !== null ? words : null,
     from: Number.isFinite(entryAt) ? entryAt : item.at, to: Number.isFinite(out) ? out : null,
     exit: item.kind === "finished" && isDecimal(raw.exit_price) ? Number(raw.exit_price) : null,
     badge: { short: name, words: [`${name}${squares}`, state, quiet ? "details ›" : "open ›"], label: `Open paper signal ${name} ${coin} ${item.timeframe}`,
@@ -670,13 +681,14 @@ function barWords(item, shape, now) {
   const frame = plain ? `Yellow frame: the daily candle of ${utcDay(item.at - DAY)}. It closed on ${closed}, and the position began there.`
     : `Yellow frame: the ${item.timeframe} candle of the signal. It closed on ${closed}${kind === "not-taken" ? "." : waits ? `. The entry time is ${entry}.` : `, and the entry came on ${entry}.`}`;
   const open = item.active ? "is" : "was";
-  const area = shape.dashed ? `Dashed lines: the plan${kind === "not-taken" ? " at the signal, for information" : ", as an estimate"}.` : { time: `Grey area: the time it ${open} open.`, stop: `Red part: from the entry to the stop, for the time it ${open} open.` }[shape.zone] ?? null;
+  const red = `Red part: from the entry to the stop${item.active ? "" : ", for the time it was open"}.`;
+  const area = shape.dashed ? `Dashed lines: the plan${shape.plan ? `, as an estimate. ${red}` : " at the signal, for information."}` : { time: `Grey area: the time it ${open} open.`, stop: red }[shape.zone] ?? null;
   const first = item.list === "vt" && Number.isFinite(ms(raw.record_start)) && item.at === ms(raw.record_start) ? "The averages had crossed before. The position began when the record started." : null;
   return { head, frame, area, first, turn: turnWords(item), averages: averageWords(item), always: !plain, elsewhere: shape.averages.length ? `The averages are shown on ${item.timeframe}.` : null };
 }
 // The same signal on the Single chart. null: not allowed (its trade waits for the note).
 export function chartPlan(item, items, now = Date.now()) {
-  if (!chartAllowed(item, items)) return null;
+  if (!chartAllowed(item, items) || nothingToDraw(item)) return null;
   const shape = shapeOf(item, items);
   return { ...shape, paper: true, key: item.key, coin: item.coin, timeframe: item.timeframe, own: item.at - STEP[item.timeframe], candle_close_time: new Date(item.at).toISOString(),
     said: barWords(item, shape, now), curves: (rows) => curvesOf(item, rows, 0, rows.length).curves };
@@ -690,7 +702,9 @@ export function curvesOf(item, allowed, first, last) {
   const key = item.list === "paper" ? item.raw.member_key : "daily";
   const rows = allowed;
   const none = (note) => ({ curves: [], note: `No curve of the average is drawn: ${note}.` });
-  const done = (curves) => ({ curves, note: "Curves are drawn from public candles, for display only." });
+  // `text`: its name with the value at its own last closed candle.
+  const named = (curve) => ({ ...curve, text: `${averagesOf(item).find(([className]) => className === curve.className)[1]} ${price(item.coin, curve.parts.at(-1).at(-1).value.toFixed(8)).text}` });
+  const done = (curves) => ({ curves: curves.map(named), note: "Curves are drawn from public candles, for display only." });
   if (["daily", "t1-4h"].includes(key)) {
     if (rows.length < LEAD_IN) return none(`it needs at least ${LEAD_IN} candles, and ${rows.length} are there`);
     const ema = (days) => { let value = null; return rows.map((one) => { const close = Number(one.close); value = value === null ? close : value + (close - value) * 2 / (days + 1); return value; }); };
@@ -712,7 +726,7 @@ export function curvesOf(item, allowed, first, last) {
     if (index >= first && index < last && day.volume > 0) day.points.push({ at: index - first, value: day.money / day.volume });
   });
   const drawn = parts.filter((points) => points.length);
-  return drawn.length ? done([{ className: "fast", parts: drawn }]) : none("candles or volumes of the day are missing");
+  return drawn.length ? done([{ className: "fast", day: true, parts: drawn }]) : none("candles or volumes of the day are missing");
 }
 // Everything the drawing needs. `room`: how many candles fit; never more than 90 are shown. null: it cannot be drawn.
 const MOST = 90;
@@ -723,13 +737,13 @@ export function chartView(item, items, candles, room, now = Infinity) {
   if (own < 0) return null;
   const shape = shapeOf(item, items);
   const opens = allowed.map((one) => one.at);
-  const [from, to] = [placeOf(opens, step, shape.from), placeOf(opens, step, shape.to ?? NaN)];
+  const [from, to, limit] = [shape.from, shape.to, shape.limit].map((at) => placeOf(opens, step, at ?? NaN));
   const last = to === null ? allowed.length : Math.min(allowed.length, Math.max(own + 1, Math.floor(to + 0.5) + 11));
   const first = Math.max(0, last - MOST, Math.min(last - room, own - 5));
   const closed = allowed.filter((one) => one.at + step <= now);
   const { curves, note } = curvesOf(item, closed, first, Math.min(last, closed.length));
   return { candles: allowed.slice(first, last), own: own < first ? null : own - first, hidden: isHidden(item), shape, curves, note,
-    from: from === null ? null : from - first, to: to === null ? null : to - first, turn: turnWords(item) };
+    from: from === null ? null : from - first, to: to === null ? null : to - first, limit: limit === null ? null : limit - first, turn: turnWords(item) };
 }
 export function chartNote(item, asOf) {
   const { gap } = ruleFigures(item);

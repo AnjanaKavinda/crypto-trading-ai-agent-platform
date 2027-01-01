@@ -200,7 +200,7 @@ test("the average curves: from 250 candles on, only the visible part, never past
   // The API sends no figure: it is said so, though the curve is there.
   const none = world({ vt: vtBody() });
   const vt = none.page("vt:BTCUSDT");
-  assert.deepEqual([vt.chart.curves.length, vt.chart.shape.averages.map((one) => one.text)], [2, ["EMA20", "EMA50"]], "without a figure only the name");
+  assert.deepEqual([vt.chart.curves.length, vt.chart.shape.averages.map((one) => one.name)], [2, ["EMA20", "EMA50"]]);
   assert.match(chartNote(vt.item, null).join(" "), /EMA20 and EMA50: not sent yet/);
   assert.match(said(vt.view), /EMA20 and EMA50 not sent yet/);
 });

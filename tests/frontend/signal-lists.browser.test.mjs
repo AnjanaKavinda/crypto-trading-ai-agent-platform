@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { quietAutoRefresh } from "./browser-defaults.mjs";
+import { quietAutoRefresh, withoutReadTime } from "./browser-defaults.mjs";
 import { AUTHORITY, BUSY, K, NIGHT, noTradeBody, NOW, P, paperBody, PRACTICE, practiceBody, signal, TABLE, vtBody } from "./signal-lists-fixture.mjs";
 import { note } from "./paper-record-fixture.mjs";
 import { createSnapshot } from "./spot-fixture.mjs";
@@ -40,13 +40,13 @@ test.before(async () => {
 test.after(async () => { await browser?.close(); server?.close(); });
 
 // A body, or a number: the API answers with that status.
-async function openPanel({ practice = practiceBody(), paper = paperBody(), vt = vtBody(), filter = null, width = 1440 } = {}) {
+async function openPanel({ practice = practiceBody(), paper = paperBody(), vt = vtBody(), filter = null, width = 1440, now = NOW } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 1000 } });
   page.setDefaultTimeout(15_000);
   const api = { practice, paper, vt };
   const errors = [];
   const requests = [];
-  await page.clock.install({ time: NOW });
+  await page.clock.install({ time: now });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(([key, stored]) => {
     if (sessionStorage.getItem("seeded")) return;
@@ -122,10 +122,10 @@ test("the five buttons for each list: the right signals, each list's own number,
 
 test("a hidden trade that is up and one that is down: the whole panel is the same under all five buttons, and with the trade open", async () => {
   const seen = await Promise.all([["45390.5", "-0.87"], ["47111.5", "4.32"]].map(async ([last_price, open_result_after_entry_cost_usdt]) => {
-    const { page, errors } = await openPanel({ paper: paperBody((b) => Object.assign(b.open_trades[2], { last_price, open_result_after_entry_cost_usdt })) });
+    const { page, errors } = await openPanel({ paper: paperBody((b) => Object.assign(b.open_trades[2], { last_price, open_result_after_entry_cost_usdt })), now: last_price === "45390.5" ? NOW : NOW + 1_500 });
     try {
       const views = {};
-      const html = () => panel(page).evaluate((node) => node.outerHTML);
+      const html = async () => withoutReadTime(await panel(page).evaluate((node) => node.outerHTML));
       for (const show of ["WIN", "LOSS", "CLOSED", "ACTIVE", "ALL"]) {
         await press(page, show);
         views[show] = await html();

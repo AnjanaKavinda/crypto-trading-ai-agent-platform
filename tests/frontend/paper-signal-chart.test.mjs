@@ -77,7 +77,7 @@ test("what is drawn of each kind: badge words, red or grey, the two times; nothi
   assert.deepEqual(look(P(7)), ["S4 LONG · entered · open ›", "time", false, false]);
   assert.deepEqual(look(P(8)), ["S4 SHORT · ended · details ›", "time", false, true]);
   assert.deepEqual(look(K.sol), ["T1 SHORT ■■□ · entered · open ›", "stop", false, false]);
-  assert.deepEqual(look(K.xrp), ["T1 LONG ■■□ · waiting for entry · open ›", null, true, false]);
+  assert.deepEqual(look(K.xrp), ["T1 LONG ■■□ · waiting for entry · open ›", "stop", true, false]);
   assert.deepEqual(look(K.eth), ["T1 LONG ■■□ · ended · details ›", "stop", false, true]);
   assert.deepEqual(look(K.busy), ["T3 LONG ■■□ · not taken · details ›", null, true, true]);
   assert.equal(plan(K.sol).badge.tip.endsWith("paper signal, not an order"), true);
@@ -105,7 +105,7 @@ test("the words over the chart", () => {
   assert.deepEqual([first("2026-12-28T00:00:00Z"), first("2026-12-20T00:00:00Z")], ["The averages had crossed before. The position began when the record started.", null]);
 });
 
-test("the averages: closed candles only, the same last point on the page and on the Single chart; no number beside those of T1 and R2", () => {
+test("the averages: closed candles only, the same last point on the page and on the Single chart; each has the number of its curve's own last point", () => {
   const one = world();
   for (const key of ["vt:ETHUSDT", K.sol, K.doge]) {
     const rows = one.rows(key);
@@ -119,8 +119,11 @@ test("the averages: closed candles only, the same last point on the page and on 
     assert.deepEqual(page.curves, wild.curves, `${key}: the running candle changes nothing`);
     if (key !== K.doge) assert.ok(big.every((curve) => curve.parts[0][0].at === 199), "the curves begin at the 200th candle");
   }
-  assert.deepEqual(one.plan(K.sol).averages.map(({ text }) => text), ["EMA20", "EMA50"]);
-  assert.match(one.plan("vt:ETHUSDT").averages.map(({ text }) => text).join(), /^EMA20 [\d,.]+,EMA50 [\d,.]+$/);
+  for (const [key, name] of [[K.sol, /^EMA20 [\d,.]+;EMA50 [\d,.]+$/], ["vt:ETHUSDT", /^EMA20 [\d,.]+;EMA50 [\d,.]+$/], [K.doge, /^day avg 0\.\d{5}$/]]) {
+    const curves = one.plan(key).curves(one.rows(key).slice(0, -1));
+    assert.match(curves.map(({ text }) => text).join(";"), name);
+    for (const curve of curves) assert.ok(Math.abs(Number(curve.text.split(" ").at(-1).replaceAll(",", "")) - curve.parts.at(-1).at(-1).value) < 0.01, curve.text);
+  }
   assert.deepEqual(one.plan(K.ada).averages, []);
   assert.deepEqual(one.plan("vt:ETHUSDT").curves(one.rows("vt:ETHUSDT").slice(0, 249)), [], "too few candles: no curve");
 });
