@@ -862,7 +862,9 @@ TRADING_PLATFORM_PRACTICE_SIGNALS=enabled
   `account_size` and `risk_percent` too, both or neither: then each signal that has
   not ended has the same `loss_at_stop_usdt`. `POST .../{signal_id}/decisions`
   (`FOLLOW`, `PAPER_ONLY` or `SKIP`, refused once the outcome is known),
-  `GET .../track-record`, `GET .../watching` (levels near the price; display
+  `GET .../track-record` (each row also counts `wins`, `losses` and `zeros` after
+  costs, from the first closed signal on; the win share, its range and the average
+  only from 30 closed signals on), `GET .../watching` (levels near the price; display
   only, not signals) and `GET .../levels` (below).
 - **Key levels** (`owner-answer:key-levels-overlay`): `GET .../levels?coin=` gives
   the twelve levels the engine itself got after the last 15m close: prior-day and

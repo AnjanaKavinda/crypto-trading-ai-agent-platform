@@ -1002,6 +1002,9 @@ def test_a_decision_inside_the_deciding_minute_is_marked_and_not_counted() -> No
 def test_the_track_record_needs_thirty() -> None:
     assert row([D(1)] * 29) == {
         "n": 29,
+        "wins": 29,
+        "losses": 0,
+        "zeros": 0,
         "needed": 30,
         "judgement": "too few to judge",
         "win_percent": None,
@@ -1014,6 +1017,74 @@ def test_the_track_record_needs_thirty() -> None:
     assert enough["win_percent_range"] == ["24.6", "57.7"]
     assert row([D(1)] * 30)["win_percent_range"] == ["88.6", "100"]
     assert row([D(-1)] * 30)["win_percent_range"] == ["0", "11.4"]
+
+
+def ended_with(*results: str | None) -> FakeStore:
+    """SYNTHETIC S2 signals with these results after costs; None: cancelled."""
+    items = [made(n, setup="S2", stars=3) for n in range(len(results))]
+    kept = filled(*items)
+    for n, (item, net) in enumerate(zip(items, results, strict=True), start=1):
+        if net is not None:
+            close(kept, item, net, NOON + n * H)
+            continue
+        over = Event("CANCELLED", NOON + n * H, "NOT_ENTERED_IN_TIME")
+        asyncio.run(kept.add_events(item["signal_id"], [over], NOON))
+    return kept
+
+
+@pytest.mark.parametrize(
+    ("wins", "losses", "zeros", "cancelled"),
+    [
+        (10, 11, 0, 11),  # the board's S2 counts: v1, then v2
+        (19, 4, 0, 14),
+        (15, 13, 1, 2),  # 29 closed
+        (15, 14, 1, 2),  # 30 closed
+    ],
+)
+def test_wins_losses_and_zeros_are_counted_also_below_thirty(
+    wins: int, losses: int, zeros: int, cancelled: int
+) -> None:
+    results = ["0.001"] * wins + ["-0.001"] * losses + ["0"] * zeros
+    kept = ended_with(*results, *[None] * cancelled)
+    client, _ = serve(kept)
+    with client:
+        body = client.get(
+            f"{URL}/track-record?rules_version={rules.RULES_VERSION}"
+        ).json()
+        items = client.get(f"{URL}?limit=500").json()["items"]
+    rows = [body["by_setup"][1], body["by_stars"][2]]
+    assert rows[0]["setup"] == "S2" and rows[1]["stars"] == 3
+    closed = wins + losses + zeros
+    for one in rows:
+        assert (one["wins"], one["losses"], one["zeros"]) == (wins, losses, zeros)
+        assert (one["n"], one["cancelled"], one["open"]) == (closed, cancelled, 0)
+        assert one["signals"] == closed + cancelled
+        shown = [
+            one[name]
+            for name in ("win_percent", "win_percent_range", "average_r_after_costs")
+        ]
+        assert (shown == [None] * 3) is (closed < 30)
+        assert None not in shown or closed < 30
+    # The same counts as from the list's own rows.
+    net = [D(i["outcome"]["r_after_costs"]) for i in items if i["status"] == "CLOSED"]
+    assert (sum(r > 0 for r in net), sum(r < 0 for r in net)) == (wins, losses)
+    empty = body["by_setup"][0]
+    assert [empty[k] for k in ("n", "wins", "losses", "zeros")] == [0] * 4
+
+
+def test_golds_row_counts_its_returns_in_percent() -> None:
+    def item(status: str, percent: str | None) -> dict[str, Any]:
+        return {"status": status, "outcome": {"net_return_percent": percent}}
+
+    found = api.s4_record(
+        "AVAILABLE",
+        [item("CLOSED", p) for p in ("1.5", "-0.2", "-3", "0", None)]
+        + [{"status": "TRIGGERED", "outcome": None}],
+    )
+    assert (found["wins"], found["losses"], found["zeros"]) == (1, 2, 1)
+    # An end whose return is not known is none of the three, and not in n.
+    assert (found["n"], found["signals"], found["open"]) == (4, 6, 1)
+    assert found["win_percent"] is found["average_net_return_percent"] is None
 
 
 def test_the_track_record_groups_by_setup_and_stars() -> None:
