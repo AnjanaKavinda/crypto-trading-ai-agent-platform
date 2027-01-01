@@ -1,7 +1,7 @@
 """Practice signals: real outcomes per setup and per star level.
 
-Every win share comes with its 95% range. Both, and average R, are withheld below 30 closed signals ("too few to
-judge"). Each rules version has its own record: the caller passes the signals
+Every win share comes with its 95% range. Both, and average R, are withheld below 30
+closed signals ("too few to judge"); the plain counts of wins, losses and zeros are not. Each rules version has its own record: the caller passes the signals
 of one version only.
 """
 
@@ -44,6 +44,9 @@ def row(results: Sequence[Decimal]) -> dict[str, Any]:
     wins = sum(value > 0 for value in results)
     return {
         "n": n,
+        "wins": wins,
+        "losses": sum(value < 0 for value in results),
+        "zeros": sum(value == 0 for value in results),
         "needed": JUDGE_FROM,
         "judgement": "judgeable" if enough else "too few to judge",
         "win_percent": rounded(Decimal(wins) * 100 / n, 1) if enough else None,
