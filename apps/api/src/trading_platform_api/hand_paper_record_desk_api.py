@@ -1,7 +1,7 @@
 """The paper record screen: its answer, and saving the owner's notes (#516).
 
 ``GET /api/research/hand-paper-record/desk``: under ``record`` the whole answer of
-``GET /api/research/hand-paper-record``, unchanged; beside it a ``reason_code``, the
+``GET /api/research/hand-paper-record`` (see "The older note first"); beside it a ``reason_code``, the
 record's finished and open trades one by one, ``signals_not_taken`` with the reason of
 each, the safety stop in USDT, and ``today``: the signals since the record's last day end
 (``hand_signal_check``). ``differences`` names every trade on which the last check and
@@ -12,8 +12,12 @@ the record do not agree; the record counts.
 apart for signals before and after the phone messages were first switched on, and before
 and after the note cards show their reasons). ``rule_sentences_on_old_years``: the fixed
 sentence on each rule's old result, word for word. ``page`` on a trade or signal is what its full page
-needs (``research/signal_page_fields.py``); for a signal that was not taken it waits for
-the owner's note on an open trade in the same coin (``hand_paper_marks.pages``).
+needs (``research/signal_page_fields.py``).
+
+The older note first (``hand_paper_marks.closed``): while an open trade has no note, every
+later signal in its coin has ``page`` AFTER_YOUR_NOTE, no figure in any row, also under
+``record``, and no note can be saved on it; an open trade that has its note, beside one
+without, has no running figure (``running_after_note_on``). Sums stay.
 
 For the live result that the screen works out itself: ``funding_so_far_usdt`` on an open
 trade once its note is saved, and ``protected_coins`` for every list
@@ -21,7 +25,8 @@ trade once its note is saved, and ``protected_coins`` for every list
 
 ``POST /api/research/hand-paper-record/marks`` saves one note: ``signal_id``,
 ``seen_in_time``, ``would_take``. The server sets the time and first checks that the
-trade has not ended. A second note, an unknown signal and an ended trade are refused.
+trade has not ended. A second note, an unknown signal and an ended trade are refused,
+and one that an older trade's note has to come before (``OLDER_NOTE_FIRST``).
 
 The record is never changed. No order path, no size advice.
 """
@@ -132,7 +137,7 @@ def desk_answer(
         else None,
     }
     place = notes.folder()
-    return notes.beside(answer, last, place, phone) | notes.protected(
+    return notes.beside(answer, last, place, phone, now) | notes.protected(
         newest((checker, night)), read_notes(place), now
     )
 
@@ -189,7 +194,8 @@ async def save_note(note: MarkRequest, checker: Any) -> JSONResponse:
     if checker is None or place is None or not place.is_dir():
         return _said(503, "NOTES_OFF", "Not saved. Saving notes is not set up here.")
     try:
-        held = (await asyncio.to_thread(notes.read_marks, place)).get(note.signal_id)
+        saved = await asyncio.to_thread(notes.read_marks, place)
+        held = saved.get(note.signal_id)
         if held is not None:
             return _already(held)
         found, problem = await checker.fresh()
@@ -204,6 +210,12 @@ async def save_note(note: MarkRequest, checker: Any) -> JSONResponse:
         if refused is not None:
             status = 404 if refused == "UNKNOWN_SIGNAL" else 409
             return _said(status, refused, notes.REFUSED[refused])
+        # ``saved`` again: a note on the older trade may have come in meanwhile.
+        saved = await asyncio.to_thread(notes.read_marks, place)
+        older = notes.older_first(found, note.signal_id, saved)
+        if older is not None:
+            code = "OLDER_NOTE_FIRST"
+            return _said(409, code, notes.REFUSED[code], signal_id_to_mark=older)
         mark = notes.mark_line(
             one,
             seen_in_time=note.seen_in_time,

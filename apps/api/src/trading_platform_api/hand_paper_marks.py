@@ -9,6 +9,12 @@ Files in one folder of their own, apart from the record, only ever added to:
   the record can be looked up: every new or changed signal, and those no longer shown.
 - ``new-cards.json``: since when the note cards show their reasons, written once by
   ``python -m trading_platform_api.hand_paper_marks new-cards-are-live``.
+- ``older-note-first.json``: the same for the rule below, ``older-note-first-is-live``.
+
+The older note first (#516, additions 2 and 3 to ``mark-needed-cards-rules``): while an
+open trade has no note, its coin's other trades would show how it is doing. So every later
+signal in the coin keeps its figures back and takes no note, and a trade whose own note is
+saved keeps back its running figures.
 
 A note never changes the record and is not an order. A note counts only when it was
 saved before its trade ended. A stop's time is the start of the 15m candle that reached
@@ -21,7 +27,7 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -34,6 +40,7 @@ from trading_platform_api.research.report import StudyError
 
 FOLDER_ENV = "TRADING_PLATFORM_HAND_PAPER_MARKS_DIR"
 MARKS, CHECKS, CARDS = "marks.jsonl", "checks.jsonl", "new-cards.json"
+OLDER_FIRST = "older-note-first.json"
 FIGURES = ("entry_price", "stop_price", "size_usdt", "risk_usdt", "about")
 RESULT = "result_after_costs_1_5x_usdt"
 _LOCK = threading.Lock()  # one writer at a time
@@ -122,10 +129,11 @@ NEVER_ON: dict[str, Any] = {"status": "NEVER_ON", "since": None}
 NOT_KNOWN: dict[str, Any] = {"status": "NOT_KNOWN", "since": None}
 
 
-def cards_since(place: Path) -> dict[str, Any]:
-    """Since when the cards show their reasons. A file that does not read is told."""
+def cards_since(place: Path, name: str = CARDS) -> dict[str, Any]:
+    """Since when the cards show their reasons, or the older note comes first
+    (``OLDER_FIRST``). A file that does not read is told."""
     try:
-        since = str(json.loads((place / CARDS).read_bytes())["since"])
+        since = str(json.loads((place / name).read_bytes())["since"])
         rec._parse(since)
     except FileNotFoundError:
         return dict(NEVER_ON)
@@ -134,12 +142,12 @@ def cards_since(place: Path) -> dict[str, Any]:
     return {"status": "ON_SINCE", "since": since}
 
 
-def cards_are_live(place: Path, now: datetime) -> str:
+def cards_are_live(place: Path, now: datetime, name: str = CARDS) -> str:
     """Written once, with the time of this moment, and never changed. The file gets its
     name only when it is whole, so a failed write leaves the day still to be set."""
-    path, since = place / CARDS, iso(now)
+    path, since = place / name, iso(now)
     if path.exists():
-        raise FileExistsError(CARDS)
+        raise FileExistsError(name)
     part = path.with_suffix(".tmp")
     try:
         with part.open("w", encoding="utf-8") as handle:
@@ -173,6 +181,8 @@ REFUSED = {
     "TRADE_ENDED": "Not saved. This trade has already finished.",
     "SIGNAL_NOT_TAKEN": "Not saved. The record did not take this signal.",
     "UNKNOWN_SIGNAL": "Not saved. The record has no such signal.",
+    "OLDER_NOTE_FIRST": "Not saved. An older open trade in this coin has no note yet."
+    " Save that note first.",
 }
 
 
@@ -189,6 +199,15 @@ def find(found: Mapping[str, Any], name: str) -> tuple[str | None, dict[str, Any
             still = name in found["open"]
             return None if still else "TRADE_ENDED", one | {"state": "ENTERED"}
     return "UNKNOWN_SIGNAL", {}
+
+
+def older_first(
+    found: Mapping[str, Any], name: str, notes: Mapping[str, Any]
+) -> str | None:
+    """The oldest open trade without a note in the signal's coin, if it came before the
+    signal: that note has to be saved first."""
+    oldest = _oldest(n for n in found["open"] if n not in notes).get(_coin_of(name))
+    return oldest if oldest is not None and _later(name, oldest) else None
 
 
 def mark_line(
@@ -230,6 +249,8 @@ def shown(
 def _group(mark: Mapping[str, Any] | None) -> str:
     if mark is None or not mark["counts"]:
         return "no_mark"
+    if mark.get("after_later_card"):
+        return "after_later_card"
     if not mark["seen_in_time"]:
         return "missed"
     return "seen_would_take" if mark["would_take"] else "seen_would_not_take"
@@ -239,7 +260,10 @@ def summary(finished: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The finished trades by the owner's note, as sums of the results shown."""
     groups: dict[str, list[Decimal]] = {
         name: []
-        for name in ("seen_would_take", "seen_would_not_take", "missed", "no_mark")
+        for name in (
+            *("seen_would_take", "seen_would_not_take", "missed"),
+            *("after_later_card", "no_mark"),
+        )
     }
     for one in finished:
         groups[_group(one["mark"])].append(Decimal(one[RESULT]))
@@ -258,17 +282,40 @@ def hidden(
 ) -> dict[str, str]:
     """The oldest trade of each coin whose result the owner may not see yet: open after
     its entry, and no note saved."""
+    return _oldest(_entered(answer, last) - notes.keys())
+
+
+def _ended(answer: Mapping[str, Any]) -> set[str]:
+    """Every trade whose end is known. The record can know it before the next check."""
+    held = (answer["finished_trades"] or {"trades": []})["trades"]
+    return {one["signal_id"] for one in (*held, *(answer["today"]["exits"] or []))}
+
+
+def _entered(answer: Mapping[str, Any], last: Mapping[str, Any] | None) -> set[str]:
+    """Every trade that is open, by the record or the last check."""
     today = answer["today"]
-    ended = {one["signal_id"] for one in today["exits"] or []}
     names = {one["signal_id"] for one in answer["open_trades"] or []}
     names |= {
         one["signal_id"] for one in today["signals"] or [] if one["state"] == "ENTERED"
     }
-    names |= set((last or {}).get("open") or [])
+    return (names | set((last or {}).get("open") or [])) - _ended(answer)
+
+
+def _oldest(names: Iterable[str]) -> dict[str, str]:
+    """The oldest of these signals in each coin."""
     found: dict[str, str] = {}
-    for name in sorted(names - ended - notes.keys(), key=_time_of):
-        found.setdefault(name.split(":", 2)[1], name)
+    for name in sorted(names, key=lambda one: (_time_of(one), one)):
+        found.setdefault(_coin_of(name), name)
     return found
+
+
+def _coin_of(name: str) -> str:
+    return name.split(":", 2)[1]
+
+
+def _later(name: str, other: str) -> bool:
+    """At the same signal time neither is the later one."""
+    return _time_of(name) > _time_of(other)
 
 
 def _time_of(name: str) -> int:
@@ -276,38 +323,213 @@ def _time_of(name: str) -> int:
 
 
 def pages(
-    answer: Mapping[str, Any], last: Mapping[str, Any] | None, notes: Mapping[str, Any]
+    answer: Mapping[str, Any], last: Mapping[str, Any] | None, waits: Mapping[str, str]
 ) -> dict[str, Any]:
-    """``answer`` with ``page`` on each trade and signal. A signal that was not taken (or
-    will not be) and came after a hidden trade's signal in its coin gets none of its
-    values: its price would show how that trade is doing."""
+    """``answer`` with ``page`` on each trade and signal. One that came after a hidden
+    trade's signal in its coin (``waits``: see ``hidden``) gets none of its values: its
+    prices would show how that trade is doing."""
     known = {**((last or {}).get("pages") or {}), **(answer.get("pages") or {})}
-    waits = hidden(answer, last, notes)
 
-    def row(one: Mapping[str, Any], state: str) -> dict[str, Any]:
-        name = one["signal_id"]
-        page, mark = known.get(name), waits.get(name.split(":", 2)[1])
-        not_taken = state == "NOT_TAKEN" or (
-            state == "WAITING_FOR_ENTRY" and one["about"] is None
-        )
-        if not_taken and mark is not None and _time_of(name) > _time_of(mark):
-            page = {"status": AFTER, "signal_id_to_mark": mark}
-        return dict(one) | {"page": page}
-
-    def rows(
-        some: Sequence[Mapping[str, Any]] | None, state: str | None = None
-    ) -> list[dict[str, Any]] | None:
-        return (
-            None if some is None else [row(one, state or one["state"]) for one in some]
-        )
+    def rows(some: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]] | None:
+        if some is None:
+            return None
+        return [
+            dict(one)
+            | {
+                "page": known.get(one["signal_id"])
+                if (older := _behind(one["signal_id"], waits)) is None
+                else {"status": AFTER, "signal_id_to_mark": older}
+            }
+            for one in some
+        ]
 
     held, today = answer["finished_trades"], answer["today"]
     return {name: value for name, value in answer.items() if name != "pages"} | {
-        "finished_trades": held and held | {"trades": rows(held["trades"], "ENDED")},
-        "open_trades": rows(answer["open_trades"], "ENTERED"),
-        "signals_not_taken": rows(answer.get("signals_not_taken"), "NOT_TAKEN"),
+        "finished_trades": held and held | {"trades": rows(held["trades"])},
+        "open_trades": rows(answer["open_trades"]),
+        "signals_not_taken": rows(answer.get("signals_not_taken")),
         "today": today | {"signals": rows(today["signals"])},
     }
+
+
+def _behind(name: str, waits: Mapping[str, str]) -> str | None:
+    """The hidden trade whose note comes before this signal's figures, if there is one."""
+    oldest = waits.get(_coin_of(name))
+    return oldest if oldest is not None and _later(name, oldest) else None
+
+
+# ---- the older note first ------------------------------------------------------------------
+
+# What moves with the price after the entry, then what else is or follows from a price.
+RUNNING = (
+    *("last_price", "last_close"),
+    *("open_result_after_entry_cost_usdt", "open_result_pct_of_trade"),
+    *("funding_so_far_usdt", "funding_counted_to"),
+)
+# The time of an exit before the planned one says that the stop was reached, and when.
+CLOSED = (
+    *(*RUNNING, *FIGURES, RESULT, "trend_and_volume"),
+    *("exit_price", "exit_reason", "exit_at"),
+)
+
+
+def _without(one: Mapping[str, Any], names: Sequence[str]) -> dict[str, Any]:
+    return {name: None if name in names else value for name, value in one.items()}
+
+
+def _running_after(
+    answer: Mapping[str, Any],
+    last: Mapping[str, Any] | None,
+    notes: Mapping[str, Any],
+    now: datetime | None,
+) -> dict[str, str]:
+    """Each other trade whose running figures wait, and the open one without a note in
+    its coin that they wait for. That one counts from its planned entry on, also when no
+    check has looked since. A trade that has just ended keeps its exit alone."""
+    entered = _entered(answer, last)
+    waits = entered - notes.keys()
+    for one in answer["today"]["signals"] or []:
+        if one["state"] == "WAITING_FOR_ENTRY" and one["signal_id"] not in notes:
+            if now is not None and rec._parse(one["entry_at"]) <= rec._ms(now):
+                waits.add(one["signal_id"])
+    waits -= _ended(answer)
+    oldest = _oldest(waits)
+    rows = entered | {one["signal_id"] for one in answer["open_trades"] or []}
+    rows |= {
+        one["signal_id"]
+        for one in answer["today"]["signals"] or []
+        if one["state"] == "ENTERED"
+    }
+    return {
+        name: oldest[_coin_of(name)]
+        for name in rows - waits
+        if _coin_of(name) in oldest
+    }
+
+
+def _place(name: str) -> tuple[str, ...]:
+    """Coin, side and signal time, as a position in the record's own answer says them."""
+    return tuple(name.split(":", 3)[1:])
+
+
+def closed(
+    answer: Mapping[str, Any], waits: Mapping[str, str], running: Mapping[str, str]
+) -> dict[str, Any]:
+    """``answer`` without the figures that would show how a hidden trade is doing. Only
+    its rows: the sums hold every ended trade, as the rules say. The record itself and
+    its files are not changed."""
+
+    def row(one: Mapping[str, Any]) -> dict[str, Any]:
+        name = one["signal_id"]
+        if _behind(name, waits) is not None:
+            return _without(one, CLOSED)
+        return _without(one, RUNNING) if name in running else dict(one)
+
+    def still_open(one: Mapping[str, Any]) -> dict[str, Any]:
+        name = one["signal_id"]
+        ended = name in ends or _behind(name, waits) is not None
+        return row(one) | {
+            "running_after_note_on": None if ended else running.get(name)
+        }
+
+    def sides(one: Mapping[str, Any]) -> dict[str, Any]:
+        if _behind(one["signal_id"], waits) is None:
+            return dict(one)
+        return dict(one) | {
+            name: one[name] and _without(one[name], CLOSED)
+            for name in ("check", "record")
+        }
+
+    places = {_place(name) for name in running}
+
+    def position(one: Mapping[str, Any]) -> dict[str, Any]:
+        oldest = waits.get(one["coin"])
+        if oldest is not None and rec._parse(one["signal_at"]) > _time_of(oldest):
+            return _without(one, CLOSED)
+        mine = (one["coin"], one["side"], one["signal_at"]) in places
+        return _without(one, RUNNING) if mine else dict(one)
+
+    def positions(part: Any) -> Any:
+        """Every list of open positions in the record's own answer, in each of its books."""
+        if isinstance(part, list):
+            return [positions(one) for one in part]
+        if not isinstance(part, dict):
+            return part
+        return {
+            name: [position(one) for one in value]
+            if name == "present_positions"
+            else positions(value)
+            for name, value in part.items()
+        }
+
+    def each(make: Any, some: Sequence[Mapping[str, Any]] | None) -> Any:
+        return None if some is None else [make(one) for one in some]
+
+    held, today = answer["finished_trades"], answer["today"]
+    ends = _ended(answer)
+    found = dict(answer) | {
+        "record": positions(answer["record"]),
+        "finished_trades": held and held | {"trades": each(row, held["trades"])},
+        "open_trades": each(still_open, answer["open_trades"]),
+        "today": today
+        | {
+            "signals": None
+            if today["signals"] is None
+            else [
+                still_open(s) if s["state"] == "ENTERED" else row(s)
+                for s in today["signals"]
+            ],
+            "exits": each(row, today["exits"]),
+        },
+    }
+    if "differences" in answer:
+        found["differences"] = each(sides, answer["differences"])
+    return found
+
+
+def later_seen(place: Path, names: Iterable[str]) -> tuple[dict[str, int], bool]:
+    """When each signal that the record expected or took was first known, from what each
+    check showed; for a trade (``names``) no check has kept, its signal's time. False: a
+    part of that file does not read, so a signal can be missing."""
+    found: dict[str, int] = {}
+    whole = True
+    try:
+        data = (place / CHECKS).read_bytes()
+    except FileNotFoundError:
+        data = b""
+    except OSError:
+        data, whole = b"", False
+    for line in data.splitlines():
+        try:
+            kept = json.loads(line)
+            at = rec._parse(kept["checked_at"])
+            for one in kept["new_or_changed"]:
+                expected = one["state"] == "WAITING_FOR_ENTRY" and one["about"]
+                if expected or one["state"] in ("ENTERED", "ENDED"):
+                    _time_of(one["signal_id"])
+                    found[one["signal_id"]] = min(at, found.get(one["signal_id"], at))
+        except (ValueError, LookupError, TypeError, AttributeError, StudyError):
+            whole = False
+    return {name: _time_of(name) for name in names} | found, whole
+
+
+def _after_later(
+    mark: Mapping[str, Any],
+    seen: Mapping[str, int],
+    whole: bool,
+    live: Mapping[str, Any],
+) -> bool | None:
+    """Was the note saved after a later signal of its coin was known, before the older
+    note came first? He may have seen how the trade was going. None: not known."""
+    name, saved = mark["signal_id"], rec._parse(mark["marked_at"])
+    if live["since"] is not None and saved >= rec._parse(live["since"]):
+        return False
+    if any(
+        at <= saved and _coin_of(one) == _coin_of(name) and _later(one, name)
+        for one, at in seen.items()
+    ):
+        return None if live["status"] == "NOT_KNOWN" else True
+    return False if whole else None
 
 
 def protected(
@@ -374,10 +596,11 @@ def beside(
     last: Mapping[str, Any] | None,
     place: Path | None,
     phone: Mapping[str, Any] = NEVER_ON,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """The screen's answer with the notes: ``mark`` and ``can_mark`` on each trade and
     signal, and ``marks``. Notes that cannot be read are never shown as "no mark".
-    ``page``: see ``pages``."""
+    ``page``: see ``pages``; what waits for an older or a later note: see ``closed``."""
     status, notes = "ON", {}
     if place is None or not place.is_dir():
         status = "OFF"
@@ -386,18 +609,37 @@ def beside(
             notes = read_marks(place)
         except MarksUnreadable:
             status = "UNREADABLE"
-    answer = pages(answer, last, notes)
+    hides = hidden(answer, last, notes)
+    running = _running_after(answer, last, notes, now)
+    answer = pages(answer, last, hides)
     today, held = answer["today"], answer["finished_trades"]
     ends = {one["signal_id"]: one["exit_at"] for one in today["exits"] or []}
     waits = status != "ON" or today["status"] not in ("CHECKED", "CHECKING")
+    off = place is None or status == "OFF"
+    first = NOT_KNOWN if off or place is None else cards_since(place, OLDER_FIRST)
+    seen: dict[str, int] = {}
+    whole = True
+    if notes and place is not None:
+        taken = [*(held or {"trades": []})["trades"], *(answer["open_trades"] or [])]
+        names = {t["signal_id"] for t in (*taken, *((last or {}).get("trades") or []))}
+        seen, whole = later_seen(place, names)
+
+    def told(
+        mark: Mapping[str, Any] | None, exit_at: str | None, why: str | None
+    ) -> dict[str, Any] | None:
+        found = shown(mark, exit_at, why)
+        if mark is None or found is None:
+            return None
+        return found | {"after_later_card": _after_later(mark, seen, whole, first)}
 
     def row(
         one: Mapping[str, Any], exit_at: str | None, why: str | None = None
     ) -> dict[str, Any]:
         name = one["signal_id"]
         free = not waits and exit_at is None and name not in notes
+        free = free and _behind(name, hides) is None
         return dict(one) | {
-            "mark": shown(notes.get(name), exit_at, why),
+            "mark": told(notes.get(name), exit_at, why),
             "can_mark": free and last is not None and find(last, name)[0] is None,
         }
 
@@ -424,9 +666,9 @@ def beside(
     signals = [held_open(s) if s["state"] == "ENTERED" else s for s in signals]
     known = {one["signal_id"] for one in (*finished, *still, *signals)}
     noted = finished if status == "ON" and held is not None else None
-    cards = NOT_KNOWN if place is None or status == "OFF" else cards_since(place)
+    cards = NOT_KNOWN if off or place is None else cards_since(place)
     through = answer["record"]["computed_through"]
-    return dict(answer) | {
+    beside_it = dict(answer) | {
         "finished_trades": None if held is None else held | {"trades": finished},
         "open_trades": None if answer["open_trades"] is None else still,
         "today": today | {"signals": None if today["signals"] is None else signals},
@@ -436,9 +678,10 @@ def beside(
             "summary": None if noted is None else summary(noted),
             "phone_messages": apart(noted, phone),
             "with_reasons": apart(noted, cards),
+            "older_note_first": first,
             "without_trade": [
                 {"signal_id": name}
-                | (shown(mark, None, _why_none(mark, held is not None, through)) or {})
+                | (told(mark, None, _why_none(mark, held is not None, through)) or {})
                 for name, mark in notes.items()
                 if name not in known
             ]
@@ -446,6 +689,7 @@ def beside(
             else None,
         },
     }
+    return closed(beside_it, hides, running)
 
 
 def _why_none(mark: Mapping[str, Any], readable: bool, through: str | None) -> str:
@@ -459,21 +703,36 @@ def iso(moment: datetime) -> str:
     return rec._iso_ms(rec._ms(moment) // 1000 * 1000)
 
 
+LIVE = {
+    "new-cards-are-live": (
+        CARDS,
+        "signals from {} on count as seen with the new cards",
+    ),
+    "older-note-first-is-live": (
+        OLDER_FIRST,
+        "notes saved from {} on came with the older note first",
+    ),
+}
+
+
 def main(argv: Sequence[str]) -> int:
-    """For the operator, once, on the day the screen with the new cards goes live."""
+    """For the operator, once each, on the day the screen with it goes live."""
     place = folder()
-    if list(argv) != ["new-cards-are-live"] or place is None or not place.is_dir():
+    asked = LIVE.get(argv[0]) if len(argv) == 1 else None
+    if asked is None or place is None or not place.is_dir():
         print("Nothing written: wrong words, or the notes are not set up here.")
         return 2
+    name, words = asked
     try:
-        since = cards_are_live(place, datetime.now(UTC))
+        since = cards_are_live(place, datetime.now(UTC), name)
     except FileExistsError:
-        print(f"Nothing written: it was set before. {json.dumps(cards_since(place))}")
+        said = json.dumps(cards_since(place, name))
+        print(f"Nothing written: it was set before. {said}")
         return 1
     except OSError as exc:
         print(f"Nothing written: {type(exc).__name__}. It can be run again.")
         return 1
-    print(f"Written once: signals from {since} on count as seen with the new cards.")
+    print(f"Written once: {words.format(since)}.")
     return 0
 
 

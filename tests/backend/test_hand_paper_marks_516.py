@@ -180,7 +180,9 @@ def test_an_open_trade_from_an_earlier_day_can_be_marked(app: Desk) -> None:
         older = set(app.checker.last["open"]) - shown.keys()
         if older:
             break
-    said = app.save(min(older))
+    oldest = min(app.checker.last["open"], key=lambda one: one.split(":", 3)[3])
+    assert oldest in older
+    said = app.save(oldest)
     assert said.status_code == 201, said.text
     assert app.lines()[0]["shown"]["entry_price"]
 
@@ -362,6 +364,7 @@ def test_a_late_note_counts_as_no_mark_and_the_summary_adds_up(tmp_path: Path) -
         "seen_would_take": (1, "1.29"),
         "seen_would_not_take": (1, "-5.39"),
         "missed": (1, "-1.26"),
+        "after_later_card": (0, "0.00"),
         "no_mark": (2, "-1.52"),
         "all": (5, "-6.88"),
     }
