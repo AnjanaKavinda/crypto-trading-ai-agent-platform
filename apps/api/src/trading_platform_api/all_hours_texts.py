@@ -115,9 +115,9 @@ def new_text(
     """When this record has the signal first; at night it always has."""
     about, page = body["about"], body["page"]
     shown = None if hide or not page or "costs" not in page else page
-    figures = texts._figures(about, "about ") if about else None
+    figures = texts._figures(about, "about ", body["coin"]) if about else None
     if shown is not None and figures is None:
-        figures = texts._information(shown)
+        figures = texts._information(shown, body["coin"])
     return texts.message(
         ("LATE, sent after the planned entry: " if late else "NEW: ")
         + texts.name(body),
@@ -168,7 +168,9 @@ def answer_lines(body: Json, exact: Json | None = None) -> list[str | None]:
     for figures, names in by_figures.items():
         if figures != there:
             made = dict(zip(keys, figures, strict=True))
-            lines.append(f"In {', '.join(names)}: {texts._figures(made, '')}")
+            lines.append(
+                f"In {', '.join(names)}: {texts._figures(made, '', body['coin'])}"
+            )
     until = {n: x["time_limit_at"] for n, x in accounts.items() if x.get("taken")}
     return [*lines, limits(until, "Time limit") if until else None, *_marked(body)]
 

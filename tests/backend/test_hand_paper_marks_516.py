@@ -4,7 +4,11 @@ result about any market, and no real note."""
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
+import subprocess
+import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,6 +30,7 @@ from test_signal_engine import FakeSpot
 from test_spot_research_api import client_for
 from trading_platform_api import hand_paper_marks as notes
 from trading_platform_api import hand_signal_check as service
+from trading_platform_api import notes_lock
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import hand_record_desk as desk
 from trading_platform_api.research.broad_data import DAY_MS, QUARTER
@@ -107,7 +112,8 @@ def test_a_note_is_saved_once_with_the_servers_time_and_apart_from_the_record(
     assert said.status_code == 201, said.text
     saved = rec._iso_ms(at + 60_000)
     mark = {"seen_in_time": True, "would_take": False, "marked_at": saved}
-    assert said.json()["mark"] == mark | {"counts": True, "reason": None}
+    here = {"channel": "page", "before_entry": True}  # one minute after the close
+    assert said.json()["mark"] == mark | here | {"counts": True, "reason": None}
     (line,) = app.lines()
     assert line["signal_id"] == name and line["marked_at"] == saved
     assert line["state"] == "WAITING_FOR_ENTRY" and line["shown"]["about"]
@@ -451,3 +457,119 @@ def test_the_old_results_are_the_fixed_sentences(app: Desk) -> None:
     said = app.api.get(f"{PATH}/desk").json()["rule_sentences_on_old_years"]
     assert said == {rule: record24.SENTENCES[rule] for rule in ("T1", "R2", "T3")}
     assert all(text.endswith("Not proven.") for text in said.values())
+
+
+# ---- one safe way to save, and the notes by channel (telegram-answers-v1) ----------------
+
+SAVE = """
+import json, sys, time
+from pathlib import Path
+from trading_platform_api import hand_paper_marks as notes
+while time.time() < float(sys.argv[2]):
+    pass
+try:
+    notes.save(Path(sys.argv[1]), json.loads(sys.argv[3]))
+    print("SAVED")
+except notes.AlreadyMarked:
+    print("ALREADY")
+"""
+
+
+def a_note(name: str, saved: str, seen=True, take=True, **more: Any) -> dict[str, Any]:
+    return {
+        "signal_id": name,
+        "seen_in_time": seen,
+        "would_take": take,
+        "marked_at": saved,
+        "state": "ENTERED",
+    } | more
+
+
+def test_two_processes_at_the_same_moment_save_exactly_one_note(tmp_path: Path) -> None:
+    name = "t3-4h:ADAUSDT:long:2027-03-01T08:00:00Z"
+    start = str(time.time() + 2)
+    children = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                SAVE,
+                str(tmp_path),
+                start,
+                json.dumps(a_note(name, "2027-03-01T08:05:00Z", take=take)),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        for take in (True, False, True, False)
+    ]
+    said = sorted(child.communicate(timeout=60)[0].strip() for child in children)
+    assert said == ["ALREADY"] * 3 + ["SAVED"]
+    assert list(notes.read_marks(tmp_path)) == [name]
+
+
+def test_the_lock_is_shown_with_a_real_process_and_never_waited_for_forever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert notes_lock.works(tmp_path)
+    with (tmp_path / notes_lock.LOCK_FILE).open("ab") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with (
+            pytest.raises(notes_lock.Busy),
+            notes_lock.alone(tmp_path, wait=0.05),
+        ):
+            raise AssertionError("two writers")
+        assert not notes_lock.works(tmp_path)
+    with notes_lock.alone(tmp_path):
+        pass
+    assert not notes_lock.works(tmp_path / "not there")
+
+    def knows_no_lock(*_: Any) -> None:
+        raise OSError("not supported")
+
+    monkeypatch.setattr(notes_lock.fcntl, "flock", knows_no_lock)
+    assert not notes_lock.works(tmp_path)  # so no second channel is let in
+    name = "t3-4h:ADAUSDT:long:2027-03-01T08:00:00Z"
+    notes.save(tmp_path, a_note(name, "2027-03-01T08:05:00Z"))  # the page still can
+    assert name in notes.read_marks(tmp_path)
+
+
+def test_notes_by_channel_and_by_the_time_of_the_decision(tmp_path: Path) -> None:
+    """The planned entry is 08:15:00. Exactly at it is not before it, and exactly at the
+    recorded end does not count."""
+    name = "t3-4h:ADAUSDT:long:2027-03-01T08:00:00Z"
+    phone = {"channel": "telegram"}
+    end = "2027-03-01T12:00:00Z"
+    made = [
+        (a_note(name, "2027-03-01T08:14:59Z", **phone), "1.00"),
+        (a_note(name, "2027-03-01T08:15:00Z", **phone), "2.00"),
+        (a_note(name, "2027-03-01T08:14:59Z", take=False), "4.00"),
+        (a_note(name, "2027-03-01T09:00:00Z", take=False), "8.00"),
+        (a_note(name, "2027-03-01T08:10:00Z", seen=False), "16.00"),
+        (a_note(name, end, **phone), "32.00"),
+        (None, "64.00"),
+    ]
+    finished = [
+        {"mark": notes.shown(mark, end), notes.RESULT: result} for mark, result in made
+    ]
+    found = notes.by_channel(finished)
+    sums = {
+        (channel, group): value[notes.RESULT]
+        for channel in ("page", "telegram")
+        for group, value in found[channel].items()
+        if value["count"]
+    }
+    assert sums == {
+        ("telegram", "before_entry_would_take"): "1.00",
+        ("telegram", "after_entry_would_take"): "2.00",
+        ("telegram", "saved_not_counted"): "32.00",
+        ("telegram", "all"): "35.00",
+        ("page", "before_entry_would_leave"): "4.00",
+        ("page", "after_entry_would_leave"): "8.00",
+        ("page", "seen_too_late"): "16.00",
+        ("page", "all"): "28.00",
+    }
+    assert found["no_answer"] == {"count": 1, notes.RESULT: "64.00"}
+    notes.save(tmp_path, a_note(name, end, channel="letter"))
+    with pytest.raises(notes.MarksUnreadable):
+        notes.read_marks(tmp_path)

@@ -10,7 +10,8 @@ the record do not agree; the record counts.
 ``mark`` on a trade or signal is the owner's own note (``hand_paper_marks``), and
 ``marks`` the finished trades by note (``phone_messages`` and ``with_reasons``: the same
 apart for signals before and after the phone messages were first switched on, and before
-and after the note cards show their reasons). ``rule_sentences_on_old_years``: the fixed
+and after the note cards show their reasons; ``by_channel``: from the page and from the
+phone, by the time of the decision). ``rule_sentences_on_old_years``: the fixed
 sentence on each rule's old result, word for word. ``page`` on a trade or signal is what its full page
 needs (``research/signal_page_fields.py``).
 
@@ -179,65 +180,25 @@ async def _note(request: Request) -> MarkRequest | JSONResponse:
         return _said(422, "NOTE_INVALID", "Both questions need a yes or a no.")
 
 
-def _already(mark: dict[str, Any]) -> JSONResponse:
-    return _said(
-        409,
-        "ALREADY_MARKED",
-        "This signal has a note. It cannot be changed.",
-        signal_id=mark["signal_id"],
-        mark=notes.shown(mark),
-    )
-
-
 async def save_note(note: MarkRequest, checker: Any) -> JSONResponse:
-    place = notes.folder()
-    if checker is None or place is None or not place.is_dir():
-        return _said(503, "NOTES_OFF", "Not saved. Saving notes is not set up here.")
-    try:
-        saved = await asyncio.to_thread(notes.read_marks, place)
-        held = saved.get(note.signal_id)
-        if held is not None:
-            return _already(held)
-        found, problem = await checker.fresh()
-        if found is None:
-            return _said(
-                503,
-                "NOT_CHECKED",
-                "Not saved. It is not known now whether this trade is still open.",
-                reason=problem,
-            )
-        refused, one = notes.find(found, note.signal_id)
-        if refused is not None:
-            status = 404 if refused == "UNKNOWN_SIGNAL" else 409
-            return _said(status, refused, notes.REFUSED[refused])
-        # ``saved`` again: a note on the older trade may have come in meanwhile.
-        saved = await asyncio.to_thread(notes.read_marks, place)
-        older = notes.older_first(found, note.signal_id, saved)
-        if older is not None:
-            code = "OLDER_NOTE_FIRST"
-            return _said(409, code, notes.REFUSED[code], signal_id_to_mark=older)
-        mark = notes.mark_line(
-            one,
-            seen_in_time=note.seen_in_time,
-            would_take=note.would_take,
-            marked_at=notes.iso(checker.clock()),
-            candles_to=found["candles_to"],
-        )
-        await asyncio.to_thread(notes.save, place, mark)
-    except notes.AlreadyMarked as exc:
-        return _already(exc.mark)
-    except notes.MarksUnreadable:
-        return _said(
-            503, "NOTES_UNREADABLE", "Not saved. The file with the notes is damaged."
-        )
-    except OSError:
-        return _said(503, "NOT_SAVED", "Not saved. The note could not be written.")
-    content = {
-        "label": record.LABEL,
-        "signal_id": note.signal_id,
-        "mark": notes.shown(mark),
-    }
-    return JSONResponse(content, status_code=201, headers=_HEADERS)
+    done = await notes.decide(
+        note.signal_id, note.seen_in_time, note.would_take, checker
+    )
+    if done.saved:
+        content = {
+            "label": record.LABEL,
+            "signal_id": note.signal_id,
+            "mark": notes.shown(done.mark),
+        }
+        return JSONResponse(content, status_code=done.status, headers=_HEADERS)
+    more: dict[str, Any] = {}
+    if done.mark is not None:
+        more = {"signal_id": done.mark["signal_id"], "mark": notes.shown(done.mark)}
+    if done.code == "NOT_CHECKED":
+        more["reason"] = done.reason
+    if done.older is not None:
+        more["signal_id_to_mark"] = done.older
+    return _said(done.status, done.code, done.detail, **more)
 
 
 def create_hand_paper_record_desk_router() -> APIRouter:

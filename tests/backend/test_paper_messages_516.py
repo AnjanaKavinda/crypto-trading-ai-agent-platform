@@ -46,6 +46,7 @@ from trading_platform_api.notifications import (
 )
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import hand_record_desk as desk
+from trading_platform_api.research.all_hours_record import SENTENCES
 from trading_platform_api.research.broad_data import DAY_MS, QUARTER
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -895,3 +896,74 @@ def test_the_page_does_not_wait_for_a_table_that_does_not_answer(monkeypatch) ->
     monkeypatch.setattr(desk_api, "PHONE_LIMIT_SECONDS", 0.05)
     said = asyncio.run(phone_since(SimpleNamespace(dispatch_store=Stuck())))
     assert said == {"status": "NOT_KNOWN", "since": None}
+
+
+# ---- what the note card of the desk shows, in the message (telegram-answers-v1) ----------
+
+
+@pytest.mark.parametrize(
+    ("key", "side", "coin", "close", "values", "said"),
+    [
+        (
+            "r2-1h",
+            "long",
+            "BNBUSDT",
+            "530.98",
+            {"day_average": "538.32214", "distance_in_atr": "-2.0912"},
+            "Why: the 1-hour candle closed at 530.98. That is 2.1 hourly moves below "
+            "the average price of the day, 538.32. The rule buys when it is more than "
+            "2. It expects the price to come back up.",
+        ),
+        (
+            "t1-4h",
+            "short",
+            "ETHUSDT",
+            "2290",
+            {"ema20": "2297.58812", "ema50": "2297.8841"},
+            "Why: the fast average price (EMA20, 2297.59) crossed below the slow one "
+            "(EMA50, 2297.88) at this 4-hour candle. The rule expects a fall.",
+        ),
+        (
+            "t3-4h",
+            "long",
+            "ADAUSDT",
+            "0.8071",
+            {
+                "adx_before": "23.1",
+                "adx": "26.4",
+                "plus_di": "28.2",
+                "minus_di": "14.1",
+            },
+            "Why: the trend strength (ADX) rose from 23.10 to 26.40. The rule needs a "
+            "rise above 25. The up side leads, 28 against 14. The rule expects a rise.",
+        ),
+    ],
+)
+def test_the_message_says_why_and_the_rules_old_result(
+    key, side, coin, close, values, said
+) -> None:
+    page = PAGE | {"signal_close": close, "values": values}
+    one = row("WAITING_FOR_ENTRY", key=key, side=side, coin=coin)
+    more = {"found": SOON, "others": [], "count": 0}
+    text = texts.new_text(one, page, hide=None, note=False, **more)
+    assert said in text and "They are not a win chance" in text
+    old = SENTENCES[key[:2].upper()]
+    assert old in text and "Not proven." in old
+    taken = row("ENTERED", key=key, side=side, coin=coin)
+    entered = texts.entered_text(taken, page, first=None, hide=None, note=False, **more)
+    assert said in entered and old in entered and "Signal points 2 of 3" in entered
+    noted = texts.entered_text(taken, page, first=None, hide=None, note=True, **more)
+    assert "Why:" not in noted and old not in noted
+    hidden = texts.new_text(one, page, hide=texts.AFTER_NOTE, note=False, **more)
+    assert "Why:" not in hidden and old in hidden
+    assert not any(value in hidden for value in (close, *values.values()))
+    assert "figures are not known" in texts.new_text(
+        one, PAGE, hide=None, note=False, **more
+    )
+
+
+def test_prices_in_a_message_have_the_coins_decimals() -> None:
+    assert texts.price("BNBUSDT", "437.75392649") == "437.75"
+    assert texts.price("DOGEUSDT", "0.123456") == "0.12346"
+    assert texts.price("ADAUSDT", "0.8") == "0.8"
+    assert texts.price("OTHER", "1.23456789") == "1.23456789"

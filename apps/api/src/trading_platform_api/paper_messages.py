@@ -487,7 +487,7 @@ class PaperMessages:
                         text if half is None else joined(text, half.first, half.lines)
                     ]
                 both_new = [
-                    texts.new_text(one, page, late=late, **more)
+                    texts.new_text(one, page, late=late, old=not shared, **more)
                     for late in (False, True)
                 ]
                 if shared:

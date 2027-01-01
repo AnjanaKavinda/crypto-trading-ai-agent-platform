@@ -17,22 +17,26 @@ signal in the coin keeps its figures back and takes no note, and a trade whose o
 saved keeps back its running figures.
 
 A note never changes the record and is not an order. A note counts only when it was
-saved before its trade ended. A stop's time is the start of the 15m candle that reached
+saved before its trade ended. It can come from the page or, when that is switched on,
+from the phone (``telegram_answers``): both save through ``decide``, one note a signal,
+and ``channel`` says which. A stop's time is the start of the 15m candle that reached
 it, so a note saved inside that candle does not count either.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
-import threading
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from trading_platform_api.notes_lock import alone
 from trading_platform_api.research import hand_paper_record as rec
 from trading_platform_api.research import hand_record_desk as desk
 from trading_platform_api.research.broad_trades import ENTRY_DELAY
@@ -43,7 +47,7 @@ MARKS, CHECKS, CARDS = "marks.jsonl", "checks.jsonl", "new-cards.json"
 OLDER_FIRST = "older-note-first.json"
 FIGURES = ("entry_price", "stop_price", "size_usdt", "risk_usdt", "about")
 RESULT = "result_after_costs_1_5x_usdt"
-_LOCK = threading.Lock()  # one writer at a time
+PAGE, TELEGRAM = "page", "telegram"  # where a note came from; not said: the page
 
 
 class MarksUnreadable(Exception):
@@ -73,6 +77,8 @@ def _checked(line: Any) -> dict[str, Any]:
     _signal_at(line)
     if not isinstance(line["state"], str):
         raise ValueError("no state")
+    if line.get("channel", PAGE) not in (PAGE, TELEGRAM):
+        raise ValueError("no such channel")
     return line
 
 
@@ -113,7 +119,7 @@ def _append(path: Path, line: Mapping[str, Any]) -> None:
 
 
 def save(place: Path, mark: dict[str, Any]) -> None:
-    with _LOCK:
+    with alone(place):
         held = read_marks(place).get(mark["signal_id"])
         if held is not None:
             raise AlreadyMarked(held)
@@ -121,7 +127,7 @@ def save(place: Path, mark: dict[str, Any]) -> None:
 
 
 def keep_check(place: Path, line: Mapping[str, Any]) -> None:
-    with _LOCK:
+    with alone(place):
         _append(place / CHECKS, line)
 
 
@@ -184,6 +190,8 @@ REFUSED = {
     "OLDER_NOTE_FIRST": "Not saved. An older open trade in this coin has no note yet."
     " Save that note first.",
 }
+NOTED = "This signal has a note. It cannot be changed."
+UNKNOWN = "Not saved. It is not known now whether this trade is still open."
 
 
 def find(found: Mapping[str, Any], name: str) -> tuple[str | None, dict[str, Any]]:
@@ -229,6 +237,73 @@ def mark_line(
     }
 
 
+@dataclass(frozen=True)
+class Decision:
+    """What became of one answer. ``status`` is the page's HTTP status."""
+
+    status: int
+    code: str
+    detail: str
+    mark: Mapping[str, Any] | None = None  # the note that is there now
+    reason: str | None = None
+    older: str | None = None  # the trade whose note comes first
+
+    @property
+    def saved(self) -> bool:
+        return self.code == "SAVED"
+
+
+async def decide(
+    name: str,
+    seen_in_time: bool,
+    would_take: bool,
+    checker: Any,
+    *,
+    marked_at: str | None = None,
+    more: Mapping[str, Any] | None = None,
+) -> Decision:
+    """The one way to save a note, for every channel. ``marked_at``: when the answer
+    arrived, if that was written down before; else the time after the check. ``more``:
+    what the channel adds to the note."""
+    place = folder()
+    if checker is None or place is None or not place.is_dir():
+        return Decision(503, "NOTES_OFF", "Not saved. Saving notes is not set up here.")
+    try:
+        held = (await asyncio.to_thread(read_marks, place)).get(name)
+        if held is not None:
+            raise AlreadyMarked(held)
+        found, problem = await checker.fresh()
+        if found is None:
+            return Decision(503, "NOT_CHECKED", UNKNOWN, reason=problem)
+        refused, one = find(found, name)
+        if refused is not None:
+            status = 404 if refused == "UNKNOWN_SIGNAL" else 409
+            return Decision(status, refused, REFUSED[refused])
+        # Read again: a note on the older trade may have come in meanwhile.
+        saved = await asyncio.to_thread(read_marks, place)
+        older = older_first(found, name, saved)
+        if older is not None:
+            code = "OLDER_NOTE_FIRST"
+            return Decision(409, code, REFUSED[code], older=older)
+        mark = mark_line(
+            one,
+            seen_in_time=seen_in_time,
+            would_take=would_take,
+            marked_at=marked_at or iso(checker.clock()),
+            candles_to=found["candles_to"],
+        ) | dict(more or {})
+        await asyncio.to_thread(save, place, mark)
+    except AlreadyMarked as exc:
+        return Decision(409, "ALREADY_MARKED", NOTED, exc.mark)
+    except MarksUnreadable:
+        return Decision(
+            503, "NOTES_UNREADABLE", "Not saved. The file with the notes is damaged."
+        )
+    except OSError:
+        return Decision(503, "NOT_SAVED", "Not saved. The note could not be written.")
+    return Decision(201, "SAVED", "Saved.", mark)
+
+
 # ---- the notes beside the trades ---------------------------------------------------------
 
 
@@ -237,13 +312,19 @@ def shown(
     exit_at: str | None = None,
     reason: str | None = None,
 ) -> dict[str, Any] | None:
-    """A note as the screen gets it. ``counts``: saved before its trade ended."""
+    """A note as the screen gets it. ``counts``: saved before its trade ended.
+    ``before_entry``: saved before the planned entry, worked out from the saved time."""
     if mark is None:
         return None
     if exit_at is not None and rec._parse(exit_at) <= rec._parse(mark["marked_at"]):
         reason = "ended_before_saved"
     answers = {n: mark[n] for n in ("seen_in_time", "would_take", "marked_at")}
-    return answers | {"counts": reason is None, "reason": reason}
+    return answers | {
+        "counts": reason is None,
+        "reason": reason,
+        "channel": mark.get("channel", PAGE),
+        "before_entry": rec._parse(mark["marked_at"]) < _signal_at(mark) + ENTRY_DELAY,
+    }
 
 
 def _group(mark: Mapping[str, Any] | None) -> str:
@@ -258,19 +339,66 @@ def _group(mark: Mapping[str, Any] | None) -> str:
 
 def summary(finished: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The finished trades by the owner's note, as sums of the results shown."""
-    groups: dict[str, list[Decimal]] = {
-        name: []
-        for name in (
-            *("seen_would_take", "seen_would_not_take", "missed"),
-            *("after_later_card", "no_mark"),
-        )
-    }
-    for one in finished:
-        groups[_group(one["mark"])].append(Decimal(one[RESULT]))
+    names = (
+        *("seen_would_take", "seen_would_not_take", "missed"),
+        *("after_later_card", "no_mark"),
+    )
+    return _sums(names, [(_group(one["mark"]), one) for one in finished])
+
+
+def _sums(
+    names: Sequence[str], rows: Sequence[tuple[str, Mapping[str, Any]]]
+) -> dict[str, Any]:
+    groups: dict[str, list[Decimal]] = {name: [] for name in names}
+    for name, one in rows:
+        groups[name].append(Decimal(one[RESULT]))
     groups["all"] = [value for values in groups.values() for value in values]
     return {
         name: {"count": len(values), RESULT: rec._usdt(sum(values, Decimal(0)))}
         for name, values in groups.items()
+    }
+
+
+DECISIONS = (
+    "before_entry_would_take",
+    "before_entry_would_leave",
+    "after_entry_would_take",
+    "after_entry_would_leave",
+    "seen_too_late",
+    "after_later_card",
+    "saved_not_counted",
+)
+
+
+def _decision(mark: Mapping[str, Any]) -> str:
+    if not mark["counts"]:
+        return "saved_not_counted"
+    if mark.get("after_later_card"):
+        return "after_later_card"
+    if not mark["seen_in_time"]:
+        return "seen_too_late"
+    when = "before" if mark["before_entry"] else "after"
+    return f"{when}_entry_would_{'take' if mark['would_take'] else 'leave'}"
+
+
+def by_channel(finished: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The same finished trades by where the note came from and when it was saved. A
+    description only: it does not say whether his judgement is better."""
+    noted = [one for one in finished if one["mark"] is not None]
+    return {
+        channel: _sums(
+            DECISIONS,
+            [
+                (_decision(one["mark"]), one)
+                for one in noted
+                if one["mark"]["channel"] == channel
+            ],
+        )
+        for channel in (PAGE, TELEGRAM)
+    } | {
+        "no_answer": _sums(
+            ("none",), [("none", one) for one in finished if one["mark"] is None]
+        )["none"]
     }
 
 
@@ -679,6 +807,7 @@ def beside(
             "phone_messages": apart(noted, phone),
             "with_reasons": apart(noted, cards),
             "older_note_first": first,
+            "by_channel": None if noted is None else by_channel(noted),
             "without_trade": [
                 {"signal_id": name}
                 | (told(mark, None, _why_none(mark, held is not None, through)) or {})
