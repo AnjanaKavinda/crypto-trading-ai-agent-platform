@@ -236,8 +236,8 @@ def test_a_later_trade_is_the_same_far_up_and_far_down(
         with (tmp_path / notes.MARKS).open("ab") as handle:
             handle.write(b"torn")
     found = {}
-    for price, why in (("61234.5", "stop"), ("23456.7", "time")):
-        gone = {"exit_at": "2027-03-01T11:30:00Z", "exit_price": price}
+    for price, why, at in (("61234.5", "stop", "11:15"), ("23456.7", "time", "11:30")):
+        gone = {"exit_at": f"2027-03-01T{at}:00Z", "exit_price": price}
         gone |= {"exit_reason": why}
         still, signals, finished, exits = [opened(A)], [], [], []
         if state == "expected":
@@ -267,9 +267,11 @@ def test_a_later_trade_is_the_same_far_up_and_far_down(
         assert row["page"] == {"status": notes.AFTER, "signal_id_to_mark": A}
         assert row["can_mark"] is False
         assert {row[k] for k in (*EXACT, "about", RESULT, *PAID) if k in row} == {None}
-        assert [one["exit_at"] for one in exits] == [
-            one["exit_at"] for one in body["today"]["exits"]
-        ]
+        # That it has ended stays; when, would tell that the stop was reached.
+        assert [
+            (one["signal_id"], one["exit_at"]) for one in body["today"]["exits"]
+        ] == [(B, None) for _ in exits]
+        assert row.get("exit_at") is None
         (told,) = body["differences"]
         assert {told[k]["entry_price"] for k in ("check", "record")} == {None}
         assert told["check"]["entry_at"]
@@ -324,6 +326,41 @@ def test_an_ended_trade_keeps_its_exit_and_result(tmp_path: Path) -> None:
     assert row_in(body, SAME)[RESULT] == "1.50"
     row = row_in(body, A)  # its price at the record's last day end is not its end
     assert row["running_after_note_on"] is None and row["last_price"] is None
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("state", ["ENTERED", "WAITING_FOR_ENTRY"])
+def test_a_trade_that_ended_in_the_night_closes_nothing(
+    tmp_path: Path, own: bool, state: str
+) -> None:
+    """The record knows the end from the morning run on; the last check, of the evening
+    before, still has the trade open or expected."""
+    if own:
+        saved(tmp_path, B)
+    gone = {"exit_at": "2027-03-01T11:30:00Z", "exit_price": "5", "exit_reason": "stop"}
+    answer = answer_of(
+        [opened(B)], [today(A, state)], [traded(A, **gone) | {RESULT: "-5.00"}]
+    )
+    last = last_of(answer)
+    last["open"] = [A, B]
+    body = notes.beside(answer, last, tmp_path, notes.NEVER_ON, NOW)
+    row = row_in(body, B)
+    assert row["page"]["status"] == "SHOWN" and row["can_mark"] is not own
+    assert (row["last_price"], row["entry_price"]) == ("77.7", "77.7")
+    assert row["running_after_note_on"] is None
+    assert body["record"] == answer["record"]
+    assert row_in(body, A)[RESULT] == "-5.00"
+
+
+def test_a_later_trade_that_ended_in_the_night_closes_nothing(tmp_path: Path) -> None:
+    """The other direction; a note can't be saved any more on the later one."""
+    saved(tmp_path, A)
+    for state in ("ENTERED", "WAITING_FOR_ENTRY"):
+        answer = answer_of([opened(A)], [today(B, state)], [done(B, "-5.00")])
+        last = last_of(answer)
+        last["open"] = [A, B]
+        row = row_in(notes.beside(answer, last, tmp_path, notes.NEVER_ON, NOW), A)
+        assert (row["last_price"], row["running_after_note_on"]) == ("77.7", None)
 
 
 # ---- which one comes first -------------------------------------------------------------------

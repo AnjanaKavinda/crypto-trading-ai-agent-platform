@@ -285,15 +285,20 @@ def hidden(
     return _oldest(_entered(answer, last) - notes.keys())
 
 
+def _ended(answer: Mapping[str, Any]) -> set[str]:
+    """Every trade whose end is known. The record can know it before the next check."""
+    held = (answer["finished_trades"] or {"trades": []})["trades"]
+    return {one["signal_id"] for one in (*held, *(answer["today"]["exits"] or []))}
+
+
 def _entered(answer: Mapping[str, Any], last: Mapping[str, Any] | None) -> set[str]:
     """Every trade that is open, by the record or the last check."""
     today = answer["today"]
-    ended = {one["signal_id"] for one in today["exits"] or []}
     names = {one["signal_id"] for one in answer["open_trades"] or []}
     names |= {
         one["signal_id"] for one in today["signals"] or [] if one["state"] == "ENTERED"
     }
-    return (names | set((last or {}).get("open") or [])) - ended
+    return (names | set((last or {}).get("open") or [])) - _ended(answer)
 
 
 def _oldest(names: Iterable[str]) -> dict[str, str]:
@@ -361,7 +366,11 @@ RUNNING = (
     *("open_result_after_entry_cost_usdt", "open_result_pct_of_trade"),
     *("funding_so_far_usdt", "funding_counted_to"),
 )
-CLOSED = (*RUNNING, *FIGURES, "exit_price", "exit_reason", RESULT, "trend_and_volume")
+# The time of an exit before the planned one says that the stop was reached, and when.
+CLOSED = (
+    *(*RUNNING, *FIGURES, RESULT, "trend_and_volume"),
+    *("exit_price", "exit_reason", "exit_at"),
+)
 
 
 def _without(one: Mapping[str, Any], names: Sequence[str]) -> dict[str, Any]:
@@ -383,8 +392,14 @@ def _running_after(
         if one["state"] == "WAITING_FOR_ENTRY" and one["signal_id"] not in notes:
             if now is not None and rec._parse(one["entry_at"]) <= rec._ms(now):
                 waits.add(one["signal_id"])
+    waits -= _ended(answer)
     oldest = _oldest(waits)
     rows = entered | {one["signal_id"] for one in answer["open_trades"] or []}
+    rows |= {
+        one["signal_id"]
+        for one in answer["today"]["signals"] or []
+        if one["state"] == "ENTERED"
+    }
     return {
         name: oldest[_coin_of(name)]
         for name in rows - waits
@@ -451,7 +466,7 @@ def closed(
         return None if some is None else [make(one) for one in some]
 
     held, today = answer["finished_trades"], answer["today"]
-    ends = {one["signal_id"] for one in today["exits"] or []}
+    ends = _ended(answer)
     found = dict(answer) | {
         "record": positions(answer["record"]),
         "finished_trades": held and held | {"trades": each(row, held["trades"])},
