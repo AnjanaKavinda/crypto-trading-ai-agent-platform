@@ -537,7 +537,10 @@ class PaperMessages:
             digest = hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest()
             text = texts.not_taken_together([line for _, _, line in late_ones], found)
             await self._send(f"{PAPER}-late:{digest}", text, found, covers=keys)
-        for one, end in sorted(over, key=lambda pair: pair[1]["exit_at"]):
+        # Not by the time of the end: the place of one that is held back would tell it.
+        for one, end in sorted(
+            over, key=lambda pair: (pair[0]["signal_at"], pair[0]["signal_id"])
+        ):
             name = one["signal_id"]
             if _key(name, "ENDED") in done:
                 continue

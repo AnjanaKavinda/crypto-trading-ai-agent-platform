@@ -249,6 +249,22 @@ def test_a_held_back_end_says_nothing_of_when_or_how(place: Path) -> None:
     assert texts.HIDDEN_RESULT in said and "18:45" not in said and "20:00" not in said
 
 
+def test_the_order_tells_nothing_of_a_held_back_end(place: Path) -> None:
+    """Held back: an end at 18:45 or at 20:00. Shown: one at 19:30."""
+    shown_end = datetime(2027, 3, 1, 14, 0, tzinfo=UTC)
+    now = shown_end + timedelta(minutes=31)
+    seen = []
+    for minutes in (-45, 30):
+        phone = Phone()
+        held = row("ENTERED", NOON - timedelta(hours=4), "BNBUSDT", "t1-4h")
+        hidden, shown = row("ENDED", coin="BNBUSDT"), row("ENDED", coin="SOLUSDT")
+        ends = end_of(hidden, shown_end + timedelta(minutes=minutes))
+        ends |= end_of(shown, shown_end)
+        phone.at(now, check(hidden, shown, to=now, held=[held], ended=ends))
+        seen.append(phone.transport.looks)
+    assert seen[0] == seen[1] and len(seen[0]) == 2
+
+
 @pytest.mark.parametrize("result", ["-5.21", "0.01", "88.00"])
 def test_gain_and_loss_have_the_same_first_line(place: Path, result: str) -> None:
     phone, one = Phone(), row("ENDED", coin="BNBUSDT")
