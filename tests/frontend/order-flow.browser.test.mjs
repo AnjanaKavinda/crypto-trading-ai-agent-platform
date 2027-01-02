@@ -156,7 +156,7 @@ test("among all lists only the first group stands by its time; the rest is one l
   try {
     assert.equal(await page.locator(".ps-flow").count(), 15);
     for (const name of ["not-known", "late", "found", "price-only"]) assert.equal(await cardOf(page, name).count(), 0, name);
-    assert.match(await page.locator("[data-control=practice-count]").textContent(), /practice · \d+ paper record · \d+ VT-EMA · 15 order flow$/);
+    assert.match(await page.locator("[data-control=practice-count]").textContent(), /practice \(v2 6, gold 2\) · \d+ paper record · \d+ VT-EMA · 15 order flow$/);
     assert.match(await page.locator("[data-control=flow-apart]").textContent(), /^Order flow: 1 not known yet · 2 published late or found by the check · 1 price pattern only/);
     // No paper card names an order-flow signal.
     assert.doesNotMatch(await page.locator(`.ps-card[data-signal-id="${K.btc}"]`).textContent(), /OF\d/);

@@ -92,7 +92,7 @@ test("the five buttons for each list: the right signals, each list's own number,
   const { page, errors, requests } = await openPanel();
   try {
     await press(page, "ALL");
-    assert.equal(await count(page), "Shown: 8 practice · 14 paper record · 2 VT-EMA");
+    assert.equal(await count(page), "Shown: 8 practice (v2 6, gold 2) · 14 paper record · 2 VT-EMA");
     const tags = await page.$$eval("#practice-signals .ps-card", (nodes) => nodes.map((node) => [node.dataset.signalId, node.querySelector(".ps-list-tag").textContent, node.querySelectorAll(".ps-stars").length]));
     for (const [key, tag, stars] of tags) assert.deepEqual([tag, stars], key.startsWith("paper:") ? ["Paper record", 0] : key.startsWith("vt:") ? ["VT-EMA paper record", 0] : ["Practice", [P(7), P(8)].includes(key) ? 0 : 1], key);
     for (const [list, buttons] of Object.entries(TABLE)) {
@@ -105,15 +105,15 @@ test("the five buttons for each list: the right signals, each list's own number,
       assert.equal(await page.locator("[data-control=practice-one-side]").textContent(), words);
       assert.equal(await page.evaluate(() => document.activeElement?.dataset.show), show, "the keyboard stays on the pressed button");
     }
-    assert.equal(await count(page), "Shown: 1 practice · 3 paper record · 0 VT-EMA");
+    assert.equal(await count(page), "Shown: 1 practice, losses only (v2 1) · 3 paper record · 0 VT-EMA");
     assert.doesNotMatch(await page.locator(".ps-list").innerText(), /win rate|\d+ signals in total/i);
     await page.selectOption('#practice-signals [data-filter="stars"]', "5");
-    await page.waitForFunction(() => /^Shown: 0 practice · 3 paper/.test(document.querySelector("[data-control=practice-count]").textContent));
+    await page.waitForFunction(() => /^Shown: 0 practice, losses only · 3 paper/.test(document.querySelector("[data-control=practice-count]").textContent));
     assert.match(await page.locator("[data-control=practice-star-note]").textContent(), /^Stars count for practice signals only/);
     await page.reload();
     await page.locator("#practice-signals .ps-grid").waitFor({ state: "attached" });
   await page.locator("#of-tab-practice").click();
-    await page.waitForFunction(() => /^Shown: 0 practice · 3 paper/.test(document.querySelector("[data-control=practice-count]")?.textContent));
+    await page.waitForFunction(() => /^Shown: 0 practice, losses only · 3 paper/.test(document.querySelector("[data-control=practice-count]")?.textContent));
     assert.equal(await page.getAttribute('#practice-signals [data-show="LOSS"]', "aria-pressed"), "true");
     assert.ok(requests.every((one) => one.startsWith("GET ")));
     assert.deepEqual(errors, []);
@@ -144,7 +144,7 @@ test("a hidden trade that is up and one that is down: the whole panel is the sam
 });
 
 test("one list fails: it is named, the others stay; it is never read as 'no signals'", async () => {
-  await Promise.all([["paper", /Paper record: could not be read/, "Shown: 3 practice · paper record not read · 2 VT-EMA"], ["vt", /VT-EMA: could not be read/, "Shown: 3 practice · 5 paper record · VT-EMA not read"],
+  await Promise.all([["paper", /Paper record: could not be read/, "Shown: 3 practice (v2 2, gold 1) · paper record not read · 2 VT-EMA"], ["vt", /VT-EMA: could not be read/, "Shown: 3 practice (v2 2, gold 1) · 5 paper record · VT-EMA not read"],
     ["practice", /Practice signals could not be read/, "Shown: practice not read · 5 paper record · 2 VT-EMA"]].map(async ([name, words, line]) => {
     const { page, errors } = await openPanel({ [name]: 503 });
     try {

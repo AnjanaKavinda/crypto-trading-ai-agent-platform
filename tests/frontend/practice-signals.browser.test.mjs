@@ -399,7 +399,7 @@ test("practice signals live updates (U2): local times, next checks with countdow
     await page.waitForTimeout(200);
     assert.equal(count("/api/research/practice-signals"), listBefore + 1);
     assert.equal(count("/api/research/practice-signals/watching"), 2);
-    assert.equal(count("/api/research/practice-signals/track-record"), 2);
+    assert.equal(count("/api/research/practice-signals/track-record"), 4, "once for each of the two versions, two times");
     assert.equal(count("/api/research/practice-signals/{id}"), detailBefore + 1);
     assert.equal(await page.getAttribute(".ps-card.is-selected", "data-signal-id"), S1, "the selected signal stays selected");
     // A failed re-read keeps the list, the signal and the record on screen, marked not up to date.
@@ -438,7 +438,7 @@ test("signal navigation (owner, 2026-12-19): back to the watching list (button, 
       // (clicked in the page: under the sticky header the test tool would scroll by itself first)
       if (how === "button") await page.locator("[data-control=practice-back]").evaluate((node) => node.click());
       if (how === "card") await page.click(`.ps-card[data-signal-id="${S1}"]`);
-      if (how === "esc") { await page.locator("[data-control=practice-back]").focus(); await page.keyboard.press("Escape"); }
+      if (how === "esc") { await page.locator("[data-control=practice-back]").evaluate((node) => node.focus({ preventScroll: true })); await page.keyboard.press("Escape"); }
       await page.waitForSelector(".ps-detail.is-wide .ps-watching-table");
       assert.equal(await page.locator(".ps-card.is-selected").count(), 0, how);
       assert.equal(await page.evaluate(() => scrollY), y, `${how}: the page keeps its scroll position`);
@@ -508,7 +508,7 @@ test("signal groups and conflicts: a 'Group / conflict' line on each card, the a
     await page.click('[data-control="practice-record-v1"]');
     await page.waitForSelector('.ps-record-groups[data-version="practice-signals-v1"]');
     assert.equal(await page.locator(".ps-record-groups").textContent(),
-      "Results by group (closed signals loaded, all coins, after costs; information only): single 1, avg 1.95 R (too few to judge) · grouped 1, avg -1.09 R (too few to judge)");
+      "Results by group (closed signals loaded, all coins, after costs; information only): single 1 (too few to judge) · grouped 1 (too few to judge)");
     assert.deepEqual(requests.filter((r) => r.method !== "GET"), [], "display only: nothing written");
     assert.deepEqual(errors, []);
   } finally {
@@ -563,15 +563,17 @@ test("track record: a v1 / v2 switch (default v2, served by default); v2 empty s
     // The message sits above the tables, which stay: S4 and v2's open and cancelled counts.
     assert.equal(await page.locator(".ps-record-grid").count(), 1, "tables kept");
     assert.ok(await page.$eval('[data-control="practice-record-empty"]', (node) => Boolean(node.compareDocumentPosition(document.querySelector(".ps-record-grid")) & Node.DOCUMENT_POSITION_FOLLOWING)), "message above the tables");
-    const rows = await page.$$eval(".ps-record-grid table:first-child tbody tr", (trs) => trs.map((tr) => [...tr.cells].slice(0, 5).map((td) => td.textContent)));
+    const rows = await page.$$eval(".ps-record-setups tbody tr", (trs) => trs.map((tr) => [...tr.cells].slice(0, 5).map((td) => td.textContent)));
     assert.deepEqual(rows.map((r) => [r[0], r[2], r[3], r[4]]), [["S1 Failed selling/buying at a level", "3", "2", "1"], ["S2 Sweep and reclaim", "0", "0", "0"], ["S4 SYNTHETIC research signal", "5", "1", "0"]]);
-    assert.deepEqual(requests.filter((r) => r.path.endsWith("/track-record")).map((r) => r.query), [""], "v2 is the server's default");
+    const reads = () => requests.filter((r) => r.path.endsWith("/track-record")).map((r) => r.query);
+    await page.waitForSelector('[data-control="practice-record-only"]');
+    assert.deepEqual(reads(), ["", "?rules_version=practice-signals-v1"], "v2 is the server's default; v1 is read too, once");
     await page.click('[data-control="practice-record-v1"]');
     await page.waitForSelector(".ps-record-grid td");
     assert.equal(await page.getAttribute('[data-control="practice-record-v1"]', "aria-pressed"), "true");
     assert.equal(await page.locator('[data-control="practice-record-empty"]').count(), 0);
     assert.match(await page.textContent(".ps-record-grid"), /S2 Sweep and reclaim/);
-    assert.equal(requests.filter((r) => r.path.endsWith("/track-record")).at(-1).query, "?rules_version=practice-signals-v1");
+    assert.deepEqual(reads(), ["", "?rules_version=practice-signals-v1"], "the switch reads nothing again");
     assert.equal(requests.filter((r) => r.method !== "GET").length, 0);
     assert.deepEqual(errors, []);
   } finally {
@@ -596,7 +598,7 @@ test("track record: switching v1 → v2 fast, a late v1 reply is dropped and nev
     assert.equal(requests.filter((r) => r.query === "?rules_version=practice-signals-v1").length, 1, "v1 was asked for");
     assert.equal(await page.getAttribute('[data-control="practice-record-v2"]', "aria-pressed"), "true");
     assert.equal(await page.locator('[data-control="practice-record-empty"]').count(), 1, "still v2");
-    const signals = await page.$$eval(".ps-record-grid table:first-child tbody tr", (trs) => trs.map((tr) => tr.cells[2].textContent));
+    const signals = await page.$$eval(".ps-record-setups tbody tr", (trs) => trs.map((tr) => tr.cells[2].textContent));
     assert.deepEqual(signals, ["0", "0"], "v2 figures, not v1's 9 and 33");
     assert.deepEqual(errors, []);
   } finally {
@@ -619,7 +621,7 @@ test("results by group follow the chosen track-record version: v2 with nothing c
       await page.click("#of-tab-practice");
       assert.equal(await line(page, "practice-signals-v2"), "Results by group: No v2 signals closed yet");
       await page.click('[data-control="practice-record-v1"]');
-      assert.equal(await line(page, "practice-signals-v1"), "Results by group (closed signals loaded, all coins, after costs; information only): single 2, avg 0.25 R (too few to judge) · grouped 0 (too few to judge)");
+      assert.equal(await line(page, "practice-signals-v1"), "Results by group (closed signals loaded, all coins, after costs; information only): single 2 (too few to judge) · grouped 0 (too few to judge)");
       assert.deepEqual(requests.filter((r) => r.method !== "GET"), []);
       assert.deepEqual(errors, []);
     } finally {
@@ -631,7 +633,7 @@ test("results by group follow the chosen track-record version: v2 with nothing c
     const { page, errors } = await openDesk({ items: [...v1, v2closed] });
     try {
       await page.click("#of-tab-practice");
-      assert.equal(await line(page, "practice-signals-v2"), "Results by group (closed signals loaded, all coins, after costs; information only): single 1, avg 0.40 R (too few to judge) · grouped 0 (too few to judge)");
+      assert.equal(await line(page, "practice-signals-v2"), "Results by group (closed signals loaded, all coins, after costs; information only): single 1 (too few to judge) · grouped 0 (too few to judge)");
       assert.deepEqual(errors, []);
     } finally {
       await page.close();

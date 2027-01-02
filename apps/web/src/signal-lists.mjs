@@ -9,6 +9,7 @@ import { FLOW_NAMES } from "./order-flow-words.mjs";
 import {
   OUTSIDE, RULES, between, clock, dayClock, dayWord, endingText, isDecimal, ms, openTrades, reasonText, rule, signed, statusView,
 } from "./paper-record-state.mjs";
+import { versionsText } from "./practice-statistics.mjs";
 import { AFTER_NOTE, afterOther, isLocked, noteLink, otherNote } from "./signal-pages.mjs"; // used inside functions only: the two files know each other
 
 export const LISTS = Object.freeze({
@@ -27,7 +28,8 @@ export const STRATEGY_CHOICES = Object.freeze([
   ["VT-EMA paper record", ["VT", `VT-EMA · ${VT_NAME}`]],
   ["Order flow (research, paper)", ["flow", "All order-flow signals"], ...Object.entries(FLOW_NAMES).map(([code, name]) => [code, `${code} · ${name}`])],
 ]);
-export const SHOWS = Object.freeze([["ACTIVE", "Active"], ["CLOSED", "Closed"], ["WIN", "Win"], ["LOSS", "Loss"], ["ALL", "All"]]);
+export const SHOWS = Object.freeze([["ACTIVE", "Active"], ["CLOSED", "Ended"], ["WIN", "Win"], ["LOSS", "Loss"], ["ALL", "All"]]);
+export const ENDED_HOVER = "Closed with a result, cancelled before the entry, or not taken.";
 const RESULT_COMES = "result comes after the update at 07:40";
 const NO_SIDE = "no win, no loss";
 
@@ -188,13 +190,14 @@ export function shownItems(items, filter) {
 export function coinsOf({ practice, paper, vt }) {
   return [...new Set([...list(practice?.coins), ...allItems({ practice, paper, vt }).map((item) => item.coin), ...list(vt?.symbols)])].filter((coin) => typeof coin === "string");
 }
-// A trade that has ended, closed until another note: under Closed and All only. With Win or Loss its number is said.
+// A trade that has ended, closed until another note: under Ended and All only. With Win or Loss its number is said.
 export const closedEnds = (items, filter) => (["WIN", "LOSS"].includes(filter.show)
   ? items.filter((item) => ["finished", "ended"].includes(item.kind) && isLocked(item, items) && fits(item, { ...filter, show: "CLOSED" })).length : 0);
-// Each list has its own number. `unread`: the lists without an answer, and why. `later`: the number of closedEnds().
-export function countLine(shown, choice, unread = {}, later = 0) {
+// Each list has its own number; the practice signals also say their versions, and the one side that `show` leaves. `unread`: the lists
+// without an answer, and why. `later`: the number of closedEnds().
+export function countLine(shown, choice, unread = {}, later = 0, show = "ALL") {
   const chosen = chosenLists(choice);
-  const said = chosen.map((name) => (unread[name] ? `${LISTS[name].count} ${unread[name]}` : `${shown.filter((item) => item.list === name).length} ${LISTS[name].count}${name === "paper" && later ? ` (${later} ${AFTER_NOTE})` : ""}`));
+  const said = chosen.map((name) => (unread[name] ? `${LISTS[name].count} ${unread[name]}` : `${shown.filter((item) => item.list === name).length} ${LISTS[name].count}${name === "practice" ? `${{ WIN: ", wins only", LOSS: ", losses only" }[show] ?? ""}${versionsText(shown.filter((item) => item.list === name))}` : ""}${name === "paper" && later ? ` (${later} ${AFTER_NOTE})` : ""}`));
   const left = chosen.length === 1 && shown.length && shown.every((item) => item.kind === "not-taken");
   return `Shown: ${said.join(" · ")}${left ? `, ${shown.length === 1 ? "" : shown.length === 2 ? "both " : "all "}not taken` : ""}`;
 }

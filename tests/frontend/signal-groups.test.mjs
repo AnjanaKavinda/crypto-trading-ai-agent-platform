@@ -42,11 +42,12 @@ test("tag, note texts and Colombo time", () => {
 test("results by group: exact decimal averages after costs, 'too few to judge' under 30", () => {
   const closed = (r, extra = {}) => sig({ status: "CLOSED", outcome: { result: "CLOSED", r_after_costs: r }, ...extra });
   const items = [closed("-1.0925"), closed("-1.0853", { coin: "ETHUSDT" }), closed("-1.0833", { coin: "SOLUSDT" }), closed("1.9500", { timeframe: "1h" }), sig({ status: "CANCELLED", outcome: { result: "CANCELLED", r_after_costs: null } })];
-  assert.equal(resultsByGroup(items, signalGroups(items)), "Results by group (closed signals loaded, all coins, after costs; information only): single 1, avg 1.95 R (too few to judge) · grouped 3, avg -1.09 R (too few to judge)");
+  assert.equal(resultsByGroup(items, signalGroups(items)), "Results by group (closed signals loaded, all coins, after costs; information only): single 1 (too few to judge) · grouped 3 (too few to judge)");
   assert.match(resultsByGroup([], new Map()), /single 0 \(too few to judge\) · grouped 0 \(too few to judge\)$/);
   const many = Array.from({ length: 30 }, (_, i) => closed(i % 2 ? "0.005" : "0.000", { timeframe: `tf${i}` }));
   assert.match(resultsByGroup(many, signalGroups(many)), /single 30, avg 0\.00 R · grouped 0/);
-  const half = [closed("0.0050", { timeframe: "a" })];
-  assert.match(resultsByGroup(half, new Map()), /avg 0\.01 R/, "half away from zero");
-  assert.match(resultsByGroup([closed("-0.0050", { timeframe: "a" })], new Map()), /avg -0\.01 R/);
+  const all = (r, count = 30) => resultsByGroup(Array.from({ length: count }, () => closed(r)), new Map());
+  assert.match(all("0.0050"), /single 30, avg 0\.01 R · /, "half away from zero");
+  assert.match(all("-0.0050"), /single 30, avg -0\.01 R · /);
+  assert.match(all("1.9500", 29), /: single 29 \(too few to judge\) · /);
 });

@@ -245,19 +245,18 @@ export function chartSignals(body, chart, settings) {
 
 // One track-record row in words. Below `needed` closed signals nothing is judged.
 export function recordRow(row) {
-  const n = Number.isInteger(row?.n) ? row.n : 0;
+  const count = (name) => (Number.isInteger(row?.[name]) ? row[name] : null); // null: not sent, never 0
+  const n = count("n");
   const needed = Number.isInteger(row?.needed) ? row.needed : 30;
-  const judged = row?.judgement === "judgeable" && decimal(row.win_percent) && Array.isArray(row.win_percent_range);
+  const judged = n >= Math.max(needed, 30) && row?.judgement === "judgeable" && decimal(row.win_percent) && Array.isArray(row.win_percent_range);
   const average = decimal(row?.average_r_after_costs) ? `${Number(row.average_r_after_costs) > 0 ? "+" : ""}${row.average_r_after_costs}R`
     : decimal(row?.average_net_return_percent) ? `${Number(row.average_net_return_percent) > 0 ? "+" : ""}${row.average_net_return_percent}%` : "—";
   return {
     n, needed,
-    signals: Number.isInteger(row?.signals) ? row.signals : 0,
-    open: Number.isInteger(row?.open) ? row.open : 0,
-    cancelled: Number.isInteger(row?.cancelled) ? row.cancelled : 0,
+    signals: count("signals"), open: count("open"), cancelled: count("cancelled"), wins: count("wins"), losses: count("losses"), zeros: count("zeros"), judged: Boolean(judged),
     won: judged ? `${row.win_percent}% (${row.win_percent_range[0]}–${row.win_percent_range[1]}%)` : "—",
     average: judged ? average : "—",
-    judgement: judged ? "judgeable" : `too few to judge: ${n} / ${needed} closed`,
+    judgement: judged ? "judgeable" : `too few to judge: ${n ?? "–"} / ${needed} closed`,
   };
 }
 

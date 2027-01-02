@@ -1452,8 +1452,29 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .ps-recorded { color: #93c5fd; }
 .ps-record { margin-top: .8rem; padding-top: .6rem; border-top: 1px solid var(--border); }
 .ps-record p { margin: .25rem 0 0; font-size: 11px; }
-.ps-record-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 1rem; margin-top: .4rem; overflow-x: auto; }
-@container (max-width: 1150px) { .ps-record-grid { grid-template-columns: minmax(0, 1fr); } }
+.ps-record p.ps-only, .ps-record p.ps-sums, .ps-record p[data-control] { font-size: 12px; }
+.ps-record .ps-only b { color: var(--text); }
+.ps-count-win { color: #4ade80; } .ps-count-loss { color: #f87171; }
+/* Both tables side by side when there is room, else one under the other. */
+.ps-record-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1rem; margin-top: .4rem; }
+.ps-record-grid > * { min-width: 0; max-width: 100%; }
+.ps-record-setups { flex: 5 1 1100px; } .ps-record-stars { flex: 3 1 760px; }
+.ps-average-usdt { display: block; }
+.ps-record-table td:nth-child(n + 2) { white-space: nowrap; }
+/* A phone: each row is a small block, three figures in a row; a row without any signal has two lines. */
+@container (max-width: 700px) {
+  .ps-record-setups, .ps-record-stars { flex-basis: 100%; }
+  .ps-record-table thead { display: none; }
+  .ps-record-table, .ps-record-table tbody { display: block; }
+  .ps-record-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem .5rem; padding: .6rem 0; border-bottom: 1px solid var(--border-strong); }
+  .ps-record-grid .ps-record-table td, .ps-record-table td:nth-child(n + 2) { display: block; min-width: 0; padding: 0 .2rem; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .ps-record-table td::before { content: attr(data-h); display: block; font-size: 11px; color: var(--muted); }
+  .ps-record-table td:is([data-h="Setup"], [data-h="Label"], [data-h="Stars"], [data-h="Can it be judged?"]) { grid-column: 1 / -1; }
+  .ps-record-table td:is([data-h="Setup"], [data-h="Label"], [data-h="Stars"])::before { display: none; }
+  .ps-record-table td[data-h="Setup"] { font-weight: 600; }
+  .ps-record-table td[data-h="Average after costs"] { grid-column: span 2; }
+  .ps-record-table tr.is-empty td:not([data-h="Setup"], [data-h="Stars"], [data-h="Can it be judged?"]), .ps-record-table tr.is-empty td::before { display: none; }
+}
 .ps-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
 .ps-table th { text-align: left; color: var(--muted); font-weight: 500; padding: .25rem .4rem; border-bottom: 1px solid var(--border); }
 .ps-table td { padding: .3rem .4rem; border-bottom: 1px solid #111a28; }
@@ -1755,7 +1776,7 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 .ps-list-tag { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border: 1px solid; border-radius: 4px; white-space: nowrap; }
 .ps-star-note { flex-basis: 100%; margin: 0; }
 .ps-filters select[data-filter="list"] { max-width: 100%; }
-.ps-count, .ps-list > p[data-control] { margin: 0; }
+.ps-count, .ps-list > p[data-control] { margin: 0; overflow-wrap: anywhere; }
 .ps-result-win { color: #22c55e; }
 .ps-result-loss { color: #ef4444; }
 .ps-list .ps-cards { max-height: 900px; overflow-y: auto; padding-right: 6px; color-scheme: dark; scrollbar-width: thin; scrollbar-color: #475569 #0b1220; }
