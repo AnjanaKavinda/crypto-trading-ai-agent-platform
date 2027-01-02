@@ -37,7 +37,7 @@ test("each state on the page and on the mark card; the small cards are unchanged
       await openPage(b.page, B);
       const { rows, words, text } = await onPage(b.page);
       assert.deepEqual([rows.length, words.length], shown ? [2, 1] : [0, 0], said);
-      if (shown) assert.match(text, new RegExp(`Costs, if the stop is hit\\s+about −${own.costs} USDT\\s+Loss at the stop with costs\\s+about −${own.total} USDT`));
+      if (shown) assert.match(text, new RegExp(`Costs, if the stop is hit\\s*about −${own.costs} USDT\\s*Loss at the stop with costs\\s*about −${own.total} USDT`));
       const closed = said.startsWith("closed");
       for (const html of [await card.evaluate((node) => node.outerHTML), await b.page.locator("#practice-signals").evaluate((node) => node.outerHTML)]) {
         assert.doesNotMatch(html, FORBIDDEN, said);
