@@ -4,7 +4,7 @@
 import { SIZES, columnWidth, drawPaperSignal, picture, tenth } from "./paper-signal-chart.mjs";
 import { NOT_IN_DATA, NO_CHART } from "./signal-pages.mjs";
 
-const TONES = { win: "ps-result-win", loss: "ps-result-loss", warn: "ps-warn", muted: "ps-muted" };
+const TONES = { win: "ps-result-win", loss: "ps-result-loss", warn: "ps-warn", muted: "ps-muted", stop: "ps-loss-total" };
 export const NARROW = 700;
 
 // Lit, dark, "?" or dashed squares; `spoken` is what a screen reader says for all of them.
@@ -79,7 +79,10 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
   }
   const rows = (list) => {
     const dl = el("dl", null, "ps-sizing-rows");
-    for (const { name, value: said, tone } of list) dl.append(el("dt", name), value("dd", said, TONES[tone]));
+    for (const { name, value: said, tone, edge } of list) {
+      const pair = [el("dt", name), value("dd", said, TONES[tone])];
+      if (edge) { const box = el("div", null, "ps-loss-row"); box.append(...pair); dl.append(box); } else dl.append(...pair);
+    }
     return dl;
   };
   function table({ columns, rows: list, missing }, label) {

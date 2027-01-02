@@ -410,14 +410,23 @@ export function differenceCards(desk, saved = new Map()) {
 }
 
 // ---------- the signals the record did not take ----------
+// Each reason's number and its signals, from here and nowhere else: the record's own, and those of the check since then, by the same cut.
+// A signal that is in both is counted and listed once. A signal has its name, side, rule and time here, and nothing else: no price, no result.
 export function leftOutView(desk) {
   const cut = cutOf(desk);
   const today = list(desk.today.signals).filter((row) => row.state === "NOT_TAKEN" && ms(row.signal_at) >= cut);
   const counts = new Map(Object.entries(desk.record.main_result?.group?.skipped ?? {}));
-  for (const row of today) counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1);
+  const named = new Map();
+  const name = (row) => { if (typeof row.signal_id === "string" && !named.has(row.signal_id)) named.set(row.signal_id, row); };
+  list(desk.signals_not_taken).forEach(name);
+  for (const row of today) if (!named.has(row.signal_id)) { counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1); name(row); }
+  const signalsOf = (reason) => [...named.values()].filter((row) => row.reason === reason)
+    .map((row) => { const words = rule(row.member_key); return { id: row.signal_id, coin: coinName(row.coin), side: row.side, rule: [words.name, words.code, words.frame].filter(Boolean).join(" · "), at: ms(row.signal_at), time: dayClock(ms(row.signal_at)) }; })
+    .sort((a, b) => (b.at || 0) - (a.at || 0) || byName(a.coin, b.coin) || byName(a.rule, b.rule));
+  const line = (reason, count) => ({ reason, text: reasonText(reason), count, signals: count > 0 ? signalsOf(reason) : [] });
   const complete = Boolean(desk.record.main_result);
-  const rows = [...REASONS.keys()].filter((reason) => complete || counts.has(reason)).map((reason) => ({ text: reasonText(reason), count: counts.get(reason) ?? 0 }));
-  for (const [reason, count] of counts) if (!REASONS.has(reason) && count > 0) rows.push({ text: reasonText(reason), count });
+  const rows = [...REASONS.keys()].filter((reason) => complete || counts.has(reason)).map((reason) => line(reason, counts.get(reason) ?? 0));
+  for (const [reason, count] of counts) if (!REASONS.has(reason) && count > 0) rows.push(line(reason, count));
   const cards = today.filter((row) => !OUTSIDE.includes(row.reason)).map((row) => ({
     id: row.signal_id, coin: coinName(row.coin), side: row.side, sideName: sideName(row.side), rule: rule(row.member_key).name,
     today: dayWord(ms(row.signal_at), ms(desk.record.as_of)) === "today",
@@ -430,7 +439,18 @@ export function leftOutView(desk) {
     const [key, symbol, side, ...rest] = one.signal_id.split(":");
     return { id: one.signal_id, text: `${coinName(symbol)} ${sideName(side).toLowerCase()}, ${rule(key).name}, ${dayClock(ms(rest.join(":")))}: your note is kept. ${why[one.reason] ?? ""} ${ANSWERS(one)}` };
   });
-  return { rows, cards, notes };
+  const all = rows.reduce((sum, row) => sum + row.count, 0);
+  const checked = ms(desk.today.checked_at);
+  const foot = `${all} ${all === 1 ? "signal" : "signals"}${Number.isFinite(checked) ? `, last check ${dayClock(checked)}` : ""}. The numbers can grow after each check.${all ? " Press a row to see its signals." : ""}`;
+  return { rows, cards, notes, foot };
+}
+const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+// Fewer signals are named than counted. null: every one is named.
+export function unnamedText({ count, signals }) {
+  const named = signals.length;
+  if (named >= count) return null;
+  if (!named) return `${count === 1 ? "This signal" : `These ${count} signals`} can’t be named now. The number itself is right.`;
+  return `${named} of ${count} signals ${named === 1 ? "is" : "are"} listed. The other ${count - named} can’t be named now. The number itself is right.`;
 }
 
 // ---------- figures ----------

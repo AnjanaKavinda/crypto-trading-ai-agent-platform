@@ -42,11 +42,12 @@ const detail = (item) => (item.setup === "S4" ? item : { ...item, plan: { ...ite
 // `flow`: the order-flow list's answer (null: not started); `filter`: more of the panel's filter; `visible`: the chart's indicators.
 // `candles`: (coin, interval) -> body, in place of the usual wave; `chartShow`: the Show choice; `boxes`: practice boxes on; `now`: the page's time; `before`: more to do with the page before it is opened.
 // `tab`: the tab it opens with; only Charts waits for the panel.
+// `records`: (rules version) -> the track record's answer, null: not read; without it an empty one.
 // `events`: (name, url) -> the answer of an events route (none: not served).
-export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null, before = null, events = null, tab = "charts" } = {}) {
+export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = {}, width = 1440, futures = true, save = null, show = "ALL", keyLevels = null, candles = null, chartShow = null, boxes = false, practice = practicePages(), now = NOW, height = 1000, flow = null, filter = {}, visible = null, before = null, events = null, tab = "charts", records = null } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15_000);
-  const api = { paper, vt, flow, futures, save, wait: null, change: (body) => body };
+  const api = { paper, vt, flow, futures, save, practice, records, wait: null, change: (body) => body };
   const errors = [];
   const posts = [];
   const reads = [];
@@ -75,8 +76,9 @@ export async function openPanel({ paper = paperPages(), vt = vtPages(), moved = 
     if (at === "readiness" && api.flow) return json({ served_intervals: { spot: ["15m", "1h", "4h", "1d"] } });
     if (at === "order-flow-paper" && api.flow) return json({ ...api.flow, feed: { ...api.flow.feed, as_of: await page.evaluate(() => Date.now()).catch(() => now) } });
     if (at === "practice-signals/watching") return json({ authority: AUTHORITY, label: "SYNTHETIC", note: "", as_of: "2027-01-12T08:00:00Z", stale: false, unavailable: {}, items: [] });
+    if (at === "practice-signals/track-record" && api.records) { const body = api.records(url.searchParams.get("rules_version") ?? "practice-signals-v2"); return body ? json(body) : json({ code: "SYNTHETIC_UNAVAILABLE" }, 503); }
     if (at === "practice-signals/track-record") return json({ authority: AUTHORITY, by_setup: [], by_stars: [], notes: [] });
-    if (at === "practice-signals") return json(practice);
+    if (at === "practice-signals") return json(api.practice);
     if (at === "practice-signals/levels") return keyLevels ? json(keyLevels) : json({ code: "SYNTHETIC_NOT_FOUND" }, 404);
     if (at.startsWith("practice-signals/")) return json({ authority: AUTHORITY, signal: detail(practice.items.find((one) => at.endsWith(one.signal_id))) });
     if (at.startsWith("events/") && events?.(at.slice(7), url)) return json(events(at.slice(7), url));

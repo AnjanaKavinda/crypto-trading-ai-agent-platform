@@ -8,7 +8,7 @@ import {
   endReason, listQuery, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
 } from "./practice-signals.mjs";
 import {
-  LISTS, OLDER_PRACTICE, SHOWS, STRATEGY_CHOICES, VT_LABEL, allItems, chosenLists, closedEnds, coinsOf, countLine, failedNotice, fits, isFlowChoice, noTradeYet, notTakenLine,
+  ENDED_HOVER, LISTS, OLDER_PRACTICE, SHOWS, STRATEGY_CHOICES, VT_LABEL, allItems, chosenLists, closedEnds, coinsOf, countLine, failedNotice, fits, isFlowChoice, noTradeYet, notTakenLine,
   paperCard, paperNotices, practiceEnd, practiceItem, shownItems, vtCard, vtNotices, withNotes,
 } from "./signal-lists.mjs";
 import {
@@ -17,9 +17,10 @@ import {
 } from "./order-flow-paper.mjs";
 import { flowView } from "./order-flow-view.mjs";
 import { monthlyTable, rehearsalTables } from "./order-flow-words.mjs";
-import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, guarded, isGold, noteLink, nothingToDraw, practicePrice, signalPage, strengthOf } from "./signal-pages.mjs";
+import { LOSS_WORDS, NOT_SENT, cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, guarded, isGold, lossFigures, noteLink, nothingToDraw, practicePrice, signalPage, strengthOf } from "./signal-pages.mjs";
 import { NARROW, cardStrength, pageView } from "./signal-page-view.mjs";
-import { LABEL } from "./paper-record-state.mjs";
+import { LABEL, figure } from "./paper-record-state.mjs";
+import { V1, V2, VERSION_TAG, averageUsdt, bothLines, onlyLines, sumsLine, wordsLine } from "./practice-statistics.mjs";
 import { paperNotes, readRecord } from "./paper-record.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
@@ -69,7 +70,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   if (!root) return null;
   const api = practiceApi(fetcher);
   let settings = loadPractice(storage);
-  const state = { body: null, error: null, record: null, recordError: null, watching: null, watchingError: null, selected: null, detail: null, detailError: null, busy: false, decisionError: null, reason: "", context: null, recordVersion: "practice-signals-v2" };
+  const state = { body: null, error: null, records: {}, watching: null, watchingError: null, selected: null, detail: null, detailError: null, busy: false, decisionError: null, reason: "", context: null, recordVersion: V2 };
   // The two paper lists (read only). A paper signal is chosen by its key, apart from `selected`: the chart knows practice signals only.
   const extra = { paper: { read: readRecord, body: null, error: null, at: -Infinity }, vt: { read: readVt, body: null, error: null, at: -Infinity } };
   let pick = null;
@@ -229,16 +230,14 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     updateFlow();
   }
   async function loadSide(background = false) {
-    const version = state.recordVersion;
-    const [record, watching] = await Promise.allSettled([api.trackRecord(version), api.watching()]);
-    if (version !== state.recordVersion) return; // the switch moved on while reading
+    // Each version's record has its own place, so a slow answer of one never stands as the other's.
+    void loadRecord(V2, background);
+    void loadRecord(V1, background);
+    const [watching] = await Promise.allSettled([api.watching()]);
     // A failed background re-read keeps what is shown, marked not up to date with the reason.
     const keep = (result, shown) => background && result.status === "rejected" && shown;
-    if (keep(record, state.record)) state.recordStaleError = record.reason;
-    else { state.record = record.status === "fulfilled" ? record.value : null; state.recordError = record.status === "rejected" ? record.reason : null; state.recordStaleError = null; }
     if (keep(watching, state.watching)) state.watchingStaleError = watching.reason;
     else { state.watching = watching.status === "fulfilled" ? watching.value : null; state.watchingError = watching.status === "rejected" ? watching.reason : null; state.watchingStaleError = null; }
-    state.sideReadAt = now();
     paint(background);
   }
   async function loadDetail(background = false) {
@@ -436,7 +435,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (settings.filter.minStars) bar.append(el("p", "Stars count for practice signals only. Paper signals have none and stay in the list.", "ps-muted ps-star-note", { "data-control": "practice-star-note" }));
     const show = el("div", null, "segmented ps-show", { role: "group", "aria-label": "Show" });
     for (const [value, text] of SHOWS) {
-      const button = el("button", text, null, { type: "button", "data-show": value, "aria-pressed": String(settings.filter.show === value) });
+      const button = el("button", text, null, { type: "button", "data-show": value, "aria-pressed": String(settings.filter.show === value), title: value === "CLOSED" ? ENDED_HOVER : null });
       button.addEventListener("click", () => { save({ ...settings, filter: { ...settings.filter, show: value } }); render(); });
       show.append(button);
     }
@@ -485,21 +484,22 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   // #516 v2 desk: the API's break-even sentence under the comfort line, and a small version tag on each card.
   const breakEvenLine = (item) => (item?.rules_version === "practice-signals-v2" && typeof item.break_even_note === "string" && item.break_even_note
     ? el("span", item.break_even_note, "ps-muted ps-v2-line ps-break-even", { "data-control": "practice-break-even-line" }) : null);
-  const VERSION_TAG = { "practice-signals-v1": "v1", "practice-signals-v2": "v2" };
   const versionTag = (item) => (VERSION_TAG[item?.rules_version] ? el("span", VERSION_TAG[item.rules_version], "ps-version-tag", { "data-control": "practice-version-tag", title: `Rules version: ${item.rules_version}` }) : null);
   // #516 v2 desk: which version's track record is shown (default v2; not remembered).
-  const RECORD_VERSIONS = [["practice-signals-v2", "v2 (experimental, since 23 Dec)"], ["practice-signals-v1", "v1 (original targets)"]];
-  async function loadRecord() {
-    const version = state.recordVersion;
-    let record = null;
-    let failed = null;
-    try { record = await api.trackRecord(version); } catch (error) { failed = error; }
-    // A late reply for the version no longer chosen is dropped, never stored.
-    if (version !== state.recordVersion) return;
-    state.record = record;
-    state.recordError = failed;
-    state.recordStaleError = null;
-    state.sideReadAt = now();
+  const RECORD_VERSIONS = [[V2, "v2 (experimental, since 23 Dec)"], [V1, "v1 (original targets)"]];
+  // state.records[version]: { record, error, stale, at }. Both versions are read, once each: the table names what it leaves out.
+  const recordReads = new Map(); // one read at a time for each version
+  function loadRecord(version, background = false) {
+    if (!recordReads.has(version)) recordReads.set(version, readRecordOf(version, background).finally(() => recordReads.delete(version)));
+    return recordReads.get(version);
+  }
+  async function readRecordOf(version, background) {
+    let next;
+    try { next = { record: await api.trackRecord(version), at: now() }; } catch (error) {
+      const held = state.records[version];
+      next = background && held?.record ? { ...held, stale: error } : { record: null, error, at: now() };
+    }
+    state.records[version] = next;
     paint(true);
   }
   function recordSwitch() {
@@ -509,10 +509,10 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       button.addEventListener("click", () => {
         if (state.recordVersion === version) return;
         state.recordVersion = version;
-        state.record = null;
-        state.recordError = null;
+        const missing = !state.records[version]?.record;
+        if (missing) delete state.records[version]; // asked again
         render();
-        void loadRecord();
+        if (missing) void loadRecord(version);
       });
       row.append(button);
     }
@@ -752,6 +752,12 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     line.append(go);
     return [line];
   }
+  // A line of counts: win and loss in their colours.
+  function countsLine(parts, control) {
+    const line = el("p", null, "ps-sums", { "data-control": control });
+    for (const { text, tone } of parts) line.append(tone ? el("b", text, { win: "ps-count-win", loss: "ps-count-loss" }[tone]) : text);
+    return line;
+  }
   function listArea() {
     const { filter } = settings;
     const { show, list: choice } = filter;
@@ -764,7 +770,9 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const withFlow = flowed.filter((one) => one.group === "WITH_ORDER_FLOW");
     const items = shownItems([...allItems(have), ...withFlow], filter);
     const parts = [...(choice ? [] : [flowBoxNode()]),
-      el("p", `${countLine(items, choice, missing, closedEnds(allItems(have), filter))}${!choice && flow.body ? ` · ${withFlow.length} order flow` : ""}`, "ps-muted ps-count", { role: "status", "data-control": "practice-count" })];
+      el("p", `${countLine(items, choice, missing, closedEnds(allItems(have), filter), show)}${!choice && flow.body ? ` · ${withFlow.length} order flow` : ""}`, "ps-muted ps-count", { role: "status", "data-control": "practice-count" })];
+    const sums = chosen.includes("practice") && have.practice ? sumsLine(allItems({ practice: have.practice }).filter((item) => fits(item, { ...filter, show: "ALL" })), { alone: chosen.length === 1, complete: have.practice.complete !== false }) : null;
+    if (sums) parts.push(countsLine(sums, "practice-sums"));
     if (withFlow.length) parts.push(el("p", FLOW_RULE, "ps-muted ps-flow-line"));
     parts.push(...flowApart(flowed));
     if (show === "WIN" || show === "LOSS") parts.push(oneSide(show));
@@ -1026,9 +1034,16 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       add("Risk amount", `${z.risk_amount} USDT`);
       add("Position size (costs included)", `${z.position_size_usdt} USDT · ${z.position_size_coin} ${String(s.coin).replace(/USDT$/, "")}`);
       add("Loss if stop hit (with costs)", `${z.loss_if_stopped} USDT`, "ps-stop");
+      // The same with the costs counted 1.5 times, as sent; only while the signal has not ended.
+      const loss = isActive(s) ? lossFigures(z.loss_at_stop_usdt) : null;
+      if (isActive(s)) {
+        const pair = el("div", null, "ps-loss-row", { "data-row": "loss-with-costs" });
+        pair.append(el("dt", "The same, with costs counted 1.5 times"), el("dd", loss ? `about −${loss.total} USDT` : NOT_SENT, loss ? "ps-loss-total" : null));
+        rows.append(pair);
+      }
       add("Win if target hit (after costs)", `${Number(z.win_if_target) > 0 ? "+" : ""}${z.win_if_target} USDT`, "ps-target");
       add("Position ÷ account", `${z.position_to_account}×${Number(z.position_to_account) > 1 ? " (needs leverage)" : " (no leverage needed)"}`);
-      sizing.append(rows, el("p", `Size = risk ÷ (stop ${z.stop_percent}% + round-trip cost ${z.round_trip_cost_percent}%). Left out: ${(z.left_out ?? []).join(", ")}. ${z.note ?? ""}`, "ps-muted"));
+      sizing.append(rows, ...(loss ? [el("p", `Here your ${figure(z.risk_amount)} USDT already include the costs once. ${LOSS_WORDS}`, "ps-muted", { "data-control": "loss-words" })] : []), el("p", `Size = risk ÷ (stop ${z.stop_percent}% + round-trip cost ${z.round_trip_cost_percent}%). Left out: ${(z.left_out ?? []).join(", ")}. ${z.note ?? ""}`, "ps-muted"));
     }
 
     // Decision: recorded before the outcome is known.
@@ -1152,39 +1167,62 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const box = el("section", null, "ps-record", { "aria-label": "Track record" });
     box.append(el("h3", "How have these signals done? (real outcomes, after costs)", "ps-title"));
     box.append(recordSwitch());
-    if (state.recordError) { box.append(el("p", `Not available: ${state.recordError.message}`, "ps-muted")); return box; }
-    if (!state.record) { box.append(el("p", "Reading…", "ps-muted")); return box; }
+    const version = state.recordVersion;
+    const { record, error, stale, at } = state.records[version] ?? {};
+    if (error) { box.append(el("p", `Not available: ${error.message}`, "ps-muted")); return box; }
+    if (!record) { box.append(el("p", "Reading…", "ps-muted")); return box; }
     // U1: the track record serves no time of its own: when it was read.
-    if (state.sideReadAt) { const read = stampView({ readAt: state.sideReadAt, nowMs: now() }); box.append(el("p", read.text, "as-of-stamp", { title: read.title, "data-state": read.state })); }
-    if (state.recordStaleError) box.append(el("p", `Not up to date: the last re-read failed (${state.recordStaleError.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
+    if (at) { const read = stampView({ readAt: at, nowMs: now() }); box.append(el("p", read.text, "as-of-stamp", { title: read.title, "data-state": read.state })); }
+    if (stale) box.append(el("p", `Not up to date: the last re-read failed (${stale.message}); showing the earlier read.`, "ps-warn", { "data-state": "stale" }));
+    // The other version's record: what this table leaves out, and the counts of both. Not read, or not up to date: neither is said.
+    const held = state.records[version === V1 ? V2 : V1];
+    const other = !stale && !held?.stale ? held?.record ?? null : null;
+    for (const { strong, text } of other ? onlyLines(record, other, version) : []) { const line = el("p", null, "ps-only", { "data-control": "practice-record-only" }); line.append(el("b", strong), text); box.append(line); }
+    // On a phone each row is a block: its cells carry their heads (data-h), and the roles say that it is still a table.
     const table = (headers, rows) => {
-      const t = el("table", null, "ps-table");
-      const head = el("tr");
-      for (const h of headers) head.append(el("th", h, null, { scope: "col" }));
-      t.append(el("thead"));
+      const t = el("table", null, "ps-table ps-record-table", { role: "table" });
+      const head = el("tr", null, null, { role: "row" });
+      for (const h of headers) head.append(el("th", h, null, { scope: "col", role: "columnheader" }));
+      t.append(el("thead", null, null, { role: "rowgroup" }));
       t.firstChild.append(head);
-      const body = el("tbody");
-      for (const cells of rows) { const tr = el("tr"); for (const c of cells) tr.append(c instanceof Node ? (() => { const td = el("td"); td.append(c); return td; })() : el("td", c)); body.append(tr); }
+      const body = el("tbody", null, null, { role: "rowgroup" });
+      for (const { cells, empty } of rows) {
+        const tr = el("tr", null, empty ? "is-empty" : null, { role: "row" });
+        cells.forEach((c, index) => { const td = el("td", null, null, { role: "cell", "data-h": headers[index] }); td.append(...[c].flat()); tr.append(td); });
+        body.append(tr);
+      }
       t.append(body);
       return t;
     };
+    const count = (value) => (value === null ? "–" : String(value));
+    const counts = (r) => [[count(r.n), ...(r.zeros ? [el("span", ` · ${r.zeros} zero`, "ps-muted")] : [])], count(r.wins), count(r.losses)];
+    const judged = (row, r) => {
+      const money = r.judged ? averageUsdt(row.average_r_after_costs, settings) : null;
+      return [r.won, [r.average, ...(money ? [el("span", money, "ps-muted ps-average-usdt")] : [])], r.judgement];
+    };
     // v2 starts empty: say so above the tables (kept: S4 and v2's open and cancelled counts).
-    const closedV2 = (state.record.by_setup ?? []).filter((row) => row.setup !== "S4").reduce((sum, row) => sum + (Number(row.n) || 0), 0);
-    const v2Empty = state.recordVersion === "practice-signals-v2" && closedV2 === 0;
-    if (v2Empty) box.append(el("p", "No v2 signals closed yet", "ps-state", { "data-control": "practice-record-empty" }));
+    const closedV2 = (record.by_setup ?? []).filter((row) => row.setup !== "S4").reduce((sum, row) => sum + (Number(row.n) || 0), 0);
+    if (version === V2 && closedV2 === 0) box.append(el("p", "No v2 signals closed yet", "ps-state", { "data-control": "practice-record-empty" }));
+    const LAST = ["Won (95% range)", "Average after costs", "Can it be judged?"];
     const grid = el("div", null, "ps-record-grid");
-    grid.append(table(["Setup", "Label", "Signals", "Open", "Cancelled", "Won (95% range)", "Avg after costs", ""],
-      (state.record.by_setup ?? []).map((row) => { const r = recordRow(row); return [`${row.setup} ${row.setup_name}`, label(row.label), String(r.signals), String(r.open), String(r.cancelled), r.won, r.average, r.judgement]; })));
-    grid.append(table(["Stars", "Closed", "Won (95% range)", "Avg after costs", ""],
-      (state.record.by_stars ?? []).map((row) => { const r = recordRow(row); return [stars(row.stars), String(r.n), r.won, r.average, r.judgement]; })));
+    const place = (name, className, node) => { const one = sideways(node, name); one.classList.add(className); grid.append(one); };
+    place("Each setup", "ps-record-setups", table(["Setup", "Label", "Signals", "Open", "Cancelled", "Closed", "Win", "Loss", ...LAST],
+      (record.by_setup ?? []).map((row) => { const r = recordRow(row); return { empty: r.signals === 0, cells: [`${row.setup} ${row.setup_name}`, label(row.label), count(r.signals), count(r.open), count(r.cancelled), ...counts(r), ...judged(row, r)] }; })));
+    place("Each star level", "ps-record-stars", table(["Stars", "Closed", "Win", "Loss", ...LAST],
+      (record.by_stars ?? []).map((row) => { const r = recordRow(row); return { empty: r.signals === 0, cells: [stars(row.stars), ...counts(r), ...judged(row, r)] }; })));
     box.append(grid);
+    if (version === V2) for (const name of ["break_even_note", "target_note"]) if (typeof record[name] === "string" && record[name]) box.append(el("p", record[name], "ps-warn", { "data-control": `practice-record-${name.replaceAll("_", "-")}` }));
+    box.append(el("p", wordsLine(record), null, { "data-control": "practice-record-words" }));
+    const whole = state.body?.complete === true && !state.listStaleError && !settings.filter.coin && !settings.filter.timeframe && !settings.filter.minStars;
+    const listed = (setup) => (whole ? allItems({ practice: state.body }).filter((item) => item.strategy === setup && VERSION_TAG[item.raw.rules_version]).length : null);
+    for (const { parts } of other ? bothLines(record, other, listed) : []) box.append(countsLine(parts, "practice-record-both"));
     // #516: the line follows the chosen track-record version (groups are still found among all loaded signals).
     if (groupSource()) {
-      const ofVersion = (groupSource().items ?? []).filter((item) => item?.rules_version === state.recordVersion);
-      const noneClosed = state.recordVersion === "practice-signals-v2" && !ofVersion.some((item) => item?.outcome?.result === "CLOSED");
-      box.append(el("p", noneClosed ? "Results by group: No v2 signals closed yet" : resultsByGroup(ofVersion, grouping().groups), "ps-muted ps-record-groups", { "data-version": state.recordVersion }));
+      const ofVersion = (groupSource().items ?? []).filter((item) => item?.rules_version === version);
+      const noneClosed = version === V2 && !ofVersion.some((item) => item?.outcome?.result === "CLOSED");
+      box.append(el("p", noneClosed ? "Results by group: No v2 signals closed yet" : resultsByGroup(ofVersion, grouping().groups), "ps-muted ps-record-groups", { "data-version": version }));
     }
-    for (const note of state.record.notes ?? []) box.append(el("p", note, "ps-muted"));
+    for (const note of record.notes ?? []) box.append(el("p", note, "ps-muted"));
     return box;
   }
 

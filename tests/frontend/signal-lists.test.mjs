@@ -20,7 +20,7 @@ test("every row of the button table, for each list; one list, newest signal firs
   const together = shownItems(all(), filter());
   assert.equal(together.length, 24);
   assert.deepEqual(together.map((item) => item.at), together.map((item) => item.at).sort((a, b) => b - a));
-  assert.equal(countLine(together, ""), "Shown: 8 practice · 14 paper record · 2 VT-EMA");
+  assert.equal(countLine(together, ""), "Shown: 8 practice (v2 6, gold 2) · 14 paper record · 2 VT-EMA");
   assert.equal(countLine([], "", { paper: "not read" }), "Shown: 0 practice · paper record not read · 0 VT-EMA");
 });
 

@@ -106,12 +106,12 @@ function average(values) {
   return `${negative ? "-" : ""}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
 }
 
-// "Results by group: single n, avg R · grouped n, avg R" from the closed outcomes in the list.
+// "Results by group: single n, avg R · grouped n, avg R" from the closed outcomes in the list. Below JUDGE_MIN: the number only.
 export function resultsByGroup(items, groups) {
   const closed = (Array.isArray(items) ? items : []).filter((item) => usable(item) && item.outcome?.result === "CLOSED" && units(item.outcome?.r_after_costs) !== null);
   const part = (name, rows) => {
     const avg = average(rows.map((r) => units(r.outcome.r_after_costs)));
-    return `${name} ${rows.length}${avg === null ? "" : `, avg ${avg} R`}${rows.length < JUDGE_MIN ? " (too few to judge)" : ""}`;
+    return rows.length < JUDGE_MIN ? `${name} ${rows.length} (too few to judge)` : `${name} ${rows.length}, avg ${avg} R`;
   };
   const grouped = closed.filter((item) => groups.has(item.signal_id));
   const single = closed.filter((item) => !groups.has(item.signal_id));

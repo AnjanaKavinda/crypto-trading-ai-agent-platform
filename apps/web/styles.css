@@ -1443,14 +1443,38 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .ps-sizing-form input[aria-invalid="true"] { border-color: var(--negative); }
 .ps-sizing-rows { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .8rem; margin: .3rem 0 0; }
 .ps-sizing-rows dt { color: var(--muted); } .ps-sizing-rows dd { margin: 0; text-align: right; font-family: var(--mono); }
+/* The loss at the stop with costs: a red edge, its number in the stop's light red. */
+.ps-loss-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .8rem; padding: 2px 6px; border-left: 3px solid #ef4444; border-radius: 0 4px 4px 0; background: rgba(239, 68, 68, .08); }
+.ps-sizing-rows .ps-loss-total { color: #fca5a5; }
 .ps-choices { display: flex; gap: .4rem; margin: .4rem 0; flex-wrap: wrap; }
 .ps-choice-follow { background: #14532d; border-color: #166534; color: #bbf7d0; }
 .ps-reason { width: 100%; box-sizing: border-box; min-height: 2.6rem; font: inherit; }
 .ps-recorded { color: #93c5fd; }
 .ps-record { margin-top: .8rem; padding-top: .6rem; border-top: 1px solid var(--border); }
 .ps-record p { margin: .25rem 0 0; font-size: 11px; }
-.ps-record-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 1rem; margin-top: .4rem; overflow-x: auto; }
-@container (max-width: 1150px) { .ps-record-grid { grid-template-columns: minmax(0, 1fr); } }
+.ps-record p.ps-only, .ps-record p.ps-sums, .ps-record p[data-control] { font-size: 12px; }
+.ps-record .ps-only b { color: var(--text); }
+.ps-count-win { color: #4ade80; } .ps-count-loss { color: #f87171; }
+/* Both tables side by side when there is room, else one under the other. */
+.ps-record-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1rem; margin-top: .4rem; }
+.ps-record-grid > * { min-width: 0; max-width: 100%; }
+.ps-record-setups { flex: 5 1 1100px; } .ps-record-stars { flex: 3 1 760px; }
+.ps-average-usdt { display: block; }
+.ps-record-table td:nth-child(n + 2) { white-space: nowrap; }
+/* A phone: each row is a small block, three figures in a row; a row without any signal has two lines. */
+@container (max-width: 700px) {
+  .ps-record-setups, .ps-record-stars { flex-basis: 100%; }
+  .ps-record-table thead { display: none; }
+  .ps-record-table, .ps-record-table tbody { display: block; }
+  .ps-record-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem .5rem; padding: .6rem 0; border-bottom: 1px solid var(--border-strong); }
+  .ps-record-grid .ps-record-table td, .ps-record-table td:nth-child(n + 2) { display: block; min-width: 0; padding: 0 .2rem; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .ps-record-table td::before { content: attr(data-h); display: block; font-size: 11px; color: var(--muted); }
+  .ps-record-table td:is([data-h="Setup"], [data-h="Label"], [data-h="Stars"], [data-h="Can it be judged?"]) { grid-column: 1 / -1; }
+  .ps-record-table td:is([data-h="Setup"], [data-h="Label"], [data-h="Stars"])::before { display: none; }
+  .ps-record-table td[data-h="Setup"] { font-weight: 600; }
+  .ps-record-table td[data-h="Average after costs"] { grid-column: span 2; }
+  .ps-record-table tr.is-empty td:not([data-h="Setup"], [data-h="Stars"], [data-h="Can it be judged?"]), .ps-record-table tr.is-empty td::before { display: none; }
+}
 .ps-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
 .ps-table th { text-align: left; color: var(--muted); font-weight: 500; padding: .25rem .4rem; border-bottom: 1px solid var(--border); }
 .ps-table td { padding: .3rem .4rem; border-bottom: 1px solid #111a28; }
@@ -1663,6 +1687,8 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 #paper-record .pr-sell { background: #ef4444; color: #140303; }
 #paper-record .pr-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 10px; font-size: 12.5px; color: #94a3b8; }
 #paper-record .pr-figures b { font-size: 14px; color: #f8fafc; overflow-wrap: anywhere; }
+#paper-record .pr-loss { padding: 4px 8px; border-left: 3px solid #ef4444; border-radius: 0 5px 5px 0; background: rgba(239, 68, 68, .08); color: #cbd5e1; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#paper-record .pr-loss b { font-family: var(--mono); color: #fca5a5; }
 #paper-record .pr-mark-chart { min-height: 195px; }
 #paper-record .pr-mark-chart svg { height: 195px; background: #0b0f14; border: 1px solid #1e293b; border-radius: 8px; box-sizing: border-box; }
 #paper-record .pr-mark-chart .ps-mc-curve { stroke-width: 2; }
@@ -1741,6 +1767,36 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 #paper-record .pr-sub { display: block; font-size: 12px; font-weight: 400; color: #94a3b8; }
 #paper-record .pr-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; align-items: start; }
 #paper-record .pr-left-out { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid #334155; border-radius: 8px; }
+/* The reasons: each with signals is a button as wide as its row; its signals open under it. */
+#paper-record .pr-left-row { position: relative; }
+#paper-record .pr-left-row th { position: static; }
+#paper-record .pr-left-row:hover, #paper-record .pr-left-row:has([aria-expanded="true"]) { background: #111c30; }
+#paper-record .pr-left th[scope="row"], #paper-record .pr-left tbody tr > td { height: 44px; box-sizing: border-box; vertical-align: middle; }
+#paper-record .pr-left tbody th:not(:has(button)) { padding-left: 28px; }
+#paper-record .pr-left th + th, #paper-record .pr-left tbody th + td { width: 24%; }
+#paper-record .pr-left-open { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+#paper-record .pr-left-open::after { content: ""; position: absolute; inset: 0; }
+#paper-record .pr-left-open:focus-visible { outline: none; }
+#paper-record .pr-left-open:focus-visible::after { outline: 2px solid #facc15; outline-offset: -2px; }
+#paper-record .pr-left-arrow { flex: none; width: 12px; color: #93c5fd; }
+#paper-record .pr-left-open[aria-expanded="true"] .pr-left-arrow { transform: rotate(90deg); }
+#paper-record .pr-left-signals[hidden] { display: none; }
+#paper-record .pr-left .pr-left-signals > td { height: auto; padding: 4px 10px 12px; }
+#paper-record .pr-left-signals p { margin: 6px 0; }
+#paper-record .pr-left-list { margin: 0; padding: 0; list-style: none; }
+#paper-record .pr-left-list li { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto; align-items: center; gap: 4px 10px; padding: 6px 0; border-bottom: 1px solid #1e293b; }
+#paper-record .pr-left-list strong { color: #f8fafc; }
+#paper-record .pr-left-list .pr-btn { min-height: 32px; }
+#paper-record .pr-left-closed { grid-column: 1 / -1; }
+#paper-record .pr-left-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-top: 10px; }
+@media (max-width: 700px) {
+  #paper-record .pr-left-list li { grid-template-columns: auto minmax(0, 1fr) auto; }
+  #paper-record .pr-left-list .pr-tag { justify-self: start; }
+  #paper-record .pr-left-list .pr-btn { grid-column: 3; grid-row: 1 / span 3; }
+  #paper-record .pr-left-rule, #paper-record .pr-left-time { grid-column: 1 / 3; }
+  #paper-record .pr-left-closed { grid-column: 1 / -1; grid-row: 4; }
+  #paper-record .pr-left-list .pr-btn, #paper-record .pr-left-more .pr-btn { min-height: 44px; }
+}
 #paper-record .pr-judged { display: flex; flex-direction: column; gap: 8px; max-width: 980px; line-height: 1.55; color: #cbd5e1; }
 /* #516 owner-answer:practice-signals-lists-panel: three lists in the Practice signals panel. */
 .ps-name-practice { color: #f59e0b; }
@@ -1750,7 +1806,7 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 .ps-list-tag { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border: 1px solid; border-radius: 4px; white-space: nowrap; }
 .ps-star-note { flex-basis: 100%; margin: 0; }
 .ps-filters select[data-filter="list"] { max-width: 100%; }
-.ps-count, .ps-list > p[data-control] { margin: 0; }
+.ps-count, .ps-list > p[data-control] { margin: 0; overflow-wrap: anywhere; }
 .ps-result-win { color: #22c55e; }
 .ps-result-loss { color: #ef4444; }
 .ps-list .ps-cards { max-height: 900px; overflow-y: auto; padding-right: 6px; color-scheme: dark; scrollbar-width: thin; scrollbar-color: #475569 #0b1220; }

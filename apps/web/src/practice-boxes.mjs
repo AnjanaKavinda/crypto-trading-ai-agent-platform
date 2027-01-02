@@ -25,7 +25,7 @@ export function underLayer(svg, under, g) {
   below.setAttribute("height", String(g.height));
   const clipId = `practice-under-clip-${clipCount += 1}`;
   const clip = g.svgNode("clipPath", { id: clipId });
-  clip.append(g.svgNode("rect", { x: 0, y: 0, width: g.plotRight, height: g.paneHeight }));
+  clip.append(g.svgNode("rect", { x: 0, y: 0, width: Math.max(0, g.plotRight), height: Math.max(0, g.paneHeight) }));
   below.append(clip, g.svgNode("rect", { x: 0, y: 0, width: g.width, height: g.height, class: "practice-under-bg" }));
   const zones = g.svgNode("g", { class: "practice-zones", "clip-path": `url(#${clipId})` });
   below.append(zones);

@@ -9,7 +9,7 @@ import {
   cardsView, checkView, coinName, clock, day, dayClock, daysView, dayYear, dayYearClock, differenceCards, endingText, extraLines, figure,
   groupView, isDecimal, LABEL, leftOutView, longDate, markCells, ms, openEnding, openNote, openTrades, price, progressView,
   readDesk, RESULT_LATER, rule, RULES, sectionOpen, SECTIONS_KEY,
-  shortLines, sideName, signed, statusView, storedSections, summaryView, unreachable,
+  shortLines, sideName, signed, statusView, storedSections, summaryView, unnamedText, unreachable,
 } from "./paper-record-state.mjs";
 import { futuresCandles } from "./futures-candles.mjs";
 import { landOn, openPaperPage } from "./paper-page-link.mjs";
@@ -17,7 +17,7 @@ import { SIZES } from "./paper-signal-chart.mjs";
 import { paperItems, withNotes } from "./signal-lists.mjs";
 import { chartPicture, pointSquares } from "./signal-page-view.mjs";
 import {
-  AFTER_NOTE, NO_CHART, NOT_IN_DATA, NOT_SENT, cardOrder, closedCard, guarded, isLocked, markChart, markFacts, markFirst, nextToMark, openedAt, otherNote, runningCard, seenNote,
+  AFTER_NOTE, NO_CHART, NOT_IN_DATA, NOT_SENT, cardOrder, closedCard, guarded, isLocked, lossAtStop, markChart, markFacts, markFirst, nextToMark, openedAt, otherNote, runningCard, seenNote,
 } from "./signal-pages.mjs";
 
 export const DESK_PATH = "/api/research/hand-paper-record/desk";
@@ -155,6 +155,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
   let reading = null;
   let readAt = -Infinity;
   let daysOpen = false;
+  const leftOpen = new Map(); // reason -> how many of its signals are shown, while its row is open
   let lines = {}; // the short line of each hidden section
 
   // ---------- hide and show ----------
@@ -300,7 +301,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const find = () => [...root.querySelectorAll(".pr-card")].find((one) => `paper:${one.dataset.signal}` === key);
     const card = find();
     if (!card) { openPaperPage(document, key); return; }
-    landOn(document, find);
+    landOn(document, find, () => find()?.querySelector(".pr-question:has(button:not(:disabled))"));
     card.querySelector(".pr-question button:not(:disabled)")?.focus({ preventScroll: true });
   }
   const oldResult = (card) => h("div", { class: "pr-old", "data-part": "old-result" }, h("b", { text: "The rule’s old result" }), h("div", { text: desk.rule_sentences_on_old_years?.[card.code] || NOT_SENT }));
@@ -340,6 +341,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const names = only ? ["For information: price at the close", "For information: stop would be", "Paper size", "Stop loss before costs"] : [`Paper entry, ${card.entryTime}`, "Stop price", "Paper size", "Stop loss before costs"];
     const figures = only ? [only.entry, only.stop, { text: "–" }, { text: "–" }]
       : card.figures && card.figures.map((value, place) => (!isDecimal(value) ? { text: figure(value) } : place < 2 ? price(card.symbol, value, about) : { text: `${about}${figure(value)}${units[place]}` }));
+    const loss = item && lossAtStop(item, items);
     const ready = typeof mine.seen === "boolean" && typeof mine.take === "boolean" && !mine.busy;
     const asked = card.kind === "ask" || card.kind === "saved";
     return cardFrame(card,
@@ -349,6 +351,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
       facts && h("div", { class: "pr-mark-chart", "data-chart": card.id }),
       facts && factBoxes(facts),
       figures && h("div", { class: "pr-figures" }, figures.map(({ text, title }, place) => h("span", {}, names[place], h("br"), h("b", { class: "pr-mono", title: title && title !== text ? title : null, text })))),
+      loss && h("div", { class: "pr-loss", "data-part": "loss-with-costs" }, "Loss at the stop with costs: ", ...(loss.sent ? [h("b", { text: `about ${loss.sent.total} USDT` }), ` (${loss.sent.planned} and ${loss.sent.costs} costs). Funding, or a price jump past the stop, can make it larger.`] : [NOT_SENT])),
       card.estimate && h("div", { class: "pr-amber", text: card.estimate }),
       card.likely && h("div", { class: "pr-amber", text: card.likely }),
       facts && oldResult(card),
@@ -526,6 +529,41 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
           h("tr", {}, ["before", "since"].flatMap(() => [h("th", { scope: "col", text: "Finished trades" }), h("th", { scope: "col", text: "Result, USDT" })]))),
         h("tbody", {}, rows.map((row) => h("tr", {}, h("th", { scope: "row" }, row.name, sub(row.more)), cells(row.before), cells(row.after))))));
   }
+  // The reasons with their numbers. One with signals is a button: they open under it, the newest first.
+  const LEFT_STEP = 10;
+  function reasonsTable({ rows }) {
+    const draw = (focus) => { render(); [...root.querySelectorAll("[data-focus]")].find((one) => one.dataset.focus === focus)?.focus({ preventScroll: true }); };
+    return h("div", { class: "pr-scroll pr-left" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { scope: "col", text: "Why the record did not take it" }), h("th", { scope: "col", text: "Signals" }))),
+      h("tbody", {}, rows.flatMap((row, place) => {
+        const number = h("td", { text: String(row.count) });
+        if (!row.count) return [h("tr", {}, h("th", { scope: "row", text: row.text }), number)];
+        const shown = leftOpen.get(row.reason);
+        const id = `paper-record-left-${place}`;
+        const press = () => { if (leftOpen.has(row.reason)) leftOpen.delete(row.reason); else leftOpen.set(row.reason, LEFT_STEP); render(); };
+        return [h("tr", { class: "pr-left-row", "data-reason": row.reason }, h("th", { scope: "row" }, h("button", { type: "button", class: "pr-left-open", "aria-expanded": String(Boolean(shown)), "aria-controls": id, "data-focus": `left|${row.reason}`, on: press },
+          h("span", { class: "pr-left-arrow", "aria-hidden": "true", text: "▸" }), h("span", { text: row.text }))), number),
+        h("tr", { id, class: "pr-left-signals", hidden: !shown }, h("td", { colspan: "2" }, shown ? signalsList(row, shown, draw) : []))];
+      }))));
+  }
+  function signalsList(row, shown, draw) {
+    const { signals } = row;
+    const rest = signals.length - shown;
+    const missing = unnamedText(row);
+    const more = () => { const next = signals[shown]; leftOpen.set(row.reason, shown + LEFT_STEP); draw(rest > LEFT_STEP ? `left-more|${row.reason}` : `left-page|${next.id}`); };
+    return [
+      missing && h("p", { class: "pr-amber", "data-part": "left-unnamed", text: missing }),
+      signals.length > 0 && h("ul", { class: "pr-left-list" }, signals.slice(0, shown).map((one) => {
+        const item = itemOf(one.id);
+        const closed = item && isLocked(item, items);
+        return h("li", { "data-signal": one.id }, h("strong", { text: one.coin }), sideTag(one.side), h("span", { class: "pr-left-rule", text: one.rule }), h("span", { class: "pr-left-time pr-mono", text: one.time }),
+          h("button", { type: "button", class: "pr-btn pr-link", "data-action": "open-page", "data-focus": `left-page|${one.id}`, "aria-label": `Open ${one.coin} ${sideName(one.side)}, ${one.time}`, on: () => openPaperPage(document, `paper:${one.id}`), text: "Open ›" }),
+          closed && h("span", { class: "pr-amber pr-left-closed", text: `Its page opens after your note on the older ${one.coin} trade.` }));
+      })),
+      signals.length > LEFT_STEP && h("div", { class: "pr-left-more" },
+        rest > 0 && h("button", { type: "button", class: "pr-btn", "data-focus": `left-more|${row.reason}`, on: more, text: `Show ${Math.min(LEFT_STEP, rest)} more` }),
+        h("span", { class: "pr-note", text: `${Math.min(shown, signals.length)} of ${signals.length} shown, newest first` }))];
+  }
   function notesPair(at) {
     const mine = summaryView(desk, at);
     const left = leftOutView(desk);
@@ -537,7 +575,8 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
         mine.note && h("div", { class: "pr-note", text: mine.note })),
       section("left", { title: "Signals the record did not take", note: "No trade, so no mark is needed." },
         left.cards.map((card) => h("article", { class: "pr-left-out", "data-signal": card.id }, h("div", { class: "pr-card-top" }, h("strong", { text: card.coin }), sideTag(card.side), h("span", { class: "pr-card-rule", text: card.rule }), h("span", { class: "pr-tag", text: card.at })), h("div", { class: "pr-text" }, h("b", { text: card.title }), " ", card.text))),
-        left.rows.length ? table(380, [["Why the record did not take it", 76], ["Signals", 24]], left.rows.map((row) => [row.text, String(row.count)])) : empty("No result yet"),
+        left.rows.length ? reasonsTable(left) : empty("No result yet"),
+        left.rows.length > 0 && h("div", { class: "pr-note", "data-part": "left-foot", text: left.foot }),
         left.notes.map((note) => h("div", { class: "pr-note", "data-signal": note.id, text: note.text }))));
   }
 
