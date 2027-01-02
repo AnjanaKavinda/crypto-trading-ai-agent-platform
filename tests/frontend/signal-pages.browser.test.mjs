@@ -399,7 +399,7 @@ for (const width of [1440, 390]) {
       const word = (text) => ({ text, title: "", spoken: null, last: true, squares: "", stars: 0 });
       for (const [key, box, right] of [
         [K.sol, two, card("2 of 3", "on on off")], [K.btc, two, card("2 of 3", "on on off")], [K.xrp, two, card("2 of 3", "on on off")], [K.busy, two, card("2 of 3", "on on off")], [K.ada, one, card("1 of 3", "on off unknown")],
-        [K.eth, empty("not sent yet", "The program does not send the points yet."), null], [LOCKED, empty("after your note", "The points open after your note on the older trade in this coin."), word("after your note")],
+        [K.eth, empty("not sent yet", "The program does not send the points yet."), null], [LOCKED, empty("after your note", "The points open after your note on the older trade in this coin."), word("strength: after your note")],
         ["vt:BTCUSDT", quiet, word("not scored")], [KINDS[1][1], quiet, word("not scored")], [P(7), quiet, null], [P(8), quiet, null],
       ]) {
         const at = await cardPoints(page, key);

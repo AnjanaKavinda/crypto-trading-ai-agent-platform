@@ -8,7 +8,7 @@ import {
   endReason, listQuery, loadPractice, notServed, outcomeText, practiceApi, recordRow, researchContext, savePractice, starsView, statusText,
 } from "./practice-signals.mjs";
 import {
-  LISTS, OLDER_PRACTICE, SHOWS, STRATEGY_CHOICES, VT_LABEL, allItems, chosenLists, coinsOf, countLine, failedNotice, fits, isFlowChoice, noTradeYet, notTakenLine,
+  LISTS, OLDER_PRACTICE, SHOWS, STRATEGY_CHOICES, VT_LABEL, allItems, chosenLists, closedEnds, coinsOf, countLine, failedNotice, fits, isFlowChoice, noTradeYet, notTakenLine,
   paperCard, paperNotices, practiceEnd, practiceItem, shownItems, vtCard, vtNotices, withNotes,
 } from "./signal-lists.mjs";
 import {
@@ -17,7 +17,7 @@ import {
 } from "./order-flow-paper.mjs";
 import { flowView } from "./order-flow-view.mjs";
 import { monthlyTable, rehearsalTables } from "./order-flow-words.mjs";
-import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, isGold, nothingToDraw, practicePrice, signalPage, strengthOf } from "./signal-pages.mjs";
+import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, guarded, isGold, noteLink, nothingToDraw, practicePrice, signalPage, strengthOf } from "./signal-pages.mjs";
 import { NARROW, cardStrength, pageView } from "./signal-page-view.mjs";
 import { LABEL } from "./paper-record-state.mjs";
 import { paperNotes, readRecord } from "./paper-record.mjs";
@@ -82,7 +82,16 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   const notes = paperNotes({ fetcher, render: () => render(),
     markedNow: (id) => { const desk = extra.paper.body; return [...(desk?.open_trades ?? []), ...(desk?.today?.signals ?? []), ...(desk?.finished_trades?.trades ?? [])].find((row) => row.signal_id === id && row.mark)?.mark ?? null; },
     readNewly: async () => { await extra.paper.reading; await loadExtra("paper"); return !extra.paper.error; } });
-  const sources = () => ({ practice: state.body, paper: withNotes(extra.paper.body, notes.saved), vt: extra.vt.body, now: now() });
+  // The paper record as it may be shown now: worked out again with a new answer, a new note, or an entry time that has come.
+  let shown = {};
+  const entered = (body) => (body?.today.signals ?? []).filter((row) => Date.parse(row.entry_at) <= now()).length;
+  function paperDesk() {
+    const body = extra.paper.body;
+    const state_ = [notes.saved.size, entered(body)].join();
+    if (shown.body !== body || shown.state !== state_) shown = { body, state: state_, desk: guarded(withNotes(body, notes.saved), now()) };
+    return shown.desk;
+  }
+  const sources = () => ({ practice: state.body, paper: paperDesk(), vt: extra.vt.body, now: now() });
   // All lists without a filter: what is hidden, and "Other lists", never depend on a filter.
   const everything = () => allItems({ ...sources(), practice: groupSource() ?? state.body });
   const complete = () => Boolean(state.body && extra.paper.body && extra.vt.body) && !extra.paper.error && !extra.vt.error;
@@ -329,6 +338,20 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     render();
     void loadCandles();
   }
+  // The page of the trade whose note comes first, at its first question. It answers nothing.
+  function toMark(key) {
+    openPaper(key);
+    const narrow = root.clientWidth < NARROW;
+    landOn(document, () => root.querySelector(narrow ? '[data-part="answer"]' : ".ps-detail"));
+    root.querySelector('[data-focus^="answer|seen"]')?.focus({ preventScroll: true });
+  }
+  function markLink(item, items) {
+    const link = item.list === "paper" ? noteLink(item, items, sources().paper.marks.status === "ON") : null;
+    if (!link) return [];
+    const button = el("button", link.first, "ps-mark-first", { type: "button", "data-mark-first": item.key, "data-focus": `mark-first|${item.key}` });
+    button.addEventListener("click", (event) => { event.stopPropagation(); toMark(link.key); });
+    return [button];
+  }
   // The candles of the open paper page, from the Futures data the chart uses. A page that may show none reads none.
   function openItem() {
     if (pick) return itemOf(pick);
@@ -528,7 +551,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function listCard(item, items, whole) {
     const gold = isGold(item);
     const chosen = item.key === (gold ? state.selected : pick);
-    const view = gold ? { status: [], needed: false, note: null } : item.list === "vt" ? vtCard(item, extra.vt.body) : paperCard(item, sources().paper);
+    const view = gold ? { status: [], needed: false, note: null } : item.list === "vt" ? vtCard(item, extra.vt.body) : paperCard(item, sources().paper, items);
     const more = cardExtras(item, items, whole);
     const box = el("button", null, `ps-card${chosen ? " is-selected" : ""}${item.active ? "" : " is-closed"}`, { type: "button", "data-signal-id": item.key, "aria-pressed": String(chosen) });
     const side = String(item.raw.side).toLowerCase();
@@ -741,7 +764,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     const withFlow = flowed.filter((one) => one.group === "WITH_ORDER_FLOW");
     const items = shownItems([...allItems(have), ...withFlow], filter);
     const parts = [...(choice ? [] : [flowBoxNode()]),
-      el("p", `${countLine(items, choice, missing)}${!choice && flow.body ? ` · ${withFlow.length} order flow` : ""}`, "ps-muted ps-count", { role: "status", "data-control": "practice-count" })];
+      el("p", `${countLine(items, choice, missing, closedEnds(allItems(have), filter))}${!choice && flow.body ? ` · ${withFlow.length} order flow` : ""}`, "ps-muted ps-count", { role: "status", "data-control": "practice-count" })];
     if (withFlow.length) parts.push(el("p", FLOW_RULE, "ps-muted ps-flow-line"));
     parts.push(...flowApart(flowed));
     if (show === "WIN" || show === "LOSS") parts.push(oneSide(show));
@@ -792,7 +815,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     for (const item of items) {
       if (item.list === "flow") cards.append(flowCardNode(item));
       else if (item.list === "practice" && !isGold(item)) cards.append(card(item.raw), ...(showOnChart ? [showButton(item.raw, "ps-show-chart")] : []));
-      else cards.append(listCard(item, all, whole), paperButton(item, all, "ps-show-chart"));
+      else cards.append(listCard(item, all, whole), ...markLink(item, all), paperButton(item, all, "ps-show-chart"));
     }
     if (items.length) parts.push(cards);
     return parts;
@@ -886,13 +909,14 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
   function paperColumns(middle, side, item, items, more = []) {
     const context = pageContext(items);
     const view = signalPage(item, context);
-    const held = notes.drafts.get(item.raw.signal_id) ?? {};
+    const held = { ...notes.drafts.get(item.raw.signal_id) };
+    if (held.message?.code === "OLDER_NOTE_FIRST" && view.answer.kind !== "ask") held.message = null; // the page says it itself now
     const draft = item.list !== "paper" ? {} : { ...held, message: held.message && RETRY.test(held.message.title) ? { title: "Not saved. Try again.", text: held.message.text } : held.message };
     const own = `${item.coin}|${item.timeframe}`;
     if (!view.locked && candles.key !== own) queueMicrotask(() => { if (candles.key !== own) void loadCandles(); }); // a page that opens by itself, as after a note
-    const chart = { get state() { return chartState(context.candles, own); }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room, now()), notes: chartNote(item, candles.asOf) };
+    const chart = { get state() { return chartState(context.candles, own); }, label: `${item.coin} ${item.timeframe}`, view: (room) => chartView(item, items, context.candles, room, now()), notes: chartNote(item, candles.asOf, items) };
     const actions = { showButton: paperButton(item, items, "ps-show-chart ps-show-chart-detail"), retry: () => { void loadCandles(); }, toRecord,
-      toDecision: () => document.getElementById("of-tab-decision")?.click(), toMark: (key) => openPaper(key),
+      toDecision: () => document.getElementById("of-tab-decision")?.click(), toMark,
       answer: (name, value) => { const mine = notes.draft(item.raw.signal_id); if (mine.busy) return; mine[name] = value; mine.message = null; render(); },
       save: async () => { await notes.save(item.raw.signal_id); if (onChart) onChange(); },
       change: changeSizing };
@@ -1372,21 +1396,20 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
     if (lastRead === null || lastRead < lastClose) void refresh(true);
   });
   // An entry time that has come hides its signal at once, not only at the next read.
-  const waiting = () => everything().filter((item) => item.kind === "waiting" && !item.due).map((item) => item.key);
-  let waited = [];
+  let looked = now();
   const entryCame = () => {
-    const still = waiting();
-    const came = waited.some((key) => !still.includes(key));
-    waited = still;
+    const [from, to] = [looked, now()];
+    const came = (extra.paper.body?.today.signals ?? []).some((row) => Date.parse(row.entry_at) > from && Date.parse(row.entry_at) <= to);
+    looked = to;
     if (!came) return;
     paint(true);
     if (onChart) onChange();
   };
   const timer = setInterval(() => {
     tick();
-    entryCame();
     if (started && onScreen() && now() - extra.paper.at >= PAPER_EVERY_MS) void loadExtra("paper");
   }, TICK_MS);
+  const entryTimer = setInterval(entryCame, 1_000);
   const flowTimer = setInterval(() => {
     if (!started || !onScreen()) return;
     if (!flowMissing(flow.error) || now() - flow.at >= FLOW_AGAIN_MS) void loadFlow();
@@ -1440,7 +1463,7 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       open(id);
       document.getElementById("of-research")?.scrollIntoView({ block: "start", behavior: "smooth" });
     },
-    stop: () => { clearInterval(timer); clearInterval(flowTimer); clearTimeout(closeTimer); },
+    stop: () => { clearInterval(timer); clearInterval(entryTimer); clearInterval(flowTimer); clearTimeout(closeTimer); },
   };
   // A card of the Paper record asked for its signal's page: opened at once, or when the list has been read.
   wantedPage = takePaperPage(document, (key) => {

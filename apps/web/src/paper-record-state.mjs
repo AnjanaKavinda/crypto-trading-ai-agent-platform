@@ -264,14 +264,13 @@ export function openTrades(desk, saved) {
 
 const marksWord = (desk) => ({ OFF: "Notes are off", UNREADABLE: "Notes cannot be read" }[desk.marks.status] ?? null);
 
-// "Seen in time?" and "Would take?" in the two tables.
-export function markCells(row, desk) {
+// "Seen in time?" and "Would take?" in the two tables. `ended`: by its place, when its exit is closed until another note.
+export function markCells(row, desk, ended = Boolean(row.exit || row.exit_at)) {
   const yes = (value) => (value ? "Yes" : "No");
   if (row.mark?.counts) return { seen: yes(row.mark.seen_in_time), take: yes(row.mark.would_take), quiet: false };
   if (row.mark) return { seen: "No mark", take: "No mark", quiet: true, note: "Your note came too late" };
   if (marksWord(desk)) return { seen: marksWord(desk), take: marksWord(desk), quiet: true };
-  const open = !row.exit && !row.exit_at;
-  return open ? { seen: "Not yet", take: "Not yet", quiet: false } : { seen: "No mark", take: "No mark", quiet: true };
+  return !ended ? { seen: "Not yet", take: "Not yet", quiet: false } : { seen: "No mark", take: "No mark", quiet: true };
 }
 
 export function openEnding(row, now) {
@@ -297,7 +296,7 @@ function lateText(mark, exit) {
 }
 
 // Why a note cannot be saved now, for a trade that has not ended.
-function blockedText(desk) {
+export function blockedText(desk) {
   if (desk.marks.status === "UNREADABLE") return "A note cannot be saved now: the file with your notes is damaged. This does not mean that you have no notes. Tell the operator.";
   if (desk.marks.status === "OFF") return "A note cannot be saved now: saving notes is not set up here.";
   const reason = desk.today.reason ? ` Reason: ${desk.today.reason}` : "";
@@ -392,9 +391,11 @@ export function differenceCards(desk, saved = new Map()) {
   return list(desk.differences).map((one) => {
     const [key, symbol, side, ...rest] = one.signal_id.split(":");
     const both = one.check && one.record;
-    const differ = FIGURES.filter((name) => (both ? one.check[name] !== one.record[name] : name === "entry_price"));
+    const closed = one.closed === true; // closed until the older note: every figure, whether the two differ in it or not
+    const differ = FIGURES.filter((name) => (closed ? true : both ? one.check[name] !== one.record[name] : name === "entry_price"));
     // A price has the coin's decimals; every digit where the two would look the same.
     const shown = (side_, name) => {
+      if (closed) return "after your note";
       if (!["entry_price", "stop_price"].includes(name) || !isDecimal(side_[name])) return figure(side_[name]);
       const text = price(symbol, side_[name]).text;
       return both && [one.check, one.record].every((other) => price(symbol, other[name]).text === text) ? figure(side_[name]) : text;
@@ -403,7 +404,7 @@ export function differenceCards(desk, saved = new Map()) {
     const noted = rows.some((row) => row.signal_id === one.signal_id && row.mark) || saved.has(one.signal_id)
       || list(desk.marks.without_trade).some((row) => row.signal_id === one.signal_id);
     return { id: one.signal_id, tone: "warn", title: "The record differs from what you saw.", rule: rule(key).name,
-      full: [one.check, one.record].filter(Boolean).map((side_) => differ.filter((name) => isDecimal(side_[name])).map((name) => `${names[name]} ${side_[name]}`).join(", ")).join("; "),
+      full: [one.check, one.record].filter(Boolean).map((side_) => differ.filter((name) => closed || isDecimal(side_[name])).map((name) => `${names[name]} ${closed ? "after your note" : side_[name]}`).join(", ")).join("; "),
       text: `Shown on ${day(ms(rest.join(":")))}: ${say(one.check)}. In the record: ${say(one.record)}. The record is the one that counts.${noted ? " Your note is kept." : ""}` };
   });
 }
@@ -497,7 +498,9 @@ export function summaryView(desk, now) {
   if (status === "UNREADABLE") return { problem: "Your notes cannot be read now.", text: "The file with your notes is damaged. This does not mean that you have no notes. Tell the operator." };
   if (status !== "ON") return { problem: "Notes are off.", text: "Saving notes is not set up here." };
   if (!summary) return { problem: "No result yet" };
-  const names = { seen_would_take: "Seen in time, would take", seen_would_not_take: "Seen in time, would not take", missed: "Missed", no_mark: "No mark", all: "All finished trades" };
+  const names = { seen_would_take: "Seen in time, would take", seen_would_not_take: "Seen in time, would not take", missed: "Missed", no_mark: "No mark",
+    ...(summary.after_later_card?.count > 0 ? { after_later_card: "Written after a later card of the same coin" } : {}), all: "All finished trades" };
+  const more = { after_later_card: "You may have seen how the trade was going. Not counted in the rows above." };
   const count = summary.all?.count ?? 0;
   const due = now >= ms(`${desk.record.review?.judgement}T00:00:00Z`);
   const lead = count === 0 ? "No finished trade so far." : `${count} finished ${count === 1 ? "trade" : "trades"} so far.`;
@@ -506,7 +509,7 @@ export function summaryView(desk, now) {
   const { status: change, since, before, after } = desk.marks.with_reasons ?? {};
   const parts = change === "ON_SINCE" && isObject(before) && isObject(after) && Number.isFinite(ms(since));
   return {
-    rows: Object.entries(names).map(([key, name]) => ({ name, ...cells(summary, key), ...(parts ? { before: cells(before, key), after: cells(after, key) } : {}) })),
+    rows: Object.entries(names).map(([key, name]) => ({ name, more: more[key] ?? null, ...cells(summary, key), ...(parts ? { before: cells(before, key), after: cells(after, key) } : {}) })),
     since: parts ? dayClock(ms(since)) : null,
     unknown: change === "NOT_KNOWN" ? "The day of the new cards is not known." : null,
     note: `This says something about your own choices, not about the rules.${due ? "" : ` ${lead} The record is judged only after 24 months, not before.`}`,

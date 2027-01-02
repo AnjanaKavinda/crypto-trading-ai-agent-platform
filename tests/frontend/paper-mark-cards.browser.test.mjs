@@ -94,13 +94,13 @@ test("a later signal in the coin of a hidden trade: no price, strength or check 
         if (state === "left-out") {
           const card = cardOf(a.page, key);
           const said = await card.innerText();
-          assert.match(said, /Figures after your note\s+You have an open BTC trade in the Paper record without a note\. This signal came later: its figures would show how that trade is doing\. Chart, strength, checks and prices open after that note\./);
+          assert.match(said, /Mark the older BTC trade first\s+You have an open BTC trade without a note: R2, Buy, today 13:30\. This signal came later, so its chart and prices would show how that trade is doing\. Chart, prices, strength, checks and the two questions open here as soon as that note is saved\./);
           assert.match(said, /^BTC\s+Sell[\s\S]*A trend has just become strong \(ADX above 25\) and points down\. The rule expects a fall\. It ends after 48 hours, or at the stop\./);
           assert.match(said, /The record will probably leave this signal out\. Reason: over 2% at risk on one side/);
           assert.ok(said.includes(SENTENCES.T3));
           assert.equal(await card.locator(".pr-mark-chart, .pr-figures, [data-box=strength], [data-box=checks], svg").count(), 0);
-          assert.equal(await card.getByRole("button", { name: "Save my note" }).count(), 1);
-          await card.getByRole("button", { name: "Open the trade that needs your note ›" }).click();
+          assert.equal(await card.getByRole("button", { name: /^(Save my note|Yes|No)/ }).count(), 0, "its two questions wait too");
+          await card.getByRole("button", { name: "Mark the older BTC trade ›" }).click();
           assert.equal(await cardOf(a.page, one.key).evaluate((node) => node.contains(document.activeElement)), true, "the trade that comes first");
         }
         assert.deepEqual([a.errors, b.errors, a.posts, b.posts], [[], [], [], []]);
