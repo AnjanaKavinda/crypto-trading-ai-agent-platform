@@ -258,7 +258,9 @@ def test_a_later_trade_is_the_same_far_up_and_far_down(
         answer = answer_of(still, signals, finished, exits, differences=[apart])
         body = seen(answer, place, price)
         marks = body["marks"]
-        for sums in (marks["summary"], *marks["with_reasons"].values()):
+        by = marks["by_channel"] or {}
+        parts = [marks["summary"], *marks["with_reasons"].values(), by.get("page")]
+        for sums in (*parts, {"none": by["no_answer"]} if by else None):
             if isinstance(sums, dict):  # they hold every ended trade
                 for one in sums.values():
                     one[RESULT] = None
@@ -463,6 +465,11 @@ def test_a_note_written_after_a_later_card_stands_in_its_own_row(
                 for name, one in body["marks"]["summary"].items()
             },
             "day": body["marks"]["older_note_first"],
+            "page": {
+                name: one[RESULT]
+                for name, one in body["marks"]["by_channel"]["page"].items()
+                if one["count"]
+            },
         }
 
     found = flags()
@@ -475,6 +482,11 @@ def test_a_note_written_after_a_later_card_stands_in_its_own_row(
         "after_later_card": (2, "3.00"),
         "no_mark": (1, "16.00"),
         "all": (5, "31.00"),
+    }
+    assert found["page"] == {
+        "after_entry_would_take": "12.00",
+        "after_later_card": "3.00",
+        "all": "15.00",
     }
     # The day is written once, by its own command; the notes from before it keep the mark.
     monkeypatch.setenv(notes.FOLDER_ENV, str(tmp_path))

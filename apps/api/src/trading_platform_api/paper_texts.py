@@ -1,13 +1,15 @@
 """What the phone is told about the paper lists (#516, ``TELEGRAM_SIGNAL_LISTS``).
 
 Only words, no reading and no sending (``paper_messages.py`` does that). Times are the
-owner's (Colombo). Four rules stand above every message:
+owner's (Colombo). Five rules stand above every message:
 
 - NEW and ENTERED never carry a result or a sum of results, only how many paper trades
   have finished.
 - **Figures after your note.** While an open paper trade waits for the owner's note, no
   message on that coin shows a price, a figure made from one, or evidence that could
   tell how the trade is doing (``hide``).
+- While his note is missing, NEW and ENTERED carry what the note card of the desk shows:
+  why the rule spoke, with its own figures at the close, and the rule's old result.
 - What was found late says so and is never called new.
 - Before the entry the figures are "about", and the record has not decided yet.
 """
@@ -18,6 +20,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+
+from trading_platform_api.research.all_hours_record import SENTENCES
 
 PAPER_PREFIX = "PAPER ONLY. Not proven, not an order."
 MESSAGE_LIMIT = 4000  # Telegram's is 4096; room for "(possible repeat)"
@@ -34,6 +38,16 @@ RULES = {
     "t1-4h": "T1 new trend, 4h",
     "r2-1h": "R2 back to the average, 1h",
     "t3-4h": "T3 strong trend, 4h",
+}
+# Decimals of a price, as on the desk (``signal-pages.mjs``).
+DECIMALS = {
+    "BTCUSDT": 1,
+    "ETHUSDT": 2,
+    "SOLUSDT": 2,
+    "BNBUSDT": 2,
+    "XRPUSDT": 4,
+    "ADAUSDT": 4,
+    "DOGEUSDT": 5,
 }
 SIDES = {"long": "BUY", "short": "SELL"}
 REASONS = {
@@ -122,10 +136,58 @@ def far(entry: str, stop: str) -> str:
     return f"{share:.1f}% away"
 
 
-def _figures(figures: Mapping[str, str], about: str) -> str:
+def price(coin: str, value: Any) -> str:
+    """With the coin's decimals; a value with fewer stays as it is."""
+    places, known = DECIMALS.get(coin), Decimal(value)
+    if places is None or -int(known.as_tuple().exponent) <= places:
+        return str(value)
+    return f"{known:.{places}f}"
+
+
+def why(one: Mapping[str, Any], page: Mapping[str, Any]) -> str:
+    """The rule in plain words, with its own values at the signal's close."""
+    values, close = page.get("values") or {}, page.get("signal_close")
+    coin, up = one["coin"], one["side"] == "long"
+    hopes = f"The rule expects a {'rise' if up else 'fall'}."
+    try:
+        if one["member_key"].startswith("r2-"):
+            moves = abs(Decimal(values["distance_in_atr"]))
+            return (
+                f"Why: the 1-hour candle closed at {price(coin, close)}. That is "
+                f"{moves:.1f} hourly moves {'below' if up else 'above'} the average "
+                f"price of the day, {price(coin, values['day_average'])}. The rule "
+                f"{'buys' if up else 'sells'} when it is more than 2. It expects the "
+                f"price to come back {'up' if up else 'down'}."
+            )
+        if one["member_key"].startswith("t1-"):
+            fast, slow = (price(coin, values[name]) for name in ("ema20", "ema50"))
+            return (
+                f"Why: the fast average price (EMA20, {fast}) crossed "
+                f"{'above' if up else 'below'} the slow one (EMA50, {slow}) at this "
+                f"4-hour candle. {hopes}"
+            )
+        before, now = Decimal(values["adx_before"]), Decimal(values["adx"])
+        sides = [Decimal(values[name]) for name in ("plus_di", "minus_di")]
+        leads = "up" if sides[0] > sides[1] else "down"
+        return (
+            f"Why: the trend strength (ADX) rose from {before:.2f} to {now:.2f}. The "
+            f"rule needs a rise above 25. The {leads} side leads, {max(sides):.0f} "
+            f"against {min(sides):.0f}. {hopes}"
+        )
+    except (KeyError, TypeError, ArithmeticError):
+        return "Why: the rule's own figures are not known now"
+
+
+def old_result(one: Mapping[str, Any]) -> str:
+    """The approved sentence, word for word."""
+    return SENTENCES[one["member_key"].split("-", 1)[0].upper()]
+
+
+def _figures(figures: Mapping[str, str], about: str, coin: str = "") -> str:
     entry, stop = figures["entry_price"], figures["stop_price"]
     return (
-        f"Entry {about}{entry}. Stop {about}{stop}, {far(entry, stop)}\n"
+        f"Entry {about}{price(coin, entry)}. Stop {about}{price(coin, stop)}, "
+        f"{far(entry, stop)}\n"
         f"Paper size {about}{figures['size_usdt']} USDT. "
         f"Loss at the stop {about}{figures['risk_usdt']} USDT before costs"
     )
@@ -139,7 +201,10 @@ def _evidence(page: Mapping[str, Any]) -> str:
     ]
     strength = page["strength"]
     if strength["status"] == "SCORED":
-        lines.append(f"Signal points {strength['points']} of {strength['out_of']}")
+        lines.append(
+            f"Signal points {strength['points']} of {strength['out_of']}. "
+            "They are not a win chance"
+        )
         words = {"YES": "yes", "NO": "no", "NOT_KNOWN": "not known"}
         titles = {"costs": "costs", "trend": "trend", "event_risk": "event risk"}
         lines += [
@@ -177,20 +242,29 @@ def new_text(
     count: int,
     note: bool,
     late: bool = False,
+    old: bool = True,
 ) -> str:
-    """Before the entry. ``late``: the words for when it arrives after the entry time."""
+    """Before the entry. ``late``: the words for when it arrives after the entry time.
+    ``old``: false when the 24-hour record's lines below bring the old result."""
     about = one["about"]
     return message(
         ("LATE, sent after the planned entry: " if late else "NEW: ") + name(one),
         _closed(one, found),
+        None if hide or note else why(one, page),
         f"Planned entry {clock(one['entry_at'])}. The record has not taken it yet: that "
         f"is known at {clock(one['exact_at'])}, and a second message says it",
         f"Probably not taken: {reason(one['likely_reason'])}"
         if about is None
         else None,
-        hide or (_figures(about, "about ") if about else _information(page)),
+        hide
+        or (
+            _figures(about, "about ", one["coin"])
+            if about
+            else _information(page, one["coin"])
+        ),
         None if hide else _evidence(page),
         event_line(page["event_risk"]),
+        old_result(one) if old and not note else None,
         others_line(others),
         finished_line(count),
         None if note else "Your note counts only if you save it before the trade ends",
@@ -216,26 +290,29 @@ def entered_text(
         f"ENTERED: {name(one)}",
         _closed(one, found),
         first,
+        None if hide or note else why(one, page),
         f"{record} took this trade at {clock(one['entry_at'])}. The figures are exact",
-        hide or _figures(one, ""),
+        hide or _figures(one, "", one["coin"]),
         None
         if hide or costs is None
         else f"Costs in and out about {costs['round_trip']} USDT",
-        _evidence(page) if first and not hide else None,
-        event_line(page["event_risk"]) if first else None,
+        _evidence(page) if (first or not note) and not hide else None,
+        event_line(page["event_risk"]) if first or not note else None,
+        None if note else old_result(one),
         others_line(others),
         finished_line(count),
         None if note else "Your note counts only if you save it before the trade ends",
     )
 
 
-def _information(page: Mapping[str, Any]) -> str | None:
+def _information(page: Mapping[str, Any], coin: str = "") -> str | None:
     known = page.get("for_information")
     if not known:
         return None
     stop = known["stop_price"]
-    return f"For information: price at the close {known['entry_price']}, " + (
-        "stop not known" if stop is None else f"stop would be {stop}"
+    return (
+        f"For information: price at the close {price(coin, known['entry_price'])}, "
+        + ("stop not known" if stop is None else f"stop would be {price(coin, stop)}")
     )
 
 
@@ -257,7 +334,7 @@ def not_taken_text(
         _closed(one, found),
         first,
         f"{record} did not take it: {reason(one['reason'])}",
-        hide or _information(page),
+        hide or _information(page, one["coin"]),
         None if told or hide else _evidence(page),
         None if told else event_line(page["event_risk"]),
         None if told else others_line(others),
@@ -316,7 +393,7 @@ def ended_text(
         if late
         else None,
         HIDDEN_RESULT if hide else result_line(end),
-        None if hide else _figures(one, ""),
+        None if hide else _figures(one, "", one["coin"]),
         "This is the API's own look. If the daily record differs, a correction follows",
         finished_line(count),
     )
