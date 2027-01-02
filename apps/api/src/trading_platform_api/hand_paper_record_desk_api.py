@@ -216,15 +216,18 @@ def create_hand_paper_record_desk_router() -> APIRouter:
         outside = _outside(request)
         if outside is not None:
             return outside
+        now = datetime.now(UTC)
         # In a thread: the other answers do not wait while the trades are worked out.
         content = await asyncio.to_thread(
             desk_answer,
-            datetime.now(UTC),
+            now,
             state.hand_signal_checker,
             state.hand_signal_check_disabled_reason,
             await phone_since(state),
             state.night_signal_checker,
         )
+        # Beside the protected coins: the screen follows the newest of two answers.
+        content["answered_at"] = notes.iso(now)
         return JSONResponse(content, headers=_HEADERS)
 
     @router.post("/hand-paper-record/marks")

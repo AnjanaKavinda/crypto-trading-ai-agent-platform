@@ -391,6 +391,12 @@ def check(
             if t.is_open
             for paid in [[at for at, _ in rows[t.coin].funding if t.entry < at < t.out]]
         },
+        # For the results so far only (``open_signals``): when its time is up.
+        "latest_exits": {
+            signal_id(keys[t.member], t.coin, t.side, t.now): _latest_exit(t)
+            for t in trades
+            if t.is_open
+        },
         # For the phone only (``paper_messages``): the screen's answer leaves it out.
         "results": {
             signal_id(keys[t.member], t.coin, t.side, t.now): _exit(t)

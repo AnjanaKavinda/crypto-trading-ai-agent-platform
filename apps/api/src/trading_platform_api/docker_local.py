@@ -43,6 +43,7 @@ ORIGINLESS_GET_PATHS = frozenset(
         "/api/research/practice-signals/track-record",
         "/api/research/practice-signals/watching",
         "/api/research/practice-signals/levels",
+        "/api/results-so-far",
         "/api/research/vt-ema-paper-record",
         "/api/research/hand-paper-record",
         "/api/research/hand-paper-record/desk",

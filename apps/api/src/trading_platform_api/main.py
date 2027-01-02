@@ -72,6 +72,10 @@ from trading_platform_api.problems import (
 )
 from trading_platform_api.readiness_api import create_readiness_router
 from trading_platform_api.recorder_api import create_recorder_router
+from trading_platform_api.results_so_far import (
+    attach_results_so_far,
+    create_results_so_far_router,
+)
 from trading_platform_api.signal_engine_api import create_signal_engine_router
 from trading_platform_api.signal_link_api import (
     SignalLinkStore,
@@ -266,6 +270,7 @@ def create_app(
     async def lifespan(started: FastAPI):
         scheduler = getattr(started.state, "signal_scheduler", None)
         notifier = getattr(started.state, "notifier", None)
+        results = getattr(started.state, "results_so_far", None)
         tasks = [
             asyncio.create_task(service.run_forever())
             for service in (
@@ -277,6 +282,7 @@ def create_app(
                 getattr(started.state, "fear_greed_recorder", None),
                 getattr(started.state, "hand_signal_checker", None),
                 getattr(started.state, "night_watch", None),
+                results if results is not None and results.source else None,
                 getattr(started.state, "list_marks", None),
                 getattr(started.state, "paper_messages", None),
             )
@@ -404,6 +410,7 @@ def create_app(
             if loop is not None:
                 loop.notifier = app.state.notifier
     attach_all_hours(app)
+    attach_results_so_far(app)
     attach_paper_messages(app, chosen)
     if allowed_origin is not None:
         app.add_middleware(
@@ -441,6 +448,7 @@ def create_app(
     app.include_router(create_hand_paper_record_desk_router())
     app.include_router(create_order_flow_paper_router())
     app.include_router(create_all_hours_record_router())
+    app.include_router(create_results_so_far_router())
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
