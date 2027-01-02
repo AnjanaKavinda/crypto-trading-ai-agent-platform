@@ -77,12 +77,15 @@ const PARTS = { level: { points: 2, max: 2, reason: "SYNTHETIC level reason" }, 
 function listBody({ engineOff = false, items = ITEMS } = {}) {
   return { notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1", coins: items === ITEMS ? ["BTCUSDT", "ETHUSDT"] : [...new Set(items.map((entry) => entry.coin))], engine: { disabled_reason: engineOff ? "PRACTICE_SIGNALS_NOT_ENABLED" : null, status: "RUNNING", updated_at: iso(START + 119 * H) }, s4_status: "AVAILABLE", complete: true, items };
 }
-function detailBody(id, risk, items = ITEMS) {
+// SYNTHETIC: the loss at the stop with costs for each account and risk, as the API would serve it.
+const LOSS = { "1000|1": ["9.85", "0.55", "10.40"], "1000|2": ["19.70", "1.10", "20.80"], "2000|2": ["39.40", "2.20", "41.60"] };
+const lossBlock = (account, risk) => { const [planned, costs, total] = LOSS[`${account}|${risk}`] ?? ["1.11", "0.11", "1.22"]; return { planned, costs, total, cost_multiple: "1.5", about_entry: true, funding_included: false }; };
+function detailBody(id, risk, items = ITEMS, account = "1000", lossSent = true) {
   const base = items.find((entry) => entry.signal_id === id);
   return { notice: NOTICE, authority: AUTHORITY, signal: { ...base, strength: { stars: base.stars, points: base.points, max_points: 7, parts: PARTS, meaning: "Stars count quality checks. They are not a win chance." },
     words: { what_is_happening: "SYNTHETIC words.", entry: "SYNTHETIC entry words", stop: "SYNTHETIC stop words", target: "SYNTHETIC target words", cancelled_if: "SYNTHETIC cancel condition", time_exit: "SYNTHETIC time exit", levels_not_available: [], not_full_marks: [] },
     // Values as the API would serve them (the UI never computes them): a marker per risk to prove they are shown as served.
-    sizing: { formula: "position size = risk amount / (stop % + round-trip cost %)", stop_percent: "0.7181", round_trip_cost_percent: "0.1", target_percent: "1.4363", account_size: "1000", risk_percent: risk, risk_amount: risk === "2" ? "20.00" : "10.00", position_size_usdt: risk === "2" ? "2444.99" : "1222.49", position_size_coin: "10.97389587", loss_if_stopped: "-10.00", win_if_target: "+16.33", position_to_account: "1.22", left_out: ["funding while held", "a price gap through the stop"], note: "The platform never places orders." },
+    sizing: { formula: "position size = risk amount / (stop % + round-trip cost %)", stop_percent: "0.7181", round_trip_cost_percent: "0.1", target_percent: "1.4363", account_size: "1000", risk_percent: risk, risk_amount: risk === "2" ? "20.00" : "10.00", position_size_usdt: risk === "2" ? "2444.99" : "1222.49", position_size_coin: "10.97389587", loss_if_stopped: "-10.00", win_if_target: "+16.33", position_to_account: "1.22", left_out: ["funding while held", "a price gap through the stop"], note: "The platform never places orders.", ...(lossSent ? { loss_at_stop_usdt: lossBlock(account, risk) } : {}) },
     history: [], decisions: [], inputs: { candles: [] } } };
 }
 const RECORD = { notice: NOTICE, authority: AUTHORITY, rules_version: "practice-signals-v1",
@@ -94,7 +97,7 @@ const WATCHING = { notice: NOTICE, authority: AUTHORITY, label: "Watching: no tr
   { coin: "ETHUSDT", level_name: "prior_day_poc", level_text: "yesterday's busiest price (POC)", level_price: "1441.5", price: "1432.8", distance_percent: "0.6", distance_atr_1h: "0.7", price_is: "BELOW", could_set_up: "SHORT" },
 ] };
 
-async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null, timeframe = "1h", items = ITEMS, recordV2 = RECORD, recordDelay = {} } = {}) {
+async function openDesk({ market = "futures", layout = "single", width = 1479, practice = "normal", storage = null, clock = null, timeframe = "1h", items = ITEMS, recordV2 = RECORD, recordDelay = {}, lossSent = true } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   page.setDefaultTimeout(15_000);
   const errors = [];
@@ -125,7 +128,7 @@ async function openDesk({ market = "futures", layout = "single", width = 1479, p
       if (url.pathname.endsWith("/track-record")) return json(url.searchParams.get("rules_version") === "practice-signals-v1" ? RECORD : recordV2);
       if (url.pathname.endsWith("/watching")) return json(WATCHING);
       const id = url.pathname.split("/").at(-1);
-      if (id.length === 36) return json(detailBody(id, url.searchParams.get("risk_percent"), items));
+      if (id.length === 36) return json(detailBody(id, url.searchParams.get("risk_percent"), items, url.searchParams.get("account_size"), lossSent));
       // The API filters by coin (SYNTHETIC stand-in for the server-side filter).
       const coin = url.searchParams.get("coin");
       if (control.failAll && !coin) return json({ code: "SYNTHETIC_UNAVAILABLE", detail: "SYNTHETIC: unfiltered read failed" }, 503);
@@ -201,6 +204,47 @@ test("practice signals: a new last tab, boxes OFF by default and nothing request
   } finally {
     await page.close();
   }
+});
+
+test("practice page: the loss at the stop with costs counted 1.5 times, as served, for the account and risk; the request for the list stays as it was (SYNTHETIC)", async () => {
+  const words = (amount) => `Here your ${amount} USDT already include the costs once. Costs are fees and slippage, counted 1.5 times. Not included: funding, and a price jump past the stop. So the real loss can be larger.`;
+  for (const width of [1479, 390]) {
+    const { page, errors, requests } = await openDesk({ width });
+    try {
+      await page.click("#of-tab-practice");
+      await page.click(`.ps-card[data-signal-id="${S1}"]`);
+      const row = page.locator('.ps-sizing [data-row="loss-with-costs"]');
+      await row.waitFor();
+      const seen = async () => [(await row.innerText()).replace(/\s+/g, " ").trim(), await page.textContent('[data-control="loss-words"]')];
+      assert.deepEqual(await seen(), ["The same, with costs counted 1.5 times about −10.40 USDT", words("10.00")]);
+      assert.equal(await row.evaluate((node) => node.previousElementSibling.previousElementSibling.textContent), "Loss if stop hit (with costs)");
+      await page.fill('[data-sizing="risk"]', "2");
+      await page.press('[data-sizing="risk"]', "Tab");
+      await page.waitForFunction(() => /20\.80 USDT/.test(document.querySelector(".ps-sizing")?.textContent ?? ""));
+      assert.deepEqual(await seen(), ["The same, with costs counted 1.5 times about −20.80 USDT", words("20.00")]);
+      await page.fill('[data-sizing="account"]', "2000");
+      await page.press('[data-sizing="account"]', "Tab");
+      await page.waitForFunction(() => /41\.60 USDT/.test(document.querySelector(".ps-sizing")?.textContent ?? ""));
+      assert.doesNotMatch(await page.innerText("#practice-signals"), /maximum|largest loss|full loss|lose at most/i);
+      if (process.env.LOSS_STATISTICS_SHOTS) await page.locator(".ps-sizing").screenshot({ path: `${process.env.LOSS_STATISTICS_SHOTS}/practice-page-${width}.png` });
+      for (const one of requests.filter((r) => r.path === "/api/research/practice-signals")) assert.doesNotMatch(one.query, /account_size|risk_percent/);
+      assert.equal(await page.locator(".ps-card").filter({ hasText: "costs counted" }).count(), 0, "not on the small cards");
+      // One that has ended: no line.
+      await page.click('#practice-signals [data-show="ALL"], #practice-signals .ps-show button:has-text("All")');
+      await page.click(`.ps-card[data-signal-id="${S2}"]`);
+      await page.waitForFunction(() => /BTCUSDT/.test(document.querySelector(".ps-sizing")?.textContent ?? "") || document.querySelector(".ps-sizing .ps-sizing-rows"));
+      await page.waitForFunction(() => !document.querySelector('.ps-sizing [data-row="loss-with-costs"]'));
+      assert.equal(await page.locator('[data-control="loss-words"]').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  }
+  const { page } = await openDesk({ lossSent: false });
+  try {
+    await page.click("#of-tab-practice");
+    await page.click(`.ps-card[data-signal-id="${S1}"]`);
+    await page.locator('.ps-sizing [data-row="loss-with-costs"]').waitFor();
+    assert.match((await page.innerText('.ps-sizing [data-row="loss-with-costs"]')).replace(/\s+/g, " "), /counted 1\.5 times not sent yet$/);
+  } finally { await page.close(); }
 });
 
 test("practice signals: a decision is sent only from an explicit click, with its optional reason", async () => {

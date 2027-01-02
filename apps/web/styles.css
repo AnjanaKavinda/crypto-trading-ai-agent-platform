@@ -1443,6 +1443,9 @@ body[data-market="futures"] #panel-today > #today-mood { display: block !importa
 .ps-sizing-form input[aria-invalid="true"] { border-color: var(--negative); }
 .ps-sizing-rows { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .8rem; margin: .3rem 0 0; }
 .ps-sizing-rows dt { color: var(--muted); } .ps-sizing-rows dd { margin: 0; text-align: right; font-family: var(--mono); }
+/* The loss at the stop with costs: a red edge, its number in the stop's light red. */
+.ps-loss-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .8rem; padding: 2px 6px; border-left: 3px solid #ef4444; border-radius: 0 4px 4px 0; background: rgba(239, 68, 68, .08); }
+.ps-sizing-rows .ps-loss-total { color: #fca5a5; }
 .ps-choices { display: flex; gap: .4rem; margin: .4rem 0; flex-wrap: wrap; }
 .ps-choice-follow { background: #14532d; border-color: #166534; color: #bbf7d0; }
 .ps-reason { width: 100%; box-sizing: border-box; min-height: 2.6rem; font: inherit; }
@@ -1663,6 +1666,8 @@ body[data-market="futures"] #panel-paper-record > #paper-record { display: flex 
 #paper-record .pr-sell { background: #ef4444; color: #140303; }
 #paper-record .pr-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: 10px; font-size: 12.5px; color: #94a3b8; }
 #paper-record .pr-figures b { font-size: 14px; color: #f8fafc; overflow-wrap: anywhere; }
+#paper-record .pr-loss { padding: 4px 8px; border-left: 3px solid #ef4444; border-radius: 0 5px 5px 0; background: rgba(239, 68, 68, .08); color: #cbd5e1; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#paper-record .pr-loss b { font-family: var(--mono); color: #fca5a5; }
 #paper-record .pr-mark-chart { min-height: 195px; }
 #paper-record .pr-mark-chart svg { height: 195px; background: #0b0f14; border: 1px solid #1e293b; border-radius: 8px; box-sizing: border-box; }
 #paper-record .pr-mark-chart .ps-mc-curve { stroke-width: 2; }

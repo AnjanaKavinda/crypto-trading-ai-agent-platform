@@ -17,9 +17,9 @@ import {
 } from "./order-flow-paper.mjs";
 import { flowView } from "./order-flow-view.mjs";
 import { monthlyTable, rehearsalTables } from "./order-flow-words.mjs";
-import { cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, guarded, isGold, noteLink, nothingToDraw, practicePrice, signalPage, strengthOf } from "./signal-pages.mjs";
+import { LOSS_WORDS, NOT_SENT, cardCells, cardExtras, chartAllowed, chartNote, chartPlan, chartView, guarded, isGold, lossFigures, noteLink, nothingToDraw, practicePrice, signalPage, strengthOf } from "./signal-pages.mjs";
 import { NARROW, cardStrength, pageView } from "./signal-page-view.mjs";
-import { LABEL } from "./paper-record-state.mjs";
+import { LABEL, figure } from "./paper-record-state.mjs";
 import { paperNotes, readRecord } from "./paper-record.mjs";
 import { API_ORIGIN } from "./runtime-config.mjs";
 import { countdown, localTime, nextClose, stampView, utcTitle } from "./freshness.mjs";
@@ -1026,9 +1026,16 @@ export function mountPracticeSignals({ document, fetcher = globalThis.fetch.bind
       add("Risk amount", `${z.risk_amount} USDT`);
       add("Position size (costs included)", `${z.position_size_usdt} USDT · ${z.position_size_coin} ${String(s.coin).replace(/USDT$/, "")}`);
       add("Loss if stop hit (with costs)", `${z.loss_if_stopped} USDT`, "ps-stop");
+      // The same with the costs counted 1.5 times, as sent; only while the signal has not ended.
+      const loss = isActive(s) ? lossFigures(z.loss_at_stop_usdt) : null;
+      if (isActive(s)) {
+        const pair = el("div", null, "ps-loss-row", { "data-row": "loss-with-costs" });
+        pair.append(el("dt", "The same, with costs counted 1.5 times"), el("dd", loss ? `about −${loss.total} USDT` : NOT_SENT, loss ? "ps-loss-total" : null));
+        rows.append(pair);
+      }
       add("Win if target hit (after costs)", `${Number(z.win_if_target) > 0 ? "+" : ""}${z.win_if_target} USDT`, "ps-target");
       add("Position ÷ account", `${z.position_to_account}×${Number(z.position_to_account) > 1 ? " (needs leverage)" : " (no leverage needed)"}`);
-      sizing.append(rows, el("p", `Size = risk ÷ (stop ${z.stop_percent}% + round-trip cost ${z.round_trip_cost_percent}%). Left out: ${(z.left_out ?? []).join(", ")}. ${z.note ?? ""}`, "ps-muted"));
+      sizing.append(rows, ...(loss ? [el("p", `Here your ${figure(z.risk_amount)} USDT already include the costs once. ${LOSS_WORDS}`, "ps-muted", { "data-control": "loss-words" })] : []), el("p", `Size = risk ÷ (stop ${z.stop_percent}% + round-trip cost ${z.round_trip_cost_percent}%). Left out: ${(z.left_out ?? []).join(", ")}. ${z.note ?? ""}`, "ps-muted"));
     }
 
     // Decision: recorded before the outcome is known.

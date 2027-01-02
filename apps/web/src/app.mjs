@@ -2100,7 +2100,7 @@ function renderChart(snapshot, preferences, ctx = MAIN_CHART) {
           drawEventMarkers(svg, markers, { svgNode, clipUrl, xOfTime, width, height, ticks: viewFlagsNow.eventTicks });
         }
       }
-      if (paperPlan) {
+      if (paperPlan && width > 0 && height > 0) { // no size while its tab is hidden: drawn again when it has one
         const opens = allCandles.map(({ source }) => Date.parse(source.open_time));
         const seen = paperPicture(g.range);
         // The scale maps whole indexes reliably (a half index reads 0): whole index + part of a candle.

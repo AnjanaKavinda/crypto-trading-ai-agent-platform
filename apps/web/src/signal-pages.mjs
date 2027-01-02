@@ -254,6 +254,20 @@ function planOf(item, items, sign) {
   return { entry: price(coin, from.entry_price, mark), stop: price(coin, from.stop_price, mark), size: plain(from.size_usdt), risk: plain(from.risk_usdt), from };
 }
 
+// ---------- the loss at the stop with costs ----------
+// The three figures as sent, never worked out here. null: a figure is missing.
+export function lossFigures(block) {
+  if (!isObject(block) || ![block.planned, block.costs, block.total].every(isDecimal)) return null;
+  return { planned: figure(block.planned), costs: figure(block.costs), total: figure(block.total) };
+}
+// Asked here and nowhere else, for the page and for the card "Your mark is needed". null: no line. The lock is looked at first. A trade
+// keeps its line, letter by letter, until the same answer says that it has ended: never by its price, and never because a figure is missing.
+export function lossAtStop(item, items) {
+  if (isLocked(item, items) || item.list !== "paper" || !item.active || noTrade(item)) return null;
+  return { sent: lossFigures(pageOf(item)?.loss_at_stop_usdt) };
+}
+export const LOSS_WORDS = "Costs are fees and slippage, counted 1.5 times. Not included: funding, and a price jump past the stop. So the real loss can be larger.";
+
 // ---------- the page: words ----------
 const T = {
   "t1-4h": { stop: "2 times the usual 4h move (ATR)", limit: "10 days. The rule has no target price: it stays in while the trend holds.", facts: "Averages at the signal", trend: true },
@@ -280,7 +294,7 @@ function whySentence(item, items) {
   if (raw.member_key === "t1-4h") return all(fast, slow) ? `The fast average price (EMA20, *${at(fast)}*) crossed ${up ? "above" : "below"} the slow one (EMA50, *${at(slow)}*) at this 4-hour candle. ${way}` : null;
   if (raw.member_key === "r2-1h") {
     const close = pageOf(item)?.signal_close;
-    return all(close, values.distance_in_atr, values.day_average) ? `The 1-hour candle closed at *${at(close)}*. That is *${fixed(abs(exactSigned(values.distance_in_atr)), 1)} hourly moves ${up ? "below" : "above"}* the average price of the day, ${at(values.day_average)}. The rule ${up ? "buys" : "sells"} when it is more than 2. It ${expects} the price to come back ${up ? "up" : "down"}.` : null;
+    return all(close, values.distance_in_atr, values.day_average) ? `The 1-hour candle closed at *${at(close)}*. That is *${hourlyMoves(values.distance_in_atr)} hourly moves ${up ? "below" : "above"}* the average price of the day, ${at(values.day_average)}. The rule ${up ? "buys" : "sells"} when it is more than 2. It ${expects} the price to come back ${up ? "up" : "down"}.` : null;
   }
   if (raw.member_key !== "t3-4h" || !all(values.adx_before, values.adx, values.plus_di, values.minus_di)) return null;
   return `The trend strength (ADX) rose from *${two(values.adx_before)} to ${two(values.adx)}*. The rule needs a rise above 25. ${leads(values)} ${way}`;
@@ -289,6 +303,16 @@ function whySentence(item, items) {
 function leads({ plus_di: plus, minus_di: minus }) {
   const up = exact(plus) > exact(minus);
   return `The ${up ? "up" : "down"} side leads, ${fixed(exact(up ? plus : minus), 0)} against ${fixed(exact(up ? minus : plus), 0)}.`;
+}
+
+// How far from the day's average: one decimal. A distance above 2 never reads "2.0": then it is cut, never rounded, at the first
+// decimals that show it is above 2.
+export function hourlyMoves(text) {
+  const far = text.replace(/^-/, "");
+  const short = fixed(exact(far), 1);
+  if (short !== "2.0" || exact(far) <= exact("2")) return short;
+  const [whole, part = ""] = far.split(".");
+  return `${whole}.${part.slice(0, Math.max(2, part.search(/[1-9]/) + 1))}`;
 }
 
 function happening(item, items) {
@@ -303,7 +327,7 @@ function happening(item, items) {
   const expects = past ? "expected" : "expects";
   const way = up ? "rise" : "fall";
   const far = isLocked(item, items) ? null : ruleFigures(item).values.distance_in_atr;
-  const distance = isDecimal(far) ? fixed(abs(exactSigned(far)), 1) : null;
+  const distance = isDecimal(far) ? hourlyMoves(far) : null;
   return {
     "t1-4h": `The fast average price (EMA20) ${has} crossed ${up ? "above" : "below"} the slow one (EMA50). The rule ${expects} a ${way}.`,
     "r2-1h": `Price was ${distance ? `${distance} times its usual hourly move` : "far"} ${up ? "below" : "above"} the average price of the day. The rule ${expects} it to come back ${up ? "up" : "down"}.`,
@@ -314,7 +338,7 @@ function happening(item, items) {
 const CLOSED_BY = { DIRECTION_CHANGE: "The trend turned", RECORD_STOPPED: "The record was stopped", LIQUIDATION: "Liquidated" };
 const cell = (name, value, note, className) => ({ name, value, note, className });
 const line = (text, tone = "muted", strong = null) => ({ text, tone, strong });
-const row = (name, value, tone) => ({ name, value: typeof value === "string" ? { text: value } : value, tone });
+const row = (name, value, tone, edge = false) => ({ name, value: typeof value === "string" ? { text: value } : value, tone, edge });
 const toneOf = (value) => ({ up: "win", down: "loss" }[signed(value).tone]);
 const usdt = (value) => ({ text: signed(value, " USDT").text });
 const amountRow = (name, value) => (isDecimal(value) ? row(name, usdt(value), toneOf(value)) : row(name, "not known"));
@@ -518,14 +542,18 @@ function tradeBox(item, items, desk, vt) {
   const sizeRow = row("Size", `${size.text} USDT`);
   const lossRow = row("Loss at the stop, before costs", isDecimal(from.risk_usdt) ? `${risk.text.startsWith("about") ? "about " : ""}${lost(figure(from.risk_usdt))} USDT` : "—", "loss");
   const entryRow = row("Entry", dayClock(ms(raw.entry_at)));
-  if (kind === "waiting" && !item.due) return { title, rows: [entryRow, sizeRow, lossRow, row("Result", "comes after the entry")], lines: [line(`Exact figures come when the entry candle has closed, at ${clock(ms(raw.exact_at))}.`), ...(raw.likely_reason ? [line(`It will probably not be taken: ${lower(reasonText(raw.likely_reason))}.`, "warn")] : [])] };
-  if (isHidden(item)) return { title, rows: [entryRow, sizeRow, lossRow], lines: [line("Result and last price are hidden until you save your note.", "warn")] };
+  const loss = lossAtStop(item, items);
+  const withCosts = "Loss at the stop with costs";
+  const lossRows = [lossRow, ...(!loss ? [] : loss.sent ? [row("Costs, if the stop is hit", `about ${lost(loss.sent.costs)} USDT`, null, true), row(withCosts, `about ${lost(loss.sent.total)} USDT`, "stop", true)] : [row(withCosts, NOT_SENT, null, true)])];
+  const lossLines = loss?.sent ? [line(LOSS_WORDS)] : [];
+  if (kind === "waiting" && !item.due) return { title, rows: [entryRow, sizeRow, ...lossRows, row("Result", "comes after the entry")], lines: [...lossLines, line(`Exact figures come when the entry candle has closed, at ${clock(ms(raw.exact_at))}.`), ...(raw.likely_reason ? [line(`It will probably not be taken: ${lower(reasonText(raw.likely_reason))}.`, "warn")] : [])] };
+  if (isHidden(item)) return { title, rows: [entryRow, sizeRow, ...lossRows], lines: [...lossLines, line("Result and last price are hidden until you save your note.", "warn")] };
   const other = otherNote(item, items);
-  if (kind === "open" && other) { const wait = afterOther(other, coin); return { title, rows: [row("Result so far", wait), row("Price then", wait), row("In multiples of the risk", wait), sizeRow, costRow("Entry cost, counted already", item, "in", 3n), lossRow], lines: [line("The exit cost comes when it ends.")] }; }
+  if (kind === "open" && other) { const wait = afterOther(other, coin); return { title, rows: [row("Result so far", wait), row("Price then", wait), row("In multiples of the risk", wait), sizeRow, costRow("Entry cost, counted already", item, "in", 3n), ...lossRows], lines: [...lossLines, line("The exit cost comes when it ends.")] }; }
   if (kind === "open") {
     const value = raw.open_result_after_entry_cost_usdt;
     return { title, rows: [isDecimal(value) ? row(`Result so far, up to ${clock(ms(desk.record.computed_through))}`, usdt(value), toneOf(value)) : row("Result so far", "not known"), row("Price then", price(coin, raw.last_price)),
-      row("In multiples of the risk", multiple(value, raw.risk_usdt)), sizeRow, costRow("Entry cost, counted already", item, "in", 3n), lossRow], lines: [line("The figures move once a day, at 07:40. The exit cost comes when it ends.")] };
+      row("In multiples of the risk", multiple(value, raw.risk_usdt)), sizeRow, costRow("Entry cost, counted already", item, "in", 3n), ...lossRows], lines: [...lossLines, line("The figures move once a day, at 07:40. The exit cost comes when it ends.")] };
   }
   if (kind === "finished") {
     const value = raw.result_after_costs_1_5x_usdt;
@@ -533,7 +561,7 @@ function tradeBox(item, items, desk, vt) {
     return { title, rows: [amountRow("Result after costs", value), row("In multiples of the risk", multiple(value, raw.risk_usdt)), row("Exit price", price(coin, raw.exit_price)), row("Ended", `${day(ms(raw.exit_at))}, ${exitAt(raw)}`),
       row("Held", Number.isFinite(held) ? `${held.toFixed(1)} days` : "not known"), sizeRow, costRow("Costs, at 1.5 times", item, "counted_round_trip")], lines: [] };
   }
-  return { title, rows: [entryRow, sizeRow, lossRow, row("Result", RESULT_COMES)], lines: [] };
+  return { title, rows: [entryRow, sizeRow, ...lossRows, row("Result", RESULT_COMES)], lines: lossLines };
 }
 
 // Gold, still open: funding is in this figure already. The key missing: not sent; null: the API does not know it.
@@ -597,7 +625,7 @@ function checksBox(item, items) {
   const known = (name, needs, make) => (locked ? check(name, "?", AFTER_NOTE) : needs.every(isDecimal) ? make() : unknown(name));
   const points = {
     "t1-4h": () => [known("Averages", [figures.fast, figures.slow], () => holds("Averages", long ? exact(figures.fast) > exact(figures.slow) : exact(figures.fast) < exact(figures.slow), `EMA20 ${price(coin, figures.fast).text} crossed EMA50 ${price(coin, figures.slow).text} at this candle`))],
-    "r2-1h": () => [known("Distance", [values.distance_in_atr], () => holds("Distance", abs(exactSigned(values.distance_in_atr)) > exact("2"), `${fixed(abs(exactSigned(values.distance_in_atr)), 1)} hourly moves from the day’s average${isDecimal(values.day_average) ? ` ${price(coin, values.day_average).text}` : ""}. The rule needs more than 2`)),
+    "r2-1h": () => [known("Distance", [values.distance_in_atr], () => holds("Distance", abs(exactSigned(values.distance_in_atr)) > exact("2"), `${hourlyMoves(values.distance_in_atr)} hourly moves from the day’s average${isDecimal(values.day_average) ? ` ${price(coin, values.day_average).text}` : ""}. The rule needs more than 2`)),
       known("Longer trend", [values.ema200_slope], () => { const fits = long ? exactSigned(values.ema200_slope) >= 0n : exactSigned(values.ema200_slope) <= 0n; return holds("Longer trend", fits, `the 200-hour average ${fits ? "does not point" : "points"} against the trade`); })],
     "t3-4h": () => [known("Trend strength", [values.adx_before, values.adx], () => holds("Trend strength", exact(values.adx) > exact("25") && exact(values.adx) > exact(values.adx_before), `ADX went from ${two(values.adx_before)} to ${two(values.adx)}. The rule needs a rise above 25`)),
       known("Direction", [values.plus_di, values.minus_di], () => { const up = exact(values.plus_di) > exact(values.minus_di); return holds("Direction", up === long, lower(leads(values)).slice(0, -1)); })],

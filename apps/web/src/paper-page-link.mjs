@@ -15,15 +15,17 @@ export function takePaperPage(document, open) {
   return () => take(true);
 }
 // Brings a part of the page to just below the sticky header (its height read now: it wraps on narrow windows). What loads above it
-// may still push it away: for three seconds it is brought back, until the reader moves the page.
+// may still push it away: for three seconds it is brought back, until the reader moves the page. `inside`: a place in it that must be
+// seen too, when the part is higher than the window.
 const HOLD_MS = 3000;
-export function landOn(document, find) {
+export function landOn(document, find, inside = () => null) {
   const window = document.defaultView;
   const land = () => {
     const node = find();
     if (!node) return;
     node.style.scrollMarginTop = `${Math.ceil(document.querySelector(".desk-header")?.getBoundingClientRect().height ?? 0) + 8}px`;
     node.scrollIntoView({ block: "start" });
+    inside()?.scrollIntoView({ block: "nearest" });
   };
   const watch = new window.ResizeObserver(land);
   const reader = ["wheel", "touchstart", "pointerdown", "keydown"];

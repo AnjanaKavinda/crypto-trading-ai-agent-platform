@@ -17,7 +17,7 @@ import { SIZES } from "./paper-signal-chart.mjs";
 import { paperItems, withNotes } from "./signal-lists.mjs";
 import { chartPicture, pointSquares } from "./signal-page-view.mjs";
 import {
-  AFTER_NOTE, NO_CHART, NOT_IN_DATA, NOT_SENT, cardOrder, closedCard, guarded, isLocked, markChart, markFacts, markFirst, nextToMark, openedAt, otherNote, runningCard, seenNote,
+  AFTER_NOTE, NO_CHART, NOT_IN_DATA, NOT_SENT, cardOrder, closedCard, guarded, isLocked, lossAtStop, markChart, markFacts, markFirst, nextToMark, openedAt, otherNote, runningCard, seenNote,
 } from "./signal-pages.mjs";
 
 export const DESK_PATH = "/api/research/hand-paper-record/desk";
@@ -300,7 +300,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const find = () => [...root.querySelectorAll(".pr-card")].find((one) => `paper:${one.dataset.signal}` === key);
     const card = find();
     if (!card) { openPaperPage(document, key); return; }
-    landOn(document, find);
+    landOn(document, find, () => find()?.querySelector(".pr-question:has(button:not(:disabled))"));
     card.querySelector(".pr-question button:not(:disabled)")?.focus({ preventScroll: true });
   }
   const oldResult = (card) => h("div", { class: "pr-old", "data-part": "old-result" }, h("b", { text: "The rule’s old result" }), h("div", { text: desk.rule_sentences_on_old_years?.[card.code] || NOT_SENT }));
@@ -340,6 +340,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
     const names = only ? ["For information: price at the close", "For information: stop would be", "Paper size", "Stop loss before costs"] : [`Paper entry, ${card.entryTime}`, "Stop price", "Paper size", "Stop loss before costs"];
     const figures = only ? [only.entry, only.stop, { text: "–" }, { text: "–" }]
       : card.figures && card.figures.map((value, place) => (!isDecimal(value) ? { text: figure(value) } : place < 2 ? price(card.symbol, value, about) : { text: `${about}${figure(value)}${units[place]}` }));
+    const loss = item && lossAtStop(item, items);
     const ready = typeof mine.seen === "boolean" && typeof mine.take === "boolean" && !mine.busy;
     const asked = card.kind === "ask" || card.kind === "saved";
     return cardFrame(card,
@@ -349,6 +350,7 @@ export function mountPaperRecord({ document, fetcher = globalThis.fetch.bind(glo
       facts && h("div", { class: "pr-mark-chart", "data-chart": card.id }),
       facts && factBoxes(facts),
       figures && h("div", { class: "pr-figures" }, figures.map(({ text, title }, place) => h("span", {}, names[place], h("br"), h("b", { class: "pr-mono", title: title && title !== text ? title : null, text })))),
+      loss && h("div", { class: "pr-loss", "data-part": "loss-with-costs" }, "Loss at the stop with costs: ", ...(loss.sent ? [h("b", { text: `about ${loss.sent.total} USDT` }), ` (${loss.sent.planned} and ${loss.sent.costs} costs). Funding, or a price jump past the stop, can make it larger.`] : [NOT_SENT])),
       card.estimate && h("div", { class: "pr-amber", text: card.estimate }),
       card.likely && h("div", { class: "pr-amber", text: card.likely }),
       facts && oldResult(card),
