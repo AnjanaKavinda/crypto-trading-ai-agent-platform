@@ -983,6 +983,7 @@ default.** They need the candle-close scheduler above to be enabled.
   - `TELEGRAM_EVENING_SUMMARY_UTC`, for example `17:00` (22:30 Colombo): a second sign that
     the PC and the API run, with the number of messages sent and failed, and everything
     held back since the last summary that Telegram confirmed, in up to three messages.
+    It waits up to ten minutes for the signal check of its own half hour.
   - A setting that cannot be read turns only its own part off. `notifications.paper_lists`
     in the status of step 7 says which, and what does not work now.
 

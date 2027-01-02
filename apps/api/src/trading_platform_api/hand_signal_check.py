@@ -57,6 +57,18 @@ def _served(root: Path, refreshed: Path, symbol: str, name: str, step: str) -> P
     return futures_api.folder_for(found, symbol, name, step)
 
 
+NOT_IN = " candle is not in yet."
+FETCHED_AGAIN = (
+    " candles are not there yet. After a start of the API they are fetched again, which "
+    "can take some minutes."
+)
+
+
+def only_waits(problem: str) -> bool:
+    """Nothing went wrong yet: a candle comes about a minute after its close."""
+    return problem.endswith((NOT_IN, FETCHED_AGAIN))
+
+
 def newest_missing(root: Path, refreshed: Path, wanted: int) -> str | None:
     """What a check of ``wanted`` still waits for. Reads the ends of the files only."""
     for coin in rec.COINS:
@@ -67,14 +79,11 @@ def newest_missing(root: Path, refreshed: Path, wanted: int) -> str | None:
                 last = futures_api.last_time(path)
             except FileNotFoundError:
                 # A new container starts without the chart refresh's own copies.
-                return (
-                    f"{coin}: the {interval} candles are not there yet. After a start "
-                    "of the API they are fetched again, which can take some minutes."
-                )
+                return f"{coin}: the {interval}{FETCHED_AGAIN}"
             except futures_problems():
                 return f"{coin}: no {interval} candles can be read."
             if last + step < wanted - wanted % step:
-                return f"{coin}: the newest {interval} candle is not in yet."
+                return f"{coin}: the newest {interval}{NOT_IN}"
     return None
 
 

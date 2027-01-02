@@ -49,6 +49,7 @@ from trading_platform_api import vt_paper_record_api as vt_api
 from trading_platform_api.all_hours_messages import AllHours
 from trading_platform_api.all_hours_texts import joined
 from trading_platform_api.gold_freshness import GOLD_FIELDS
+from trading_platform_api.hand_signal_check import LATE, only_waits
 from trading_platform_api.notifications import (
     ALERT_KEY,
     EARNED_STAGES,
@@ -78,6 +79,7 @@ LOOK_BACK = timedelta(days=8)  # for corrections
 ENDED_BACK = timedelta(days=30)
 KNOWN_SOON = timedelta(minutes=45)  # after the entry; later its message is late
 TOGETHER = 3  # this many late signals that were not taken come as one message
+NO_CHECK = "The check of this half hour is not there yet."
 LONG_AGO = timedelta(days=31)  # how far an evening summary looks back
 _TIME = r"([01][0-9]|2[0-3]):([0-5][0-9])"
 
@@ -325,8 +327,11 @@ class PaperMessages:
             source = self.night
             await self.night.step()
         if source.checked is None or source.checked < wanted:
-            if source.problem is not None:
-                self.problems["check"] = source.problem
+            problem = source.problem
+            if now - datetime.fromtimestamp(wanted / 1000, UTC) >= LATE:
+                self.problems["check"] = problem or NO_CHECK
+            elif problem is not None and not only_waits(problem):
+                self.problems["check"] = problem
             return None
         self.problems.pop("check", None)
         return source
@@ -796,6 +801,12 @@ class PaperMessages:
         day = due.date().isoformat()
         if self.evening_done == day:
             return
+        if now < due + LATE and {PAPER, VT} & set(self.chosen.lists):
+            # Its own half hour has just closed: the check of it comes in some minutes.
+            wanted = desk.wanted_all_hours(due)
+            checks = [one.checked for one in (self.page, self.night) if one is not None]
+            if checks and not any(at is not None and at >= wanted for at in checks):
+                return
         async with self.notifier.holding:  # nothing is held back while this looks
             now = self.clock()
             rows = await self.dispatch.since(now - LONG_AGO)

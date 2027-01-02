@@ -36,7 +36,7 @@ from test_paper_messages_516 import (
 )
 from test_signal_scheduler import Clock
 from test_telegram_notifications_690 import CONFIG, FakeTransport
-from trading_platform_api import notifications, telegram_levels
+from trading_platform_api import hand_signal_check, notifications, telegram_levels
 from trading_platform_api import paper_messages as papers
 from trading_platform_api import paper_texts as texts
 from trading_platform_api.notifications import (
@@ -601,3 +601,61 @@ def test_a_practice_signal_is_told_alone_and_what_became_of_it_in_the_evening(
     assert firsts(phone) == [("🟡 PRACTICE · BTC ⬆️ BUY · new ★★★☆☆", not SOUND)]
     phone.at(AT_2230, check(to=AT_2230))
     assert "Practice signals, what happened: 1\n- 01 Mar 13:35" in evenings(phone)[0]
+
+
+# ---- the evening summary and the check of its own half hour ---------------------------------
+
+DUE = datetime(2027, 3, 1, 17, 0, tzinfo=UTC)
+CUT = papers.desk.wanted_all_hours(DUE)
+WAITS = f"BTCUSDT: the newest 15m{hand_signal_check.NOT_IN}"
+
+
+def half_hour(problem: str | None = WAITS, lists: str = "paper") -> Phone:
+    """17:00 UTC: a candle closes, and its check is not there yet."""
+    phone = Phone({**EVENING, papers.LISTS_ENV: lists}, clock=Clock(DUE))
+    for one in (phone.page, phone.night):
+        one.last = check(to=DUE - timedelta(minutes=30))
+        one.checked, one.checked_at, one.problem = CUT - 1_800_000, DUE, problem
+    return phone
+
+
+def steps(phone: Phone, *seconds: int) -> list[str]:
+    for second in seconds:
+        phone.clock.now = DUE + timedelta(seconds=second)
+        asyncio.run(phone.service.step())
+    return evenings(phone)
+
+
+def ready(phone: Phone) -> None:
+    for one in (phone.page, phone.night):
+        one.last, one.checked, one.problem = check(to=DUE), CUT, None
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_the_summary_waits_for_the_check_of_its_half_hour(place, restart) -> None:
+    phone = half_hour()
+    assert steps(phone, 0, 30, 60) == [] and not phone.service.problems
+    if restart:
+        phone.start()
+        assert steps(phone, 70) == []
+    ready(phone)
+    (said,) = steps(phone, 80, 110, 700)
+    assert said.startswith("⚪ EVENING · 1 Mar · everything is running\n")
+    assert "checked up to 01 Mar 22:30" in said and "LATE" not in said
+
+
+@pytest.mark.parametrize("problem", [WAITS, None, "The check took too long."])
+def test_a_check_that_never_comes_is_said_after_ten_minutes(place, problem) -> None:
+    phone = half_hour(problem)
+    assert steps(phone, 0, 300, 599) == []
+    # A check that failed counts at once in the status; one that only waits does not.
+    assert ("check" in phone.service.problems) == (problem not in (WAITS, None))
+    (said,) = steps(phone, 600, 630)
+    assert said.startswith("🟡 EVENING · 1 Mar · not working: check\n")
+
+
+def test_without_the_paper_record_it_never_waits_for_long(place, monkeypatch) -> None:
+    (said,) = steps(half_hour(lists="gold"), 0)
+    assert "EVENING" in said
+    phone = half_hour(lists="vt-ema,gold")
+    assert steps(phone, 0, 599) == [] and len(steps(phone, 600, 630)) == 1
