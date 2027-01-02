@@ -27,6 +27,7 @@ from trading_platform_api import hidden_coins
 from trading_platform_api import open_signals as lists
 from trading_platform_api import results_so_far as results
 from trading_platform_api.open_signals import Part, Signal
+from trading_platform_api.practice_signals import document, rules
 from trading_platform_api.practice_signals.engine import SourceError, Throttled
 from trading_platform_api.practice_signals.rules import Bar, Event
 from trading_platform_api.research import hand_paper_record as rec
@@ -283,6 +284,68 @@ def test_touched_and_back(at, low, high, state) -> None:
     assert set(found) == {"list", "signal_id", "state", "between"}
     service.check(NINE + 2 * H)  # the price is back: it stays
     assert service.row(one) == found
+
+
+def test_the_minute_of_a_practice_entry_is_left_out_also_after_a_look() -> None:
+    """With the engine's own event, whose time is the opening of that minute."""
+    item = made_up.made()
+    start = document.parse(item["track_from"])
+    wide = made_up.minutes(("99.5", "105", "99", "100"), start=start)
+    events = rules.track(document.track_plan(item), wide)
+    assert [(e.state, e.at) for e in events] == [("TRIGGERED", start)]
+    kept = made_up.filled(item)
+    asyncio.run(kept.add_events(item["signal_id"], events, start + M))
+    state = SimpleNamespace(practice_engine=SimpleNamespace(store=kept))
+    (one,) = asyncio.run(lists.practice(state, None))
+    assert one.parts[0].target <= 105
+    for first in (start + timedelta(seconds=40), start + 20 * M):  # and a restart
+        source = Exchange(BTCUSDT="100")
+        source.odd["BTCUSDT", start] = ("99", "105")
+        service = Service(source, one, now=first)
+        service.check()
+        assert service.row(one)["state"] == "SO_FAR"
+        service.check(start + 2 * H)
+        assert service.row(one)["state"] == "SO_FAR"
+        source.odd["BTCUSDT", start + 2 * H + M] = ("99", "105")
+        service.check(start + 3 * H)
+        assert service.row(one)["state"] == "REACHED_TARGET"
+
+
+def test_a_look_inside_the_minute_of_the_entry_does_not_bring_it_back() -> None:
+    source = Exchange(BTCUSDT="102")
+    source.odd["BTCUSDT", NINE - 30 * M] = ("94", "111")
+    one = signal()
+    service = Service(source, one, now=NINE - 30 * M + timedelta(seconds=40))
+    service.check()
+    service.check(NINE)
+    assert service.row(one)["state"] == "SO_FAR"
+
+
+def test_fewer_requests_wanted_during_the_candles_is_a_failed_try() -> None:
+    source = Exchange(BTCUSDT="102", ETHUSDT="102")
+    one, two = signal(), signal("two", "ETHUSDT")
+    service = Service(source, one, two)
+    service.check()
+    old, real = service.row(two), source.bars
+
+    async def asked_too_much(coin: str, *more: Any) -> list[Bar]:
+        if coin == "ETHUSDT":
+            raise Throttled("HTTP 429")
+        return await real(coin, *more)
+
+    source.bars = asked_too_much  # type: ignore[method-assign]
+    assert not service.check(NINE + H)
+    head = service.head(service.at)
+    assert (head["status"], head["reason"]) == ("FAILING", results.FEWER)
+    assert head["checked_at"] == "2027-03-01T09:00:00Z" and "ETH" not in str(head)
+    assert service.row(one)["price_at"] == "2027-03-01T10:00:00Z"
+    assert service.row(two) == old
+    source.bars = real  # type: ignore[method-assign]
+    assert not service.check(NINE + H + 4 * M)
+    assert service.check(NINE + H + 5 * M)
+    head = service.head(service.at)
+    assert (head["status"], head["missed_checks"]) == ("ON", 0)
+    assert service.row(two)["price_at"] == "2027-03-01T10:05:00Z"
 
 
 def test_a_short_touches_the_other_way_round() -> None:

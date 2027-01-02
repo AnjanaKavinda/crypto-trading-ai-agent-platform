@@ -26,6 +26,7 @@ from trading_platform_api import practice_signals_api as practice_api
 from trading_platform_api import vt_paper_record_api as vt_api
 from trading_platform_api.order_flow_live import desk as flow_desk
 from trading_platform_api.practice_signals.document import parse, sizing
+from trading_platform_api.practice_signals.rules import MINUTE
 from trading_platform_api.research.broad_trades import STRESS, cost_a_side
 from trading_platform_api.research.vt_trend import PROTOCOL as VT
 
@@ -54,6 +55,8 @@ class Part:
     stop: Decimal | None = None
     target: Decimal | None = None
     until: datetime | None = None  # the time limit
+    # The first minute to look at, where the entry's time is only its minute's opening.
+    look_from: datetime | None = None
     funding: Decimal | None = None  # part of the entry's value; minus = paid
     slip_out: Decimal = D(0)  # where the entry price already holds its slippage
 
@@ -118,6 +121,7 @@ async def practice(state: Any, money: tuple[Decimal, Decimal] | None) -> list[Si
             stop=D(one["plan"]["stop"]),
             target=D(one["plan"]["target"]),
             until=None if until is None else parse(until),
+            look_from=event["occurred_at"] + MINUTE,
         )
         found.append(Signal(PRACTICE, name, coin, side, OPEN, (part,)))
     return found

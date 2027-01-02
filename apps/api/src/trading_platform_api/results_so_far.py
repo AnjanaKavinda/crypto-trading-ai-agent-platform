@@ -146,8 +146,9 @@ def _reached(side: int, part: Part, low: Decimal, high: Decimal) -> set[str]:
 
 def _begin(part: Part, old: Track | None) -> datetime:
     """From the first full minute after the entry; later from the minute of the last
-    look on, which was not over then."""
-    return _up(part.entered_at, MINUTE) if old is None else _down(old.at, MINUTE)
+    look on, which was not over then. Never the minute of the entry itself."""
+    first = part.look_from or _up(part.entered_at, MINUTE)
+    return first if old is None else max(first, _down(old.at, MINUTE))
 
 
 async def _bars(
@@ -323,7 +324,9 @@ class ResultsSoFar:
             except Throttled as exc:
                 LOGGER.warning("results_so_far_throttled %s", exc)
                 self._missed(coins)
-                break
+                # The whole exchange said it: a failed try. What was read stays.
+                self.problem = FEWER
+                return False
             except SourceError as exc:
                 LOGGER.warning("results_so_far_coin_failed %s", exc)
                 self.no_price |= {key_of(*pair) for pair in some}
