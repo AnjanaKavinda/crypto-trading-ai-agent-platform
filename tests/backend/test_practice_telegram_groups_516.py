@@ -25,7 +25,6 @@ from test_practice_telegram_516 import (
 )
 from test_signal_scheduler import Clock
 from test_telegram_notifications_690 import FakeTransport
-from trading_platform_api.notifications import REPEAT_MARK
 from trading_platform_api.practice_alerts import (
     GROUP_KEY,
     PRACTICE_PREFIX,
@@ -34,6 +33,7 @@ from trading_platform_api.practice_alerts import (
 from trading_platform_api.practice_signals.document import parse
 from trading_platform_api.practice_signals.rules import Event
 from trading_platform_api.practice_signals.store import PracticeStore
+from trading_platform_api.telegram_levels import REPEAT_MARK
 
 SIX = ("SOLUSDT", "XRPUSDT", "LINKUSDT", "DOGEUSDT", "ADAUSDT", "ETHUSDT")
 
@@ -180,10 +180,10 @@ def test_a_long_group_splits_cleanly_and_resumes_after_a_crash() -> None:
     store = Kept(*map(stored, group))
 
     class CrashSecond(FakeTransport):
-        async def send(self, text: str) -> None:
+        async def send(self, text, *, silent=False, dressed=None) -> None:
             if "(part 2 of" in text:
                 raise asyncio.CancelledError  # the API stops while sending
-            await super().send(text)
+            await super().send(text, silent=silent, dressed=dressed)
 
     dispatch, clock = Dispatch(), at_birth(group[0])
     first = CrashSecond()
@@ -261,7 +261,7 @@ def test_no_message_text_in_the_log(caplog) -> None:
     caplog.set_level(logging.DEBUG)
 
     class Failing(FakeTransport):
-        async def send(self, text: str) -> None:
+        async def send(self, text, *, silent=False, dressed=None) -> None:
             raise RuntimeError("refused")
 
     group = [signal(coin=coin, stars=2) for coin in SIX[:3]]

@@ -510,11 +510,14 @@ def test_quiet_hours_send_without_a_sound(monkeypatch: pytest.MonkeyPatch) -> No
     built = Notifier(
         CONFIG, TelegramTransport(CONFIG), Table(), None, quiet=quiet, clock=clock
     )
-    asyncio.run(built._deliver("a", "one"))
+    new = texts.message("NEW: BUY ADAUSDT, T3 strong trend, 4h")
+    asyncio.run(built._deliver(f"paper:{row('X')['signal_id']}:NEW", new))
     clock.now = NOON + timedelta(hours=1)
-    asyncio.run(built._deliver("b", "two"))
+    asyncio.run(built._deliver(f"paper:{row('X', key='t1-4h')['signal_id']}:NEW", new))
     assert bodies[0]["disable_notification"] is True
-    assert "disable_notification" not in bodies[1]
+    assert "disable_notification" not in bodies[1]  # a red message, and only that
+    asyncio.run(built._deliver("b", "two"))
+    assert bodies[2]["disable_notification"] is True
 
 
 def test_signals_not_taken_wait_for_the_evening_message(place: Path) -> None:

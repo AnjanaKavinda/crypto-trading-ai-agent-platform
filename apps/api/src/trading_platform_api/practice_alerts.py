@@ -2,6 +2,8 @@
 
 ``owner-answer:practice-signal-telegram``. One message per stored event of a
 practice signal: new, entered, closed (R after costs) or cancelled (and why).
+Times are the owner's (Colombo). Entered, closed and cancelled, and whatever is found
+late, are not sent alone when there is an evening summary: they stand in it.
 This module only reads stored records and writes text; ``notifications.py``
 claims, sends and recovers, exactly as for its other messages.
 
@@ -26,10 +28,11 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from trading_platform_api.paper_texts import at as colombo
 from trading_platform_api.practice_signals.document import number, parse
 
 MIN_STARS_ENV = "TELEGRAM_PRACTICE_MIN_STARS"
@@ -81,10 +84,12 @@ class Change:
     group: tuple[str, str, datetime] | None = None
     coin: str = ""
     member: str = ""
+    # Only for the record: in the evening summary, when there is one, and not alone.
+    hold: bool = False
 
-
-def _utc(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    @property
+    def held_line(self) -> str:
+        return f"- {colombo(self.at)} {self.line}"
 
 
 def _r(value: str | None) -> str:
@@ -167,14 +172,15 @@ def signal_changes(stored: Any, conflict: str | None = None) -> list[Change]:
             at,
             f"{PRACTICE_PREFIX}\n{title}: {head}\n{detail}\n{plan}",
             f"{title}: {head}" + (f" · {detail}" if state in _ENDED else ""),
+            hold=state != "ACTIVE",
         )
 
     new = change(
         "ACTIVE",
         created,
         "NEW",
-        f"Candle close {_utc(close)} · waits for "
-        f"the entry price until {_utc(parse(document['expires_at']))}",
+        f"Candle close {colombo(close)} · waits for "
+        f"the entry price until {colombo(parse(document['expires_at']))}",
     )
     found = [
         replace(
@@ -188,7 +194,7 @@ def signal_changes(stored: Any, conflict: str | None = None) -> list[Change]:
     for event in stored.events:
         state, at = event["state"], event["occurred_at"]
         detail = (
-            f"Entry price reached at {_utc(at)}"
+            f"Entry price reached at {colombo(at)}"
             if state == "TRIGGERED"
             else _result(event)
         )
@@ -217,7 +223,7 @@ def s4_result(item: Mapping[str, Any], now: datetime) -> Change | None:
     text = (
         f"{S4_PREFIX}\nCLOSED: {item['side']} {item['coin']} {item['timeframe']} · "
         f"{item['setup']} {item['setup_name']}\n"
-        f"Exit {_utc(exited)} at {price} · return {result} after costs\n"
+        f"Exit {colombo(exited)} at {price} · return {result} after costs\n"
         f"Entry {entry} · stop {stop} · target: {plan['target_text']}\n"
         f"Round-trip costs {item['costs']['round_trip_percent']}%"
     )
@@ -243,7 +249,7 @@ def group_texts(members: Sequence[Change]) -> list[str]:
     coins = ", ".join(item.coin for item in members)
     head = (
         f"NEW GROUP: {len(members)} {side} {timeframe} signals · candle close "
-        f"{_utc(close)}"
+        f"{colombo(close)}"
     )
     warning = (
         f"⚠ Group: {len(members)} {side} signals on this candle ({coins}) — they "
@@ -277,12 +283,12 @@ def digest(changes: Sequence[Change]) -> str:
     lines = [
         PRACTICE_PREFIX,
         f"CATCH-UP: {len(ordered)} practice-signal change(s) from "
-        f"{_utc(ordered[0].at)} to {_utc(ordered[-1].at)}, found late, for "
+        f"{colombo(ordered[0].at)} to {colombo(ordered[-1].at)}, found late, for "
         "example after the PC or the API was down.",
     ]
     if len(shown) < len(ordered):
         lines.append(f"The latest {len(shown)}:")
-    lines += [f"• {item.at.astimezone(UTC):%d %b %H:%M} {item.line}" for item in shown]
+    lines += [f"• {colombo(item.at)} {item.line}" for item in shown]
     return "\n".join(lines)
 
 

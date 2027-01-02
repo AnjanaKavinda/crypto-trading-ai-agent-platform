@@ -27,7 +27,6 @@ from test_signal_scheduler import Clock, FakeEngine, FakeSpot, scheduler
 from trading_platform_api import notifications
 from trading_platform_api.notifications import (
     PREFIX,
-    REPEAT_MARK,
     DispatchStore,
     Notifier,
     SendFailed,
@@ -39,6 +38,7 @@ from trading_platform_api.notifications import (
     telegram_config,
 )
 from trading_platform_api.research.__main__ import main as research_main
+from trading_platform_api.telegram_levels import REPEAT_MARK
 
 # SYNTHETIC credentials: shaped like real ones, valid for nothing.
 # Built at run time so no token-shaped literal sits in the repository.
@@ -74,12 +74,14 @@ class FakeTransport:
     failures: list[Exception] = field(default_factory=list)
     sent: list[str] = field(default_factory=list)
     attempts: int = 0
+    looks: list[tuple[str, bool]] = field(default_factory=list)  # as seen, has a sound
 
-    async def send(self, text: str) -> None:
+    async def send(self, text, *, silent=False, dressed=None) -> None:
         self.attempts += 1
         if self.failures:
             raise self.failures.pop(0)
         self.sent.append(text)
+        self.looks.append((text if dressed is None else dressed.plain, not silent))
 
 
 @dataclass
@@ -90,7 +92,7 @@ class MemoryDispatch:
         default_factory=dict
     )
 
-    async def claim(self, key, event, text, at) -> bool:
+    async def claim(self, key, event, text, at, detail=None) -> bool:
         if (key, event) in self.rows:
             return False
         self.rows[(key, event)] = (text, None)
@@ -306,7 +308,7 @@ def test_alerts_are_sent_once_per_incident_with_a_recovered_message() -> None:
 
 def test_after_a_crash_an_unconfirmed_signal_or_alert_is_resent_once_marked() -> None:
     """owner-answer:notifications-build: once, "(possible repeat)", never again;
-    an unconfirmed daily summary is not re-sent."""
+    an unconfirmed summary too (owner-answer:telegram-levels-build)."""
     dispatch = MemoryDispatch()
     text = f"{PREFIX}\nSignal: BUY · BTCUSDT Spot · 4h"
     alert = f"{PREFIX}\nALERT: engine run failed. x"
@@ -320,20 +322,21 @@ def test_after_a_crash_an_unconfirmed_signal_or_alert_is_resent_once_marked() ->
         [
             f"{PREFIX}{REPEAT_MARK}\nSignal: BUY · BTCUSDT Spot · 4h",
             f"{PREFIX}{REPEAT_MARK}\nALERT: engine run failed. x",
+            f"{PREFIX}{REPEAT_MARK}\nx",
         ]
     )
     assert dispatch.events("signal:a") == {"CLAIMED", "REPEAT_CLAIMED", "REPEAT_SENT"}
-    assert dispatch.events("summary:2026-12-11") == {"CLAIMED", "ABANDONED"}
+    assert "REPEAT_SENT" in dispatch.events("summary:2026-12-11")
     # Another restart: nothing more.
     again, _ = notifier(transport, dispatch)
     asyncio.run(again.recover())
-    assert len(transport.sent) == 2
+    assert len(transport.sent) == 3
     # A repeat that was itself unconfirmed is never sent again.
     asyncio.run(dispatch.claim("signal:b", "CLAIMED", text, NOW))
     asyncio.run(dispatch.claim("signal:b", "REPEAT_CLAIMED", text, NOW))
     third, _ = notifier(transport, dispatch)
     asyncio.run(third.recover())
-    assert len(transport.sent) == 2
+    assert len(transport.sent) == 3
     assert "ABANDONED" in dispatch.events("signal:b")
 
 
