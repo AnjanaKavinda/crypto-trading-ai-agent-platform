@@ -115,8 +115,7 @@ test("a later signal in a coin whose trade waits for a note: the same card far u
           assert.ok(now);
         } else {
           await own.getByRole("button", { name: "Open ETH Buy, 12 Jan, 14:30" }).click();
-          await page.locator(".ps-detail .ps-title").waitFor();
-          assert.match(await page.locator(".ps-detail").innerText(), /The chart opens after your note\./);
+          await page.locator(".ps-detail").getByText("The chart opens after your note.").first().waitFor();
         }
         assert.deepEqual([errors, posts], [[], []]);
       } finally { await page.close(); }
@@ -137,8 +136,7 @@ test("'Open ›' opens the right page, also when another coin and strategy are c
       const row = left(page).locator("li").nth(1);
       const [, coin] = (await row.getAttribute("data-signal")).split(":");
       await row.getByRole("button").click();
-      await page.locator(".ps-detail .ps-title").waitFor();
-      assert.match(await page.locator(".ps-detail .ps-title").first().innerText(), new RegExp(`^${coin} PERP`));
+      await page.locator(".ps-detail .ps-title").filter({ hasText: new RegExp(`^${coin} PERP`) }).waitFor(); // until then the page before it stands there
       assert.match(await page.locator(".ps-detail").innerText(), /not taken · signal candle closed 12 Jan, 03:30/);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }

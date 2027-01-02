@@ -25,7 +25,8 @@ export function landOn(document, find, inside = () => null) {
     if (!node) return;
     node.style.scrollMarginTop = `${Math.ceil(document.querySelector(".desk-header")?.getBoundingClientRect().height ?? 0) + 8}px`;
     node.scrollIntoView({ block: "start" });
-    inside()?.scrollIntoView({ block: "nearest" });
+    const place = inside();
+    if (place) { place.style.scrollMarginBottom = "12px"; place.scrollIntoView({ block: "nearest" }); } // not on the very edge of the window
   };
   const watch = new window.ResizeObserver(land);
   const reader = ["wheel", "touchstart", "pointerdown", "keydown"];

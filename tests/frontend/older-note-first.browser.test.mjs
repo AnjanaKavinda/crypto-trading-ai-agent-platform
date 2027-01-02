@@ -210,3 +210,14 @@ test("390 and 1440 px, also with another font: no sideways scrolling in the Pape
     } finally { await a.page.close(); await b.page.close(); }
   });
 });
+
+test("the button to the older trade: question 1 is wholly in sight with every height of a line, also when it is not a whole pixel (SYNTHETIC)", async () => {
+  await lane([18, 18.7, 19.1, 19.9, 20.3, 21.2, 21.7, 23.1], async (line) => {
+    const before = (page) => page.addInitScript((height) => document.addEventListener("DOMContentLoaded", () => { const style = document.createElement("style"); style.textContent = `#paper-record .pr-card * { line-height: ${height}px !important; }`; document.head.append(style); }), line);
+    const { page } = await record(olderWorld({ now: at("09:22"), trades: [A, { ...B, stage: "entered" }] }), undefined, { before });
+    try {
+      await cardOf(page, B).getByRole("button", { name: "Mark the older ETH trade ›" }).press("Enter");
+      assert.deepEqual(await focusOf(page), { focus: `${idOf(A)}|seen|true`, seen: true }, `${line} px`);
+    } finally { await page.close(); }
+  });
+});
