@@ -9,6 +9,7 @@ import { FLOW_NAMES } from "./order-flow-words.mjs";
 import {
   OUTSIDE, RULES, between, clock, dayClock, dayWord, endingText, isDecimal, ms, openTrades, reasonText, rule, signed, statusView,
 } from "./paper-record-state.mjs";
+import { AFTER_NOTE, afterOther, isLocked, noteLink, otherNote } from "./signal-pages.mjs"; // used inside functions only: the two files know each other
 
 export const LISTS = Object.freeze({
   practice: { tag: "Practice", count: "practice", title: "Practice signals" },
@@ -108,13 +109,21 @@ const soFar = (desk) => `so far, up to ${clock(ms(desk.record.computed_through))
 // A signal the record will probably leave out, and one it did not take: the same words on the small card and on the page.
 export const leftOutWords = (raw) => `Will probably be left out: ${lower(reasonText(raw.likely_reason))}.${Number.isFinite(ms(raw.exact_at)) ? ` Certain just after ${clock(ms(raw.exact_at))}.` : ""}`;
 export const notTakenWords = (item) => `Not taken, signal ${dayClock(item.at)}. ${reasonText(item.raw.reason)}. No result.`;
-// What a paper card says: its status in parts, and whether a note is asked. Its figures: signal-pages.mjs.
-export function paperCard(item, desk) {
+// What a paper card says: its status in parts, whether a note is asked, and the link to the trade whose note comes first. Its figures: signal-pages.mjs.
+export function paperCard(item, desk, items) {
   const { raw, kind } = item;
-  const needed = ["waiting", "entered", "open"].includes(kind) && !raw.mark;
+  const closed = isLocked(item, items);
+  const other = otherNote(item, items);
+  const link = noteLink(item, items, desk.marks.status === "ON");
+  const needed = ["waiting", "entered", "open"].includes(kind) && !raw.mark && !closed;
   let status;
   if (kind === "waiting" && raw.likely_reason) status = [say(leftOutWords(raw), "warn")]; // also after the entry time, with and without a note
   else if (kind === "waiting" && !item.due) status = [say(`Waiting for the entry, ${clock(ms(raw.entry_at))}`, "warn")];
+  else if (closed && kind !== "not-taken") {
+    const time = clock(ms(raw.entry_at));
+    status = kind === "waiting" ? [say(`The entry time ${time} has passed. The rest ${AFTER_NOTE}`, "warn")]
+      : [say(["entered", "open"].includes(kind) ? `Entered, ${time}. The rest ${AFTER_NOTE}` : `Ended. Result ${AFTER_NOTE}`, "warn")];
+  } else if (other) status = [say(`Result so far: ${afterOther(other, item.coin)}`, "warn")];
   else if (needed) status = [say("Result hidden until you mark it", "warn")];
   else if (kind === "open") {
     const value = raw.open_result_after_entry_cost_usdt;
@@ -127,7 +136,7 @@ export function paperCard(item, desk) {
     status = [item.result ? say(`${signed(value, " USDT").text} after costs`, TONE[item.result] ?? "muted") : say("Result not known"),
       say(`· ${lower(endingText(raw.exit_reason))}${item.result === "ZERO" ? ` · ${NO_SIDE}` : ""}`)];
   } else status = [say(notTakenWords(item))];
-  return { status, needed };
+  return { status, needed, link };
 }
 
 // ---------- the VT-EMA paper record ----------
@@ -179,10 +188,13 @@ export function shownItems(items, filter) {
 export function coinsOf({ practice, paper, vt }) {
   return [...new Set([...list(practice?.coins), ...allItems({ practice, paper, vt }).map((item) => item.coin), ...list(vt?.symbols)])].filter((coin) => typeof coin === "string");
 }
-// Each list has its own number. `unread`: the lists without an answer, and why.
-export function countLine(shown, choice, unread = {}) {
+// A trade that has ended, closed until another note: under Closed and All only. With Win or Loss its number is said.
+export const closedEnds = (items, filter) => (["WIN", "LOSS"].includes(filter.show)
+  ? items.filter((item) => ["finished", "ended"].includes(item.kind) && isLocked(item, items) && fits(item, { ...filter, show: "CLOSED" })).length : 0);
+// Each list has its own number. `unread`: the lists without an answer, and why. `later`: the number of closedEnds().
+export function countLine(shown, choice, unread = {}, later = 0) {
   const chosen = chosenLists(choice);
-  const said = chosen.map((name) => (unread[name] ? `${LISTS[name].count} ${unread[name]}` : `${shown.filter((item) => item.list === name).length} ${LISTS[name].count}`));
+  const said = chosen.map((name) => (unread[name] ? `${LISTS[name].count} ${unread[name]}` : `${shown.filter((item) => item.list === name).length} ${LISTS[name].count}${name === "paper" && later ? ` (${later} ${AFTER_NOTE})` : ""}`));
   const left = chosen.length === 1 && shown.length && shown.every((item) => item.kind === "not-taken");
   return `Shown: ${said.join(" · ")}${left ? `, ${shown.length === 1 ? "" : shown.length === 2 ? "both " : "all "}not taken` : ""}`;
 }

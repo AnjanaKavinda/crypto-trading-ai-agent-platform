@@ -16,7 +16,7 @@ export function pointSquares(el, squares, spoken) {
 // At the right of the coin's line on a card; null: nothing there.
 export function cardStrength(el, view) {
   if (!view || view.state === "not-sent") return null;
-  if (view.state !== "scored") return el("span", view.beside, view.state === "after-note" ? "ps-card-points ps-points-wait" : "ps-card-points ps-stars-none");
+  if (view.state !== "scored") return view.state === "after-note" ? el("span", `strength: ${view.beside}`, "ps-card-points ps-points-wait") : el("span", view.beside, "ps-card-points ps-stars-none");
   const box = el("span", null, "ps-card-points", { title: view.tip });
   box.append(pointSquares(el, view.squares, view.spoken), el("span", view.text, "ps-muted", { "aria-hidden": "true" }));
   return box;
@@ -34,7 +34,7 @@ export function chartPicture(svg, view, { W, H, right, size, narrow, clear = fal
   const blank = view.hidden ? closed ?? Math.max(84, (right - 10) * 0.16) : 0;
   const step = Math.min(24, (right - 10 - blank) / (candles.length + (view.hidden ? 0.5 : 2)));
   const x = (index) => tenth(right - blank - (candles.length + (view.hidden ? 0.5 : 2) - index) * step + step / 2);
-  const root = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "ps-minichart ps-page-chart", role: "img", "aria-label": `${label}: candles around the signal${view.hidden ? ", up to the signal’s candle. Newer ones are hidden until your note." : ""}` });
+  const root = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "ps-minichart ps-page-chart", role: "img", "aria-label": `${label}: candles around the signal${view.hidden ? `, ${view.spoken ?? "up to the signal’s candle. Newer ones are hidden until your note."}` : ""}` });
   const zones = svg("g", { class: "paper-zones" });
   root.append(zones);
   candles.forEach((one, index) => {
@@ -107,7 +107,6 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
     if (view.locked) {
       const place = el("div", null, "ps-chart-place ps-warn", { "data-state": "after-note" });
       place.append(el("b", view.locked.title), el("span", view.locked.text));
-      if (view.mark) { const go = el("button", "Open the trade that needs your note", null, { type: "button", "data-control": "to-mark" }); go.addEventListener("click", () => actions.toMark(view.mark)); place.append(go); }
       holder.append(place);
     } else holder.draw = () => draw(holder, chart, actions.retry);
     const plain = el("div", null, "ps-words");
@@ -116,7 +115,10 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
     const plan = el("div", null, "ps-plan");
     for (const one of view.plan.cells) { const cell = el("div", null, `ps-plan-cell ${one.className ?? ""}`.trim()); cell.append(el("span", one.name, "ps-muted"), value("b", one.value), el("span", one.note, "ps-muted")); plan.append(cell); }
     plain.append(plan, ...view.plan.lines.map(words));
-    return [...(view.amber ? [el("p", view.amber, "ps-page-amber", { "data-control": "page-amber" })] : []), head, el("p", view.line, "ps-muted ps-paper-line"),
+    const amber = view.amber ? el("p", view.amber, "ps-page-amber", { "data-control": "page-amber" }) : null;
+    const go = view.first && actions.toMark ? el("button", view.first.text, "ps-to-mark", { type: "button", "data-control": "to-mark", "data-focus": "to-mark" }) : null;
+    go?.addEventListener("click", () => actions.toMark(view.first.key));
+    return [...(amber ? [amber] : []), ...(go ? [go] : []), head, el("p", view.line, "ps-muted ps-paper-line"),
       ...view.notes.map((one) => el("p", one, "ps-warn")), holder, plain, tableBox(view.levels, "levels"), tableBox(view.volume, "volume")];
   }
 
@@ -162,7 +164,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       save.addEventListener("click", actions.save);
       note.append(save);
     }
-    if (draft?.message) { const said = el("p", null, "ps-warn", { role: "status", "data-control": "page-note-message" }); said.append(el("b", `${draft.message.title} `), draft.message.text); note.append(said); }
+    if (draft?.message) { const said = el("p", null, "ps-warn", { role: "status", "data-control": "page-note-message" }); said.append(el("b", `${draft.message.title} `), draft.message.text); if (draft.message.link) { const go = el("button", draft.message.link.text, "ps-to-mark", { type: "button", "data-control": "to-mark" }); go.addEventListener("click", () => actions.toMark(draft.message.link.key)); said.append(go); } note.append(said); }
     note.append(...answer.lines.map(words));
     const go = (text, control, act) => { const button = el("button", text, null, { type: "button", "data-control": control }); button.addEventListener("click", act); return button; };
     if (answer.kind === "gold") note.append(go("Open “Record my decision” ›", "open-decision", actions.toDecision));
@@ -195,7 +197,7 @@ export function pageView({ el, svg, narrow: isNarrow = () => false }) {
       holder.replaceChildren(place);
       return;
     }
-    const { root, turns } = chartPicture(svg, view, { W, H, right, size, narrow, clear, label: chart.label });
+    const { root, turns } = chartPicture(svg, view, { W, H, right, size, narrow, clear, label: chart.label, words: view.words });
     const outside = view.turn && !turns ? [view.turn] : [];
     holder.replaceChildren(root, ...[...chart.notes, ...(view.note ? [view.note] : []), ...outside].map((one) => el("p", one, "ps-muted ps-mc-note")));
   }

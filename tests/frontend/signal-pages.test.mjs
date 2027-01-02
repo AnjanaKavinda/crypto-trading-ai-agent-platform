@@ -16,7 +16,7 @@ function world({ paper = paperPages(), vt = vtPages(), practice = practicePages(
   const page = (key, now = at) => {
     const item = items.find((one) => one.key === key);
     const candles = readCandles(futuresBody(item.coin, item.timeframe, { count, ...moved }));
-    return { item, status: item.list === "paper" ? paperCard(item, desk) : null, view: signalPage(item, { items, complete: true, desk, vt, settings, now, candles }), chart: chartView(item, items, candles, 40, now), plan: chartPlan(item, items, now), card: [cardCells(item, items), cardExtras(item, items, true)] };
+    return { item, status: item.list === "paper" ? paperCard(item, desk, items) : null, view: signalPage(item, { items, complete: true, desk, vt, settings, now, candles }), chart: chartView(item, items, candles, 40, now), plan: chartPlan(item, items, now), card: [cardCells(item, items), cardExtras(item, items, true)] };
   };
   return { items, page };
 }
@@ -76,7 +76,7 @@ test("a signal not taken after a hidden trade in its coin carries nothing, with 
   // The API's `page` missing its guard: the screen still shows no price.
   for (const page of [AFTER, null, { status: "SHOWN", for_information: open, costs: { share_of_risk_percent: "7.7" } }]) {
     const one = world({ paper: paperPages((b) => { b.signals_not_taken.at(-1).page = page; }) }).page(LOCKED);
-    assert.deepEqual([one.chart, one.plan, one.view.show, one.view.mark], [null, null, false, `paper:${BTC}`]);
+    assert.deepEqual([one.chart, one.plan, one.view.show, one.view.first?.key], [null, null, false, `paper:${BTC}`]);
     assert.deepEqual(one.card[0].map(([, value]) => value.text), ["after your note", "after your note", "–", "–"]);
     assert.equal(one.card[1].cost, "cost: after your note");
     assert.doesNotMatch(said([one.view, one.card]), /45,?600|47,?424|7\.7/);
