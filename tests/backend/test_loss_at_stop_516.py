@@ -271,7 +271,9 @@ def test_the_practice_page_and_list_follow_his_account_and_risk() -> None:
                 assert sizing[KEY] == block
                 # Made so that the loss with costs counted once is his risk.
                 assert sizing["loss_if_stopped"] == f"-{amount}"
-            assert list(found.values()) == plain["items"]  # nothing else changes
+            sizes = [one.pop("size_usdt") for one in found.values()]
+        assert all(D(size) > 0 for size in sizes)  # the ended one has it too
+        assert list(found.values()) == plain["items"]  # nothing else changes
 
 
 def test_the_practice_list_wants_both_numbers_and_usable_ones() -> None:

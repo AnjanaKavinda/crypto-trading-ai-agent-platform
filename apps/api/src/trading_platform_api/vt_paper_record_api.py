@@ -9,7 +9,9 @@ re-validated on read (the OF2 loader). Missing or unreadable inputs give the
 answer status ``DATA_MISSING``; nothing is fetched, repaired or written here.
 
 ``page`` on each coin is what the full signal page needs beside the record
-(``research/signal_page_fields.py``). It changes no figure of the record.
+(``research/signal_page_fields.py``). It changes no figure of the record. While a paper
+trade in the coin waits for the owner's note, the position's running result is kept back
+(``hidden_coins.py``).
 
 Every answer, an error too, carries "Paper record — not proven". No order
 path, no keys, no account data, no verdict change.
@@ -17,6 +19,7 @@ path, no keys, no account data, no verdict change.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -201,7 +204,18 @@ def create_vt_paper_record_router() -> APIRouter:
                 status_code=403,
                 headers={"Cache-Control": "no-store"},
             )
-        content = record_answer(datetime.now(UTC))
+        # Here, because the phone's messages need this module first.
+        from trading_platform_api import hidden_coins
+
+        def served() -> dict[str, Any]:
+            body = record_answer(datetime.now(UTC))
+            if not any(one["at_last_daily_close"] for one in body["coins"]):
+                return hidden_coins.vt_closed(body, {})
+            return hidden_coins.vt_closed(
+                body, hidden_coins.waits_now(request.app.state)
+            )
+
+        content = await asyncio.to_thread(served)
         return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
     return router

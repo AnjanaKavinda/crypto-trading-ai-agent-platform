@@ -101,14 +101,8 @@ async def phone_since(state: Any) -> dict[str, Any]:
     return {"status": "ON_SINCE", "since": notes.iso(at)}
 
 
-def desk_answer(
-    now: datetime,
-    checker: Any,
-    off: str | None,
-    phone: Mapping[str, Any] = notes.NEVER_ON,
-    night: Any = None,
-) -> dict[str, Any]:
-    """``night``: the second check, for the hours at which ``checker`` stands still."""
+def before_notes(now: datetime, checker: Any, off: str | None) -> dict[str, Any]:
+    """The desk's answer before the owner's notes are laid beside it. Never served."""
     body = own.record_answer(now)
     folder = own._root()
     files_there = folder is not None and (folder / "um-futures").is_dir()
@@ -125,7 +119,7 @@ def desk_answer(
         *(more["open_trades"] or []),
         *(more["finished_trades"] or {"trades": []})["trades"],
     ]
-    answer = {
+    return {
         "label": record.LABEL,
         "record": body,
         "reason_code": code,
@@ -137,6 +131,18 @@ def desk_answer(
         if compared and last is not None
         else None,
     }
+
+
+def desk_answer(
+    now: datetime,
+    checker: Any,
+    off: str | None,
+    phone: Mapping[str, Any] = notes.NEVER_ON,
+    night: Any = None,
+) -> dict[str, Any]:
+    """``night``: the second check, for the hours at which ``checker`` stands still."""
+    last = None if checker is None else checker.last
+    answer = before_notes(now, checker, off)
     place = notes.folder()
     return notes.beside(answer, last, place, phone, now) | notes.protected(
         newest((checker, night)), read_notes(place), now
