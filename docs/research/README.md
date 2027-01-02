@@ -930,6 +930,18 @@ default.** They need the candle-close scheduler above to be enabled.
   - Each event is sent once, also across restarts. After a crash while sending, that
     message comes once more, marked "(possible repeat)".
 
+- **Three levels** (`telegram_levels.py`), by the kind of a message and the clock alone,
+  never by a price or a result. The first line says the level, the list, the coin, the
+  side and what happened; the second one that it is no order; the long part is under a fold.
+  - **🔴 act now**: a new paper signal that the record can take, before its planned entry.
+    The only message with a sound.
+  - **🟡 good to know**, silent: every other message.
+  - **⚪ only for the record**: not sent alone, but in the evening summary. Practice
+    signals entered, closed, cancelled or found late; paper signals outside 08:30 to
+    22:30, or found late, that were not taken; an alert that is over. Without an evening
+    summary nothing is held back: these come as 🟡.
+  - ⬆️ BUY and ⬇️ SELL, and one 🏁 for every end, with no time or result beside it.
+
 - **The paper lists** (`owner-answer` in issuecomment-8246155254 on #516), all 24 hours,
   only those that `TELEGRAM_SIGNAL_LISTS` names. Empty: none, and every message above
   stays as it is. They only read the records and never delay a check, a record or the API.
@@ -963,27 +975,28 @@ default.** They need the candle-close scheduler above to be enabled.
     mark of `paper` divides your notes: `marks.phone_messages` in the Paper record's
     answer has the finished trades by note `before` and `after` it (`status`: `NEVER_ON`,
     `ON_SINCE`, `NOT_KNOWN`).
-  - `TELEGRAM_NOT_TAKEN`: signals the record did not take: `each` (one message each),
-    `evening` (only in the evening message) or `off`. After a NEW message the answer
-    always comes.
+  - `TELEGRAM_NOT_TAKEN`: signals the record did not take: `each` and `evening` (both: in the
+    evening summary, or one message each when that is off) or `off` (neither). After a
+    NEW message the answer always comes.
   - `TELEGRAM_QUIET_HOURS_UTC`, for example `17:30-00:30`: every message in these hours
-    arrives without a sound. None is dropped.
+    arrives without a sound, a 🔴 one too. None is dropped.
   - `TELEGRAM_EVENING_SUMMARY_UTC`, for example `17:00` (22:30 Colombo): a second sign that
-    the PC and the API run, with the number of messages sent and failed.
+    the PC and the API run, with the number of messages sent and failed, and everything
+    held back since the last summary that Telegram confirmed, in up to three messages.
   - A setting that cannot be read turns only its own part off. `notifications.paper_lists`
     in the status of step 7 says which, and what does not work now.
 
 **Safety.** The bot never reads messages and has no commands: nothing on the
 phone can place, approve or change anything. There are no exchange keys, and
 live trading stays disabled. The token is never logged, printed, stored or
-returned. A send that fails is retried after 10 s and 60 s, then recorded as
-failed; it never fails or delays an engine run.
+returned. A send that surely did not arrive is retried after 10 s and 60 s, then
+recorded as failed; it never fails or delays an engine run.
 
 **Sent-once record.** Each message is recorded in the database
-(`notification_dispatches`, append-only) before it is sent. After a crash, a
-signal or alert whose send was never confirmed is re-sent once, marked
-"(possible repeat)", then never again; an unconfirmed daily summary is not
-re-sent.
+(`notification_dispatches`, append-only) before it is sent. When it is not
+certain that it arrived (no answer from Telegram, or a crash), it is sent once
+more, marked "possible repeat", then never again. Before the planned entry such a
+copy of a 🔴 message is 🔴 again; from then on it is 🟡 and says LATE.
 
 **Owner setup (once):**
 

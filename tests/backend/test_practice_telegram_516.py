@@ -34,7 +34,6 @@ from trading_platform_api.config import (
 from trading_platform_api.main import create_app
 from trading_platform_api.notifications import (
     PREFIX,
-    REPEAT_MARK,
     DispatchStore,
     Notifier,
     SendFailed,
@@ -50,6 +49,7 @@ from trading_platform_api.practice_alerts import (
 from trading_platform_api.practice_signals.document import parse
 from trading_platform_api.practice_signals.rules import Event
 from trading_platform_api.practice_signals.store import PracticeStore
+from trading_platform_api.telegram_levels import REPEAT_MARK
 
 MINUTE = timedelta(minutes=1)
 ITEM = made(stars=4)
@@ -57,7 +57,7 @@ BORN = parse(ITEM["created_at"])
 
 
 class Dispatch(MemoryDispatch):
-    async def claim(self, key, event, text, at, covers=()) -> bool:
+    async def claim(self, key, event, text, at, covers=(), detail=None) -> bool:
         if not await super().claim(key, event, text, at):
             return False
         for covered in covers:
@@ -162,7 +162,7 @@ def test_after_downtime_one_digest_and_nothing_twice(fresh_database) -> None:
         clock = Clock(parse(live["created_at"]) + MINUTE)
 
         class Crash(FakeTransport):
-            async def send(self, text: str) -> None:
+            async def send(self, text, *, silent=False, dressed=None) -> None:
                 raise asyncio.CancelledError  # the API stops while sending
 
         n = alerts(store, clock, dispatch, Crash())
@@ -300,7 +300,7 @@ def test_practice_trouble_never_reaches_the_engine_or_other_messages(caplog) -> 
     order: list[str] = []
 
     class Slow:
-        async def send(self, text: str) -> None:
+        async def send(self, text, *, silent=False, dressed=None) -> None:
             order.append(text.split("\n")[0])
             if text.startswith(PRACTICE_PREFIX):
                 raise SendFailed("HTTP_429")

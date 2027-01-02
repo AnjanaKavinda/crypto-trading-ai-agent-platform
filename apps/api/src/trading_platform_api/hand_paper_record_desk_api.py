@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping
+from copy import copy
 from datetime import UTC, datetime
 from typing import Any
 
@@ -141,6 +142,8 @@ def desk_answer(
     night: Any = None,
 ) -> dict[str, Any]:
     """``night``: the second check, for the hours at which ``checker`` stands still."""
+    # As they stand now: a check that ends while this is worked out is for the next one.
+    checker, night = copy(checker), copy(night)
     last = None if checker is None else checker.last
     answer = before_notes(now, checker, off)
     place = notes.folder()

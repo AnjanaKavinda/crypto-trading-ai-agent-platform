@@ -20,6 +20,11 @@ runs and the other messages stay as they are.
   later, or whose first message failed or came after the entry, says so in the next one.
 - ``all-hours`` adds ``all-hours-paper-record-v1`` to the messages of ``paper``: one
   message a signal for both records (``all_hours_messages``).
+- **Levels** (``telegram_levels``). Signals outside the owner's hours, and late ones that
+  were not taken, are not sent alone: they stand in the evening summary, with what the
+  practice signals and the alerts hold back (``Notifier.hold``). Each summary carries all
+  that was held since the last one that Telegram confirmed. Without an evening summary
+  nothing is held back.
 - What may not be shown while a paper trade waits for the owner's note: ``paper_texts``.
 
 No order path, no size advice, nothing is ever read from the phone.
@@ -45,6 +50,7 @@ from trading_platform_api.all_hours_messages import AllHours
 from trading_platform_api.all_hours_texts import joined
 from trading_platform_api.gold_freshness import GOLD_FIELDS
 from trading_platform_api.notifications import (
+    ALERT_KEY,
     EARNED_STAGES,
     EVENING,
     GOLD,
@@ -72,7 +78,7 @@ LOOK_BACK = timedelta(days=8)  # for corrections
 ENDED_BACK = timedelta(days=30)
 KNOWN_SOON = timedelta(minutes=45)  # after the entry; later its message is late
 TOGETHER = 3  # this many late signals that were not taken come as one message
-HELD = "HELD_FOR_EVENING"
+LONG_AGO = timedelta(days=31)  # how far an evening summary looks back
 _TIME = r"([01][0-9]|2[0-3]):([0-5][0-9])"
 
 
@@ -86,6 +92,14 @@ class Choices:
     quiet: tuple[time, time] | None = None
     evening: time | None = None
     problems: tuple[str, ...] = ()
+
+    @property
+    def how(self) -> str:
+        """Where a signal goes that was not taken and not told before: "off" nowhere,
+        "evening" into the summary, "each" alone, because there is no summary."""
+        if self.not_taken == "off":
+            return "off"
+        return "each" if self.evening is None else "evening"
 
     def is_quiet(self, now: datetime) -> bool:
         if self.quiet is None:
@@ -226,6 +240,7 @@ class PaperMessages:
         self.notifier, self.chosen, self.marks = notifier, chosen, marks
         self.page, self.night, self.practice = page, night, practice
         self.root, self.refreshed = root, refreshed
+        notifier.holds = chosen.evening is not None
         self.clock, self.sleep = notifier.clock, notifier.sleep
         self.dispatch = notifier.dispatch
         self.problems: dict[str, str] = {}
@@ -438,7 +453,7 @@ class PaperMessages:
             key, first = _key(name, stage), done.get(_key(name, "NEW"))
             if key in done:
                 continue
-            how = "each" if first is not None else self.chosen.not_taken
+            how = "each" if first is not None else self.chosen.how
             found, shared, half = checked_at, both.shares(name), None
             if shared and stage != "NEW":
                 found = self.first_found.setdefault(key, checked_at)
@@ -480,6 +495,7 @@ class PaperMessages:
                     return [text, texts.not_taken_line(one)]
                 more |= {"count": count, "note": hidden.noted(name)}
                 if stage == "ENTERED":
+                    more["unread"] = hidden.held is None
                     if shared:
                         more["record"] = "The Paper record"
                     text = texts.entered_text(one, page, first=trouble, **more)
@@ -573,21 +589,15 @@ class PaperMessages:
         """After the planned entry the next check says what became of it."""
         if self.clock() >= texts.parse(one["entry_at"]):
             return False
-        return one["about"] is not None or self.chosen.not_taken == "each"
+        return one["about"] is not None or self.chosen.not_taken != "off"
 
     async def _hold(
         self, key: str, line: str, found: datetime, covers: Sequence[str] = ()
     ) -> None:
         """Written down for the evening message, not sent."""
-        await self.dispatch.claim(
-            key,
-            "CLAIMED",
-            line,
-            self.clock(),
-            covers=covers,
-            detail=f"found {_iso(found)}",
+        await self.notifier.hold(
+            key, line, covers=covers, detail=f"found {_iso(found)}"
         )
-        await self.dispatch.record(key, "ABANDONED", self.clock(), HELD)
 
     async def _correct(self, last: Mapping[str, Any]) -> None:
         """An end that was told, against the days that the daily record covers now."""
@@ -783,39 +793,73 @@ class PaperMessages:
         day = due.date().isoformat()
         if self.evening_done == day:
             return
-        if now >= due + GRACE:
-            # The laptop was off at that time: the morning summary says it is back.
-            if not any(
-                key.startswith(EVENING)
-                for key in await self.dispatch.since(now - timedelta(days=3))
-            ):
+        async with self.notifier.holding:  # nothing is held back while this looks
+            now = self.clock()
+            rows = await self.dispatch.since(now - LONG_AGO)
+            if EVENING + day in rows:  # sent before a restart
                 self.evening_done = day
                 return
-        rows = await self.dispatch.since(due - timedelta(days=1))
+            if now >= due + GRACE and not any(key.startswith(EVENING) for key in rows):
+                self.evening_done = day  # the first switch-on came after that time
+                return
+            times = await self._times(
+                [
+                    key
+                    for key, events in rows.items()
+                    if key.startswith(EVENING) or _is_held(events)
+                ]
+            )
+            last = _last_evening(rows, times)
+        held: dict[str, list[tuple[datetime, str]]] = {
+            HELD_PAPER: [],
+            HELD_PRACTICE: [],
+        }
+        for key, events in rows.items():
+            if _is_held(events):
+                at = times[key]["CLAIMED"]
+                if at <= now and (last is None or at > last):
+                    name = _held_as(key)
+                    held.setdefault(name, []).append((at, str(events["CLAIMED"])))
+        day_ago = due - timedelta(days=1)
+        since = last if last is not None and last < day_ago else None
         # The 24-hour record has no messages apart from the paper record's.
         counts = {name: [0, 0] for name in self.chosen.lists if name != ALL_HOURS}
-        held = []
-        for key, events in rows.items():
+        for key, events in (await self.dispatch.since(since or day_ago)).items():
             name = key.split(":", 1)[0].removesuffix("-late")
             if name in counts:
                 counts[name][0] += bool({"SENT", "REPEAT_SENT"} & events.keys())
                 counts[name][1] += bool({"FAILED", "REPEAT_FAILED"} & events.keys())
-                if (events.get("CLAIMED") or "").startswith("- "):
-                    held.append(str(events["CLAIMED"]))
         titles = {}
         if ALL_HOURS in self.chosen.lists:
             titles[PAPER] = "paper, with the 24-hour record"
-        last = self._last()
-        text = texts.evening_text(
+        if self.chosen.not_taken == "off" and not held[HELD_PAPER]:
+            del held[HELD_PAPER]
+        if self.notifier.practice is None and not held[HELD_PRACTICE]:
+            del held[HELD_PRACTICE]
+        checked = self._last()
+        said = texts.evening_texts(
             due,
             now if now >= due + GRACE else None,
+            since,
             {titles.get(name, name): (n[0], n[1]) for name, n in counts.items()},
-            None if last is None else last["candles_to"],
-            sorted(self.problems),
-            held if self.chosen.not_taken == "evening" else None,
+            None if checked is None else checked["candles_to"],
+            [*self.notifier.troubles(), *sorted(self.problems)],
+            [
+                (name, [line for _, line in sorted(lines, reverse=True)])
+                for name, lines in held.items()
+            ],
         )
-        await self.notifier._deliver(EVENING + day, text)
+        for n, text in enumerate(said, 1):
+            key = f"{EVENING}{day}" + (f":{n}" if n > 1 else "")
+            await self.notifier._deliver(key, text, at=now)
+            await self.sleep(PRACTICE_PAUSE_SECONDS)
         self.evening_done = day
+
+    async def _times(self, keys: Sequence[str]) -> dict[str, dict[str, datetime]]:
+        found: dict[str, dict[str, datetime]] = {}
+        for at in range(0, len(keys), ASK):
+            found |= await self.dispatch.times(keys[at : at + ASK])
+        return found
 
     # -- for the status ------------------------------------------------------------------------
 
@@ -844,6 +888,40 @@ def _key(name: str, stage: str) -> str:
     return f"{PAPER}:{name}:{stage}"
 
 
+HELD_PAPER = "Signals the paper record did not take"
+HELD_PRACTICE = "Practice signals, what happened"
+HELD_SYSTEM = "Working again"
+ASK = 5000  # names in one question to the database
+
+
+def _is_held(events: Mapping[str, str | None]) -> bool:
+    return (events.get("CLAIMED") or "").startswith("- ")
+
+
+def _held_as(key: str) -> str:
+    if key.startswith(ALERT_KEY):
+        return HELD_SYSTEM
+    return HELD_PRACTICE if key.startswith("practice") else HELD_PAPER
+
+
+def _last_evening(
+    rows: Mapping[str, Mapping[str, str | None]],
+    times: Mapping[str, Mapping[str, datetime]],
+) -> datetime | None:
+    """Up to when the last summary looked that Telegram confirmed, with all its parts."""
+    found = []
+    for key, events in rows.items():
+        if not key.startswith(EVENING) or key.count(":") > 1:
+            continue
+        text = events.get("CLAIMED") or ""
+        _, _, more = text.partition(texts.GOES_ON)
+        parts = 1 + (int(more.split("\n")[0]) if more else 0)
+        names = [key, *(f"{key}:{n}" for n in range(2, parts + 1))]
+        if all({"SENT", "REPEAT_SENT"} & rows.get(name, {}).keys() for name in names):
+            found.append(times[key]["CLAIMED"])
+    return max(found, default=None)
+
+
 def _accepted(events: Mapping[str, datetime]) -> datetime | None:
     return events.get("SENT") or events.get("REPEAT_SENT")
 
@@ -857,7 +935,8 @@ def _first_trouble(
         return texts.late_line(close, found) if found >= entry else None
     accepted = _accepted(first)
     if accepted is None:
-        failed = {"FAILED", "REPEAT_FAILED"} & first.keys()
+        # After a send in doubt there is a REPEAT row: the first may have arrived.
+        failed = "FAILED" in first
         return (
             "LATE: the first message could not be sent"
             if failed

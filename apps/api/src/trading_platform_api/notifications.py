@@ -29,12 +29,15 @@ What is sent:
    ``TELEGRAM_SIGNAL_LISTS`` names. They run on their own and never delay the
    messages above. An earned gold signal is not sent when its first look was.
 
-Every message starts with a line that says it is not an order. Sending runs in the
-background with a bounded retry; a failure is recorded and never fails or
-delays an engine run. The dispatch record (``notification_dispatches``,
-append-only) claims each message before it is sent. After a crash, a signal or
-alert whose send was never confirmed is re-sent once, marked "(possible
-repeat)", then never again; an unconfirmed daily summary is not re-sent.
+Every text starts with a line that says it is not an order. How it looks on the phone,
+and which one has a sound, is decided at the moment of sending (``telegram_levels``).
+With an evening summary (``holds``) what is only for the record waits for it.
+
+Sending runs in the background with a bounded retry; a failure is recorded and never
+fails or delays an engine run. The dispatch record (``notification_dispatches``,
+append-only) claims each message before it is sent. When it is not certain whether
+Telegram got a message, also after a crash, it is sent once more, marked "(possible
+repeat)", and then never again.
 
 The bot token is never logged, printed, stored or returned: the sender uses
 the standard library (no request logging), failures are recorded as an error
@@ -45,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -62,7 +66,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from trading_platform_api.gold_freshness import GoldFreshness
 from trading_platform_api.lineage.tables import notification_dispatches
-from trading_platform_api.paper_texts import PAPER_PREFIX, again
+from trading_platform_api.paper_texts import PAPER_PREFIX, at, not_new
 from trading_platform_api.practice_alerts import (
     DIGEST_KEY,
     GROUP_KEY,
@@ -74,6 +78,13 @@ from trading_platform_api.practice_alerts import (
     group_texts,
     groups,
 )
+from trading_platform_api.telegram_levels import (
+    RED,
+    Dressed,
+    dress,
+    new_until,
+    repeated,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -83,7 +94,6 @@ CHAT_ENV = "TELEGRAM_CHAT_ID"
 SUMMARY_ENV = "TELEGRAM_DAILY_SUMMARY_UTC"
 DEFAULT_SUMMARY_AT = time(3, 0)
 PREFIX = "RESEARCH — not an order"
-REPEAT_MARK = " (possible repeat)"
 EARNED_STAGES = frozenset({"FORWARD_TESTING", "FORWARD_PASS"})
 EARNED_SIDES = frozenset({"BUY", "SELL", "EXIT"})
 SCAN_WINDOW = timedelta(hours=26)
@@ -95,7 +105,8 @@ SUMMARY_GRACE = timedelta(hours=1)
 # notifications are turned on for the first time.
 SUMMARY_HISTORY = timedelta(days=30)
 PREFIXES = (PREFIX, PRACTICE_PREFIX, S4_PREFIX, PAPER_PREFIX)
-MARK, EVENING = "mark:", "evening:"
+MARK, EVENING, ALERT_KEY = "mark:", "evening:", "alert:"
+HELD = "HELD_FOR_EVENING"
 GOLD, GOLD_COIN = "gold:", "XAUUSDT"
 PRACTICE_PAUSE_SECONDS = 1.0  # Telegram allows about one message a second
 # Unconfirmed sends older than this are not looked at again after a restart.
@@ -159,15 +170,18 @@ def telegram_config(
 
 
 class SendFailed(Exception):
-    """A send that did not succeed; ``code`` never contains the token."""
+    """A send that did not succeed; ``code`` never contains the token. ``doubt``: it is
+    not certain that Telegram did not get the message."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, doubt: bool = False) -> None:
         super().__init__(code)
-        self.code = code
+        self.code, self.doubt = code, doubt
 
 
 class Transport(Protocol):
-    async def send(self, text: str, *, silent: bool = False) -> None: ...
+    async def send(
+        self, text: str, *, silent: bool = False, dressed: Dressed | None = None
+    ) -> None: ...
 
 
 class TelegramTransport:
@@ -179,17 +193,31 @@ class TelegramTransport:
     def __repr__(self) -> str:
         return "TelegramTransport(token=<redacted>)"
 
-    async def send(self, text: str, *, silent: bool = False) -> None:
-        await asyncio.to_thread(self._post, text, silent)
+    async def send(
+        self, text: str, *, silent: bool = False, dressed: Dressed | None = None
+    ) -> None:
+        """``dressed``: how ``text`` looks on the phone (``telegram_levels``)."""
+        if dressed is None:
+            await asyncio.to_thread(self._post, text, silent)
+            return
+        try:
+            await asyncio.to_thread(self._post, dressed.html, silent, "HTML")
+        except SendFailed as exc:
+            if exc.code != "HTTP_400":
+                raise
+            # Telegram refused the tags, so nothing arrived: the same without them.
+            await asyncio.to_thread(self._post, dressed.plain, silent)
 
-    def _post(self, text: str, silent: bool = False) -> None:
-        message = {
+    def _post(self, text: str, silent: bool = False, mode: str | None = None) -> None:
+        message: dict[str, Any] = {
             "chat_id": self._config.chat_id,
             "text": text,
             "disable_web_page_preview": True,
         }
         if silent:
             message["disable_notification"] = True
+        if mode is not None:
+            message["parse_mode"] = mode
         body = json.dumps(message).encode()
         request = urllib.request.Request(
             f"https://api.telegram.org/bot{self._config.token}/sendMessage",
@@ -204,11 +232,14 @@ class TelegramTransport:
             ) as response:
                 payload = json.loads(response.read(65536))
         except urllib.error.HTTPError as exc:
-            raise SendFailed(f"HTTP_{exc.code}") from None
-        except (urllib.error.URLError, OSError) as exc:
+            raise SendFailed(f"HTTP_{exc.code}", doubt=exc.code >= 500) from None
+        except urllib.error.URLError as exc:
+            # The connection or the sending itself broke, before any answer.
             raise SendFailed(type(exc).__name__) from None
+        except (OSError, http.client.HTTPException) as exc:
+            raise SendFailed(type(exc).__name__, doubt=True) from None
         except ValueError:
-            raise SendFailed("BAD_RESPONSE") from None
+            raise SendFailed("BAD_RESPONSE", doubt=True) from None
         if type(payload) is not dict or payload.get("ok") is not True:
             raise SendFailed("TELEGRAM_NOT_OK")
 
@@ -490,7 +521,10 @@ class Notifier:
         self.practice = practice
         self.practice_off = None if practice is not None else practice_off
         self.gold = gold
-        self.quiet = quiet  # true: the message arrives without a sound
+        self.quiet = quiet  # true: no message has a sound now
+        # With an evening summary, what is only for the record waits for it.
+        self.holds = False
+        self.holding = asyncio.Lock()
         self.papers: Any = None  # ``paper_messages.PaperMessages``, when it is on
         self.clock = clock
         self.sleep = sleep
@@ -519,48 +553,89 @@ class Notifier:
         covers: Collection[str] = (),
         detail: str | None = None,
         late: tuple[datetime, str] | None = None,
+        at: datetime | None = None,
     ) -> None:
         """Claim ``key``, then send with a bounded retry; record the outcome.
-        ``late``: from that moment on the other text is sent."""
-        if late is not None and self.clock() >= late[0]:
-            text = late[1]
-        text = self._scrub(text)
-        claimed, sent, failed = (
-            ("REPEAT_CLAIMED", "REPEAT_SENT", "REPEAT_FAILED")
-            if repeat
-            else ("CLAIMED", "SENT", "FAILED")
-        )
+        ``late``: from that moment on the other text is sent. ``at``: the time to claim
+        it with. ``repeat``: it may have arrived before, so it is marked.
+
+        It is sent again as it is only when it is certain that Telegram did not get it.
+        In doubt one marked copy follows, claimed by itself, and then nothing more."""
+
+        def words() -> str:
+            whole = text
+            if late is not None and self.clock() >= late[0]:
+                whole = late[1]
+            return self._scrub(repeated(whole) if repeat else whole)
+
         extra: dict[str, Any] = {"covers": covers} if covers else {}
         if detail is not None:
             extra["detail"] = detail
-        if not await self.dispatch.claim(key, claimed, text, self.clock(), **extra):
+        event = "REPEAT_CLAIMED" if repeat else "CLAIMED"
+        if not await self.dispatch.claim(
+            key, event, words(), at or self.clock(), **extra
+        ):
             return
-        code = "UNKNOWN"
-        for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
-            if attempt:
-                await self.sleep(RETRY_DELAYS_SECONDS[attempt - 1])
-            if late is not None and self.clock() >= late[0]:
-                text = self._scrub(late[1])
+        waits = list(RETRY_DELAYS_SECONDS)
+        while True:
             try:
-                if self.quiet is not None and self.quiet(self.clock()):
-                    await self.transport.send(text, silent=True)
-                else:
-                    await self.transport.send(text)
-            except SendFailed as exc:
-                code = exc.code
+                await self._send(key, words())
             except Exception as exc:  # noqa: BLE001 - recorded, never raised
-                code = type(exc).__name__
+                known = isinstance(exc, SendFailed)
+                code = exc.code if isinstance(exc, SendFailed) else type(exc).__name__
+                if not known or (isinstance(exc, SendFailed) and exc.doubt):
+                    if repeat:
+                        break
+                    repeat = True
+                    if not await self.dispatch.claim(
+                        key, "REPEAT_CLAIMED", words(), self.clock()
+                    ):
+                        return
+                    waits = waits or [RETRY_DELAYS_SECONDS[0]]
+                elif not waits:
+                    break
+                await self.sleep(waits.pop(0))
             else:
+                sent = "REPEAT_SENT" if repeat else "SENT"
                 await self.dispatch.record(key, sent, self.clock())
                 self.sent += 1
                 return
         code = self._scrub(code)[:64]
+        failed = "REPEAT_FAILED" if repeat else "FAILED"
         await self.dispatch.record(key, failed, self.clock(), code)
         self.failed += 1
         self.last_failure = code
         LOGGER.warning(
             "notification_send_failed", extra={"message_key": key, "code": code}
         )
+
+    async def _send(self, key: str, text: str) -> None:
+        """Only a red message has a sound, and none has one in the quiet hours."""
+        dressed = dress(key, text)
+        quiet = self.quiet is not None and self.quiet(self.clock())
+        loud = dressed is not None and dressed.level == RED and not quiet
+        await self.transport.send(text, silent=not loud, dressed=dressed)
+
+    async def hold(
+        self,
+        key: str,
+        line: str,
+        covers: Collection[str] = (),
+        detail: str | None = None,
+    ) -> None:
+        """Written down for the evening summary, not sent. ``line`` begins with "- "."""
+        extra: dict[str, Any] = {"covers": covers} if covers else {}
+        if detail is not None:
+            extra["detail"] = detail
+        async with self.holding:
+            await self.dispatch.claim(
+                key, "CLAIMED", self._scrub(line), self.clock(), **extra
+            )
+            await self.dispatch.record(key, "ABANDONED", self.clock(), HELD)
+
+    def troubles(self) -> list[str]:
+        """The open alerts, for the evening summary."""
+        return [ALERT_LABELS[kind].split(" (")[0] for kind in sorted(self.incidents)]
 
     async def recover(self) -> None:
         """After a restart: restore open incidents, and re-send each
@@ -582,17 +657,14 @@ class Notifier:
                             )
                         continue
                     text = events.get("CLAIMED") or ""
-                    once = key.startswith(("summary:", EVENING))
-                    if once or not text.startswith(PREFIXES):
+                    if not text.startswith(PREFIXES):  # held, or no message at all
                         await self.dispatch.record(
                             key, "ABANDONED", self.clock(), "UNCONFIRMED_NOT_RESENT"
                         )
                         continue
-                    first, _, rest = text.partition("\n")
-                    repeat = f"{first}{REPEAT_MARK}\n{rest}"
-                    if first == PAPER_PREFIX:  # what was new is not new any more
-                        repeat = again(text)
-                    await self._deliver(key, repeat, repeat=True)
+                    until = new_until(key)
+                    late = None if until is None else (until, not_new(text))
+                    await self._deliver(key, text, repeat=True, late=late)
         finally:
             self._recovered.set()
 
@@ -633,12 +705,19 @@ class Notifier:
             await self._recovered.wait()
             async with self._lock:
                 for key, text in self._incident_messages(runs, missed):
-                    await self._deliver(key, text)
+                    await self._incident(key, text)
                 for key, text in await self._gold_messages():
-                    await self._deliver(key, text)
+                    await self._incident(key, text)
                 await self._send_earned()
         except Exception:  # noqa: BLE001 - never reaches the scheduler
             LOGGER.exception("notification_processing_failed")
+
+    async def _incident(self, key: str, text: str) -> None:
+        if self.holds and key.endswith(":recovered"):
+            said = text.split("\n", 1)[1].removeprefix("RECOVERED: ")
+            await self.hold(key, f"- {at(self.clock())} {said}")
+        else:
+            await self._deliver(key, text)
 
     def _open(self, kind: str, detail: str) -> list[tuple[str, str]]:
         if kind in self.incidents:
@@ -748,6 +827,12 @@ class Notifier:
                 found = await self.practice.changes(now)
                 done = await self.dispatch.known([item.key for item in found])
                 new = [item for item in found if item.key not in done]
+                if self.holds:
+                    for item in new:
+                        if item.hold or now - item.at > LIVE:
+                            await self.hold(item.key, item.held_line)
+                            done.add(item.key)
+                    new = [item for item in new if item.key not in done]
                 old = [item for item in new if now - item.at > LIVE]
                 if old:
                     keys = sorted(item.key for item in old)

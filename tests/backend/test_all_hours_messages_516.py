@@ -440,3 +440,35 @@ def test_the_words() -> None:
     said = "\n".join(str(line) for line in words.answer_lines(body))
     assert "not taken in A, B: the price had already passed its stop level" in said
     assert "not proven" in said and words.taken_nowhere(body)
+
+
+# ---- the levels ------------------------------------------------------------------------------
+
+
+def test_red_only_when_the_running_record_can_take_it(folder, place, whole) -> None:
+    name, trade = day_trade(whole)
+    close = trade.entry - made.DELAY
+    coin = name.split(":")[1].removesuffix("USDT")
+
+    def news(phone: Phone) -> list[tuple[str, bool]]:
+        firsts = [(text.split("\n")[0], on) for text, on in phone.transport.looks]
+        return [one for one in firsts if f" {coin} " in one[0] and "entry" in one[0]]
+
+    # The running record's check of this close is not there yet: it goes first, until
+    # five minutes before the entry.
+    phone = phone_at(close - HOUR_MS)
+    made.write(folder, whole, close)
+    older = made.hand(whole, close - HOUR_MS)
+    phone.at(at(close + 9 * MINUTE), older)
+    assert not news(phone)
+    phone.at(at(close + 11 * MINUTE), dict(older))
+    ((first, sound),) = news(phone)
+    assert first.startswith("🔴 PAPER") and sound
+    # It is there, and has no such signal: nobody asks for a note.
+    phone = phone_at(close - HOUR_MS)
+    last = made.hand(whole, close)
+    last["signals"] = [one for one in last["signals"] if one["signal_id"] != name]
+    phone.at(at(close + 2 * MINUTE), last)
+    ((first, sound),) = news(phone)
+    assert first.startswith("🟡 PAPER") and "· 24-hour record, entry " in first
+    assert not sound and "Your mark is needed" not in phone.transport.looks[-1][0]

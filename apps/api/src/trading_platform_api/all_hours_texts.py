@@ -26,7 +26,7 @@ NO_ANSWER = f"{TITLE}: no answer yet"
 AFTER_LINE = f"{TITLE}: after your note"
 NONE_ENDED = f"{TITLE}: no trade of it ended at this time"
 END_NOT_KNOWN = f"{TITLE}: its ends are not known yet"
-OUTSIDE = "Paper record: not taken, the signal came outside 08:30 to 22:30"
+OUTSIDE = texts.OUTSIDE
 HOLDS = {"t1-4h": ah.TEN, "r2-1h": 24, "t3-4h": 48}  # hours
 MORE_REASONS = {
     ah.NO_MORE: "the account takes no new trades",
@@ -111,8 +111,10 @@ def new_text(
     hide: str | None,
     others: Sequence[str] | None,
     late: bool,
+    paper: str,
 ) -> str:
-    """When this record has the signal first; at night it always has."""
+    """When this record has the signal first; at night it always has. ``paper``: what is
+    known of the running record. Only a signal it may still take asks for a note."""
     about, page = body["about"], body["page"]
     shown = None if hide or not page or "costs" not in page else page
     figures = texts._figures(about, "about ", body["coin"]) if about else None
@@ -126,7 +128,7 @@ def new_text(
         *_marked(body),
         f"Planned entry {texts.clock(body['entry_at'])}. A second message says which "
         "accounts took it",
-        OUTSIDE if body["night"] else "Paper record: not decided yet",
+        paper,
         f"{TITLE}: not decided yet",
         f"Probably not taken in A: {texts.reason(body['likely_reason'])}"
         if not hide and body["likely_reason"]
@@ -138,6 +140,7 @@ def new_text(
         None if shown is None else texts.event_line(shown["event_risk"]),
         texts.others_line(others),
         *(SENTENCES[key] for key in BY_RULE[body["member_key"]]),
+        texts.ASKS if paper == texts.UNDECIDED else None,
     )
 
 

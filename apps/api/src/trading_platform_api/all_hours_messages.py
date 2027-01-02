@@ -47,6 +47,7 @@ from trading_platform_api.research.all_hours_shown import (
 
 LOGGER = logging.getLogger(__name__)
 CANDLE = timedelta(minutes=15)
+PAPER_FIRST = timedelta(minutes=5)  # before the entry it is not waited for any more
 ANSWER_WAIT = timedelta(
     minutes=25
 )  # after the planned entry: its candle and 10 minutes
@@ -330,17 +331,24 @@ class AllHours:
         assert one.body is not None
         name, body = one.signal_id, one.body
         if body["about"] is None and not body["figures"]:
-            if self.papers.chosen.not_taken != "each":
+            if self.papers.chosen.how != "each":
                 return "OVER"
+        at, paper = self.papers.clock(), words.OUTSIDE
+        if not body["night"]:
+            # The running record's check says whether it can take it, so it goes first.
+            paper = texts.NO_SUCH
+            if texts.parse(last["candles_to"]) < texts.parse(body["signal_at"]):
+                if at < entry - PAPER_FIRST:
+                    return "WAITS"
+                paper = texts.UNDECIDED
         hide = hidden.after(name)
         if hide is None and body["figures"]:
             hide = texts.AFTER_NOTE if body["figures"] == AFTER else texts.NOT_KNOWN
         others = (await self.papers._others(last))(body["coin"], name)
         text, late = (
-            words.new_text(body, hide=hide, others=others, late=after)
+            words.new_text(body, hide=hide, others=others, late=after, paper=paper)
             for after in (False, True)
         )
-        at = self.papers.clock()
         await self.papers._send(key24(one), text, at, late=(entry, late))
         return "OVER"
 
@@ -353,7 +361,7 @@ class AllHours:
             paper = words.OUTSIDE
         else:
             paper = "Paper record: no answer yet"
-        how = "each" if told else self.papers.chosen.not_taken
+        how = "each" if told else self.papers.chosen.how
         if how != "each" and words.taken_nowhere(one.body):
             if how == "evening":
                 line = f"- {texts.at(one.body['signal_at'])} {texts.name(one.body)}: "

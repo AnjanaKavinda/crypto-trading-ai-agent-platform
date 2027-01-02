@@ -162,6 +162,25 @@ def test_what_is_not_known_is_closed_and_no_record_closes_nothing(
     assert hidden_coins.waits_now(state) is None
 
 
+def test_a_check_that_ends_while_the_desk_answers_is_for_the_next_answer(
+    app: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Or today's signals would stand there without their pages (SYNTHETIC)."""
+    app.at(rec._parse(OPEN_IN_ETH))
+    first, app.checker.last = app.checker.last, None  # the API has just started
+    at_once = desk_api._additions
+
+    def meanwhile(body: Any) -> Any:
+        app.checker.last = first
+        return at_once(body)
+
+    monkeypatch.setattr(desk_api, "_additions", meanwhile)
+    before = desk_api.desk_answer(app.now, app.checker, None)
+    assert app.checker.last is first and before["today"]["candles_to"] is None
+    after = desk_api.desk_answer(app.now, app.checker, None)
+    assert after["today"]["candles_to"] == first["candles_to"]
+
+
 # ---- through the two routes ------------------------------------------------------------------
 
 

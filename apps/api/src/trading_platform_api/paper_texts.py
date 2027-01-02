@@ -30,6 +30,11 @@ AFTER_NOTE = (
     "Figures after your note: an open paper trade in this coin still waits for it."
 )
 NOTES_UNREADABLE = "Figures after your note. Your notes cannot be read now."
+NOTES_NOW = "Your notes cannot be read now"
+ASKS = "Your note counts only if you save it before the trade ends"
+OUTSIDE = "Paper record: not taken, the signal came outside 08:30 to 22:30"
+UNDECIDED = "Paper record: not decided yet"
+NO_SUCH = "Paper record: its check of this close is done and has no such new signal"
 NOT_KNOWN = (
     "Figures after your note. It is not known now which paper trades in this coin "
     "still wait for it."
@@ -102,12 +107,12 @@ def message(*lines: str | None) -> str:
     return whole[:MESSAGE_LIMIT]
 
 
-def again(text: str) -> str:
-    """A message sent once more after a restart: it is not new any more."""
+def not_new(text: str) -> str:
+    """A first message that goes out only after the planned entry."""
     first, _, rest = text.partition("\n")
     if rest.startswith("NEW: "):
         rest = "LATE, not new any more: " + rest.removeprefix("NEW: ")
-    return f"{first} (possible repeat)\n{rest}"
+    return f"{first}\n{rest}"
 
 
 def event_line(risk: Mapping[str, Any]) -> str:
@@ -267,7 +272,7 @@ def new_text(
         old_result(one) if old and not note else None,
         others_line(others),
         finished_line(count),
-        None if note else "Your note counts only if you save it before the trade ends",
+        None if note else ASKS,
     )
 
 
@@ -282,9 +287,11 @@ def entered_text(
     count: int,
     note: bool,
     record: str = "The record",
+    unread: bool = False,
 ) -> str:
     """The record took it. ``first``: what went wrong with the first message, or None
-    when it reached Telegram before the planned entry."""
+    when it reached Telegram before the planned entry. ``unread``: the notes cannot be
+    read, so it is not known whether there is one."""
     costs = page["costs_usdt"]
     return message(
         f"ENTERED: {name(one)}",
@@ -293,6 +300,7 @@ def entered_text(
         None if hide or note else why(one, page),
         f"{record} took this trade at {clock(one['entry_at'])}. The figures are exact",
         hide or _figures(one, "", one["coin"]),
+        NOTES_NOW if unread and not hide else None,
         None
         if hide or costs is None
         else f"Costs in and out about {costs['round_trip']} USDT",
@@ -301,7 +309,7 @@ def entered_text(
         None if note else old_result(one),
         others_line(others),
         finished_line(count),
-        None if note else "Your note counts only if you save it before the trade ends",
+        None if note else ASKS,
     )
 
 
@@ -383,13 +391,17 @@ def ended_text(
     hide: str | None,
     count: int,
 ) -> str:
+    """``hide``: then nothing says when or how it ended, also not that it was found
+    late: that alone can tell a stop from an end by time."""
     ended = parse(end["exit_at"])
     late = found - ended > timedelta(minutes=45)
     return message(
         f"ENDED: {name(one)}",
         f"List: Paper record. Signal {at(one['signal_at'])}, entry {at(one['entry_at'])}",
         first,
-        f"LATE: found {at(found)}, {lasted(found - ended)} after the end"
+        f"Found {clock(found)}"
+        if hide
+        else f"LATE: found {at(found)}, {lasted(found - ended)} after the end"
         if late
         else None,
         HIDDEN_RESULT if hide else result_line(end),
@@ -477,8 +489,13 @@ VT_HOW = {
 def vt_ended_text(coin: str, row: Mapping[str, Any], hide: str | None) -> str:
     return message(
         f"ENDED: {SIDES[row['side']]} {coin}, VT-EMA daily trend, 1d",
-        f"List: VT-EMA paper record. From {at(row['opened_at'])} to "
-        f"{at(row['closed_at'])}: {VT_HOW.get(row['closed_by'], row['closed_by'])}",
+        f"List: VT-EMA paper record. From {at(row['opened_at'])}"
+        + (
+            ""
+            if hide
+            else f" to {at(row['closed_at'])}: "
+            f"{VT_HOW.get(row['closed_by'], row['closed_by'])}"
+        ),
         HIDDEN_RESULT
         if hide
         else f"{RESULT}{row['result_usdt']} USDT after costs. "
@@ -522,32 +539,67 @@ def look_correction_text(what: str, close: datetime) -> str:
 # ---- the evening ---------------------------------------------------------------------------
 
 
-def evening_text(
+PARTS = 3  # messages of one summary
+ROOM = 3700  # of Telegram's 4096, in UTF-16 units; the first line comes on top
+
+
+def evening_texts(
     due: datetime,
     late: datetime | None,
+    since: datetime | None,
     counts: Mapping[str, tuple[int, int]],
     checked_to: str | None,
     problems: Sequence[str],
-    held: Sequence[str] | None,
-) -> str:
-    """The evening sign that the laptop and the API run. ``held``: the lines of the
-    signals not taken, when they come only here."""
-    lines = [
+    held: Sequence[tuple[str, Sequence[str]]] | None,
+) -> list[str]:
+    """The evening sign that the laptop and the API run, in up to ``PARTS`` messages.
+    ``since``: the last summary, when it is more than a day old. ``held``: by title, the
+    lines that come only here, each list with its newest first."""
+    title = f"Evening summary {at(due)}"
+    sent = [
         f"{name}: {sent} sent" + (f", {failed} FAILED" if failed else "")
         for name, (sent, failed) in counts.items()
     ]
-    if held is not None:
-        shown = list(held[-20:])
-        more = len(held) - len(shown)
-        lines.append(f"Signals the paper record did not take: {len(held)}")
-        lines += shown + ([f"and {more} earlier ones"] if more else [])
-    return message(
-        f"Evening summary {at(due)}"
-        + (f", LATE: sent {at(late)}" if late else "")
-        + ". The laptop and the API are running",
-        "Messages in the last 24 hours:" if counts else "No paper list is switched on",
-        *lines,
-        "Paper record checked up to "
-        + (at(checked_to) if checked_to else "no close since the start of the API"),
-        f"Not working now: {', '.join(problems)}" if problems else None,
+    messages = (
+        f"Messages since {at(since)}:" if since else "Messages in the last 24 hours:"
     )
+    parts = [
+        [
+            title
+            + (f", LATE: sent {at(late)}" if late else "")
+            + ". The laptop and the API are running",
+            messages if sent else "No paper list is switched on",
+            *sent,
+            "Paper record checked up to "
+            + (at(checked_to) if checked_to else "no close since the start of the API"),
+            *([f"Not working now: {', '.join(problems)}"] if problems else []),
+            *(f"{name}: {len(lines)}" for name, lines in held or () if not lines),
+        ]
+    ]
+    used, left = _size(parts[0]), 0
+    for name, lines in held or ():
+        head = f"{name}: {len(lines)}"
+        for n, whole in enumerate(lines):
+            line = whole[:400]
+            more = ([head] if n == 0 else []) + [line]
+            if used + _size(more) > ROOM:
+                if len(parts) == PARTS:
+                    left += len(lines) - n
+                    break
+                parts.append([f"{title}, part {len(parts) + 1}"])
+                more = [head if n == 0 else f"{name}, going on", line]
+                used = _size(parts[-1])
+            parts[-1] += more
+            used += _size(more)
+    if left:
+        parts[-1].append(f"And {left} more, on the desk")
+    if len(parts) > 1:
+        parts[0].append(f"{GOES_ON}{len(parts) - 1}")
+    return ["\n".join([PAPER_PREFIX, *lines]) for lines in parts]
+
+
+GOES_ON = "More messages of this summary: "
+
+
+def _size(lines: Sequence[str]) -> int:
+    return sum(len(line.encode("utf-16-le")) // 2 + 1 for line in lines)
