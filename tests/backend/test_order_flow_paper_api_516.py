@@ -127,7 +127,7 @@ def health(**more: Any) -> dict[str, Any]:
 def place(tmp_path: Path):
     root, notes = tmp_path / api.FOLDER, tmp_path / "notes"
     for folder in (root / "live", root / "check", notes):
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
     (root / "start.json").write_text(json.dumps(START))
     (root / "live" / "health.json").write_text(json.dumps(health()))
 

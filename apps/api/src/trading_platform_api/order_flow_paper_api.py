@@ -7,7 +7,9 @@
 Everything is read from the files of the live program and of the daily check, under
 ``<Futures research root>/order-flow-paper-v1`` (read-only here). "Seen" goes into the
 folder of the owner's notes, the only place of its own this API may write to; it changes
-no record. "Research paper signal, unvalidated": no order path, no key, no verdict.
+no record. While a paper trade in the coin waits for the owner's note, the running
+results of a signal are kept back (``hidden_coins.py``). "Research paper signal,
+unvalidated": no order path, no key, no verdict.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from trading_platform_api import hand_paper_marks as notes
+from trading_platform_api import hidden_coins
 from trading_platform_api.order_flow_live import desk
 from trading_platform_api.order_flow_live.log import HEALTH, LIVE, read_lines, run_name
 
@@ -295,7 +298,16 @@ def create_order_flow_paper_router() -> APIRouter:
         outside = _outside(request)
         if outside is not None:
             return outside
-        content = await asyncio.to_thread(answer, _root(), notes.folder(), _wall())
+
+        def served() -> dict[str, Any]:
+            body = answer(_root(), notes.folder(), _wall())
+            if not body["signals"]:
+                return body
+            return hidden_coins.flow_closed(
+                body, hidden_coins.waits_now(request.app.state)
+            )
+
+        content = await asyncio.to_thread(served)
         return JSONResponse(content, headers=_HEADERS)
 
     @router.post("/order-flow-paper/seen")

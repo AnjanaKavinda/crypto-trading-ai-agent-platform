@@ -45,6 +45,7 @@ from trading_platform_api.practice_signals.document import (
     VERSIONS,
     iso,
     number,
+    parse,
     rounded,
     sizing,
 )
@@ -161,11 +162,24 @@ def _outcome(stored: Stored) -> dict[str, Any] | None:
     }
 
 
+def _latest_exit(stored: Stored) -> str | None:
+    """The time limit of a signal that has not ended: counted from its entry, and before
+    the entry from the last moment at which it can still enter."""
+    if stored.ended is not None:
+        return None
+    document = stored.document
+    entered = next(
+        (e["occurred_at"] for e in stored.events if e["state"] == "TRIGGERED"), None
+    )
+    hold = document["plan"]["hold_candles"] * rules.STEP[document["timeframe"]]
+    return iso((entered or parse(document["expires_at"])) + hold)
+
+
 def summary(
     stored: Stored, account_and_risk: tuple[Decimal, Decimal] | None = None
 ) -> dict[str, Any]:
-    """With his account and risk, a signal that has not ended also has its loss at the
-    stop (``loss_at_stop_usdt``), as on its page."""
+    """With his account and risk, a signal also has its size (``size_usdt``) and, until
+    it has ended, its loss at the stop (``loss_at_stop_usdt``), as on its page."""
     document = stored.document
     made = _decisions(stored)
     counted = [item for item in made if item["before_outcome"]]
@@ -192,10 +206,11 @@ def summary(
         for name in ("target_note", "break_even_note")
         if name in document
     }
-    if account_and_risk is not None and stored.ended is None:
-        notes["loss_at_stop_usdt"] = sizing(document, *account_and_risk)[
-            "loss_at_stop_usdt"
-        ]
+    if account_and_risk is not None:
+        sized = sizing(document, *account_and_risk)
+        notes["size_usdt"] = sized["position_size_usdt"]
+        if stored.ended is None:
+            notes["loss_at_stop_usdt"] = sized["loss_at_stop_usdt"]
     return {
         **{name: document[name] for name in names},
         **notes,
@@ -203,6 +218,7 @@ def summary(
         "points": document["strength"]["points"],
         "max_points": document["strength"]["max_points"],
         "status": stored.status,
+        "latest_exit_at": _latest_exit(stored),
         "outcome": _outcome(stored),
         "decision": counted[-1] if counted else None,
         "decision_allowed": stored.ended is None,

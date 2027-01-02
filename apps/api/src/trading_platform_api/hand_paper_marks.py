@@ -505,6 +505,32 @@ def _without(one: Mapping[str, Any], names: Sequence[str]) -> dict[str, Any]:
     return {name: None if name in names else value for name, value in one.items()}
 
 
+def _without_note(
+    answer: Mapping[str, Any],
+    last: Mapping[str, Any] | None,
+    notes: Mapping[str, Any],
+    now: datetime | None,
+) -> set[str]:
+    """Every trade that is entered, not ended and has no note."""
+    waits = _entered(answer, last) - notes.keys()
+    for one in answer["today"]["signals"] or []:
+        if one["state"] == "WAITING_FOR_ENTRY" and one["signal_id"] not in notes:
+            if now is not None and rec._parse(one["entry_at"]) <= rec._ms(now):
+                waits.add(one["signal_id"])
+    return waits - _ended(answer)
+
+
+def coins_waiting(
+    answer: Mapping[str, Any],
+    last: Mapping[str, Any] | None,
+    notes: Mapping[str, Any],
+    now: datetime,
+) -> dict[str, str]:
+    """By coin, the oldest trade whose note is missing. Until it is saved, no other list
+    shows a running result in that coin: it would tell how this trade is doing."""
+    return _oldest(_without_note(answer, last, notes, now))
+
+
 def _running_after(
     answer: Mapping[str, Any],
     last: Mapping[str, Any] | None,
@@ -515,12 +541,7 @@ def _running_after(
     its coin that they wait for. That one counts from its planned entry on, also when no
     check has looked since. A trade that has just ended keeps its exit alone."""
     entered = _entered(answer, last)
-    waits = entered - notes.keys()
-    for one in answer["today"]["signals"] or []:
-        if one["state"] == "WAITING_FOR_ENTRY" and one["signal_id"] not in notes:
-            if now is not None and rec._parse(one["entry_at"]) <= rec._ms(now):
-                waits.add(one["signal_id"])
-    waits -= _ended(answer)
+    waits = _without_note(answer, last, notes, now)
     oldest = _oldest(waits)
     rows = entered | {one["signal_id"] for one in answer["open_trades"] or []}
     rows |= {
